@@ -1,0 +1,1 @@
+export { PropsChild } from './LaterChild';

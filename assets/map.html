@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__: screen impact map</title>
+<style>
+:root{color-scheme:dark light;--bg:light-dark(#fafafa,#000);--s1:light-dark(#fff,#0a0a0a);--s2:light-dark(#f2f2f2,#1a1a1a);--line:light-dark(#eaeaea,#2e2e2e);--line2:light-dark(#d4d4d4,#454545);--ink:light-dark(#171717,#ededed);--mut:light-dark(#666,#a1a1a1);--faint:light-dark(#8f8f8f,#737373);--acc:light-dark(#171717,#ededed);--on:light-dark(#fff,#000);--blue:light-dark(#0068d6,#52a8ff);--data:light-dark(#a35200,#ffb224);--wash:light-dark(#f2f2f2,#1a1a1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 Geist,"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3,.num{font-weight:600;letter-spacing:-.03em;line-height:1.1;margin:0}
+.num{font-variant-numeric:tabular-nums}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.btn:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.band{padding:20px max(4vw,16px)}
+code,.path{font:13px/1.45 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;padding:8px 0 4px}
+header h1{font-size:clamp(24px,2.6vw,32px);font-weight:600;letter-spacing:-.04em;display:flex;align-items:center;gap:12px}
+.mark{flex:none;width:.9em;height:.9em;border-radius:50%;background:repeating-radial-gradient(circle,var(--ink) 0 1.5px,transparent 1.5px 5px)}
+header .by{color:var(--faint)}
+header p{margin:0;color:var(--mut);font-size:14px}
+.pick{display:grid;gap:10px;padding-top:12px;padding-bottom:12px;background:var(--bg);border-block:1px solid var(--line);position:relative;z-index:5}
+@media(min-width:1000px){.pick{position:sticky;top:0}}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#q{flex:1 1 320px;height:44px;border-radius:6px;border:1px solid var(--line2);background:var(--s1);padding:0 12px;font-size:15px}
+.btn{height:44px;padding:0 14px;border-radius:6px;border:1px solid var(--line2);background:var(--s1);font-weight:500;font-size:14px}
+.btn:hover{background:var(--s2)}
+.btn.on{background:var(--ink);border-color:var(--ink);color:var(--on)}
+#sugg{display:none;position:absolute;left:max(4vw,16px);right:max(4vw,16px);top:62px;max-height:340px;overflow:auto;background:var(--s1);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 30px light-dark(#0000001f,#000c);z-index:6;padding:4px}
+#sugg button{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;border:0;border-radius:6px;background:none;padding:8px 10px;min-height:44px}
+#sugg button:hover,#sugg button.hi{background:var(--s2)}
+#sugg small{color:var(--faint);white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;background:var(--s1);border:1px solid var(--line2);border-radius:6px;padding:2px 4px 2px 10px;font-size:13px}
+.chip button{border:0;background:none;width:28px;height:28px;border-radius:4px;color:var(--mut)}
+#paste{display:none;width:100%;min-height:110px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);padding:10px 12px;font:13px/1.45 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+</style>
+<div class="band">
+  <header>
+    <h1><span class="mark" aria-hidden="true"></span>__TITLE__</h1>
+    <p><span class="by">Screen impact map by waterline.</span> <span id="meta"></span></p>
+  </header>
+</div>
+<div class="band pick" id="pick">
+  <div class="row">
+    <input id="q" type="search" placeholder="A file, component or function" autocomplete="off" aria-label="Find a file or symbol">
+    <button class="btn" id="pasteBtn" type="button">Paste a diff</button>
+    <button class="btn" id="clear" type="button">Clear</button>
+  </div>
+  <div id="sugg" role="listbox"></div>
+  <textarea id="paste" placeholder="Paste the output of: git diff --name-only main...HEAD"></textarea>
+  <div class="chips" id="chips"></div>
+</div>
+
+<style>
+main{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:1000px){main{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}#side{position:sticky;top:150px;max-height:calc(100vh - 170px);overflow:auto}}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-bottom:20px;border:1px solid var(--line);border-radius:8px;background:var(--s1);overflow:hidden}
+@media(max-width:600px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{padding:14px 16px;border-left:1px solid var(--line)}
+.stat:first-child{border-left:0}
+.stat .num{font-size:clamp(28px,3.2vw,40px);font-weight:600;letter-spacing:-.04em}
+.stat span{display:block;font-size:13px;color:var(--mut)}
+.stat.draw .num{color:var(--ink)}
+.sec{margin-bottom:18px}
+.sec h3{font-size:19px;margin-bottom:8px;display:flex;gap:10px;align-items:baseline}
+.sec h3 small{font:13px system-ui,sans-serif;color:var(--faint)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.tile{position:relative;text-align:left;border:1px solid var(--line);border-radius:6px;background:var(--s1);padding:8px 10px;min-height:48px;font:12.5px/1.35 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;color:var(--mut)}
+.tile:hover{border-color:var(--line2)}
+.tile b{position:absolute;right:6px;top:4px;font-weight:500;font-size:11px;color:var(--faint)}
+.tile.draw{background:var(--ink);border-color:var(--ink);color:var(--on)}
+.tile.draw b{color:var(--on)}
+.tile.wrap{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);color:var(--ink)}
+.tile.data{border-color:var(--data);border-style:dashed;color:var(--ink)}
+.tile.type{color:var(--faint);background:transparent;border-style:dotted;border-color:var(--line2)}
+.tile.dim{opacity:.4}
+.tile.sel{outline:2px solid var(--blue);outline-offset:2px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;color:var(--mut);margin:-6px 0 16px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:6px;border:1px solid transparent}
+</style>
+<main class="band">
+  <section id="mapcol">
+    <div class="stats" id="stats"></div>
+    <div class="legend">
+      <span><i style="background:var(--acc)"></i>Draws it</span>
+      <span><i style="border-color:var(--acc)"></i>Wrapped by a layout that draws it</span>
+      <span><i style="border-color:var(--data);border-style:dashed"></i>Gets it as data or runs it, draws nothing new</span>
+      <span><i style="border-color:var(--s2)"></i>Types only</span>
+    </div>
+    <div id="map"></div>
+  </section>
+
+<style>
+#side h2{font-size:26px;margin-bottom:6px}
+#side .lead{color:var(--mut);font-size:15px;margin:0 0 14px}
+.grp{margin:22px 0 8px;font-weight:600;font-size:15px;letter-spacing:-.01em}
+details.hit{background:var(--s1);border:1px solid var(--line);border-radius:6px;margin-bottom:6px}
+details.hit summary{list-style:none;cursor:pointer;padding:10px 12px;display:flex;gap:8px;align-items:baseline;justify-content:space-between;min-height:44px}
+details.hit summary::-webkit-details-marker{display:none}
+details.hit summary span{font:13px/1.35 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+details.hit summary small{color:var(--faint);font-size:12px;white-space:nowrap}
+ol.chain{margin:0;padding:10px 12px 12px 30px;border-top:1px solid var(--line);font:12.5px/1.6 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut)}
+ol.chain li{overflow-wrap:anywhere}
+ol.chain em{font-style:normal;color:var(--ink)}
+ol.chain li:last-child em{color:var(--ink);font-weight:600}
+.tag{display:inline-block;font-weight:500;font-size:11px;line-height:1.6;font-family:Geist,'Inter',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;padding:0 6px;border-radius:4px;border:1px solid var(--line);background:var(--s2);color:var(--mut);margin-left:6px}
+.top button{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--line);background:var(--s1);border-radius:6px;margin-bottom:4px;padding:8px 12px;min-height:44px;text-align:left}
+.top button:hover{border-color:var(--line2)}
+.top .bar{height:2px;background:var(--ink);margin-top:6px}
+.flist{columns:2 220px;font:12.5px/1.7 "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut);padding-left:18px}
+.flist li{break-inside:avoid;overflow-wrap:anywhere}
+.link{border:0;background:none;color:var(--blue);padding:0;text-decoration:none;font:inherit}
+.link:hover{text-decoration:underline}
+</style>
+  <aside id="side"></aside>
+</main>
+
+
+<script type="application/json" id="graph">__GRAPH__</script>
+<script type="application/json" id="extra">__EXTRA__</script>
+<script type="application/octet-stream" id="wasm">__WASM__</script>
+<script type="module">
+// The data: the declaration graph the CLI built, and a few numbers it worked out from it.
+const graphText = document.getElementById('graph').textContent;
+const G = JSON.parse(graphText);
+const X = JSON.parse(document.getElementById('extra').textContent);
+
+// The engine: waterline-core compiled to WASM, the same code the CLI runs. JSON in, JSON out.
+const bin = atob(document.getElementById('wasm').textContent.trim());
+const bytes = new Uint8Array(bin.length);
+for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+const { instance } = await WebAssembly.instantiate(bytes, {});
+const w = instance.exports;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function put(text) {
+  const b = enc.encode(text);
+  const p = w.alloc(b.length);
+  new Uint8Array(w.memory.buffer, p, b.length).set(b);
+  return [p, b.length];
+}
+const result_of = (n) => JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, w.out_ptr(), n)));
+if (!w.load(...put(graphText))) throw new Error('The engine could not read the graph.');
+const impact = (starts) => result_of(w.impact(...put(JSON.stringify(starts))));
+const builtNodes = (si) => result_of(w.built_nodes(si));
+const chainHops = (chain) => result_of(w.hops(...put(JSON.stringify(chain))));
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const short = (f) => (X.prefix && f.startsWith(X.prefix + '/') ? f.slice(X.prefix.length + 1) : f);
+const secName = (s) => s || 'root';
+const S = G.screens;
+const sections = [...new Set(S.map((s) => s.section))];
+const fileNodes = G.files.map(() => []);
+G.node_file.forEach((f, n) => fileNodes[f].push(n));
+const links = new Map(G.links);
+const screenFiles = new Set(S.flatMap((s) => s.files));
+let sel = []; // { kind: 'file'|'node', id }
+let focus = null; // screen index shown in the side panel
+let result = null;
+
+$('meta').textContent = `${S.length} screens, ${G.files.length} files, ${G.node_file.length} declarations. Built${X.commit ? ' from ' + X.commit : ''} on ${new Date(X.built * 1000).toLocaleDateString()}.`;
+
+// ---- search index ----
+const index = [];
+G.files.forEach((f, i) => index.push({ kind: 'file', id: i, label: short(f), key: short(f).toLowerCase(), hint: X.counts[i] ? X.counts[i] + ' screens' : 'file' }));
+G.node_name.forEach((n, i) => {
+  if (n === '(module)' || n === '*' || n === 'default') return;
+  index.push({ kind: 'node', id: i, label: n, key: n.toLowerCase(), hint: short(G.files[G.node_file[i]]) });
+});
+let hi = 0;
+let matches = [];
+function suggest() {
+  const q = $('q').value.trim().toLowerCase();
+  const box = $('sugg');
+  if (!q) { box.style.display = 'none'; return; }
+  const scored = [];
+  for (const e of index) {
+    if (!e.key.includes(q)) continue;
+    const base = e.kind === 'node' ? (e.key === q ? 0 : e.key.startsWith(q) ? 1 : 3) : (e.key.includes('/' + q) ? 1 : 2);
+    scored.push([base * 1000 + e.key.length, e]);
+  }
+  matches = scored.sort((a, b) => a[0] - b[0]).slice(0, 30).map((x) => x[1]);
+  hi = 0;
+  box.innerHTML = matches.map((e, i) => `<button type="button" data-i="${i}" class="${i === hi ? 'hi' : ''}"><span class="path">${esc(e.label)}</span><small>${esc(e.hint)}</small></button>`).join('') || '<button type="button" disabled>No match</button>';
+  box.style.display = 'block';
+}
+function choose(e) {
+  if (!e) return;
+  if (!sel.some((x) => x.kind === e.kind && x.id === e.id)) sel.push({ kind: e.kind, id: e.id });
+  $('q').value = '';
+  $('sugg').style.display = 'none';
+  focus = null;
+  run();
+}
+$('q').addEventListener('input', suggest);
+$('q').addEventListener('keydown', (ev) => {
+  const btns = $('sugg').querySelectorAll('button[data-i]');
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    hi = Math.max(0, Math.min(matches.length - 1, hi + (ev.key === 'ArrowDown' ? 1 : -1)));
+    btns.forEach((b, i) => b.classList.toggle('hi', i === hi));
+    btns[hi]?.scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'Enter') { ev.preventDefault(); choose(matches[hi]); }
+  else if (ev.key === 'Escape') $('sugg').style.display = 'none';
+});
+$('sugg').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-i]'); if (b) choose(matches[+b.dataset.i]); });
+document.addEventListener('click', (ev) => { if (!ev.target.closest('#pick')) $('sugg').style.display = 'none'; });
+$('clear').addEventListener('click', () => { sel = []; focus = null; $('paste').value = ''; run(); });
+$('pasteBtn').addEventListener('click', () => {
+  const t = $('paste');
+  const open = t.style.display === 'block';
+  t.style.display = open ? 'none' : 'block';
+  $('pasteBtn').classList.toggle('on', !open);
+  if (!open) t.focus();
+});
+$('paste').addEventListener('input', () => {
+  const files = new Set();
+  for (const l of $('paste').value.split(/\s+/).filter(Boolean)) {
+    const i = G.files.findIndex((f) => f === l || f.endsWith('/' + l) || short(f) === l);
+    if (i >= 0) files.add(i);
+  }
+  sel = sel.filter((x) => x.kind !== 'file' || !x.fromPaste);
+  for (const f of files) if (!sel.some((x) => x.kind === 'file' && x.id === f)) sel.push({ kind: 'file', id: f, fromPaste: true });
+  focus = null;
+  run();
+});
+$('chips').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button[data-k]');
+  if (!b) return;
+  sel.splice(+b.dataset.k, 1);
+  run();
+});
+
+// ---- render ----
+function starts() {
+  const out = [];
+  for (const x of sel) if (x.kind === 'file') for (const n of fileNodes[x.id]) out.push(n); else out.push(x.id);
+  return out;
+}
+function hopsHtml(chain) {
+  return '<ol class="chain">' + chainHops(chain).map(([f, names]) => `<li>${esc(short(G.files[f]))}${names.length ? ' <em>' + esc(names.join(' > ')) + '</em>' : ''}</li>`).join('') + '</ol>';
+}
+const tabsTag = (s) => (s.tabs.length > 1 ? `<span class="tag">${s.tabs.length} tab stacks</span>` : '');
+const twin = (si) => S.some((o, oi) => oi !== si && o.url === S[si].url);
+const where = (si) => (twin(si) && S[si].tabs.length === 1 ? ` <span class="tag">${esc(secName(S[si].section))}</span>` : '');
+const drawing = () => result.layouts.filter((l) => l.tier === 'draws');
+
+function run() {
+  $('chips').innerHTML = sel.map((x, k) => {
+    const label = x.kind === 'file' ? short(G.files[x.id]) : `${G.node_name[x.id]}  (${short(G.files[G.node_file[x.id]])})`;
+    return `<span class="chip"><span class="path">${esc(label)}</span><button type="button" data-k="${k}" aria-label="Remove">✕</button></span>`;
+  }).join('');
+  result = sel.length ? impact(starts()) : null;
+  drawMap();
+  drawSide();
+}
+
+function tierMap() {
+  const t = new Map();
+  if (!result) return t;
+  for (const d of result.types) t.set(d.screen, 'type');
+  for (const d of result.data) t.set(d.screen, 'data');
+  for (const l of drawing()) for (const si of G.layouts[l.layout].wraps) t.set(si, 'wrap');
+  for (const d of result.draws) t.set(d.screen, 'draw');
+  return t;
+}
+
+function drawMap() {
+  const t = tierMap();
+  const layouts = result ? drawing() : [];
+  const rootWrap = layouts.some((l) => G.layouts[l.layout].wraps.length === S.length);
+  $('stats').innerHTML = [
+    ['draw', result ? result.draws.length : 0, 'screens draw it'],
+    ['', layouts.length, rootWrap ? 'layouts draw it (one wraps every screen)' : 'layouts draw it around screens'],
+    ['', result ? result.data.length : 0, 'get it as data or run it'],
+    ['', result ? result.types.length : 0, 'use its types only'],
+  ].map(([c, n, l]) => `<div class="stat ${c}"><div class="num">${n}</div><span>${l}</span></div>`).join('');
+  $('map').innerHTML = sections.map((sec) => {
+    const list = S.map((s, si) => [s, si]).filter(([s]) => s.section === sec);
+    const hit = list.filter(([, si]) => t.get(si) === 'draw').length;
+    return `<div class="sec"><h3>${esc(secName(sec))} <small>${list.length} screens${result ? `, ${hit} draw it` : ''}</small></h3><div class="tiles">` +
+      list.map(([s, si]) => {
+        const tier = t.get(si) ?? (result ? 'dim' : '');
+        const title = { draw: 'Draws it', wrap: 'Inside a layout that draws it', data: 'Gets it as data or runs it', type: 'Types only', dim: 'Not reached' }[tier] ?? 'Open screen details';
+        return `<button type="button" class="tile ${tier} ${focus === si ? 'sel' : ''}" data-s="${si}" title="${title}">${esc(s.url)}${s.tabs.length > 1 ? `<b>×${s.tabs.length}</b>` : ''}</button>`;
+      }).join('') + '</div></div>';
+  }).join('');
+}
+$('map').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.tile');
+  if (!b) return;
+  focus = +b.dataset.s;
+  drawMap();
+  drawSide();
+  if (innerWidth < 1000) $('side').scrollIntoView({ behavior: 'smooth' });
+});
+
+function layoutRows(list, what) {
+  return list.map((l) => `<details class="hit"><summary><span>${esc(short(G.files[G.layouts[l.layout].file]))}</span><small>${what} ${G.layouts[l.layout].wraps.length} screens</small></summary>${hopsHtml(l.chain)}</details>`).join('');
+}
+
+function drawSide() {
+  const side = $('side');
+  if (focus !== null) return drawScreen(side, focus);
+  if (!result) return drawTop(side);
+  const r = result;
+  const label = sel.length === 1 ? (sel[0].kind === 'file' ? short(G.files[sel[0].id]) : G.node_name[sel[0].id]) : `${sel.length} changes`;
+  let h = `<h2>${esc(label)}</h2><p class="lead">Tap a screen on the map for what it is built from. Each row opens the import chain, from the screen down to the change.</p>`;
+  const bySec = new Map();
+  for (const d of r.draws) { const k = S[d.screen].section; if (!bySec.has(k)) bySec.set(k, []); bySec.get(k).push(d); }
+  if (r.draws.length) h += `<div class="grp">Screens that draw it (${r.draws.length})</div>`;
+  for (const [sec, list] of bySec) {
+    h += `<div class="path" style="color:var(--faint);margin:10px 0 4px">${esc(secName(sec))}</div>`;
+    h += list.sort((a, b) => S[a.screen].url.localeCompare(S[b.screen].url)).map((d) =>
+      `<details class="hit"><summary><span>${esc(S[d.screen].url)}${where(d.screen)}${tabsTag(S[d.screen])}${d.platform ? `<span class="tag">${esc(d.platform)} only</span>` : ''}</span><small>${d.chain.length - 1} hops</small></summary>${hopsHtml(d.chain)}</details>`).join('');
+  }
+  const draws = drawing();
+  const runs = r.layouts.filter((l) => l.tier !== 'draws');
+  if (draws.length) h += `<div class="grp">Layouts that draw it (${draws.length})</div>` + layoutRows(draws, 'wraps');
+  if (runs.length) h += `<div class="grp">Layouts that only run it (${runs.length})</div><p class="lead">Through shared state or a side-effect import: behaviour under them can change, nothing new is drawn.</p>` + layoutRows(runs, 'wraps');
+  for (const lf of r.linked_from) {
+    h += `<div class="grp">Screens that open ${esc(S[lf.screen].url)} (${lf.from.length})</div><p class="lead">Check these if its address or params change. Links built at runtime from parts are not found.</p>`;
+    h += lf.from.map(([s, chain]) => `<details class="hit"><summary><span>${esc(S[s].url)}${where(s)}${tabsTag(S[s])}</span><small>link</small></summary>${hopsHtml(chain)}</details>`).join('');
+  }
+  if (r.data.length) {
+    const via = new Map();
+    for (const d of r.data) if (d.via !== null) { const k = short(G.files[G.node_file[d.via]]); via.set(k, (via.get(k) ?? 0) + 1); }
+    h += `<div class="grp">Data only, or run in the background (${r.data.length})</div><p class="lead">A behaviour change can reach these; nothing new is drawn. Through ${[...via].sort((a, b) => b[1] - a[1]).map(([k, c]) => `<code>${esc(k)}</code> (${c})`).join(', ')}.</p>`;
+  }
+  if (r.types.length) h += `<div class="grp">Types only (${r.types.length})</div><p class="lead">Run the typecheck; nothing these screens draw changes.</p>`;
+  if (!r.draws.length && !r.layouts.length && !r.data.length && !r.types.length && !r.linked_from.length) h += '<p class="lead">No screen reaches this. It may be dead code, a test helper or used only outside the app.</p>';
+  side.innerHTML = h;
+}
+
+function drawScreen(side, si) {
+  const s = S[si];
+  const own = new Set(s.files);
+  const files = X.built_from[si].filter((f) => !own.has(f)).map((f) => short(G.files[f])).sort();
+  const opens = new Set();
+  for (const nd of builtNodes(si)) for (const t of links.get(nd) || []) if (t !== si) opens.add(t);
+  const from = impact(s.nodes).linked_from.find((l) => l.screen === si)?.from ?? [];
+  const urls = (list) => [...new Set(list.map((x) => S[x].url))].sort().map(esc).join(', ');
+  let h = `<p style="margin:0 0 6px"><button type="button" class="link" id="back">Back${sel.length ? ' to the impact list' : ''}</button></p>`;
+  h += `<h2 class="path" style="font:700 22px/1.2 ui-monospace,Menlo,monospace">${esc(s.url)}</h2><p class="lead">${esc(secName(s.section))}${s.tabs.length > 1 ? `, in ${s.tabs.length} tab stacks (${esc(s.tabs.join(', '))})` : ''}. ${s.files.map((f) => `<code>${esc(short(G.files[f]))}</code>`).join(' ')}</p>`;
+  h += `<button type="button" class="btn" id="asChange">Treat this screen as the change</button>`;
+  h += `<div class="grp">Opened from ${new Set(from.map(([x]) => x)).size} screens</div><p class="lead">${urls(from.map(([x]) => x)) || 'No link found in code (a tab root, or reached only by address).'}</p>`;
+  h += `<div class="grp">Opens ${opens.size} screens</div><p class="lead">${urls([...opens]) || 'None found.'}</p>`;
+  h += `<div class="grp">Built from ${files.length} files</div><ul class="flist">${files.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`;
+  h += `<p class="lead">Shared state is counted but not followed.</p>`;
+  side.innerHTML = h;
+  $('back').onclick = () => { focus = null; drawMap(); drawSide(); };
+  $('asChange').onclick = () => { sel = s.files.map((f) => ({ kind: 'file', id: f })); focus = null; run(); };
+}
+
+// Files that are not screens, most screens first: the same list as `waterline --top`.
+const top = X.counts.map((c, f) => [c, f]).filter(([c, f]) => c > 0 && !screenFiles.has(f)).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, 40);
+function drawTop(side) {
+  side.innerHTML = `<h2>Widest-reaching files</h2><p class="lead">How many of the ${S.length} screens draw each one. Pick any to see where it shows up.</p><div class="top">` +
+    top.map(([c, f]) => `<button type="button" data-f="${f}"><span style="flex:1"><span class="path">${esc(short(G.files[f]))}</span><div class="bar" style="width:${(c / S.length) * 100}%"></div></span><span class="num" style="font-size:22px">${c}</span></button>`).join('') + '</div>';
+  side.querySelectorAll('button[data-f]').forEach((b) => b.onclick = () => { sel = [{ kind: 'file', id: +b.dataset.f }]; run(); });
+}
+
+run();
+</script>
+</body>
+</html>

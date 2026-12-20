@@ -1,0 +1,2 @@
+adapter = "glob"
+screens = ["src/screens/*.tsx"]

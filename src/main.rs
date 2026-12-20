@@ -1,0 +1,579 @@
+//! waterline: which screens a change reaches, before you make it.
+
+mod architecture;
+mod config;
+mod conflicts;
+mod diff;
+mod graph;
+mod hook;
+mod html;
+mod init;
+mod parse;
+mod report;
+mod resolve;
+mod review;
+mod routes;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use waterline_core::{Engine, INIT};
+
+use crate::config::Config;
+use crate::report::{Changed, Report, Skipped};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "waterline",
+    version,
+    about = "Which screens a change reaches, and how. For React and React Native apps."
+)]
+#[command(args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Files or `file:symbol` (one top-level declaration) to check.
+    targets: Vec<String>,
+    /// Check the declarations changed since <BASE> (default: the repo's default branch), worktree included.
+    #[arg(long, value_name = "BASE", num_args = 0..=1, default_missing_value = "")]
+    diff: Option<String>,
+    /// Show what one screen is built from and which screens open it.
+    #[arg(long, value_name = "URL")]
+    screen: Option<String>,
+    /// List the files (or declarations, with --by-declaration) the most screens draw from.
+    #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "25")]
+    top: Option<usize>,
+    /// With --top: count declarations instead of files.
+    #[arg(long)]
+    by_declaration: bool,
+    /// Print JSON instead of text (see README for the format).
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print a three-line summary for agents and hooks; nothing when no screen is reached.
+    #[arg(long, conflicts_with = "json")]
+    brief: bool,
+    /// One compact report for review: per changed declaration, its reach and one chain that shows why; then the
+    /// a small set of screens to open that cover every change. Works with --json.
+    #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor"])]
+    review: bool,
+    /// With --json: minified, no chains: per change its reach, the screens to check per platform, what is not
+    /// covered, and ids (`file:name`) that `waterline <id>` takes to show the chains. For --review, --diff or files.
+    #[arg(long, requires = "json", conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "fail_over", "all"])]
+    compact: bool,
+    /// Compare change sets (one per agent): every git worktree with changes against the base (--diff BASE, default
+    /// the repo's default branch), plus each --set. Lists where one set's change reaches another's, and an order.
+    #[arg(long, conflicts_with_all = ["review", "compact", "html", "screen", "top", "doctor", "fail_over", "all"])]
+    conflicts: bool,
+    /// With --conflicts: one target of a planned change set, NAME=FILE[:SYMBOL]. Repeat it; the same NAME adds a target.
+    #[arg(long = "set", value_name = "NAME=TARGET", requires = "conflicts")]
+    sets: Vec<String>,
+    /// With --conflicts: compare this worktree (a path or its branch). Repeat it.
+    #[arg(long = "worktree", value_name = "PATH_OR_BRANCH", requires = "conflicts")]
+    worktrees: Vec<String>,
+    /// With --conflicts: compare every registered worktree that has changes. Builds one graph each.
+    #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
+    all_worktrees: bool,
+    /// With --conflicts: worktrees with git activity in this span (24h, 7d). Nothing picked: the list shown (24h when
+    /// not given). With --all-worktrees: only those.
+    #[arg(long, value_name = "SPAN", value_parser = conflicts::parse_since, requires = "conflicts")]
+    since: Option<u64>,
+    /// With --conflicts: exit with code 2 on a conflict: `same` fails on a shared declaration, `builds-on` also on a
+    /// builds-on that sets an order. A worktree that could not be read fails both.
+    #[arg(long, value_enum, value_name = "LEVEL", requires = "conflicts")]
+    fail_on: Option<conflicts::Level>,
+    /// Write the interactive HTML map to this file.
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
+    /// Exit with code 2 when the change draws on more than N screens (a CI gate).
+    #[arg(long, value_name = "N")]
+    fail_over: Option<usize>,
+    /// Check the setup: detected config, unresolved imports, files that failed to parse, hub suggestions.
+    #[arg(long)]
+    doctor: bool,
+    /// List every screen in the data and types tiers, not only their count.
+    #[arg(long)]
+    all: bool,
+    /// Report the graph through the feature map in `[features]`: dependencies between features, the ones the map
+    /// does not allow, unowned files and runtime import cycles. Report only. With --all: every edge and file.
+    /// With --diff [BASE]: list only what is new against the base's merge base (the rest is counted).
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "fail_over"])]
+    architecture: bool,
+    /// The repo root (default: the git root of the current directory).
+    #[arg(long, value_name = "DIR", global = true)]
+    repo: Option<PathBuf>,
+    /// Config file (default: waterline.toml at the repo root).
+    #[arg(long, value_name = "FILE", global = true)]
+    config: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Set waterline up in this repo in one step, for a person or an agent: write waterline.toml when there is none
+    /// (detected settings, and the state directories as hubs), check the setup, and add the agent hook. Never asks;
+    /// safe to run again. With --json, prints what it did. Fails, without adding the hook, when no screen is found.
+    Init {
+        /// Do not add the agent hook.
+        #[arg(long)]
+        no_hook: bool,
+    },
+    /// The quiet agent hook, for Claude Code and Codex: `install` adds it to .claude/settings.local.json and
+    /// .codex/hooks.json, `uninstall` removes it. `start`, `edit`, `commit` and `stop` are what the hook runs (`warm`
+    /// is started by them); they never block and print nothing unless there is something to say.
+    Hook {
+        #[arg(value_enum)]
+        action: HookAction,
+        /// With install or uninstall: the user's settings (~/.claude/settings.json, ~/.codex/hooks.json), so the
+        /// hook runs in every worktree of this repo, and only there.
+        #[arg(long)]
+        global: bool,
+        /// Run only in a repo whose git common directory is this one (set by `install --global`).
+        #[arg(long, hide = true)]
+        within: Option<PathBuf>,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+pub enum HookAction {
+    Install,
+    Uninstall,
+    Start,
+    Warm,
+    Edit,
+    Commit,
+    Stop,
+}
+
+fn main() -> ExitCode {
+    // `waterline ... | head` closes stdout early: `println!` would panic. Leave quietly instead.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.payload().downcast_ref::<String>().map(String::as_str).or_else(|| info.payload().downcast_ref::<&str>().copied());
+        if msg.is_some_and(|m| m.contains("failed printing to stdout")) {
+            std::process::exit(0);
+        }
+        default_hook(info)
+    }));
+    let cli = Cli::parse();
+    let json = cli.json;
+    let quiet = matches!(
+        cli.cmd,
+        Some(Cmd::Hook { action: HookAction::Start | HookAction::Warm | HookAction::Edit | HookAction::Commit | HookAction::Stop, .. })
+    );
+    match run(cli) {
+        Ok(code) => code,
+        // The agent hook is advisory: an error never gets in the agent's way.
+        Err(_) if quiet => ExitCode::SUCCESS,
+        Err(e) => {
+            if json {
+                let v = serde_json::json!({ "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD, "error": format!("{e:#}") });
+                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            } else {
+                eprintln!("waterline: {e:#}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn repo_root(cli: &Cli) -> Result<PathBuf> {
+    let dir = match &cli.repo {
+        Some(r) => r.clone(),
+        None => {
+            let cwd = std::env::current_dir()?;
+            diff::git(&cwd, &["rev-parse", "--show-toplevel"])
+                .map(PathBuf::from)
+                .unwrap_or(cwd)
+        }
+    };
+    dir.canonicalize()
+        .with_context(|| format!("no directory {}", dir.display()))
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    // The base goes to git as a revision: one that starts with `-` would be read as an option.
+    if let Some(d) = cli.diff.as_deref().filter(|d| d.starts_with('-')) {
+        bail!("--diff {d}: not a revision");
+    }
+    let root = repo_root(&cli)?;
+    let hook = match cli.cmd {
+        Some(Cmd::Hook { action: a @ (HookAction::Install | HookAction::Uninstall), global, .. }) => {
+            let install = a == HookAction::Install;
+            let files = hook::configure(&root, install, cli.config.as_deref(), global)?;
+            println!(
+                "{} the waterline hook {} {}.",
+                if install { "Added" } else { "Removed" },
+                if install { "to" } else { "from" },
+                files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(" and ")
+            );
+            if install {
+                println!("Codex runs a new hook only after you trust it: open /hooks in Codex once.");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::Hook { within: Some(w), .. }) if !hook::is_within(&root, &w) => return Ok(ExitCode::SUCCESS),
+        Some(Cmd::Hook { action: HookAction::Start, .. }) => {
+            hook::say("SessionStart", hook::GUIDE);
+            hook::spawn_warm(&root, cli.config.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::Hook { action: HookAction::Warm, .. }) => {
+            hook::warm(&root, cli.config.as_deref())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::Init { no_hook }) => {
+            init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::Hook { action, .. }) => Some(action),
+        None => None,
+    };
+    if cli.conflicts {
+        if !cli.targets.is_empty() {
+            bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
+        }
+        let pick = conflicts::Select { worktrees: &cli.worktrees, all: cli.all_worktrees, since: cli.since, sets: &cli.sets };
+        if pick.is_empty() {
+            let d = conflicts::discover(&root, cli.since.unwrap_or(conflicts::DAY))?;
+            if cli.json { d.json() } else if !cli.brief { d.text() }
+            return Ok(ExitCode::SUCCESS);
+        }
+        let run = conflicts::run(&root, cli.config.as_deref(), cli.diff.as_deref(), &pick)?;
+        if cli.json {
+            run.json();
+        } else if cli.brief {
+            run.brief();
+        } else {
+            run.text();
+        }
+        return Ok(match cli.fail_on {
+            Some(level) if run.fails(level) => ExitCode::from(2),
+            _ => ExitCode::SUCCESS,
+        });
+    }
+    let cfg = Config::load(&root, cli.config.as_deref())?;
+    let input = if hook.is_some() { hook::read_input() } else { serde_json::Value::Null };
+    // Codex runs the commit hook on every shell command; Claude Code only on `git commit`.
+    if hook == Some(HookAction::Commit) && !input["tool_input"]["command"].as_str().is_some_and(|c| c.contains("git commit")) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The edit hook runs before every edit: other worktrees first, from the kept summaries; the graph only when the
+    // file is under the routes.
+    let mut said: Vec<String> = Vec::new();
+    let edit_file = if hook == Some(HookAction::Edit) {
+        let Some(f) = hook::edited_file(&root, &input) else { return Ok(ExitCode::SUCCESS) };
+        said.extend(hook::others_text(&root, cli.config.as_deref(), &input, &f).unwrap_or(None));
+        let routed = cfg.adapter == "glob" || routes_dir(&cfg).is_empty() || f.starts_with(&format!("{}/", routes_dir(&cfg)));
+        if !routed {
+            if !said.is_empty() {
+                hook::say("PreToolUse", &said.join("\n"));
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(f)
+    } else {
+        None
+    };
+    let adapter = routes::adapter(&cfg)?;
+    let t0 = Instant::now();
+    let built = graph::build(&cfg, adapter.as_ref())?;
+    let ms = t0.elapsed().as_millis();
+    let engine = Engine::new(&built.graph);
+    let commit = diff::git(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let rep = Report {
+        cfg: &cfg,
+        built: &built,
+        engine: &engine,
+        ms,
+        commit,
+        color: std::io::stdout().is_terminal(),
+    };
+
+    if let Some(file) = edit_file {
+        said.extend(hook::before_edit(&root, &rep, &input, &file)?);
+        if !said.is_empty() {
+            hook::say("PreToolUse", &said.join("\n"));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(action) = hook {
+        let base = diff::default_base(&root)?;
+        let (starts, changed, skipped) = from_diff(&root, &base, &built, &engine, &cfg.sources)?;
+        let impact = engine.impact(&starts);
+        let mut event = None;
+        if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact)? {
+            event = Some(e);
+            said.push(text);
+        }
+        // Before a commit, with a feature map: what the branch adds that the map does not allow, once.
+        if action == HookAction::Commit && !cfg.features.is_empty() {
+            let mut arch = architecture::run(&rep, false)?;
+            // No base to compare with: the impact summary still goes out.
+            if arch_against(&root, cli.config.as_deref(), &mut arch, base).is_ok()
+                && let Some(text) = arch.hook_text(&rep).filter(|t| hook::new_text(&root, "architecture", t).unwrap_or(true)) {
+                event = Some("PreToolUse");
+                said.push(text);
+            }
+        }
+        if let Some(e) = event {
+            hook::say(e, &said.join("\n"));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.architecture {
+        if !cli.targets.is_empty() {
+            bail!("--architecture takes no targets");
+        }
+        let mut arch = architecture::run(&rep, true)?;
+        if let Some(d) = &cli.diff {
+            let rev = if d.is_empty() { diff::default_base(&root)? } else { d.clone() };
+            arch_against(&root, cli.config.as_deref(), &mut arch, rev)?;
+        }
+        if cli.json { arch.json(&rep, cli.all) } else { arch.text(&rep, cli.all) }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.doctor {
+        rep.doctor(cli.json);
+        return Ok(ExitCode::SUCCESS);
+    }
+    // With no screens every answer is empty, which reads as "nothing affected": say so instead. The hooks stay quiet.
+    if built.graph.screens.is_empty() {
+        bail!("{}", report::no_screens_hint(&cfg));
+    }
+    if let Some(out) = &cli.html {
+        rep.html(out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(n) = cli.top {
+        rep.top(n, cli.by_declaration, cli.json);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(url) = &cli.screen {
+        if !rep.screen(url, cli.json, cli.all) {
+            bail!("no screen {url}: see `waterline --doctor` for the screens found");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // `--brief` or `--review` alone checks the branch, as the hook does.
+    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact) && cli.targets.is_empty()) {
+        (None, true) => Some(String::new()),
+        (d, _) => d.clone(),
+    };
+    let (starts, changed, skipped) = match &diff_arg {
+        Some(base) => {
+            let base = if base.is_empty() {
+                diff::default_base(&root)?
+            } else {
+                base.clone()
+            };
+            from_diff(&root, &base, &built, &engine, &cfg.sources)?
+        }
+        None => {
+            if cli.targets.is_empty() {
+                bail!(
+                    "nothing to check: pass files, file:symbol, --diff, --screen, --top, --html or --doctor (see --help)"
+                );
+            }
+            let (s, c) = from_targets(&root, &cli.targets, &built, &engine)?;
+            (s, c, Vec::new())
+        }
+    };
+    if cli.review || cli.compact {
+        let base = match &diff_arg {
+            Some(b) => {
+                let b = if b.is_empty() { diff::default_base(&root)? } else { b.clone() };
+                let m = diff::git(&root, &["merge-base", &b, "HEAD"]).unwrap_or_else(|_| b.clone());
+                Some((b, m))
+            }
+            None => None,
+        };
+        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.brief {
+        let impact = engine.impact(&starts);
+        rep.brief(&changed, &impact);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if changed.is_empty() {
+        if cli.json {
+            rep.json_impact(&changed, &skipped, &waterline_core::Impact::default());
+        } else {
+            println!("No app code changed.");
+            rep.text_skipped(&skipped);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let impact = engine.impact(&starts);
+    if cli.json {
+        rep.json_impact(&changed, &skipped, &impact);
+    } else {
+        rep.text_impact(&changed, &impact, cli.all);
+        rep.text_skipped(&skipped);
+    }
+    if let Some(n) = cli.fail_over {
+        if impact.draws.len() > n {
+            eprintln!(
+                "waterline: this change draws on {} screens, over the limit of {n}",
+                impact.draws.len()
+            );
+            return Ok(ExitCode::from(2));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Mark what `arch` adds against `rev`: the base is the merge base, read with the same config, so both sides use one
+/// feature map.
+fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arch, rev: String) -> Result<()> {
+    let mb = diff::git(root, &["merge-base", &rev, "HEAD"])?.trim().to_string();
+    let snap = architecture::snapshot(root, &mb)?;
+    let path = config.map(Path::to_path_buf).or_else(|| Some(root.join(config::CONFIG_FILE)).filter(|p| p.exists()));
+    let bcfg = Config::load(&snap.0, path.as_deref())?;
+    let badapter = routes::adapter(&bcfg)?;
+    let bbuilt = graph::build(&bcfg, badapter.as_ref())?;
+    let bengine = Engine::new(&bbuilt.graph);
+    let brep = Report { cfg: &bcfg, built: &bbuilt, engine: &bengine, ms: 0, commit: mb.clone(), color: false };
+    let base = architecture::run(&brep, false)?;
+    arch.against(&base, rev, mb);
+    Ok(())
+}
+
+/// The directory that holds the routes: `routes` itself, or the directory of react-router's routes file.
+fn routes_dir(cfg: &Config) -> &str {
+    if Path::new(&cfg.routes).extension().is_some() {
+        cfg.routes.rsplit_once('/').map_or("", |(d, _)| d)
+    } else {
+        cfg.routes.trim_end_matches('/')
+    }
+}
+
+/// A path as given on the command line, relative to the cwd or to the repo root, as a graph file.
+fn graph_file(root: &Path, built: &graph::Built, raw: &str) -> Option<String> {
+    let abs = std::env::current_dir().ok()?.join(raw);
+    let candidates = [
+        abs.canonicalize().ok().and_then(|p| {
+            p.strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        }),
+        Some(raw.trim_start_matches("./").to_string()),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|f| built.file_index.contains_key(f))
+}
+
+fn from_targets(
+    root: &Path,
+    targets: &[String],
+    built: &graph::Built,
+    engine: &Engine,
+) -> Result<(Vec<u32>, Vec<Changed>)> {
+    let mut starts = Vec::new();
+    let mut changed = Vec::new();
+    for raw in targets {
+        let (path, sym) = match raw.rsplit_once(':') {
+            Some((p, s))
+                if !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$') =>
+            {
+                (p, Some(s))
+            }
+            _ => (raw.as_str(), None),
+        };
+        let Some(f) = graph_file(root, built, path) else {
+            bail!(
+                "{raw} is not in the graph (not under a source root, ignored, or not a code file)"
+            );
+        };
+        let fi = built.file_index[&f];
+        let nodes: Vec<u32> = engine.file_nodes[fi as usize]
+            .iter()
+            .copied()
+            .filter(|&nd| sym.is_none_or(|s| built.graph.node_name[nd as usize] == s))
+            .collect();
+        if nodes.is_empty() {
+            bail!("no top-level declaration {} in {f}", sym.unwrap_or("?"));
+        }
+        starts.extend(nodes);
+        changed.push(Changed {
+            file: f,
+            names: sym.map(|s| vec![s.to_string()]),
+            note: None,
+        });
+    }
+    Ok((starts, changed))
+}
+
+fn from_diff(
+    root: &Path,
+    base: &str,
+    built: &graph::Built,
+    engine: &Engine,
+    sources: &[String],
+) -> Result<(Vec<u32>, Vec<Changed>, Vec<Skipped>)> {
+    let g = &built.graph;
+    let screen_nodes: std::collections::HashSet<u32> = g
+        .screens
+        .iter()
+        .flat_map(|s| s.nodes.iter().copied())
+        .collect();
+    let mut starts = Vec::new();
+    let mut changed = Vec::new();
+    let mut skipped = Vec::new();
+    for (f, lines) in diff::touched(root, base, sources)? {
+        let Some(&fi) = built.file_index.get(&f) else {
+            skipped.push(Skipped::of(f));
+            continue;
+        };
+        if !built.ranges.contains_key(&f) {
+            // An asset an import loads (JSON, an image): any change is a change to all of it.
+            starts.extend(engine.file_nodes[fi as usize].iter().copied());
+            changed.push(Changed {
+                file: f,
+                names: None,
+                note: Some("imported asset".into()),
+            });
+            continue;
+        }
+        let names: Option<Vec<String>> = lines.map(|lines| {
+            built.ranges[&f]
+                .iter()
+                .filter(|(_, a, b)| lines.iter().any(|l| l >= a && l <= b))
+                .map(|(n, _, _)| n.clone())
+                .collect()
+        });
+        if names.as_ref().is_some_and(Vec::is_empty) {
+            changed.push(Changed {
+                file: f,
+                names: Some(Vec::new()),
+                note: Some("imports or comments only".into()),
+            });
+            continue;
+        }
+        for &nd in &engine.file_nodes[fi as usize] {
+            let name = &g.node_name[nd as usize];
+            let hit = match &names {
+                None => true,
+                Some(ns) => ns.contains(name) || (name == INIT && screen_nodes.contains(&nd)),
+            };
+            if hit {
+                starts.push(nd);
+            }
+        }
+        let note = names.is_none().then(|| "new or whole file".to_string());
+        changed.push(Changed {
+            file: f,
+            names,
+            note,
+        });
+    }
+    Ok((starts, changed, skipped))
+}

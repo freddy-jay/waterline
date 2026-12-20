@@ -1,0 +1,5 @@
+{
+  // extends a package that is not installed: waterline must not need node_modules
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
+}

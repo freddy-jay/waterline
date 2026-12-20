@@ -1,0 +1,401 @@
+//! The quiet agent hook, for Claude Code and Codex. It never blocks. At session start it says in a few lines what
+//! waterline checks, and reads in the background what the other active worktrees change. Before the agent first edits a
+//! file in a session it says which other worktrees change that file's code, use it, or change code it uses; and for a
+//! screen's file, what the screen is made of. Before `git commit` it speaks only when the change is broad or adds a
+//! dependency the feature map does not allow. Before the agent reports done (Claude Code) it gives a short summary
+//! once. It says nothing when there is nothing new. The full report of the last check is kept in
+//! `.git/waterline/report.json`.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use waterline_core::Impact;
+use serde_json::{Value, json};
+
+use crate::HookAction;
+use crate::report::{Changed, Report, Skipped};
+
+pub const SETTINGS: &str = ".claude/settings.local.json";
+
+pub fn read_input() -> Value {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).ok();
+    serde_json::from_str(&input).unwrap_or(Value::Null)
+}
+
+pub fn say(event: &str, text: &str) {
+    println!(
+        "{}",
+        json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": text } })
+    );
+}
+
+/// The file an Edit or Write tool call (Claude Code), or the first file of an `apply_patch` (Codex), is about to
+/// change, repo-relative.
+pub fn edited_file(root: &Path, input: &Value) -> Option<String> {
+    let patched = input["tool_input"]["command"].as_str().and_then(|p| {
+        p.lines().find_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")))
+    });
+    let path = input["tool_input"]["file_path"].as_str().or(patched)?.trim();
+    let cwd = input["cwd"].as_str().map_or_else(|| root.to_path_buf(), PathBuf::from);
+    let path = cwd.join(path);
+    // A file about to be created does not exist yet: resolve its directory instead.
+    let path = path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))).unwrap_or(path);
+    Some(path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+}
+
+/// True the first time `what` is met in this session (the session id from the hook's input).
+fn first_time(root: &Path, input: &Value, what: &str) -> Result<bool> {
+    let state = state_dir(root)?;
+    std::fs::create_dir_all(&state)?;
+    let seen_file = state.join("seen");
+    let session = format!("{} ", input["session_id"].as_str().unwrap_or(""));
+    let key = format!("{session}{what}");
+    // Keep only this session's lines, so the file does not grow across sessions.
+    let mut seen: Vec<String> = std::fs::read_to_string(&seen_file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with(&session))
+        .map(String::from)
+        .collect();
+    if seen.contains(&key) {
+        return Ok(false);
+    }
+    seen.push(key);
+    std::fs::write(&seen_file, seen.join("\n") + "\n")?;
+    Ok(true)
+}
+
+/// Before an edit: when the file is a screen's route file, the screen's composition, once per session.
+pub fn before_edit(root: &Path, rep: &Report, input: &Value, rel: &str) -> Result<Option<String>> {
+    let Some(si) = rep.screen_of_file(rel) else {
+        return Ok(None);
+    };
+    if !first_time(root, input, &rep.built.graph.screens[si as usize].id)? {
+        return Ok(None);
+    }
+    let counts = rep.engine.node_counts();
+    Ok(Some(format!("Waterline: what this screen is made of.\n{}", rep.screen_text(si, &counts, false))))
+}
+
+/// What waterline checks, said once at session start. The hook does the checks; this says how to read them.
+pub const GUIDE: &str = "Waterline (advisory, never blocks) checks this repo for you: before your first edit of a file it \
+says which other active worktrees change that file's code or code it uses; before `git commit` it warns when the \
+change reaches many screens or adds a dependency the feature map does not allow; before you finish it summarizes \
+the screens your change reaches. Act on what it says: coordinate or wait when another worktree changes the same \
+code, and check the screens it names. To dig in: `waterline FILE:SYMBOL` (what a declaration reaches), \
+`waterline --review --diff` (what to check), `waterline --conflicts --set NAME=FILE:SYMBOL` (before splitting work). \
+Verify findings against the source; never delete code only because waterline calls it unused.";
+
+/// Cache of what the other active worktrees change, and the lock held while it is made.
+const OTHERS: &str = "others.json";
+const WARMING: &str = "warming";
+/// The cache is read again after this many seconds.
+const FRESH: u64 = 600;
+
+fn age(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    std::time::SystemTime::now().duration_since(m).ok().map(|d| d.as_secs())
+}
+
+/// Start `waterline hook warm` in the background, unless one is running (a lock younger than `FRESH`).
+pub fn spawn_warm(root: &Path, config: Option<&Path>) -> Result<()> {
+    let state = state_dir(root)?;
+    if age(&state.join(WARMING)).is_some_and(|a| a < FRESH) {
+        return Ok(());
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(["hook", "warm", "--repo"]).arg(root);
+    if let Some(c) = config {
+        cmd.arg("--config").arg(c);
+    }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // The lock is taken here, so a second hook a moment later does not start another read.
+    std::fs::create_dir_all(&state)?;
+    std::fs::write(state.join(WARMING), "")?;
+    cmd.spawn()?;
+    Ok(())
+}
+
+/// Read what the other worktrees active in the last day change, and keep it for the edit hook.
+pub fn warm(root: &Path, config: Option<&Path>) -> Result<()> {
+    let state = state_dir(root)?;
+    std::fs::create_dir_all(&state)?;
+    let lock = state.join(WARMING);
+    std::fs::write(&lock, "")?;
+    // Written whole, then renamed, so the edit hook never reads half a file.
+    let tmp = state.join(format!("{OTHERS}.{}", std::process::id()));
+    let done = crate::conflicts::others(root, config, crate::conflicts::DAY).and_then(|o| {
+        std::fs::write(&tmp, serde_json::to_string(&o)?)?;
+        Ok(std::fs::rename(&tmp, state.join(OTHERS))?)
+    });
+    let _ = std::fs::remove_file(&lock);
+    done
+}
+
+/// Before the first edit of `rel` in a session: which other active worktrees change its code, build on it, or change
+/// code it uses. At most three lines. Reads the kept summaries only; when they are old, starts a fresh read for next
+/// time.
+pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, rel: &str) -> Result<Option<String>> {
+    if !first_time(root, input, &format!("file {rel}"))? {
+        return Ok(None);
+    }
+    let path = state_dir(root)?.join(OTHERS);
+    if age(&path).is_none_or(|a| a > FRESH) {
+        spawn_warm(root, config)?;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let others: Vec<crate::conflicts::Other> = serde_json::from_str(&text)?;
+    let prefix = format!("{rel}:");
+    let short = |ids: Vec<&String>| {
+        let names: Vec<&str> = ids.iter().map(|i| i.rsplit(':').next().unwrap_or(i)).collect();
+        if names.len() > 3 { format!("{} and {} more", names[..3].join(", "), names.len() - 3) } else { names.join(", ") }
+    };
+    let mut lines = Vec::new();
+    for o in &others {
+        let same: Vec<&String> = o.changed.iter().filter(|i| i.starts_with(&prefix)).collect();
+        let used: Vec<&String> = o.uses.iter().filter(|i| i.starts_with(&prefix)).collect();
+        let line = if !same.is_empty() {
+            format!("{} also changes {}", o.name, short(same))
+        } else if !used.is_empty() {
+            format!("{}'s change uses {} from this file", o.name, short(used))
+        } else if o.dependents.iter().any(|f| f == rel) {
+            format!("{} changes code this file uses ({})", o.name, short(o.changed.iter().take(4).collect()))
+        } else {
+            continue;
+        };
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let more = lines.len().saturating_sub(3);
+    lines.truncate(3);
+    if more > 0 {
+        lines.push(format!("(+{more} more worktrees; `waterline --conflicts` for detail)"));
+    }
+    Ok(Some(format!("Waterline: other active worktrees touch this file.\n  {}", lines.join("\n  "))))
+}
+
+/// Run by the hook at commit or stop: the event and the message to give the agent, if any.
+pub fn speak(
+    root: &Path,
+    action: HookAction,
+    input: &Value,
+    rep: &Report,
+    changed: &[Changed],
+    skipped: &[Skipped],
+    impact: &Impact,
+) -> Result<Option<(&'static str, String)>> {
+    if input["stop_hook_active"] == true {
+        return Ok(None); // the agent is already continuing because of a stop hook
+    }
+    let state = state_dir(root)?;
+    std::fs::create_dir_all(&state)?;
+    let report = state.join("report.json");
+    std::fs::write(
+        &report,
+        serde_json::to_string_pretty(&rep.impact_value(changed, skipped, impact))?,
+    )?;
+    let last = state.join("last");
+    let Some((brief, broad)) = rep.brief_text(changed, impact) else {
+        let _ = std::fs::remove_file(&last); // the next result is new again
+        return Ok(None);
+    };
+    let event = match action {
+        HookAction::Commit if broad => "PreToolUse",
+        HookAction::Stop => "Stop",
+        _ => return Ok(None),
+    };
+    // The same summary for the same changed files: said already.
+    let key = changed.iter().map(|c| c.file.as_str()).collect::<Vec<_>>().join("\n") + "\n" + &brief;
+    if std::fs::read_to_string(&last).is_ok_and(|l| l == key) {
+        return Ok(None);
+    }
+    std::fs::write(&last, &key)?;
+    Ok(Some((event, format!("{brief}\nFull report: {}", report.display()))))
+}
+
+/// Said once: false when `text` is what `name` said last time.
+pub fn new_text(root: &Path, name: &str, text: &str) -> Result<bool> {
+    let path = state_dir(root)?.join(name);
+    if std::fs::read_to_string(&path).is_ok_and(|l| l == text) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(state_dir(root)?)?;
+    std::fs::write(&path, text)?;
+    Ok(true)
+}
+
+pub fn state_dir(root: &Path) -> Result<PathBuf> {
+    let git_dir = crate::diff::git(root, &["rev-parse", "--git-dir"])?;
+    Ok(root.join(git_dir).join("waterline"))
+}
+
+/// What `configure` adds, for people and agents to see.
+pub const ENTRIES: [&str; 4] = [
+    "SessionStart: `waterline hook start` (what waterline checks, in a few lines; reads the other active worktrees in the background)",
+    "PreToolUse on edits: `waterline hook edit` (other worktrees on this file, and what a screen is made of, once each)",
+    "PreToolUse on `git commit`: `waterline hook commit` (only when a change is broad or the feature map gains a violation)",
+    "Stop, Claude Code only: `waterline hook stop` (a short impact summary before the agent reports done)",
+];
+
+pub const CODEX: &str = ".codex/hooks.json";
+
+/// The repo's git common directory: the same for every worktree of it.
+fn common_dir(root: &Path) -> Result<PathBuf> {
+    let d = crate::diff::git(root, &["rev-parse", "--git-common-dir"])?;
+    Ok(root.join(d.trim()).canonicalize()?)
+}
+
+/// True when `root` is a worktree of the repo whose git common directory is `within`.
+pub fn is_within(root: &Path, within: &Path) -> bool {
+    common_dir(root).is_ok_and(|d| within.canonicalize().is_ok_and(|w| w == d))
+}
+
+/// Add the hook to (or remove it from) the Claude Code and Codex settings, leaving every other setting as it is:
+/// this checkout's (`.claude/settings.local.json`, `.codex/hooks.json`) or, with `global`, the user's, limited to
+/// this repo's worktrees. `config`: a config file outside the default place, passed on to the hook's commands.
+/// Returns the files written.
+pub fn configure(root: &Path, install: bool, config: Option<&Path>, global: bool) -> Result<Vec<PathBuf>> {
+    let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
+    let (claude, codex) = if global {
+        (home.join(".claude/settings.json"), home.join(".codex/hooks.json"))
+    } else {
+        (root.join(SETTINGS), root.join(CODEX))
+    };
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let mut with = match config {
+        Some(c) => format!(" --config \"{}\"", c.canonicalize()?.display()),
+        None => String::new(),
+    };
+    if global {
+        with += &format!(" --within \"{}\"", common_dir(root)?.display());
+    }
+    let cmd = |a: &str| format!("\"{}\" hook {a}{with}", exe.display());
+    let start = json!({ "hooks": [{ "type": "command", "command": cmd("start"), "timeout": 10 }] });
+    let commit = |guard: bool| {
+        let mut h = json!({ "type": "command", "command": cmd("commit"), "timeout": 60 });
+        if guard {
+            h["if"] = json!("Bash(git commit *)");
+        }
+        json!({ "matcher": "Bash", "hooks": [h] })
+    };
+    let edit = |m: &str| json!({ "matcher": m, "hooks": [{ "type": "command", "command": cmd("edit"), "timeout": 30 }] });
+    let claude_entries = vec![
+        ("SessionStart", start.clone()),
+        ("PreToolUse", edit("Edit|MultiEdit|Write")),
+        ("PreToolUse", commit(true)),
+        ("Stop", json!({ "hooks": [{ "type": "command", "command": cmd("stop"), "timeout": 60 }] })),
+    ];
+    // Codex's Stop can only answer by making the agent go on, so the summary stays a Claude Code hook.
+    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit(false))];
+    write_hooks(&claude, install, &claude_entries)?;
+    write_hooks(&codex, install, &codex_entries)?;
+    Ok(vec![claude, codex])
+}
+
+fn write_hooks(path: &Path, install: bool, entries: &[(&str, Value)]) -> Result<()> {
+    let mut settings: Value = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?,
+        Err(_) => json!({}),
+    };
+    remove_ours(&mut settings);
+    if install {
+        let hooks = settings
+            .as_object_mut()
+            .context("settings is not a JSON object")?
+            .entry("hooks")
+            .or_insert_with(|| json!({}));
+        for (event, entry) in entries {
+            push(hooks, event, entry.clone())?;
+        }
+    }
+    if let Some(h) = settings.get("hooks").and_then(Value::as_object)
+        && h.is_empty()
+    {
+        settings.as_object_mut().unwrap().remove("hooks");
+    }
+    // Nothing left: remove the file rather than leave an empty one behind.
+    if settings.as_object().is_some_and(|o| o.is_empty()) {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&settings)? + "\n")?;
+    Ok(())
+}
+
+fn push(hooks: &mut Value, event: &str, entry: Value) -> Result<()> {
+    hooks
+        .as_object_mut()
+        .context("`hooks` in the settings is not a JSON object")?
+        .entry(event)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .with_context(|| format!("`hooks.{event}` in the settings is not a list"))?
+        .push(entry);
+    Ok(())
+}
+
+fn is_ours(entry: &Value) -> bool {
+    entry["hooks"].as_array().is_some_and(|hs| {
+        hs.iter().any(|h| {
+            h["command"]
+                .as_str()
+                .is_some_and(|c| c.contains("waterline") && c.split_whitespace().skip_while(|w| *w != "hook").nth(1).is_some_and(|a| ["start", "edit", "commit", "stop"].contains(&a)))
+        })
+    })
+}
+
+/// Drop the entries this command added, and any event list it leaves empty.
+fn remove_ours(settings: &mut Value) {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut emptied = Vec::new();
+    for (event, list) in hooks.iter_mut() {
+        if let Some(l) = list.as_array_mut() {
+            let before = l.len();
+            l.retain(|e| !is_ours(e));
+            if l.is_empty() && before > 0 {
+                emptied.push(event.clone());
+            }
+        }
+    }
+    for event in emptied {
+        hooks.remove(&event);
+    }
+    if hooks.is_empty() {
+        settings.as_object_mut().map(|s| s.remove("hooks"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_keeps_other_hooks() {
+        let mut s = json!({
+            "model": "x",
+            "hooks": {
+                "Stop": [
+                    { "hooks": [{ "type": "command", "command": "\"/bin/waterline\" hook stop" }] },
+                    { "hooks": [{ "type": "command", "command": "notify" }] }
+                ],
+                "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"/bin/waterline\" hook commit" }] }]
+            }
+        });
+        remove_ours(&mut s);
+        assert_eq!(s, json!({
+            "model": "x",
+            "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "notify" }] }] }
+        }));
+    }
+}

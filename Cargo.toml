@@ -1,0 +1,39 @@
+[package]
+name = "waterline"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/freddy-jay/waterline"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+globset = "0.4.22"
+ignore = "0.4.35"
+oxc_allocator = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
+oxc_parser = "0.163"
+oxc_semantic = "0.163"
+oxc_span = "0.163"
+oxc_str = "0.163"
+rayon = "1.12.0"
+waterline-core = { version = "0.1.0", path = "core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+toml = "1.2.3"
+
+[workspace]
+members = ["core"]
+
+[dev-dependencies]
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+# The engine compiled for the HTML map: `scripts/build-wasm.sh`.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,1 @@
+{ "name": "fixture-rr-flat", "dependencies": { "react-router": "*", "@react-router/fs-routes": "*" } }

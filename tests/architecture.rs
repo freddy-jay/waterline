@@ -1,0 +1,159 @@
+//! `--architecture`: the expo fixture seen through a small feature map.
+
+mod common;
+use common::*;
+
+fn config(tag: &str, features: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("waterline-arch-{tag}-{}.toml", std::process::id()));
+    std::fs::write(&p, format!("hubs = [\"src/store/\"]\n\n{features}")).unwrap();
+    p
+}
+
+const MAP: &str = r#"[features]
+shared = ["src/components/ui/", "src/theme/"]
+about = ["src/app/about.tsx", "src/screens/"]
+tools = ["src/components/Sheet.tsx", "src/components/Sheet.ios.tsx", "src/lib/track.ts"]
+feed = ["src/app/(tabs)/(feed)/", "src/app/(tabs)/(home,feed)/", "src/components/PostView.tsx"]
+model = ["src/types.ts"]
+"#;
+
+#[test]
+fn feature_pairs_unowned_and_allow() {
+    let cfg = config("pairs", MAP);
+    let (v, code) = run_in(&fixture("expo"), &["--config", cfg.to_str().unwrap(), "--architecture"]);
+    assert_eq!(code, 0);
+    let pair = |from: &str, to: &str| {
+        v["pairs"].as_array().unwrap().iter().find(|p| p["from"] == from && p["to"] == to).cloned()
+    };
+    // About draws Sheet and calls track: not allowed, with the edges as evidence.
+    let p = pair("about", "tools").expect("about -> tools");
+    assert_eq!(p["allowed"], false);
+    assert!(p["value"].as_u64().unwrap() >= 1);
+    assert!(p["edges"].as_array().unwrap().iter().any(|e| e["from"] == "src/screens/About.tsx:About"));
+    // A feature may use shared.
+    assert_eq!(pair("about", "shared").expect("about -> shared")["allowed"], true);
+    // PostView only imports a type.
+    let p = pair("feed", "model").expect("feed -> model");
+    assert_eq!((p["value"].as_u64(), p["types_only"].as_u64()), (Some(0), Some(1)));
+    // Fan-in: the ui barrel is imported by more source files than it imports.
+    let barrel = v["fan_in"].as_array().unwrap().iter().find(|f| f["file"] == "src/components/ui/index.ts").expect("barrel");
+    assert_eq!(barrel["feature"], "shared");
+    assert!(barrel["in"].as_u64().unwrap() >= 2);
+    // Files no rule matches are counted, not given to shared.
+    assert!(v["unowned"]["count"].as_u64().unwrap() > 0);
+    assert_eq!(v["unowned"]["files"], serde_json::Value::Null);
+
+    let cfg = config("allow", &format!("{MAP}\n[features.allow]\nabout = [\"tools\"]\n"));
+    let (v, _) = run_in(&fixture("expo"), &["--config", cfg.to_str().unwrap(), "--architecture"]);
+    let p = v["pairs"].as_array().unwrap().iter().find(|p| p["from"] == "about" && p["to"] == "tools").unwrap();
+    assert_eq!(p["allowed"], true);
+}
+
+#[test]
+fn a_bad_map_is_an_error() {
+    let fx = fixture("expo");
+    let overlap = config("overlap", "[features]\na = [\"src/components/\"]\nb = [\"src/components/ui/\"]\n");
+    let (v, code) = run_in(&fx, &["--config", overlap.to_str().unwrap(), "--architecture"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("owned by two features"), "{v}");
+    let missing = config("missing", "[features]\na = [\"src/nope/\"]\n");
+    let (v, _) = run_in(&fx, &["--config", missing.to_str().unwrap(), "--architecture"]);
+    assert!(v["error"].as_str().unwrap().contains("match no source file"), "{v}");
+    let (v, _) = run_in(&fx, &["--architecture"]);
+    assert!(v["error"].as_str().unwrap().contains("needs a feature map"), "{v}");
+    let unknown = config("unknown", "[features]\na = [\"src/screens/\"]\n[features.allow]\na = [\"b\"]\n");
+    let (v, _) = run_in(&fx, &["--config", unknown.to_str().unwrap(), "--architecture"]);
+    assert!(v["error"].as_str().unwrap().contains("b is not a feature"), "{v}");
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy(&e.path(), &p) } else { std::fs::copy(e.path(), p).unwrap(); }
+    }
+}
+
+/// With --diff, only what the branch adds is listed; the debt the base already has is counted.
+#[test]
+fn diff_lists_only_new_violations() {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-diff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy(&fixture("expo"), &dir);
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    // The branch makes PostView (feed) call track (tools): a new edge the map does not allow.
+    let f = dir.join("src/components/PostView.tsx");
+    let text = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, format!("import {{ track }} from '@/lib/track';\n{text}\nexport const ping = () => track('x');\n")).unwrap();
+    let cfg = config("diff", MAP);
+    let (v, code) = run_in(&dir, &["--config", cfg.to_str().unwrap(), "--architecture", "--diff", "main"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["base"], "main");
+    let pairs = v["pairs"].as_array().unwrap();
+    let new = pairs.iter().find(|p| p["from"] == "feed" && p["to"] == "tools").expect("feed -> tools");
+    assert_eq!(new["new"], 1);
+    assert_eq!(new["edges"][0]["from"], "src/components/PostView.tsx:ping");
+    assert_eq!(new["edges"][0]["new"], true);
+    // about -> tools was there before: counted, not listed.
+    let old = pairs.iter().find(|p| p["from"] == "about" && p["to"] == "tools").unwrap();
+    assert_eq!(old["new"], 0);
+    assert_eq!(old["edges"].as_array().unwrap().len(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Unused code, each with its reason: nothing references it, only unused code does, or a test names it.
+#[test]
+fn unused_files_and_declarations() {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-unused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy(&fixture("expo"), &dir);
+    let w = |f: &str, t: &str| {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    };
+    w("src/lib/orphan.ts", "import { leaf } from './leaf';\nexport const orphan = () => leaf();\n");
+    w("src/lib/leaf.ts", "export const leaf = () => 1;\n");
+    w("src/lib/tested.ts", "export const tested = () => 2;\n");
+    w("src/lib/__tests__/tested.test.ts", "import { tested } from '../tested';\ntest('t', () => tested());\n");
+    // A side-effect import of a file with no top-level code still loads it: neither it nor its export is unused.
+    w("src/lib/loaded.ts", "export const LICENCE = 'text';\n");
+    let layout = std::fs::read_to_string(dir.join("src/app/_layout.tsx")).unwrap();
+    w("src/app/_layout.tsx", &format!("import '../lib/loaded';\n{layout}"));
+    w("src/types/ambient.ts", "declare global { interface Window { x: number } }\nexport {};\n");
+    // a and b import each other, but b only through import(): a lazy cycle, listed after load-time ones.
+    w("src/lib/lazyA.ts", "import { b } from './lazyB';\nexport const a = () => b();\n");
+    w("src/lib/lazyB.ts", "export const b = () => import('./lazyA').then((m) => m.a);\n");
+    let cfg = config("unused", MAP);
+    let (v, code) = run_in(&dir, &["--config", cfg.to_str().unwrap(), "--architecture"]);
+    assert_eq!(code, 0, "{v}");
+    let u = &v["unused"];
+    let reason = |f: &str| u["files"].as_array().unwrap().iter().find(|x| x["file"] == f).map(|x| x["reason"].clone());
+    assert_eq!(reason("src/lib/orphan.ts"), Some("no_incoming".into()));
+    assert_eq!(reason("src/lib/leaf.ts"), Some("unreachable".into()));
+    assert_eq!(reason("src/lib/tested.ts"), Some("test_only".into()));
+    assert_eq!(u["test_files"], 1);
+    let decls: Vec<&str> = u["declarations"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert!(decls.contains(&"src/lib/actions.ts:neverLoaded"), "{decls:?}");
+    assert_eq!(reason("src/lib/loaded.ts"), None);
+    let lazy = v["cycles"].as_array().unwrap().iter().find(|c| c["path"][0] == "src/lib/lazyA.ts").expect("lazy cycle");
+    assert_eq!(lazy["lazy"], true);
+    assert!(!decls.iter().any(|d| d.contains("loaded.ts") || d.ends_with(":global")), "{decls:?}");
+    // A screen's own exports are framework entry points, never unused.
+    assert!(!decls.iter().any(|d| d.starts_with("src/app/")), "{decls:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

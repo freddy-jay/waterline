@@ -1,0 +1,135 @@
+//! Route conventions. Each framework is one `Adapter`: which files are screens and layouts, their URLs, and which link
+//! literal opens which screen. Nothing outside this module knows URL syntax.
+
+pub mod expo;
+pub mod glob;
+pub mod next;
+pub mod react_router;
+
+use anyhow::{Result, bail};
+
+use crate::config::Config;
+
+/// The adapter named in the config (detected from package.json unless `waterline.toml` sets it).
+pub fn adapter(cfg: &Config) -> Result<Box<dyn Adapter>> {
+    Ok(match cfg.adapter.as_str() {
+        "expo-router" => Box::new(expo::Expo {
+            routes_dir: cfg.routes.clone(),
+            platforms: cfg.platforms.clone(),
+        }),
+        "next" => {
+            // `routes` names one directory; otherwise use every app/ and pages/ directory the app has.
+            let base = |p: &str| {
+                if cfg.app.is_empty() {
+                    p.to_string()
+                } else {
+                    format!("{}/{p}", cfg.app)
+                }
+            };
+            let dirs: Vec<String> = if cfg.routes_explicit {
+                vec![cfg.routes.clone()]
+            } else {
+                ["src/app", "app", "src/pages", "pages"]
+                    .iter()
+                    .map(|d| base(d))
+                    .filter(|d| cfg.root.join(d).is_dir())
+                    .collect()
+            };
+            let (pages, app): (Vec<String>, Vec<String>) =
+                dirs.into_iter().partition(|d| d.ends_with("pages"));
+            Box::new(next::Next {
+                app_dirs: app,
+                pages_dirs: pages,
+            })
+        }
+        "react-router" => Box::new(react_router::ReactRouter {
+            app_dir: cfg.routes.clone(),
+            root: cfg.root.clone(),
+        }),
+        "glob" => Box::new(glob::Globs::new(&cfg.screens)?),
+        other => {
+            bail!("unknown adapter {other:?} (expected expo-router, next, react-router or glob)")
+        }
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct RouteScreen {
+    pub id: String,
+    pub url: String,
+    pub section: String,
+    pub tabs: Vec<String>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RouteLayout {
+    pub file: String,
+    /// The directory it wraps: every screen with a file under it.
+    pub dir: String,
+    /// The screens it wraps (indexes into `screens`), when that is not "every screen under `dir`".
+    pub wraps: Option<Vec<usize>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RouteTable {
+    pub screens: Vec<RouteScreen>,
+    pub layouts: Vec<RouteLayout>,
+}
+
+impl RouteTable {
+    /// Screens a layout wraps: those with a file under its directory.
+    pub fn wraps(&self, layout: &RouteLayout) -> Vec<usize> {
+        if let Some(w) = &layout.wraps {
+            return w.clone();
+        }
+        let prefix = if layout.dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", layout.dir)
+        };
+        (0..self.screens.len())
+            .filter(|&i| self.screens[i].files.iter().any(|f| f.starts_with(&prefix)))
+            .collect()
+    }
+}
+
+pub trait Adapter: Sync {
+    /// Screens and layouts among `files` (repo-relative, sorted).
+    fn routes(&self, files: &[String]) -> RouteTable;
+    /// Does a link literal (with `*` for template holes) open the screen at `url`?
+    fn opens(&self, link: &str, url: &str) -> bool;
+}
+
+/// Splits a path into segments, dropping empty ones and `(group)` segments.
+pub fn segments(s: &str) -> Vec<&str> {
+    s.split('/')
+        .filter(|x| !x.is_empty() && !is_group(x))
+        .collect()
+}
+
+pub fn is_group(seg: &str) -> bool {
+    seg.len() >= 2 && seg.starts_with('(') && seg.ends_with(')')
+}
+
+/// Bracket-style matching shared by expo-router and Next.js: `[id]` matches one segment, `[...rest]` and
+/// `[[...rest]]` match the rest; a `*` in the link (a template hole) matches any one segment.
+pub fn bracket_match(link: &str, url: &str) -> bool {
+    let a = segments(link);
+    let b = segments(url);
+    if a.is_empty() {
+        return false;
+    }
+    let catch_all = |s: &str| s.starts_with("[...") || s.starts_with("[[...");
+    let dynamic = |s: &str| s.starts_with('[') && s.ends_with(']');
+    for (i, seg) in b.iter().enumerate() {
+        if catch_all(seg) {
+            return a.len() > i || seg.starts_with("[[");
+        }
+        let Some(l) = a.get(i) else { return false };
+        if !(l == seg || l.contains('*') || dynamic(seg) || dynamic(l)) {
+            return false;
+        }
+    }
+    a.len() == b.len()
+}

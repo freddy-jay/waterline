@@ -1,0 +1,822 @@
+//! Builds the declaration graph: walk the source roots, parse in parallel, resolve imports, follow barrels.
+//!
+//! A node is one top-level declaration in one file, so the graph knows that `HomeCard` uses `formatWeight` from
+//! `lib/format.ts` and not the other 40 things that file exports.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+
+use anyhow::Result;
+use ignore::WalkBuilder;
+use ignore::overrides::OverrideBuilder;
+use rayon::prelude::*;
+use waterline_core::{ALL, Graph, LATER, LAZY, Layout, MAYBE_LATER, PLATFORM_BITS, SIDE_EFFECT, Screen, TYPE_ONLY, file_platforms, mask_flag, platform_flag, platform_of};
+
+use crate::config::Config;
+use crate::parse::{self, Decl, INIT, Module, WHOLE, When};
+use crate::resolve::{CODE_EXT, Resolver};
+use crate::routes::Adapter;
+
+/// The graph plus what the CLI needs beside the engine.
+pub struct Built {
+    pub graph: Graph,
+    /// file -> (declaration, first line, last line), for diff mode.
+    pub ranges: HashMap<String, Vec<(String, u32, u32)>>,
+    /// `file -> specifier` for local imports that found no file.
+    pub unresolved: Vec<String>,
+    /// Files the parser could not read fully.
+    pub parse_errors: Vec<(String, String)>,
+    pub file_index: HashMap<String, u32>,
+    /// Files that import a state library (zustand, redux, jotai, ...): hub candidates for `--doctor`.
+    pub state_files: Vec<String>,
+    /// Nodes that are re-exports (`export { a } from`, or a name met through `export *`), not declarations.
+    pub reexports: HashSet<u32>,
+    /// Declarations initialised by `createContext(...)`.
+    pub context: HashSet<u32>,
+    /// Side-effect imports (`import './x'`) of a file with no top-level code: (importing file, imported file). The
+    /// file is loaded, but nothing in it runs, so no edge stands for it in the graph; `--architecture` counts it.
+    pub loads: Vec<(String, String)>,
+}
+
+const STATE_LIBS: [&str; 7] = [
+    "zustand",
+    "jotai",
+    "valtio",
+    "mobx",
+    "redux",
+    "@reduxjs/toolkit",
+    "recoil",
+];
+
+pub fn source_files(cfg: &Config) -> Result<Vec<String>> {
+    let mut ob = OverrideBuilder::new(&cfg.root);
+    for g in &cfg.ignore {
+        ob.add(&format!("!{g}"))?;
+    }
+    let overrides = ob.build()?;
+    let mut out = HashSet::new();
+    for src in &cfg.sources {
+        let dir = cfg.root.join(src);
+        if !dir.exists() {
+            continue;
+        }
+        let walker = WalkBuilder::new(&dir)
+            .overrides(overrides.clone())
+            .filter_entry(|e| e.file_name() != "node_modules")
+            .require_git(false)
+            .build();
+        for e in walker.flatten() {
+            if !e.file_type().is_some_and(|t| t.is_file()) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy();
+            if name.ends_with(".d.ts") || !CODE_EXT.iter().any(|x| name.ends_with(&format!(".{x}")))
+            {
+                continue;
+            }
+            if let Ok(rel) = e.path().strip_prefix(&cfg.root) {
+                out.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut v: Vec<String> = out.into_iter().collect();
+    v.sort();
+    Ok(v)
+}
+
+struct Builder<'a> {
+    res_cache: HashMap<(String, String), Vec<String>>,
+    exp_cache: HashMap<String, std::rc::Rc<HashSet<String>>>,
+    files: &'a [String],
+    mods: &'a HashMap<&'a str, &'a Module>,
+    resolver: &'a Resolver<'a>,
+    file_ids: HashMap<String, u32>,
+    file_names: Vec<String>,
+    node_ids: HashMap<(u32, String), u32>,
+    node_file: Vec<u32>,
+    node_name: Vec<String>,
+    def_cache: HashMap<(String, String), Vec<u32>>,
+    mod_cache: HashMap<String, Vec<(u32, u8)>>,
+    /// The platforms each file runs on (see `file_platforms`).
+    fmask: HashMap<String, u8>,
+    /// Plain files whose platform twins cover every platform (`x.ts` next to `x.native.tsx` and `x.web.ts`): an
+    /// import without a suffix never loads them at runtime; they only give types.
+    shadowed: HashSet<String>,
+    /// Edges found while resolving names through `export *`: (from, to, flags).
+    extra: Vec<(u32, u32, u32)>,
+    /// Names passed on by `export *`: (file, name) to the lines of the statement, for chains.
+    star_lines: HashMap<(String, String), (u32, u32)>,
+    /// Nodes that stand for a re-export.
+    rex: HashSet<u32>,
+}
+
+impl<'a> Builder<'a> {
+    fn file(&mut self, f: &str) -> u32 {
+        if let Some(&i) = self.file_ids.get(f) {
+            return i;
+        }
+        let i = self.file_names.len() as u32;
+        self.file_names.push(f.to_string());
+        self.file_ids.insert(f.to_string(), i);
+        i
+    }
+
+    fn node(&mut self, file: &str, name: &str) -> u32 {
+        let f = self.file(file);
+        if let Some(&id) = self.node_ids.get(&(f, name.to_string())) {
+            return id;
+        }
+        let id = self.node_file.len() as u32;
+        self.node_file.push(f);
+        self.node_name.push(name.to_string());
+        self.node_ids.insert((f, name.to_string()), id);
+        id
+    }
+
+    fn resolve(&mut self, from: &str, spec: &str) -> Vec<String> {
+        let key = (from.to_string(), spec.to_string());
+        if let Some(v) = self.res_cache.get(&key) {
+            return v.clone();
+        }
+        let v = self.resolver.resolve(from, spec);
+        self.res_cache.insert(key, v.clone());
+        v
+    }
+
+    /// The platforms an import of `spec` that resolved to `target` runs the target on: a platform file named without
+    /// its suffix (`./x` to `x.web.tsx`) is for that platform, a plain file with twins is for what they leave. A spec
+    /// that names the platform file (`./x.web`) is no limit: the importer runs it wherever the importer runs. 0: no
+    /// platform (a plain file its twins shadow: types only).
+    fn res_mask(&self, spec: &str, target: &str) -> u8 {
+        if self.shadowed.contains(target) {
+            return 0;
+        }
+        if let Some(p) = platform_of(target) {
+            let tail = spec.rsplit('/').next().unwrap_or(spec);
+            let tail = CODE_EXT.iter().find_map(|e| tail.strip_suffix(&format!(".{e}"))).unwrap_or(tail);
+            if tail.ends_with(&format!(".{p}")) {
+                return ALL;
+            }
+        }
+        self.fmask.get(target).copied().unwrap_or(ALL)
+    }
+
+    fn rex_node(&mut self, file: &str, name: &str) -> u32 {
+        let id = self.node(file, name);
+        self.rex.insert(id);
+        id
+    }
+
+    /// The declarations an exported name of `file` stands for. A re-export is a node of its own in the re-exporting
+    /// file (`export { a } from`), and so is a name found through `export *` (made here, with an edge to what it
+    /// stands for), so the importer depends on the public entry point.
+    fn definers(
+        &mut self,
+        file: &str,
+        name: &str,
+        seen: &mut HashSet<(String, String)>,
+    ) -> Vec<u32> {
+        let key = (file.to_string(), name.to_string());
+        if let Some(v) = self.def_cache.get(&key) {
+            return v.clone();
+        }
+        if !seen.insert(key.clone()) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        match self.mods.get(file).copied() {
+            None => out.push(self.node(file, WHOLE)),
+            Some(m) => {
+                if let Some(local) = m.export_local(name).filter(|l| m.has(l)) {
+                    out.push(self.node(file, local));
+                } else if m.reexports.iter().any(|r| r.exported == name) {
+                    out.push(self.rex_node(file, name));
+                } else if name != "default" {
+                    for spec in &m.export_all {
+                        for t in self.resolve(file, spec) {
+                            if self.mods.contains_key(t.as_str()) && !self.exports(&t).contains(name) {
+                                continue;
+                            }
+                            let inner = self.definers(&t, name, seen);
+                            if inner.is_empty() {
+                                continue;
+                            }
+                            let id = self.rex_node(file, name);
+                            if let Some(&l) = m.export_all_lines.get(spec) {
+                                self.star_lines.entry((file.to_string(), name.to_string())).or_insert(l);
+                            }
+                            let flag = with_platform(0, self.res_mask(spec, &t));
+                            for n in inner {
+                                self.extra.push((id, n, flag));
+                            }
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        dedup(&mut out);
+        self.def_cache.insert(key, out.clone());
+        out
+    }
+
+    /// As `definers`, but a name the file does not export falls back to its top-level code.
+    fn resolve_name(&mut self, file: &str, name: &str) -> Vec<u32> {
+        let out = self.definers(file, name, &mut HashSet::new());
+        if !out.is_empty() {
+            return out;
+        }
+        match self.mods.get(file) {
+            Some(m) if m.has(INIT) => vec![self.node(file, INIT)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The declarations a name exported by `file` stands for, followed through re-exports. None when any is unknown
+    /// (a file that was not parsed, a namespace re-export, a name that is not there).
+    fn component_decls(&mut self, file: &str, name: &str, depth: u8) -> Option<Vec<&'a Decl>> {
+        let m: &'a Module = self.mods.get(file).copied()?;
+        if depth > 8 {
+            return None;
+        }
+        if let Some(local) = m.export_local(name).filter(|l| m.has(l)) {
+            return Some(vec![&m.decls[m.decl_index[local]]]);
+        }
+        let mut out = Vec::new();
+        if let Some(r) = m.reexports.iter().find(|r| r.exported == name) {
+            if r.imported == "*" {
+                return None;
+            }
+            for t in self.resolve(file, &r.spec) {
+                out.extend(self.component_decls(&t, &r.imported, depth + 1)?);
+            }
+        } else if name != "default" {
+            for spec in &m.export_all {
+                for t in self.resolve(file, spec) {
+                    if self.mods.contains_key(t.as_str()) && !self.exports(&t).contains(name) {
+                        continue;
+                    }
+                    out.extend(self.component_decls(&t, name, depth + 1)?);
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// When a `Maybe` reference of `d` runs, over every site where its function escapes into a prop: the earliest
+    /// proof wins. One site a child calls while drawing gives `Render`; any site that stays unknown gives `Maybe`;
+    /// `Later` only when every child uses its prop only in handlers.
+    fn maybe_when(&mut self, file: &str, m: &'a Module, d: &Decl, name: &str) -> When {
+        let mut when = None;
+        for (_, site) in d.sites.iter().filter(|s| s.0 == name) {
+            let w = match site {
+                Some((child, prop)) => self.prop_when(file, m, child, prop),
+                None => When::Maybe,
+            };
+            when = Some(when.map_or(w, |x: When| x.max(w)));
+        }
+        when.unwrap_or(When::Maybe)
+    }
+
+    fn prop_when(&mut self, file: &str, m: &'a Module, child: &str, prop: &str) -> When {
+        let decls: Option<Vec<&Decl>> = match m.bindings.get(child) {
+            Some(bd) if bd.imported != "*" => {
+                let mut v = Vec::new();
+                for t in self.resolve(file, &bd.spec) {
+                    match self.component_decls(&t, &bd.imported, 0) {
+                        Some(d) => v.extend(d),
+                        None => return When::Maybe,
+                    }
+                }
+                Some(v)
+            }
+            Some(_) => None,
+            None => m.decl_index.get(child).map(|&i| vec![&m.decls[i]]),
+        };
+        let Some(decls) = decls.filter(|d| !d.is_empty()) else { return When::Maybe };
+        let has = |l: &Vec<String>| l.iter().any(|p| p == prop);
+        if decls.iter().all(|d| has(&d.deferred_props)) {
+            When::Later
+        } else if decls.iter().all(|d| has(&d.drawn_props)) {
+            When::Render
+        } else {
+            When::Maybe
+        }
+    }
+
+    /// Everything a namespace, side-effect or dynamic import of `file` can reach, each with the platforms the way to it
+    /// runs on (`ALL` when `file` itself holds it).
+    fn module_nodes(&mut self, file: &str, seen: &mut HashSet<String>) -> Vec<(u32, u8)> {
+        if let Some(v) = self.mod_cache.get(file) {
+            return v.clone();
+        }
+        if !seen.insert(file.to_string()) {
+            return Vec::new();
+        }
+        let mut out: Vec<(u32, u8)> = Vec::new();
+        match self.mods.get(file).copied() {
+            None => out.push((self.node(file, WHOLE), ALL)),
+            Some(m) => {
+                for d in &m.decls {
+                    out.push((self.node(file, &d.name), ALL));
+                }
+                for r in &m.reexports {
+                    out.push((self.rex_node(file, &r.exported), ALL));
+                }
+                for spec in &m.export_all {
+                    for t in self.resolve(file, spec) {
+                        let hop = self.res_mask(spec, &t);
+                        for (n, mk) in self.module_nodes(&t, seen) {
+                            out.push((n, narrow(hop, mk)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut merged: Vec<(u32, u8)> = Vec::new();
+        let mut at: HashMap<u32, usize> = HashMap::new();
+        for (n, m) in out {
+            match at.get(&n) {
+                Some(&i) => merged[i].1 |= m,
+                None => {
+                    at.insert(n, merged.len());
+                    merged.push((n, m));
+                }
+            }
+        }
+        self.mod_cache.insert(file.to_string(), merged.clone());
+        merged
+    }
+
+    /// Every name a file exports, through `export *` too (cached: a big barrel is asked once per name).
+    fn exports(&mut self, file: &str) -> std::rc::Rc<HashSet<String>> {
+        if let Some(v) = self.exp_cache.get(file) {
+            return v.clone();
+        }
+        let mut names = Vec::new();
+        self.exported_names(file, &mut HashSet::new(), &mut names);
+        let v = std::rc::Rc::new(names.into_iter().collect::<HashSet<_>>());
+        self.exp_cache.insert(file.to_string(), v.clone());
+        v
+    }
+
+    /// The names a file exports, through `export *` too, except `default`.
+    fn exported_names(&mut self, file: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+        let Some(m) = self.mods.get(file).copied() else { return };
+        if !seen.insert(file.to_string()) {
+            return;
+        }
+        out.extend(m.exported.iter().map(|(e, _)| e.clone()).chain(m.reexports.iter().map(|r| r.exported.clone())));
+        for spec in &m.export_all {
+            for t in self.resolve(file, spec) {
+                self.exported_names(&t, seen, out);
+            }
+        }
+    }
+}
+
+/// Plain files whose platform twins together cover web, ios and android.
+fn shadowed(files: &[String]) -> HashSet<String> {
+    let base = |f: &str| f.rsplit_once('.').map_or(f, |(s, _)| s).to_string();
+    let mut taken: HashMap<String, u8> = HashMap::new();
+    for f in files {
+        if let Some(p) = platform_of(f) {
+            let stem = base(f);
+            *taken.entry(stem[..stem.len() - p.len() - 1].to_string()).or_default() |= waterline_core::mask_of_name(p);
+        }
+    }
+    files.iter().filter(|f| platform_of(f).is_none() && taken.get(&base(f)).is_some_and(|m| m & ALL == ALL)).cloned().collect()
+}
+
+/// The platforms of a way through two hops: both must run (when no platform does, the first hop's).
+fn narrow(a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 {
+        0 // a hop no platform runs: the whole way gives types only
+    } else if a & b == 0 {
+        a
+    } else {
+        a & b
+    }
+}
+
+/// `flags` with its platform limit narrowed to `m`. `m` 0 (no platform runs it): the edge gives types only.
+fn with_platform(flags: u32, m: u8) -> u32 {
+    if m == 0 {
+        return flags | TYPE_ONLY;
+    }
+    let g = match (flags & PLATFORM_BITS) >> 3 {
+        0 => ALL,
+        g => g as u8,
+    };
+    (flags & !PLATFORM_BITS) | mask_flag(narrow(g, m))
+}
+
+fn ty_flag(type_only: bool) -> u32 {
+    if type_only { TYPE_ONLY } else { 0 }
+}
+
+fn dedup(v: &mut Vec<u32>) {
+    let mut seen = HashSet::new();
+    v.retain(|x| seen.insert(*x));
+}
+
+pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
+    let files = source_files(cfg)?;
+    let parsed: Vec<Module> = files
+        .par_iter()
+        .map(|f| match fs::read_to_string(cfg.root.join(f)) {
+            Ok(text) => parse::parse(std::path::Path::new(f), &text),
+            Err(e) => Module {
+                parse_error: Some(e.to_string()),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let mods: HashMap<&str, &Module> = files
+        .iter()
+        .map(String::as_str)
+        .zip(parsed.iter())
+        .collect();
+    let file_set: HashSet<String> = files.iter().cloned().collect();
+    let resolver = Resolver::new(cfg, &file_set);
+    let routes = adapter.routes(&files);
+    let route_files: HashSet<&str> = routes
+        .screens
+        .iter()
+        .flat_map(|s| s.files.iter())
+        .chain(routes.layouts.iter().map(|l| &l.file))
+        .map(String::as_str)
+        .collect();
+
+    let mut b = Builder {
+        res_cache: HashMap::new(),
+        exp_cache: HashMap::new(),
+        files: &files,
+        mods: &mods,
+        resolver: &resolver,
+        file_ids: HashMap::new(),
+        file_names: Vec::new(),
+        node_ids: HashMap::new(),
+        node_file: Vec::new(),
+        node_name: Vec::new(),
+        def_cache: HashMap::new(),
+        mod_cache: HashMap::new(),
+        fmask: files.iter().cloned().zip(file_platforms(&files)).collect(),
+        shadowed: shadowed(&files),
+        extra: Vec::new(),
+        star_lines: HashMap::new(),
+        rex: HashSet::new(),
+    };
+    for f in b.files {
+        b.file(f);
+    }
+    for (f, m) in files.iter().zip(&parsed) {
+        for d in &m.decls {
+            b.node(f, &d.name);
+        }
+    }
+
+    let mut deps: Vec<HashMap<u32, u32>> = Vec::new();
+    // Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
+    let add = |deps: &mut Vec<HashMap<u32, u32>>, from: u32, to: u32, flags: u32| {
+        if from == to {
+            return;
+        }
+        if deps.len() <= from as usize {
+            deps.resize_with(from as usize + 1, HashMap::new);
+        }
+        let e = deps[from as usize].entry(to).or_insert(flags);
+        // Low flags hold only when both edges have them; the platforms are those of either edge, and an edge with no
+        // limit runs on all. The edge is as early as its earliest reference (render, then maybe, then later).
+        let (a, b) = (*e & PLATFORM_BITS, flags & PLATFORM_BITS);
+        let plat = if a == 0 || b == 0 || a | b == PLATFORM_BITS { 0 } else { a | b };
+        let rank = |f: u32| if f & LATER != 0 { 0 } else if f & MAYBE_LATER != 0 { 1 } else { 2 };
+        let timing = match rank(*e).max(rank(flags)) {
+            0 => LATER,
+            1 => MAYBE_LATER,
+            _ => 0,
+        };
+        *e = (*e & flags & !PLATFORM_BITS & !(LATER | MAYBE_LATER)) | plat | timing;
+    };
+    let mut links: Vec<(u32, Vec<String>)> = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut loads: Vec<(String, String)> = Vec::new();
+    let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
+        let t = b.resolve(file, spec);
+        if t.is_empty() && resolver.is_local(spec) {
+            unresolved.push(format!("{file} -> {spec}"));
+        }
+        t
+    };
+
+    for (file, m) in files.iter().zip(&parsed) {
+        let is_route = route_files.contains(file.as_str());
+        let init = if m.has(INIT) || is_route {
+            Some(b.node(file, INIT))
+        } else {
+            None
+        };
+        let mut side: Vec<(u32, u8)> = Vec::new();
+        for spec in &m.side_imports {
+            for t in targets_for(&mut b, file, spec, &mut unresolved) {
+                let hop = b.res_mask(spec, &t);
+                // A side-effect import runs the target's top-level code, and only that.
+                match mods.get(t.as_str()) {
+                    Some(tm) if tm.has(INIT) => side.push((b.node(&t, INIT), hop)),
+                    Some(_) => loads.push((file.clone(), t.clone())),
+                    None => {
+                        let more = b.module_nodes(&t, &mut HashSet::new());
+                        side.extend(more.into_iter().map(|(n, mk)| (n, narrow(hop, mk))));
+                    }
+                }
+            }
+        }
+        for d in &m.decls {
+            let id = b.node(file, &d.name);
+            if !d.links.is_empty() {
+                links.push((id, d.links.clone()));
+            }
+            if m.has(INIT) && d.name != INIT {
+                add(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
+            }
+            for (r, r_ty, later, plat, run) in &d.refs {
+                let later = if *later == When::Maybe { b.maybe_when(file, m, d, r) } else { *later };
+                let later = match later {
+                    When::Later => LATER,
+                    When::Maybe => MAYBE_LATER,
+                    When::Render => 0,
+                } | if *run { SIDE_EFFECT } else { 0 } | platform_flag(plat.as_deref());
+                if r != &d.name && m.has(r) {
+                    let to = b.node(file, r);
+                    add(&mut deps, id, to, ty_flag(*r_ty) | later);
+                }
+                let Some(bd) = m.bindings.get(r) else {
+                    continue;
+                };
+                for t in targets_for(&mut b, file, &bd.spec, &mut unresolved) {
+                    let hop = b.res_mask(&bd.spec, &t);
+                    let targets: Vec<(u32, u8)> = if bd.imported == "*" {
+                        b.module_nodes(&t, &mut HashSet::new())
+                    } else {
+                        b.resolve_name(&t, &bd.imported).into_iter().map(|n| (n, ALL)).collect()
+                    };
+                    for (n, mk) in targets {
+                        add(&mut deps, id, n, with_platform(ty_flag(bd.type_only || *r_ty) | later, narrow(hop, mk)));
+                    }
+                }
+            }
+            for (spec, ty, used) in &d.dynamic {
+                for t in targets_for(&mut b, file, spec, &mut unresolved) {
+                    let hop = b.res_mask(spec, &t);
+                    let targets: Vec<(u32, u8)> = match used {
+                        // Only the names the code takes; none at all: the module only runs.
+                        Some(names) if names.is_empty() => {
+                            b.resolve_name(&t, INIT).into_iter().map(|n| (n, ALL)).collect()
+                        }
+                        Some(names) => names
+                            .iter()
+                            .flat_map(|n| b.resolve_name(&t, n))
+                            .map(|n| (n, ALL))
+                            .collect(),
+                        None => b.module_nodes(&t, &mut HashSet::new()),
+                    };
+                    for (n, mk) in targets {
+                        add(&mut deps, id, n, with_platform(ty_flag(*ty) | LAZY, narrow(hop, mk)));
+                    }
+                }
+            }
+        }
+        // A re-export is a node of its own: it depends on what it names.
+        for r in &m.reexports {
+            let id = b.rex_node(file, &r.exported);
+            if m.has(INIT) {
+                add(&mut deps, id, init.unwrap(), 0);
+            }
+            for t in targets_for(&mut b, file, &r.spec, &mut unresolved) {
+                let hop = b.res_mask(&r.spec, &t);
+                let targets: Vec<(u32, u8)> = if r.imported == "*" {
+                    b.module_nodes(&t, &mut HashSet::new())
+                } else {
+                    b.resolve_name(&t, &r.imported).into_iter().map(|n| (n, ALL)).collect()
+                };
+                for (n, mk) in targets {
+                    add(&mut deps, id, n, with_platform(ty_flag(r.type_only), narrow(hop, mk)));
+                }
+            }
+        }
+        if let Some(init) = init {
+            for (n, mk) in side {
+                add(&mut deps, init, n, with_platform(SIDE_EFFECT, mk));
+            }
+            // A route file is loaded by the router, which uses what the file exports. An export that the file's own
+            // code also uses is reached through that use (an exported helper called from a click handler is not drawn).
+            if is_route {
+                let exported: HashSet<&str> = m.exported.iter().map(|(_, local)| local.as_str()).collect();
+                let used_here: HashSet<&str> = m
+                    .decls
+                    .iter()
+                    .flat_map(|d| d.refs.iter().filter(move |r| r.0 != d.name).map(|r| r.0.as_str()))
+                    .collect();
+                for d in &m.decls {
+                    if d.name != INIT && exported.contains(d.name.as_str()) && !used_here.contains(d.name.as_str()) {
+                        let to = b.node(file, &d.name);
+                        add(&mut deps, init, to, 0);
+                    }
+                }
+                for r in &m.reexports {
+                    let to = b.rex_node(file, &r.exported);
+                    add(&mut deps, init, to, ty_flag(r.type_only));
+                }
+                for spec in &m.export_all {
+                    for t in targets_for(&mut b, file, spec, &mut unresolved) {
+                        let hop = b.res_mask(spec, &t);
+                        for (n, mk) in b.module_nodes(&t, &mut HashSet::new()) {
+                            add(&mut deps, init, n, with_platform(0, narrow(hop, mk)));
+                        }
+                    }
+                }
+            }
+        }
+        // A barrel with `export *`: each name it passes on is a node of its own.
+        if !m.export_all.is_empty() {
+            let mut names: Vec<String> = b.exports(file).iter().cloned().collect();
+            names.sort_unstable();
+            for name in names.into_iter().filter(|n| n != "default") {
+                b.definers(file, &name, &mut HashSet::new());
+            }
+        }
+    }
+    for (from, to, flags) in std::mem::take(&mut b.extra) {
+        add(&mut deps, from, to, flags);
+    }
+    unresolved.sort();
+    unresolved.dedup();
+
+    // CSR, edges sorted by target for determinism.
+    let n = b.node_file.len();
+    deps.resize_with(n, HashMap::new);
+    let mut edge_start = Vec::with_capacity(n + 1);
+    let mut edges = Vec::new();
+    let mut maybe = Vec::new();
+    let mut lazy = Vec::new();
+    for (from, d) in deps.iter().enumerate() {
+        edge_start.push(edges.len() as u32);
+        let mut list: Vec<(u32, u32)> = d.iter().map(|(&t, &f)| (t, f)).collect();
+        list.sort_unstable();
+        for &(t, f) in &list {
+            if f & MAYBE_LATER != 0 {
+                maybe.push((from as u32, t));
+            }
+            if f & LAZY != 0 {
+                lazy.push((from as u32, t));
+            }
+        }
+        edges.extend(list.into_iter().map(|(t, f)| t << waterline_core::SHIFT | (f & !(MAYBE_LATER | LAZY))));
+    }
+    edge_start.push(edges.len() as u32);
+
+    let screens: Vec<Screen> = routes
+        .screens
+        .iter()
+        .map(|s| Screen {
+            id: s.id.clone(),
+            url: s.url.clone(),
+            section: s.section.clone(),
+            tabs: s.tabs.clone(),
+            files: s.files.iter().map(|f| b.file_ids[f]).collect(),
+            nodes: s
+                .files
+                .iter()
+                .map(|f| b.node_ids[&(b.file_ids[f], INIT.to_string())])
+                .collect(),
+        })
+        .collect();
+    let layouts: Vec<Layout> = routes
+        .layouts
+        .iter()
+        .map(|l| Layout {
+            file: b.file_ids[&l.file],
+            node: b.node_ids[&(b.file_ids[&l.file], INIT.to_string())],
+            wraps: routes.wraps(l).into_iter().map(|i| i as u32).collect(),
+        })
+        .collect();
+    let mut node_links: Vec<(u32, Vec<u32>)> = Vec::new();
+    for (nd, ls) in links {
+        let mut out: Vec<u32> = (0..screens.len())
+            .filter(|&si| ls.iter().any(|l| adapter.opens(l, &screens[si].url)))
+            .map(|si| si as u32)
+            .collect();
+        out.dedup();
+        if !out.is_empty() {
+            node_links.push((nd, out));
+        }
+    }
+    let hub_files = b
+        .file_names
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| cfg.is_hub(f))
+        .map(|(i, _)| i as u32)
+        .collect();
+
+    let mut ranges = HashMap::new();
+    let mut parse_errors = Vec::new();
+    for (f, m) in files.iter().zip(&parsed) {
+        ranges.insert(
+            f.clone(),
+            m.decls
+                .iter()
+                .filter(|d| d.name != INIT)
+                .map(|d| (d.name.clone(), d.start_line, d.end_line))
+                .chain(m.reexports.iter().map(|r| (r.exported.clone(), r.lines.0, r.lines.1)))
+                .collect::<Vec<_>>(),
+        );
+    }
+    for ((f, name), (a, z)) in std::mem::take(&mut b.star_lines) {
+        if let Some(list) = ranges.get_mut(&f)
+            && !list.iter().any(|(n, _, _): &(String, u32, u32)| *n == name)
+        {
+            list.push((name, a, z));
+        }
+    }
+    for (f, m) in files.iter().zip(&parsed) {
+        if let Some(e) = &m.parse_error {
+            parse_errors.push((f.clone(), e.clone()));
+        }
+    }
+    let state_files = files
+        .iter()
+        .zip(&parsed)
+        .filter(|(_, m)| {
+            m.bindings.values().any(|b| {
+                STATE_LIBS
+                    .iter()
+                    .any(|l| b.spec == *l || b.spec.starts_with(&format!("{l}/")))
+            })
+        })
+        .map(|(f, _)| f.clone())
+        .collect();
+    let graph = Graph {
+        files: b.file_names.clone(),
+        node_file: b.node_file.clone(),
+        node_name: b.node_name.clone(),
+        edge_start,
+        edges,
+        screens,
+        layouts,
+        links: node_links,
+        hub_files,
+        maybe,
+        lazy,
+    };
+    let context = files
+        .iter()
+        .zip(&parsed)
+        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
+        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
+        .collect();
+    Ok(Built {
+        graph,
+        ranges,
+        unresolved,
+        parse_errors,
+        file_index: b.file_ids.clone(),
+        state_files,
+        reexports: b.rex.clone(),
+        context,
+        loads,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn dynamic_import_edges_are_listed_as_lazy() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/expo");
+        let cfg = Config::load(&root, None).unwrap();
+        let built = build(&cfg, crate::routes::adapter(&cfg).unwrap().as_ref()).unwrap();
+        let g = &built.graph;
+        let node = |file: &str, name: &str| {
+            (0..g.node_name.len() as u32)
+                .find(|&n| g.node_name[n as usize] == name && g.files[g.node_file[n as usize] as usize] == file)
+                .unwrap_or_else(|| panic!("{file}:{name}"))
+        };
+        let names = |pairs: &[(u32, u32)]| -> Vec<String> {
+            pairs.iter().map(|&(a, b)| format!("{}>{}", g.node_name[a as usize], g.node_name[b as usize])).collect()
+        };
+        let lazy = names(&g.lazy);
+        // About.tsx: `onShare = () => void import('@/lib/actions').then((m) => m.share())`.
+        let share = node("src/lib/actions.ts", "share");
+        assert!(g.lazy.iter().any(|&(_, t)| t == share), "{lazy:?}");
+        // Only code with a dynamic import makes lazy edges; static imports stay eager.
+        for &(from, _) in &g.lazy {
+            let f = &g.files[g.node_file[from as usize] as usize];
+            assert!(std::fs::read_to_string(root.join(f)).unwrap().contains("import("), "{f}: {lazy:?}");
+        }
+        assert!(g.lazy.len() < g.edges.len() / 10, "{lazy:?}");
+    }
+}

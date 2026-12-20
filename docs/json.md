@@ -1,0 +1,164 @@
+# waterline JSON
+
+Every command takes `--json`. This file lists the keys of each output. `tests/contract.rs` checks that every key
+waterline prints is named here, so this list cannot fall behind the code.
+
+## Versioning
+
+- Every output starts with `schema`, `waterline` and `build`. `schema` is the format number. `waterline` is the version.
+  `build` is the commit waterline was built from (`unknown` outside git).
+- Before waterline 1.0 the format is `schema: 1` and its shape can still change. Read `waterline` and `build` to tell
+  builds apart.
+- From 1.0 on, a schema number is never reused. Within a schema, fields are only added. Any other change raises the
+  number and is listed in this file with what a reader must change.
+- A key that has no value is `null`, not left out. The exception is `broad`, which is present only when `true`.
+
+## Shared shapes
+
+- **id**: `file:name` for a declaration. A whole file, or a file's top-level code, has the file path as its id. An id
+  is also a target: `waterline <id>` works.
+- **screen**: `id`, `url`, `section`, `tabs`, `files`. `url` is what to open. `id` is the route file without its
+  extension.
+- **chain**: a list of steps from the screen to the change. Each step has `file` and `declarations` (a list of `id`,
+  `name`, `line`). A step through top-level code has one declaration: the file id, name `(top-level code)`, line
+  `null`.
+- **platform**: `null` (all platforms), `web`, `ios`, `android`, `native`, `not ios`, `not android` or `mixed`.
+- **timing**: `render` (drawn when the screen draws), `later` (only on an event or an effect), `unknown` (passed on
+  in a way waterline cannot follow, such as a hook's return value).
+- **graph**: `files`, `declarations`, `screens`, `layouts`, `adapter`, `commit` (the commit the graph was built at),
+  `ms` (build time).
+- **layout hit**: `file`, `tier` (`draw` when the layout draws the change, `run` when it only runs it, such as through
+  a side-effect import), `wraps` (how many screens it wraps), `platform`, `timing`. Impact output adds `chain`.
+
+## Impact: `waterline <targets>` and `waterline --diff`
+
+- `graph`
+- `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
+  `imports or comments only`)
+- `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
+- `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier
+- `data[]`, `types[]`: screens that get the change only as shared state, or only as types
+- `opened_from[]`: a reached screen that other screens link to: `screen` (a screen) and `from` (a list of screens,
+  each with the `chain` to the link). `--screen` gives the same facts flat, as URLs.
+- `unresolved[]`: imports in the changed files that waterline could not resolve
+- `skipped[]`: `file`, `reason`
+- `notes[]`: limits of the analysis that apply to this answer
+
+## Review: `waterline --review`
+
+- `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a
+  diff
+- `commit`: the commit the graph was built at
+- `files[]`: `file`, `note`
+- `changed[]`: one row per changed declaration, or per whole changed file. Declarations of one file with the same
+  reach share a row.
+  - `id`: the row's first declaration, or the file for a whole file
+  - `file`, `declaration` (name or `null`), `line`
+  - `declarations[]`: every declaration in the row: `id`, `name`, `line`
+  - `draws`: how many screens draw it; `later` and `unknown`: how many of those only later or unknown
+  - `timing`: the earliest timing over its screens
+  - `url_count`, `urls` (the first 10), `urls_more` (how many were cut)
+  - `layouts_draw`, `layouts_run`: how many shared layouts draw it, and how many only run it
+  - `data`, `types`: screen counts
+  - `why`: `screen`, `chain`: one path, on the screen picked to check it
+  - `broad`: `true` when it draws on at least half of all screens (and at least 8); it does not drive the pick
+  - `screens` (only with `--all`): `draws`, `data`, `types` (screens) and `layouts` (layout hits)
+- `verify`: `ios`, `android`, `web`, each a list of `screen`, `platform`, `covers` (row ids). Opening the screens of a
+  platform checks every row that reaches a screen on that platform.
+- `verify_same`: `true` when the three lists are the same
+- `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
+  `layouts` (layout hits)
+- `skipped[]`: `file`, `reason`
+
+## Compact review: `waterline --review --compact`
+
+One line, for an agent's context. The same answer as the review, with fewer keys.
+
+- `base`, `merge_base`, `commit`
+- `changed[]`: `id`, `file`, `declarations` (`id`, `name`, `line`), `timing`, `draws`, `url_count`, `urls`,
+  `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`
+- `verify`: `ios`, `android`, `web`, each a list of `url`, `covers` (row ids)
+- `verify_same`
+- `uncovered[]`: `id`, `layouts` (layout hits)
+- `skipped`: a count
+
+## Screen: `waterline --screen <url>`
+
+- `graph`
+- `screens[]`: a screen plus `components`, `logic`, `state`, `context`, `shared_ui` (each a list of `id`, `name`,
+  `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs) and, with `--all`, `built_from`
+
+## Top: `waterline --top`
+
+- `graph`
+- `top[]`: `draws` plus `file`, or plus `declaration` (an id) with `--by-declaration`
+
+## Doctor: `waterline --doctor`
+
+- `graph`
+- `config`: `adapter`, `app` (`.` for the repo root), `sources`, `routes` (`null` for glob), `screens` (globs; `null`
+  unless glob), `aliases`, `packages`, `hubs`
+- `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
+- `screens[]`: the URLs found
+- `warnings[]`: what to fix, such as no screens found
+
+## Init: `waterline init`
+
+- `config`, `created`, `hubs`, `adapter`, `screens`, `files`, `unresolved`, `parse_errors`
+- `hook`: `file` (Claude Code settings), `codex` (Codex hooks file), `added` (the entries); `null` with `--no-hook`
+
+## Conflicts: `waterline --conflicts`
+
+With nothing picked: `worktrees` (how many git knows), `since_seconds`, and `active`: each `name`, `path`, `branch`,
+`head`, `idle_seconds` (since git last wrote its `HEAD` or `index`).
+
+With sets picked:
+
+- `base`: what each worktree is diffed against.
+- `sets`: each `name`, `source` (`worktree` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
+  declarations the set changes, and declarations it deletes, renames or moves away), `screens` (how many draw the
+  change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms`.
+- `clean`: picked worktrees with no changes. `outside`: picked worktrees whose changes are all outside the graph,
+  each `name`, `path` and `files` (changed files). `skipped`: worktrees that could not be read, each `path` and `reason`.
+- `conflicts`: each has `kind`:
+  - `stacked`: `set` holds every commit of `on`.
+  - `same`: `sets` (two names) and `declarations`, each `id` and `lines` (the line in each set, keyed by set name).
+  - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
+    from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
+    `side-effect import`, `timing unknown`); `more` counts the other declarations of `on` it also uses.
+  - `screen`: `sets` and `screens` (ids) that both draw on a platform they share (an iOS-only and a web-only change never meet), with no strong chain between them. `layout` is `null`, or
+    `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
+    other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.
+- `order`: `advisory` (always `true`), `layers` (lists of set names; each layer can run in parallel), `coordinate`,
+  `after` (layers of sets that wait on the ones that coordinate) and `independent`.
+- `uncertain`: each `set` and `reason`, when its graph has unresolved imports or parse errors.
+
+## Architecture: `waterline --architecture`
+
+- `base`, `merge_base`: with `--diff`, the base and the commit compared; else `null`.
+- `files`: source files in the graph (assets left out).
+- `features`: each `name` and `files` (how many it owns).
+- `unowned`: `count`, `dirs` (each `dir` and `files`) and `files` (every unowned file with `--all`, else `null`).
+- `pairs`: one per pair of features with a dependency: `from`, `to`, `allowed`, `value` and `types_only` (file
+  edges of each kind), `new` (with `--diff`, edges not in the base; else `null`) and `edges`, each `from` and `to`
+  (declaration ids), `types_only` and `new`. `edges` lists a pair that is not allowed (with `--diff`, only its new
+  edges), and every pair with `--all`.
+- `unused`: code nothing reaches from the entry points (every file under the routes directory, screens and
+  layouts); candidates to review, never to delete. `entries` (entry files), `files` (each `file`, `feature` and
+  `reason`: `no_incoming`, `unreachable` (only unused code references it), `test_only` (a test file imports a path ending in its name),
+  `tooling` (in the app package outside the routes' source root: config, plugins, scripts) or `package` (in a
+  workspace package, which code outside the graph may use)), `declarations` in used files that nothing references
+  (each `id`, `line`, `reexport` and `named_in_test`), `unresolved` (imports not found, which can hide a use) and
+  `test_files` (test files searched for names). `file_count` and `declaration_count` always; with `--diff` the
+  `files` and `declarations` lists are `null` unless `--all` (unused code is not compared to the base). A declaration
+  named `global` (`declare global`) is never listed; `named_in_test` needs a test that imports its file and names it.
+- `fan_in`, `fan_out`: the 25 source files (all with `--all`) with the most source files importing them, or
+  that they import, at runtime: each `file`, `feature` (`null` when unowned), `in` and `out`.
+- `cycle_count`: every runtime import cycle. `cycles`: load-time cycles first, then those only a dynamic `import()`
+  closes; each `files` (how many in the set), `path` (one shortest
+  cycle through its first file by path, that file again at the end), `lazy` (closed only by a dynamic `import()`) and `new` (with `--diff`: no base cycle holds all its files). With `--diff`
+  and no `--all`, only new cycles are listed.
+
+## Errors
+
+- `error`: the message. The exit code is 1.

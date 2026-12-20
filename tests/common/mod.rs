@@ -1,0 +1,99 @@
+#![allow(dead_code)]
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// Runs waterline on a repo with `--json` and returns the parsed output and the exit code.
+pub fn run_in(repo: &Path, args: &[&str]) -> (Value, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .arg("--repo")
+        .arg(repo)
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr)));
+    (v, out.status.code().unwrap())
+}
+
+pub fn run(fx: &str, args: &[&str]) -> Value {
+    run_in(&fixture(fx), args).0
+}
+
+/// The URLs in one section of the output, sorted.
+pub fn urls(v: &Value, key: &str) -> Vec<String> {
+    let mut u: Vec<String> = v[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["url"].as_str().unwrap().to_string())
+        .collect();
+    u.sort();
+    u
+}
+
+/// A chain as `file:a>b` hops.
+pub fn chain(hit: &Value) -> Vec<String> {
+    hit["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            let names: Vec<&str> = h["declarations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n["name"].as_str().unwrap())
+                .collect();
+            let f = h["file"].as_str().unwrap();
+            if names.is_empty() {
+                f.to_string()
+            } else {
+                format!("{f}:{}", names.join(">"))
+            }
+        })
+        .collect()
+}
+
+/// A git repo holding the expo fixture, committed once.
+pub fn temp_repo(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&fixture("expo"), &dir);
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+    dir
+}
+
+pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &p)
+        } else {
+            std::fs::copy(e.path(), p).unwrap();
+        }
+    }
+}

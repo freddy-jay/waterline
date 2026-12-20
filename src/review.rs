@@ -1,0 +1,522 @@
+//! `--review`: one compact report of a change for a reviewer or an agent. Per changed declaration: how far it
+//! reaches and one chain that shows why. Then a small set of screens (picked greedily) that, opened, cover every
+//! changed declaration.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, WHOLE, label_has};
+use serde_json::{Value, json};
+
+use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
+
+/// One changed declaration, or one whole changed file, and what it reaches.
+struct Item {
+    /// The declaration; for a whole file, its first changed node.
+    node: u32,
+    whole_file: bool,
+    impact: Impact,
+    /// Every declaration in this row (the first is `node`): merged rows, or every changed node of a whole file.
+    members: Vec<u32>,
+}
+
+/// A screen to open, the platform of its hit, and the items it covers.
+struct Pick {
+    screen: u32,
+    platform: Option<String>,
+    covers: Vec<usize>,
+}
+
+impl Report<'_> {
+    fn broad_tag(&self, it: &Item) -> String {
+        if self.is_broad(it) { self.d(" [broad: any screen shows it]") } else { String::new() }
+    }
+
+    fn label(&self, it: &Item) -> String {
+        if it.whole_file {
+            return self.short(self.file(self.built.graph.node_file[it.node as usize])).to_string();
+        }
+        if it.members.len() > 1 {
+            let f = self.short(self.file(self.built.graph.node_file[it.node as usize]));
+            return format!("{f} ({} declarations)", it.members.len());
+        }
+        self.item_name(it.node)
+    }
+
+    /// Rows of one file whose impact is the same become one row. The key is what the row reports: the screens drawn
+    /// and when, the drawing layouts, the data screens, and (only when nothing else is reached) the types screens.
+    fn merge(&self, items: Vec<Item>) -> Vec<Item> {
+        type Key = (u32, Vec<(u32, u8)>, Vec<u32>, Vec<u32>, Vec<u32>);
+        let ids = |v: Vec<u32>| v.into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let key = |it: &Item| -> Key {
+            let r = &it.impact;
+            // The timing is part of the key: a row never mixes a change that draws with one that runs later.
+            let draws: Vec<(u32, u8)> =
+                r.draws.iter().map(|h| (h.screen, h.timing as u8)).collect::<BTreeSet<_>>().into_iter().collect();
+            let layouts = ids(r.layouts.iter().filter(|l| l.tier == Tier::Draws).map(|l| l.layout).collect());
+            let data = ids(r.data.iter().map(|h| h.screen).collect());
+            let reached = !draws.is_empty() || !layouts.is_empty() || !data.is_empty();
+            let types = if reached { vec![] } else { ids(r.types.iter().map(|h| h.screen).collect()) };
+            (self.built.graph.node_file[it.node as usize], draws, layouts, data, types)
+        };
+        let mut out: Vec<Item> = Vec::new();
+        let mut at: BTreeMap<Key, usize> = BTreeMap::new();
+        for it in items {
+            if it.whole_file {
+                out.push(it);
+                continue;
+            }
+            match at.entry(key(&it)) {
+                std::collections::btree_map::Entry::Occupied(e) => out[*e.get()].members.extend(it.members),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(out.len());
+                    out.push(it);
+                }
+            }
+        }
+        out
+    }
+
+    /// `a, b, c` for the first eight members, then `+N`.
+    fn member_names(&self, it: &Item) -> String {
+        let mut names: Vec<String> = it.members.iter().take(8).map(|&n| self.item_name(n)).collect();
+        if it.members.len() > 8 {
+            names.push(format!("+{}", it.members.len() - 8));
+        }
+        names.join(", ")
+    }
+
+    fn item_name(&self, nd: u32) -> String {
+        let name = &self.built.graph.node_name[nd as usize];
+        if name == INIT || name == WHOLE { "(top-level code)".into() } else { name.clone() }
+    }
+
+    fn item_at(&self, nd: u32) -> String {
+        let g = &self.built.graph;
+        let f = self.short(self.file(g.node_file[nd as usize]));
+        self.line_of(nd).map_or(f.to_string(), |l| format!("{f}:{l}"))
+    }
+
+    /// A declaration drawn on at least half of all screens, and on at least 8: opening any screen shows it.
+    fn is_broad(&self, it: &Item) -> bool {
+        let n = it.impact.draws.iter().map(|h| h.screen).collect::<BTreeSet<_>>().len();
+        n >= 8 && n * 2 >= self.built.graph.screens.len()
+    }
+
+    /// Per platform (`ios`, `android`, `web`): a small set of screens (greedy, not always the smallest) that together
+    /// draw every changed declaration that reaches a screen on it. A hit counts only when its platform label includes
+    /// the platform, so a screen reached by one of two twin files never stands in for the other. Each entry: screen,
+    /// the platform of its hit for the first item it covers, the items it covers.
+    fn to_verify(&self, items: &[Item]) -> Vec<(&'static str, Vec<Pick>)> {
+        let broad: Vec<bool> = items.iter().map(|it| self.is_broad(it)).collect();
+        ["ios", "android", "web"]
+            .into_iter()
+            .map(|plat| {
+                let mut covers: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+                let mut hit_platform: BTreeMap<(u32, usize), Option<String>> = BTreeMap::new();
+                for (i, it) in items.iter().enumerate() {
+                    for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
+                        covers.entry(h.screen).or_default().insert(i);
+                        hit_platform.insert((h.screen, i), h.platform.clone());
+                    }
+                }
+                // Broad items (any screen shows them) do not drive the pick: cover the others first.
+                let mut left: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| !broad[i]).collect();
+                let mut out = Vec::new();
+                while !left.is_empty() {
+                    let Some((&s, set)) =
+                        covers.iter().max_by_key(|(s, c)| (c.intersection(&left).count(), std::cmp::Reverse(**s)))
+                    else {
+                        break;
+                    };
+                    let got: Vec<usize> = set.intersection(&left).copied().collect();
+                    if got.is_empty() {
+                        break;
+                    }
+                    for i in &got {
+                        left.remove(i);
+                    }
+                    let platform = hit_platform[&(s, got[0])].clone();
+                    out.push(Pick { screen: s, platform, covers: got });
+                }
+                // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
+                let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
+                for &i in rest.clone().iter() {
+                    if let Some(p) = out.iter_mut().find(|p| covers[&p.screen].contains(&i)) {
+                        p.covers.push(i);
+                        p.covers.sort_unstable();
+                        p.platform = hit_platform[&(p.screen, p.covers[0])].clone();
+                        rest.remove(&i);
+                    }
+                }
+                while !rest.is_empty() {
+                    let Some((&s, set)) =
+                        covers.iter().max_by_key(|(s, c)| (c.intersection(&rest).count(), std::cmp::Reverse(**s)))
+                    else {
+                        break;
+                    };
+                    let got: Vec<usize> = set.intersection(&rest).copied().collect();
+                    if got.is_empty() {
+                        break;
+                    }
+                    for i in &got {
+                        rest.remove(i);
+                    }
+                    let platform = hit_platform[&(s, got[0])].clone();
+                    out.push(Pick { screen: s, platform, covers: got });
+                }
+                // A change that reaches only layouts is covered by a picked screen one of its layouts wraps.
+                let g = &self.built.graph;
+                for (i, it) in items.iter().enumerate() {
+                    if !it.impact.draws.is_empty() {
+                        continue;
+                    }
+                    let wraps = |screen: u32| {
+                        it.impact.layouts.iter().any(|l| {
+                            label_has(l.platform.as_deref(), plat) && g.layouts[l.layout as usize].wraps.contains(&screen)
+                        })
+                    };
+                    for p in out.iter_mut().filter(|p| wraps(p.screen)) {
+                        p.covers.push(i);
+                        p.covers.sort_unstable();
+                    }
+                }
+                (plat, out)
+            })
+            .collect()
+    }
+
+    /// Items that reach no screen but reach a layout, and no screen picked above sits under that layout.
+    fn uncovered<'a>(&self, items: &'a [Item], verify: &[(&str, Vec<Pick>)]) -> Vec<&'a Item> {
+        let covered = |i: usize| verify.iter().any(|(_, picks)| picks.iter().any(|p| p.covers.contains(&i)));
+        (0..items.len())
+            .filter(|&i| items[i].impact.draws.is_empty() && !items[i].impact.layouts.is_empty() && !covered(i))
+            .map(|i| &items[i])
+            .collect()
+    }
+
+    fn layout_json(&self, l: &LayoutHit) -> Value {
+        let lay = &self.built.graph.layouts[l.layout as usize];
+        json!({
+            "file": self.file(lay.file),
+            "tier": if l.tier == Tier::Draws { "draw" } else { "run" },
+            "wraps": lay.wraps.len(),
+            "platform": l.platform,
+            "timing": l.timing,
+        })
+    }
+
+    fn layout_text(&self, l: &LayoutHit) -> String {
+        let lay = &self.built.graph.layouts[l.layout as usize];
+        let mut t = format!("{} ({})", self.short(self.file(lay.file)), if l.tier == Tier::Draws { "draws it" } else { "runs it" });
+        if let Some(p) = &l.platform {
+            t += &format!(" [{p} only]");
+        }
+        t += &self.timing_tag(l.timing);
+        t
+    }
+
+    fn url_set(&self, r: &Impact) -> BTreeSet<&str> {
+        let g = &self.built.graph;
+        r.draws.iter().map(|h| g.screens[h.screen as usize].url.as_str()).collect()
+    }
+
+    fn urls(&self, r: &Impact) -> usize {
+        self.url_set(r).len()
+    }
+
+    /// The id of a row: its file when it is a whole file, else its first declaration.
+    fn row_id(&self, it: &Item) -> String {
+        if it.whole_file { self.file(self.built.graph.node_file[it.node as usize]).to_string() } else { self.decl_id(it.node) }
+    }
+
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool) {
+        let g = &self.built.graph;
+        // A whole changed file is one item; a file changed in places gives one item per changed declaration.
+        let whole: BTreeSet<&str> = changed.iter().filter(|c| c.names.is_none()).map(|c| c.file.as_str()).collect();
+        let mut groups: BTreeMap<(u32, Option<u32>), Vec<u32>> = BTreeMap::new();
+        for &n in starts {
+            let f = g.node_file[n as usize];
+            let key = if whole.contains(self.file(f)) { (f, None) } else { (f, Some(n)) };
+            groups.entry(key).or_default().push(n);
+        }
+        let mut items: Vec<Item> = groups
+            .into_iter()
+            .map(|((_, one), nodes)| Item { node: nodes[0], whole_file: one.is_none(), impact: self.engine.impact(&nodes), members: nodes.clone() })
+            .collect();
+        // Widest first.
+        items.sort_by_key(|it| (std::cmp::Reverse(it.impact.draws.len()), it.node));
+        let items = self.merge(items);
+        let verify = self.to_verify(&items);
+        // Why: the shortest chain on the screen picked to check it, so the report shows the path the reviewer opens.
+        // The native set first, then web.
+        let checked_on = |i: usize| verify.iter().flat_map(|(_, picks)| picks).find(|p| p.covers.contains(&i)).map(|p| p.screen);
+        let why = |i: usize| {
+            let r = &items[i].impact;
+            r.draws
+                .iter()
+                .filter(|h| checked_on(i).is_none_or(|s| h.screen == s))
+                .min_by_key(|h| (h.chain.len(), h.screen))
+                .cloned()
+        };
+        let drawing_layouts = |r: &Impact| r.layouts.iter().filter(|l| l.tier == Tier::Draws).count();
+        let running_layouts = |r: &Impact| r.layouts.len() - drawing_layouts(r);
+        let decls_json = |it: &Item| -> Vec<Value> {
+            it.members.iter().map(|&n| json!({ "id": self.decl_id(n), "name": self.item_name(n), "line": self.line_of(n) })).collect()
+        };
+
+        if compact {
+            let row_json = |it: &Item| {
+                let r = &it.impact;
+                let urls = self.url_set(r);
+                let mut row = json!({
+                    "id": self.row_id(it),
+                    "file": self.file(g.node_file[it.node as usize]),
+                    "declarations": decls_json(it),
+                    "timing": row_timing(r),
+                    "draws": r.draws.len(),
+                    "url_count": urls.len(),
+                    "urls": urls.iter().take(10).collect::<Vec<_>>(),
+                    "urls_more": urls.len().saturating_sub(10),
+                    "layouts_draw": drawing_layouts(r),
+                    "layouts_run": running_layouts(r),
+                    "data": r.data.len(),
+                    "types": r.types.len(),
+                });
+                if self.is_broad(it) {
+                    row["broad"] = json!(true);
+                }
+                row
+            };
+            let v = json!({
+                "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
+                "base": base.map(|b| b.0),
+                "merge_base": base.map(|b| b.1),
+                "commit": self.commit,
+                "changed": items.iter().map(row_json).collect::<Vec<_>>(),
+                "verify": verify.iter().map(|(plat, picks)| (plat.to_string(), Value::Array(picks.iter().map(|p| json!({
+                    "url": g.screens[p.screen as usize].url,
+                    "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
+                })).collect()))).collect::<serde_json::Map<String, Value>>(),
+                "verify_same": same_on_all(&verify),
+                "uncovered": self.uncovered(&items, &verify).iter().map(|it| json!({
+                    "id": self.row_id(it),
+                    "layouts": it.impact.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "skipped": skipped.len(),
+            });
+            println!("{}", serde_json::to_string(&v).unwrap());
+            return;
+        }
+
+        if as_json {
+            let changed_json: Vec<Value> = items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    let r = &it.impact;
+                    let urls = self.url_set(r);
+                    let mut row = json!({
+                        "file": self.file(g.node_file[it.node as usize]),
+                        "declaration": if it.whole_file { Value::Null } else { json!(self.item_name(it.node)) },
+                        "id": self.row_id(it),
+                        "line": if it.whole_file { None } else { self.line_of(it.node) },
+                        "declarations": decls_json(it),
+                        "draws": r.draws.len(),
+                        "timing": row_timing(r),
+                        "later": r.draws.iter().filter(|h| h.timing == Timing::Later).count(),
+                        "unknown": r.draws.iter().filter(|h| h.timing == Timing::Unknown).count(),
+                        "url_count": urls.len(),
+                        "urls": urls.iter().take(10).collect::<Vec<_>>(),
+                        "urls_more": urls.len().saturating_sub(10),
+                        "layouts_draw": drawing_layouts(r),
+                        "layouts_run": running_layouts(r),
+                        "data": r.data.len(),
+                        "types": r.types.len(),
+                        "why": why(i).map(|h| json!({ "screen": self.screen_json(h.screen), "chain": self.hops_json(&h.chain) })),
+                    });
+                    if self.is_broad(it) {
+                        row["broad"] = json!(true);
+                    }
+                    if all {
+                        let screens = |hs: &[waterline_core::Hit]| hs.iter().map(|h| self.screen_json(h.screen)).collect::<Vec<_>>();
+                        row["screens"] = json!({
+                            "draws": screens(&r.draws),
+                            "data": screens(&r.data),
+                            "types": screens(&r.types),
+                            "layouts": r.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
+                        });
+                    }
+                    row
+                })
+                .collect();
+            let verify_json: serde_json::Map<String, Value> = verify
+                .iter()
+                .map(|(plat, picks)| {
+                    let list: Vec<Value> = picks
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "screen": self.screen_json(p.screen),
+                                "platform": p.platform,
+                                "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect();
+                    (plat.to_string(), Value::Array(list))
+                })
+                .collect();
+            let uncovered_json: Vec<Value> = self
+                .uncovered(&items, &verify)
+                .iter()
+                .map(|it| {
+                    json!({
+                        "id": self.row_id(it),
+                        "file": self.file(g.node_file[it.node as usize]),
+                        "declaration": if it.whole_file { Value::Null } else { json!(self.item_name(it.node)) },
+                        "line": if it.whole_file { None } else { self.line_of(it.node) },
+                        "layouts": it.impact.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let v = json!({
+                "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
+                "base": base.map(|b| b.0),
+                "merge_base": base.map(|b| b.1),
+                "commit": self.commit,
+                "files": changed.iter().map(|c| json!({ "file": c.file, "note": c.note })).collect::<Vec<_>>(),
+                "changed": changed_json,
+                "verify": verify_json,
+                "verify_same": same_on_all(&verify),
+                "uncovered": uncovered_json,
+                "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            return;
+        }
+
+        let files = changed.len();
+        let mut head = format!("Review · {files} {} changed", if files == 1 { "file" } else { "files" });
+        if let Some((b, m)) = base {
+            head += &format!(" since {b} ({})", m.get(..7).unwrap_or(m));
+        }
+        println!("{}", self.b(&head));
+        let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some("imports or comments only")).collect();
+        let reaches = |it: &Item| !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
+        let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
+        let none: Vec<&Item> = items.iter().filter(|it| !reaches(it) && it.impact.layouts.is_empty()).collect();
+        if !reach.is_empty() {
+            println!("\n{}", self.b("What could change"));
+        }
+        for &i in &reach {
+            let it = &items[i];
+            let r = &it.impact;
+            let mut what = vec![format!("draws on {} ({} {})", plural(r.draws.len(), "screen"), self.urls(r), if self.urls(r) == 1 { "URL" } else { "URLs" })];
+            let count = |t: Timing| r.draws.iter().filter(|h| h.timing == t).count();
+            if count(Timing::Later) > 0 {
+                what.push(format!("{} of them only on an event or effect", count(Timing::Later)));
+            }
+            if count(Timing::Unknown) > 0 {
+                what.push(format!("{} maybe on an event", count(Timing::Unknown)));
+            }
+            if drawing_layouts(r) > 0 {
+                what.push(plural(drawing_layouts(r), "shared layout"));
+            }
+            if !r.data.is_empty() {
+                what.push(format!("{} get it as data", r.data.len()));
+            }
+            if it.whole_file {
+                println!("  {}  {}{}", self.label(it), self.d("whole file"), self.broad_tag(it));
+            } else if it.members.len() > 1 {
+                let f = self.short(self.file(g.node_file[it.node as usize]));
+                println!("  {f}  {}{}", self.d(&format!("{} declarations", it.members.len())), self.broad_tag(it));
+            } else {
+                println!("  {}  {}{}", self.item_name(it.node), self.d(&self.item_at(it.node)), self.broad_tag(it));
+            }
+            println!("    {}", what.join(", "));
+            if let Some(h) = why(i) {
+                println!("    why: {}  {}", self.screen_label(h.screen), self.d(&self.hops_text(&h.chain)));
+            }
+            if it.members.len() > 1 && !it.whole_file {
+                println!("    {}", self.d(&format!("declarations: {}", self.member_names(it))));
+            }
+        }
+        if verify.iter().any(|(_, picks)| !picks.is_empty()) {
+            // Platforms with the same set share a line.
+            let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone())).collect::<Vec<_>>();
+            let mut sets: Vec<(Vec<&str>, &Vec<Pick>)> = Vec::new();
+            for (plat, picks) in &verify {
+                match sets.iter_mut().find(|(_, p)| key(p) == key(picks)) {
+                    Some((names, _)) => names.push(plat),
+                    None => sets.push((vec![plat], picks)),
+                }
+            }
+            sets.retain(|(_, p)| !p.is_empty());
+            let n = verify.iter().flat_map(|(_, picks)| picks.iter().map(|p| p.screen)).collect::<BTreeSet<_>>().len();
+            println!("\n{}", self.b(&format!("What to check: {} the changes that reach a screen", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
+            for (names, picks) in sets {
+                let label = if names.len() == verify.len() { "all platforms".to_string() } else { names.join(", ") };
+                let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
+                println!("  {label}: {}", screens.join(", "));
+                for p in picks {
+                    let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", self.label(&items[i]), self.broad_tag(&items[i]))).collect();
+                    println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                }
+            }
+        }
+        let uncovered = self.uncovered(&items, &verify);
+        if !uncovered.is_empty() {
+            println!("\n{}", self.b("Not covered by these screens"));
+            for it in uncovered {
+                let at = if it.whole_file { "whole file".to_string() } else { self.item_at(it.node) };
+                println!("  {}  {}", self.label(it), self.d(&at));
+                for l in &it.impact.layouts {
+                    println!("    {}", self.layout_text(l));
+                }
+            }
+        }
+        if !none.is_empty() || !quiet.is_empty() {
+            println!("\n{}", self.b("Reaches no screen"));
+            for it in &none {
+                let r = &it.impact;
+                let why = if !r.types.is_empty() { format!("types only, {}", plural(r.types.len(), "screen")) } else { "not used by a screen".into() };
+                if it.members.len() > 1 && !it.whole_file {
+                    let f = self.short(self.file(g.node_file[it.node as usize]));
+                    let n = format!("{} declarations: {}", it.members.len(), self.member_names(it));
+                    println!("  {f}  {}", self.d(&format!("{n}  {why}")));
+                    continue;
+                }
+                let at = if it.whole_file { "whole file".to_string() } else { self.item_at(it.node) };
+                println!("  {}  {}", self.label(it), self.d(&format!("{at}  {why}")));
+            }
+            for c in quiet {
+                println!("  {}  {}", self.short(&c.file), self.d("imports or comments only"));
+            }
+        }
+        self.text_skipped(skipped);
+    }
+}
+
+/// All three platforms list the same screens and none is platform-limited: read one list.
+fn same_on_all(verify: &[(&str, Vec<Pick>)]) -> bool {
+    let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone())).collect::<Vec<_>>();
+    verify.iter().all(|(_, picks)| key(picks) == key(&verify[0].1) && picks.iter().all(|p| p.platform.is_none()))
+}
+
+/// When a row's change runs: `render` when any screen draws it, else `unknown` when one may, else `later`; None when
+/// it reaches no screen.
+fn row_timing(r: &Impact) -> Option<Timing> {
+    let any = |t: Timing| r.draws.iter().any(|h| h.timing == t);
+    if r.draws.is_empty() {
+        None
+    } else if any(Timing::Render) {
+        Some(Timing::Render)
+    } else if any(Timing::Unknown) {
+        Some(Timing::Unknown)
+    } else {
+        Some(Timing::Later)
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}

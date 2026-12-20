@@ -1,0 +1,117 @@
+//! The JSON contract: the keys every machine-readable output carries. A change here is a change to the schema.
+
+mod common;
+use common::{fixture, run_in};
+use serde_json::Value;
+
+fn keys(v: &Value) -> Vec<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+fn out(args: &[&str]) -> Value {
+    run_in(&fixture("expo"), args).0
+}
+
+const HEAD: [&str; 3] = ["schema", "waterline", "build"];
+
+fn starts_with_head(v: &Value) {
+    assert_eq!(&keys(v)[..3], HEAD, "{v}");
+    assert_eq!(v["schema"], 1);
+}
+
+#[test]
+fn impact() {
+    let v = out(&["src/lib/track.ts"]);
+    starts_with_head(&v);
+    assert_eq!(
+        &keys(&v)[3..],
+        ["graph", "changed", "draws", "layouts_draw", "layouts_run", "data", "types", "opened_from", "unresolved", "skipped", "notes"]
+    );
+    let hit = &v["draws"][0];
+    for k in ["url", "platform", "timing", "chain"] {
+        assert!(hit.get(k).is_some(), "draws[] has {k}: {hit}");
+    }
+    let l = &out(&["src/components/ui/Header.tsx"])["layouts_draw"][0];
+    for k in ["file", "tier", "wraps", "platform", "timing", "chain"] {
+        assert!(l.get(k).is_some(), "layouts_draw[] has {k}: {l}");
+    }
+}
+
+#[test]
+fn review_and_compact() {
+    let v = out(&["--review", "src/lib/track.ts"]);
+    starts_with_head(&v);
+    for k in ["changed", "verify", "uncovered", "skipped"] {
+        assert!(v.get(k).is_some(), "review has {k}");
+    }
+    for p in ["ios", "android", "web"] {
+        assert!(v["verify"][p].is_array(), "verify.{p}");
+    }
+    assert!(v["verify_same"].is_boolean());
+    let c = out(&["--review", "src/lib/track.ts", "--compact"]);
+    starts_with_head(&c);
+    assert!(c["verify_same"].is_boolean());
+    assert!(c["changed"][0]["id"].is_string());
+}
+
+#[test]
+fn screen_top_doctor() {
+    for args in [&["--screen", "/about"][..], &["--top"], &["--doctor"]] {
+        starts_with_head(&out(args));
+    }
+}
+
+#[test]
+fn errors() {
+    let (v, code) = run_in(&fixture("expo"), &["src/nope.ts"]);
+    assert_eq!(code, 1);
+    starts_with_head(&v);
+    assert!(v["error"].is_string());
+}
+
+/// Every key waterline prints is named in docs/json.md, so the doc cannot fall behind.
+#[test]
+fn every_key_is_documented() {
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/json.md")).unwrap();
+    // Maps keyed by data, not by the schema.
+    const DATA_KEYS: [&str; 3] = ["aliases", "packages", "lines"];
+    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    out.push(k);
+                    if !DATA_KEYS.contains(&k.as_str()) {
+                        walk(x, out);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let map = std::env::temp_dir().join(format!("waterline-contract-{}.toml", std::process::id()));
+    std::fs::write(&map, "[features]\nshared = [\"src/components/ui/\"]\nabout = [\"src/screens/\"]\ntools = [\"src/lib/track.ts\"]\n").unwrap();
+    let runs: [&[&str]; 13] = [
+        &["--conflicts", "--diff", "HEAD", "--set", "a=src/components/ui/Button.tsx:Button", "--set", "b=src/components/ui/Button.tsx:Button", "--set", "c=src/screens/About.tsx:About"],
+        &["--conflicts"],
+        &["--config", map.to_str().unwrap(), "--architecture", "--all"],
+        &["--config", map.to_str().unwrap(), "--architecture", "--diff", "HEAD"],
+        &["src/components/ui/Header.tsx"],
+        &["--review", "src/lib/actions.ts", "src/components/WebHost.tsx", "src/components/Sheet.ios.tsx", "--all"],
+        &["--review", "src/lib/actions.ts", "src/components/WebHost.tsx", "src/components/Sheet.ios.tsx", "--compact"],
+        &["--screen", "/about", "--all"],
+        &["--top"],
+        &["--top", "--by-declaration"],
+        &["--doctor"],
+        &["src/nope.ts"],
+        &["--review", "src/lib/format.ts:format", "--compact"],
+    ];
+    let mut missing = std::collections::BTreeSet::new();
+    for args in runs {
+        let v = out(args);
+        let mut keys = Vec::new();
+        walk(&v, &mut keys);
+        missing.extend(keys.into_iter().filter(|k| !doc.contains(&format!("`{k}`")) && !doc.contains(&format!("`{k}[]`"))).map(String::from));
+    }
+    assert!(missing.is_empty(), "keys not in docs/json.md: {missing:?}");
+}
