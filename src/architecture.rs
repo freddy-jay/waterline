@@ -782,7 +782,11 @@ pub fn snapshot(root: &std::path::Path, rev: &str) -> Result<Snapshot> {
     let _ = std::fs::remove_dir_all(&dir);
     // `create_dir`, not `create_dir_all`: it fails if someone made the path in between (in a shared /tmp), so files
     // are never written through a directory or link another user placed there.
-    std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    // Owner-only (0700): the snapshot holds the repo's source.
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let snap = Snapshot(dir.clone());
     let list = diff::git(root, &["ls-tree", "-r", "-z", rev])?;
     let keep = |p: &str| {
