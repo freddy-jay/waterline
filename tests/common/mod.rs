@@ -80,6 +80,10 @@ pub fn temp_repo(tag: &str) -> std::path::PathBuf {
         assert!(ok, "git {args:?}");
     };
     git(&["init", "-q", "-b", "main"]);
+    // Tests commit in the repo and its worktrees: give it an identity, as CI machines have none.
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    git(&["config", "commit.gpgsign", "false"]);
     git(&["add", "-A"]);
     git(&["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
     dir
