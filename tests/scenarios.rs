@@ -170,12 +170,12 @@ fn visits(tag: &str, head: &str, body: &str, args: &[&str]) -> Vec<(String, Vec<
         "useLayout.ts",
         "import { useWindowDimensions } from 'react-native';\nconst WIDE = 600;\nexport function useLayout() {\n  const { width: w } = useWindowDimensions();\n  return { phone: w < WIDE, kind: kindOf() };\n}\nexport function kindOf() {\n  const { width } = useWindowDimensions();\n  if (width < WIDE) return 'compact';\n  return 'regular';\n}\n",
     );
-    write("usePointer.ts", "export function usePointer() { return false }\n");
-    write("usePointer.web.ts", "import { useWindowDimensions } from 'react-native';\nexport const usePointer = () => useWindowDimensions().width >= 1024;\n");
+    write("useHover.ts", "export function useHover() { return false }\n");
+    write("useHover.web.ts", "import { useWindowDimensions } from 'react-native';\nexport const useHover = () => useWindowDimensions().width >= 1024;\n");
     write(
         "app/index.tsx",
         &format!(
-            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ PhoneOnly }} from '../PhoneOnly';\nimport {{ Wide }} from '../Wide';\nimport {{ WideToo }} from '../WideToo';\nimport {{ useLayout }} from '../useLayout';\nimport {{ usePointer }} from '../usePointer';\nexport default function Home(props) {{\n  {head}\n  {body}\n}}\n"
+            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ PhoneOnly }} from '../PhoneOnly';\nimport {{ Wide }} from '../Wide';\nimport {{ WideToo }} from '../WideToo';\nimport {{ useLayout }} from '../useLayout';\nimport {{ useHover }} from '../useHover';\nexport default function Home(props) {{\n  {head}\n  {body}\n}}\n"
         ),
     );
     let mut a = vec!["--scenarios"];
@@ -225,9 +225,9 @@ fn a_width_that_hides_the_change_gets_no_visit() {
 #[test]
 fn a_hook_is_read_in_the_file_of_the_platform() {
     // False on phones and tablets, a wide window on the web.
-    let head = "const pointer = usePointer();";
-    assert_eq!(windows("platform", head, "return pointer ? <PhoneOnly /> : null;"), ["1024"]);
-    assert_eq!(windows("platform-not", head, "return pointer ? null : <PhoneOnly />;"), ["320", "phone"]);
+    let head = "const hover = useHover();";
+    assert_eq!(windows("platform", head, "return hover ? <PhoneOnly /> : null;"), ["1024"]);
+    assert_eq!(windows("platform-not", head, "return hover ? null : <PhoneOnly />;"), ["320", "phone"]);
 }
 
 #[test]
