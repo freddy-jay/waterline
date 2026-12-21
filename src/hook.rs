@@ -100,8 +100,9 @@ pub fn before_edit(root: &Path, rep: &Report, input: &Value, rel: &str) -> Resul
 /// What waterline checks, said once at session start. The hook does the checks; this says how to read them.
 pub const GUIDE: &str = "Waterline (advisory, never blocks) checks this repo for you: before your first edit of a file it \
 says which other active worktrees change that file's code or code it uses; before `git commit` it warns when the \
-change reaches many screens or adds a dependency the feature map does not allow; before you finish it summarizes \
-the screens your change reaches. Act on what it says: coordinate or wait when another worktree changes the same \
+change reaches many screens or, when a feature map is configured, adds a dependency the map does not allow. Claude \
+Code also gets a summary of the screens your change reaches before you finish; in Codex, run \
+`waterline --review --diff` before reporting done. Act on what it says: coordinate or wait when another worktree changes the same \
 code, and check the screens it names. To dig in: `waterline FILE:SYMBOL` (what a declaration reaches), \
 `waterline --review --diff` (what to check), `waterline --conflicts --set NAME=FILE:SYMBOL` (before splitting work). \
 Verify findings against the source; never delete code only because waterline calls it unused.";
@@ -314,6 +315,9 @@ pub const ENTRIES: [&str; 4] = [
 
 pub const CODEX: &str = ".codex/hooks.json";
 
+/// The names Codex shows for the session start, edit and commit hooks.
+pub const CODEX_NAMES: [&str; 3] = ["Waterline · Start session", "Waterline · Check edit impact", "Waterline · Check commit impact"];
+
 use crate::diff::common_dir;
 
 /// True when `root` is a worktree of the repo whose git common directory is `within`.
@@ -353,7 +357,16 @@ pub fn configure(root: &Path, install: bool, config: Option<&Path>, global: bool
         ("Stop", json!({ "hooks": [{ "type": "command", "command": cmd("stop"), "timeout": 60 }] })),
     ];
     // Codex's Stop can only answer by making the agent go on, so the summary stays a Claude Code hook.
-    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit.clone())];
+    // Codex's `/hooks` titles each handler with its `statusMessage`, "Unnamed hook" without one.
+    let named = |mut entry: Value, name: &str| {
+        entry["hooks"][0]["statusMessage"] = json!(name);
+        entry
+    };
+    let codex_entries = vec![
+        ("SessionStart", named(start, CODEX_NAMES[0])),
+        ("PreToolUse", named(edit("apply_patch|Edit|Write"), CODEX_NAMES[1])),
+        ("PreToolUse", named(commit, CODEX_NAMES[2])),
+    ];
     write_hooks(&claude, install, &claude_entries)?;
     write_hooks(&codex, install, &codex_entries)?;
     Ok(vec![claude, codex])

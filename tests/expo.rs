@@ -1038,3 +1038,25 @@ fn codex_patch_checks_every_file() {
     assert_eq!(twice.matches("/about").count(), first.matches("/about").count());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn session_start_promises_only_what_runs() {
+    use std::io::Write;
+    let dir = temp_repo("start");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .args(["hook", "start"])
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(br#"{"session_id":"s","hook_event_name":"SessionStart"}"#).unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    // Boundary checks need a feature map; Codex gets no Stop hook, so it is told what to run instead.
+    assert!(text.contains("when a feature map is configured"), "{text}");
+    assert!(text.contains("in Codex, run `waterline --review --diff` before reporting done"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
