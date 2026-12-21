@@ -228,3 +228,52 @@ fn a_dynamic_import_of_a_barrel_is_weak_test_evidence() {
     let v = run("system", &["--impact", "core/limits.ts:LIMIT"]);
     assert_eq!(tests(&v), vec!["test/limit.test.ts confirmed", "test/health.test.ts inferred"]);
 }
+
+/// Runs waterline with `WATERLINE_STATS`: the answer, and whether it read the SQL and linked it in.
+fn linked(repo: &std::path::Path, args: &[&str]) -> (Value, bool) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .env("WATERLINE_STATS", "1")
+        .arg("--repo")
+        .arg(repo)
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let stats = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stats.contains("system links "), "{stats}");
+    (serde_json::from_slice(&out.stdout).unwrap(), stats.contains("system links 1 "))
+}
+
+#[test]
+fn the_sql_is_read_only_when_the_answer_depends_on_it() {
+    let dir = std::env::temp_dir().join(format!("waterline-lazy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&fixture("system"), &dir);
+    // A screen that reads a table in its own code.
+    std::fs::write(
+        dir.join("app/direct.tsx"),
+        "import { supabase } from '../lib/supabase';\n\nexport default function Direct() {\n  supabase.from('profiles').select('id');\n  return <p />;\n}\n",
+    )
+    .unwrap();
+    // App-only questions.
+    for args in [&["--screen", "/profile"][..], &["--review", "lib/field.ts:Field"], &["--review", "lib/field.ts", "--compact"], &["lib/profile.ts"], &["--surfaces"]] {
+        assert!(!linked(&dir, args).1, "{args:?}");
+    }
+    // Code an edge function runs reaches the screens that invoke the function.
+    let (v, l) = linked(&dir, &["supabase/functions/_shared/db.ts:connection"]);
+    assert!(l);
+    assert!(v["draws"].as_array().unwrap().iter().any(|h| h["url"] == "/settings"), "{v}");
+    // A migration reaches the screens that call what it defines.
+    let (v, l) = linked(&dir, &["supabase/migrations/20260102000000_status.sql"]);
+    assert!(l);
+    assert!(v["draws"].as_array().unwrap().iter().any(|h| h["url"] == "/settings"), "{v}");
+    // A screen that reads a table names it.
+    let (v, l) = linked(&dir, &["--screen", "/direct"]);
+    assert!(l);
+    assert!(v["screens"][0]["logic"].as_array().unwrap().iter().any(|n| n["name"] == "table profiles"), "{v}");
+    // The questions about the whole system.
+    for args in [&["--doctor"][..], &["--impact", "lib/field.ts"], &["--screen", "/profile", "--all"]] {
+        assert!(linked(&dir, args).1, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

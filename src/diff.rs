@@ -7,6 +7,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+/// Changed files and their touched lines (None: the whole file).
+pub type Touched = BTreeMap<String, Option<Vec<u32>>>;
+
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
     crate::cache::count(&crate::cache::GIT);
     let t0 = std::time::Instant::now();
@@ -77,7 +80,7 @@ pub fn merge_base(root: &Path, base: &str) -> String {
 /// Changed files since `merge_base` and their touched lines (`None`: the whole file, as for a new untracked file).
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
 /// untracked files that are not the app.
-pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<BTreeMap<String, Option<Vec<u32>>>> {
+pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<Touched> {
     let text = git(
         root,
         &["diff", "-U0", "--no-color", "--no-ext-diff", merge_base],
