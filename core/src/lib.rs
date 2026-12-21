@@ -355,6 +355,41 @@ impl<'g> Engine<'g> {
         })
     }
 
+    /// When a hit at `nodes` (a screen's route nodes, or a layout's node) runs, with the chain that shows it. `d`
+    /// leaves out events and effects, `s` also unknown callbacks, `w` is the tier's walk. With `per` (the same three
+    /// walks once per platform, over the edges that run on it), only platforms of `mask` count, each over its own
+    /// walks and the nodes whose file runs on it: the earliest timing any of them reaches wins, so a path that no
+    /// platform runs never sets it.
+    fn witness(&self, nodes: &[u32], mask: u8, (d, s, w): (&Walk, &Walk, &Walk), per: Option<[(&Walk, &Walk, &Walk); 3]>) -> Option<(Timing, Vec<u32>)> {
+        let pick = |nodes: &mut dyn Iterator<Item = u32>, d: &Walk, s: &Walk, w: &Walk| {
+            let nodes: Vec<u32> = nodes.collect();
+            if let Some(&n) = nodes.iter().find(|n| s.parent.contains_key(n)) {
+                Some((Timing::Render, s.chain(n)))
+            } else if let Some(&n) = nodes.iter().find(|n| d.parent.contains_key(n)) {
+                Some((Timing::Unknown, d.chain(n)))
+            } else {
+                nodes.iter().find(|n| w.parent.contains_key(n)).map(|&n| (Timing::Later, w.chain(n)))
+            }
+        };
+        let Some(per) = per else {
+            return pick(&mut nodes.iter().copied(), d, s, w);
+        };
+        let rank = |t: &Timing| match t {
+            Timing::Render => 0,
+            Timing::Unknown => 1,
+            Timing::Later => 2,
+        };
+        [1u8, 2, 4]
+            .into_iter()
+            .zip(per)
+            .filter(|(p, _)| mask & p != 0)
+            .filter_map(|(p, (d, s, w))| {
+                let mut on = nodes.iter().copied().filter(|&n| self.file_platform[self.g.node_file[n as usize] as usize] & p != 0);
+                pick(&mut on, d, s, w)
+            })
+            .min_by_key(|(t, _)| rank(t))
+    }
+
     pub fn is_hub(&self, nd: u32) -> bool {
         self.hub[self.g.node_file[nd as usize] as usize]
     }
@@ -454,6 +489,12 @@ impl<'g> Engine<'g> {
             self.per_platform(starts, false, false, &value),
             self.per_platform(starts, true, false, &all),
         ];
+        // When a platform draws the change, over its own edges: as `drawn` and `sure`, once per platform.
+        let timed_by_platform = |near: bool| {
+            [1u8, 2, 4].map(|p| (self.reach_by(starts, false, near, LATER, p), self.reach_with(starts, false, near, LATER, p, true)))
+        };
+        let drawn_by_platform = by_platform[0].as_ref().map(|_| timed_by_platform(true));
+
         for ((walk, tier), plats) in [(&near, Tier::Draws), (&value, Tier::Data), (&all, Tier::Types)]
             .into_iter()
             .zip(&by_platform)
@@ -473,20 +514,20 @@ impl<'g> Engine<'g> {
                 }
                 seen.insert(si);
                 // The chain shown is the witness of the hit: a screen that draws the change while it draws has a chain
-                // with no event or effect on it.
-                let sure_at = screen_nodes.iter().find(|n| sure.parent.contains_key(n));
-                let drawn_at = screen_nodes.iter().find(|n| drawn.parent.contains_key(n));
-                let chain = match (sure_at, drawn_at) {
-                    (Some(&n), _) if tier == Tier::Draws => sure.chain(n),
-                    (_, Some(&n)) if tier == Tier::Draws => drawn.chain(n),
-                    _ => walk.chain(nd),
-                };
-                // The chain shown runs on a platform the hit is for, not on one the hit leaves out.
-                let chain = match plats {
-                    Some(walks) if self.chain_mask(&chain) & mask == 0 => {
-                        self.platform_chain(screen_nodes, mask, walks).unwrap_or(chain)
-                    }
-                    _ => chain,
+                // with no event or effect on it. Timing and chain come from paths that run on a platform of the hit.
+                let (timing, chain) = if tier == Tier::Draws {
+                    self.witness(screen_nodes, mask, (&drawn, &sure, walk), per(plats.as_ref(), drawn_by_platform.as_ref()))
+                        .unwrap_or_else(|| (timing(screen_nodes), walk.chain(nd)))
+                } else {
+                    let chain = walk.chain(nd);
+                    // The chain shown runs on a platform the hit is for, not on one the hit leaves out.
+                    let chain = match plats {
+                        Some(walks) if self.chain_mask(&chain) & mask == 0 => {
+                            self.platform_chain(screen_nodes, mask, walks).unwrap_or(chain)
+                        }
+                        _ => chain,
+                    };
+                    (Timing::Render, chain)
                 };
                 let via = if tier == Tier::Data {
                     self.via(&chain)
@@ -495,7 +536,7 @@ impl<'g> Engine<'g> {
                 };
                 let hit = Hit {
                     screen: si,
-                    timing: if tier == Tier::Draws { timing(screen_nodes) } else { Timing::Render },
+                    timing,
                     chain,
                     platform: mask_label(mask),
                     tier,
@@ -516,26 +557,18 @@ impl<'g> Engine<'g> {
         let run_walks = runs_any.then(|| {
             (self.reach_by(starts, false, false, LATER, 0), self.reach_with(starts, false, false, LATER, 0, true))
         });
+        let run_by_platform = run_walks.as_ref().and(by_platform[1].as_ref()).map(|_| timed_by_platform(false));
         for ((walk, tier), plats) in [(&near, Tier::Draws), (&value, Tier::Data)].into_iter().zip(&by_platform) {
-            let (d, s) = match (&run_walks, tier) {
-                (Some((d, s)), Tier::Data) => (d, s),
-                _ => (&drawn, &sure),
+            let (d, s, timed) = match (&run_walks, tier) {
+                (Some((d, s)), Tier::Data) => (d, s, run_by_platform.as_ref()),
+                _ => (&drawn, &sure, drawn_by_platform.as_ref()),
             };
             for &nd in &walk.order {
                 if let Some(&li) = self.layout_of_node.get(&nd) {
                     let mask = self.route_mask(nd, plats.as_ref(), walk);
                     if mask != 0 && seen_layouts.insert(li) {
-                        let t = if !d.parent.contains_key(&nd) {
-                            Timing::Later
-                        } else if !s.parent.contains_key(&nd) {
-                            Timing::Unknown
-                        } else {
-                            Timing::Render
-                        };
-                        let chain = match t {
-                            Timing::Render => s.chain(nd),
-                            Timing::Unknown => d.chain(nd),
-                            Timing::Later => walk.chain(nd),
+                        let Some((t, chain)) = self.witness(&[nd], mask, (d, s, walk), per(plats.as_ref(), timed)) else {
+                            continue;
                         };
                         out.layouts.push(LayoutHit {
                             layout: li,
@@ -674,6 +707,12 @@ struct Walk {
     order: Vec<u32>,
     /// It followed or met an edge that runs on some platforms only.
     limited: bool,
+}
+
+/// Each platform's (drawn, sure, tier) walks, as `Engine::witness` takes them; none unless both are there.
+fn per<'a>(walks: Option<&'a [Walk; 3]>, timed: Option<&'a [(Walk, Walk); 3]>) -> Option<[(&'a Walk, &'a Walk, &'a Walk); 3]> {
+    let (w, t) = (walks?, timed?);
+    Some([0, 1, 2].map(|i| (&t[i].0, &t[i].1, &w[i])))
 }
 
 impl Walk {
