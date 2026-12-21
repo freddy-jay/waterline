@@ -1,0 +1,277 @@
+//! Render states for `--review`: when one screen is picked to check two changes, but the screen draws them in
+//! branches that never render together (`if (wide) return <Table/>` then `return <Compact/>`, `wide ? <A/> : <B/>`,
+//! `{wide && <A/>}` beside `{!wide && <B/>}`), one visit shows only one of them. The review then says that the screen
+//! needs more than one state, and names the test and the line of each branch.
+//!
+//! The split is read from the source of the declaration where the two chains part: the last declaration both chains
+//! pass through. Each reference there to the next declaration of a chain gets the branches around it: the arm of an
+//! `if`, `? :`, `&&` or `||` it sits in, and the `if`s before it in its block that always return. Two changes need two
+//! states when every reference to one sits on one side of a test and every reference to the other on the other side.
+//! Tests are matched by their text, with `!` read as the other side. Which value a platform or a width gives is not
+//! known: the review does not say which state a platform shows. Literal platform checks (`Platform.OS`) already split
+//! the verify lists by platform.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+use std::path::Path;
+
+use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
+use oxc_ast::ast::*;
+use oxc_parser::Parser;
+use oxc_semantic::{AstNodes, NodeId, SemanticBuilder};
+use oxc_span::{GetSpan, SourceType, Span};
+use waterline_core::INIT;
+
+use crate::report::Report;
+
+/// One test that splits the changes a screen covers into two states.
+pub struct Split {
+    /// The declaration that holds the test.
+    pub site: u32,
+    /// The test as written, without a leading `!`.
+    pub test: String,
+    /// 1-based line of the test.
+    pub line: u32,
+    /// Items drawn when the test holds, with the line of the reference.
+    pub yes: Vec<(usize, u32)>,
+    /// Items drawn when it does not.
+    pub no: Vec<(usize, u32)>,
+}
+
+/// A branch a reference sits in: (test text, the side, the test's line).
+type Arm = (String, bool, u32);
+
+/// For each reference to a name in a declaration: the arms it sits in.
+struct Refs {
+    by_name: HashMap<String, Vec<Vec<Arm>>>,
+    /// Local name to (specifier, imported name), for imports.
+    imports: HashMap<String, (String, String)>,
+}
+
+/// What one review has read: each declaration's references, and each import's files.
+#[derive(Default)]
+pub struct Seen {
+    files: HashSet<String>,
+    refs: RefCell<HashMap<u32, Option<Rc<Refs>>>>,
+    resolved: RefCell<HashMap<(String, String), Vec<String>>>,
+}
+
+impl Seen {
+    pub fn new(rep: &Report) -> Seen {
+        Seen { files: rep.built.graph.files.iter().cloned().collect(), ..Default::default() }
+    }
+}
+
+impl Report<'_> {
+    /// The splits among `items` (index, chain from screen to change) on one screen. Empty when one state shows them
+    /// all, or when it cannot be told.
+    pub(crate) fn splits(&self, seen: &Seen, items: &[(usize, &[u32])]) -> Vec<Split> {
+        let mut out: BTreeMap<(u32, String), Split> = BTreeMap::new();
+        for (a, &(i, ca)) in items.iter().enumerate() {
+            for &(j, cb) in &items[a + 1..] {
+                let common = ca.iter().zip(cb).take_while(|(x, y)| x == y).count();
+                if common == 0 || common >= ca.len() || common >= cb.len() {
+                    continue;
+                }
+                let site = ca[common - 1];
+                let (na, nb) = (ca[common], cb[common]);
+                let refs = seen.refs.borrow_mut().entry(site).or_insert_with(|| self.refs_in(site).map(Rc::new)).clone();
+                let Some(refs) = refs else { continue };
+                let (Some(ra), Some(rb)) = (self.arms_of(seen, &refs, site, na), self.arms_of(seen, &refs, site, nb)) else {
+                    continue;
+                };
+                let Some((test, side, line)) = opposed(&ra, &rb) else { continue };
+                let s = out.entry((site, test.clone())).or_insert_with(|| Split { site, test, line, yes: Vec::new(), no: Vec::new() });
+                // The first reference's line: the last arm of each list holds it.
+                let at = |r: &[Vec<Arm>]| r.iter().filter_map(|arms| arms.last().map(|a| a.2)).min().unwrap_or(line);
+                let (la, lb) = (at(&ra), at(&rb));
+                let (yes, no) = if side { ((i, la), (j, lb)) } else { ((j, lb), (i, la)) };
+                if !s.yes.iter().any(|x| x.0 == yes.0) {
+                    s.yes.push(yes);
+                }
+                if !s.no.iter().any(|x| x.0 == no.0) {
+                    s.no.push(no);
+                }
+            }
+        }
+        let mut v: Vec<Split> = out.into_values().collect();
+        for s in &mut v {
+            s.yes.sort_unstable();
+            s.no.sort_unstable();
+        }
+        v
+    }
+
+    /// The arms of every reference in `site` to the next node of a chain, or None when none is found.
+    fn arms_of(&self, seen: &Seen, refs: &Refs, site: u32, next: u32) -> Option<Vec<Vec<Arm>>> {
+        let g = &self.built.graph;
+        let (sf, nf) = (g.node_file[site as usize], g.node_file[next as usize]);
+        let name = &g.node_name[next as usize];
+        let from = self.file(sf);
+        let mut found: Vec<Vec<Arm>> = Vec::new();
+        for (local, arms) in &refs.by_name {
+            let hit = match refs.imports.get(local) {
+                Some((spec, imported)) => {
+                    (imported == name || imported == "default" || imported == "*")
+                        && seen
+                            .resolved
+                            .borrow_mut()
+                            .entry((from.to_string(), spec.clone()))
+                            .or_insert_with(|| crate::resolve::Resolver::new(self.cfg, &seen.files).resolve(from, spec))
+                            .iter()
+                            .any(|f| f == self.file(nf))
+                }
+                None => sf == nf && local == name,
+            };
+            if hit {
+                found.extend(arms.iter().cloned());
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    }
+
+    /// Parse the file of `site` and collect, per top-level name, the arms of each reference inside the declaration.
+    fn refs_in(&self, site: u32) -> Option<Refs> {
+        let g = &self.built.graph;
+        let file = self.file(g.node_file[site as usize]);
+        let text = std::fs::read_to_string(self.cfg.root.join(file)).ok()?;
+        let name = &g.node_name[site as usize];
+        // The declaration's lines; the screen's top-level code is the whole file.
+        let lines = if name == INIT { None } else { Some(self.built.ranges.get(file)?.iter().find(|r| &r.0 == name).map(|r| (r.1, r.2))?) };
+        let alloc = Allocator::default();
+        let st = SourceType::from_path(Path::new(file)).unwrap_or_default();
+        let ret = Parser::new(&alloc, &text, st).parse();
+        if ret.fatal_error {
+            return None;
+        }
+        let line_starts: Vec<u32> =
+            std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
+        let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
+        let sem = SemanticBuilder::new().with_build_nodes(true).build(&ret.program).semantic;
+        let (scoping, nodes) = (sem.scoping(), sem.nodes());
+        let mut imports = HashMap::new();
+        for st in &ret.program.body {
+            if let Statement::ImportDeclaration(d) = st {
+                for s in d.specifiers.iter().flatten() {
+                    let (local, imported) = match s {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.name.to_string(), s.imported.name().to_string()),
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.name.to_string(), "default".into()),
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => (s.local.name.to_string(), "*".into()),
+                    };
+                    imports.insert(local, (crate::parse::js_text(d.source.value), imported));
+                }
+            }
+        }
+        let mut by_name: HashMap<String, Vec<Vec<Arm>>> = HashMap::new();
+        for sym in scoping.iter_bindings_in(scoping.root_scope_id()) {
+            for &rid in scoping.get_resolved_reference_ids(sym) {
+                let at = scoping.get_reference(rid).node_id();
+                let pos = nodes.get_node(at).span().start;
+                let l = line(pos);
+                if lines.is_some_and(|(a, b)| l < a || l > b) {
+                    continue;
+                }
+                let mut arms = arms(nodes, at, &text, &line);
+                // The reference's own line, last: `splits` reads it from there.
+                arms.push((String::new(), true, l));
+                by_name.entry(scoping.symbol_name(sym).to_string()).or_default().push(arms);
+            }
+        }
+        Some(Refs { by_name, imports })
+    }
+}
+
+/// A test that every reference of `a` sits on one side of and every reference of `b` on the other: (test, the side
+/// of `a`, the test's line).
+fn opposed(a: &[Vec<Arm>], b: &[Vec<Arm>]) -> Option<(String, bool, u32)> {
+    let common = |r: &[Vec<Arm>]| -> BTreeSet<(String, bool, u32)> {
+        let sets: Vec<BTreeSet<(String, bool, u32)>> =
+            r.iter().map(|arms| arms.iter().filter(|x| !x.0.is_empty()).cloned().collect()).collect();
+        let mut it = sets.into_iter();
+        let first = it.next().unwrap_or_default();
+        it.fold(first, |acc, s| {
+            // Lines can differ for the same test (`wide && <A/>`, `!wide && <B/>`): match on test and side.
+            acc.into_iter().filter(|x| s.iter().any(|y| y.0 == x.0 && y.1 == x.1)).collect()
+        })
+    };
+    let (ca, cb) = (common(a), common(b));
+    ca.into_iter().find(|x| cb.iter().any(|y| y.0 == x.0 && y.1 != x.1))
+}
+
+/// The branches around a reference, innermost first.
+fn arms(nodes: &AstNodes, at: NodeId, text: &str, line: &dyn Fn(u32) -> u32) -> Vec<Arm> {
+    let mut out = Vec::new();
+    let mut prev = nodes.get_node(at).span();
+    let arm = |e: &Expression, side: bool| -> Arm {
+        let (t, flip) = test_text(e, text);
+        (t, side != flip, line(e.span().start))
+    };
+    for a in nodes.ancestor_ids(at) {
+        match nodes.kind(a) {
+            AstKind::IfStatement(s) => {
+                if s.consequent.span() == prev {
+                    out.push(arm(&s.test, true));
+                } else if s.alternate.as_ref().is_some_and(|x| x.span() == prev) {
+                    out.push(arm(&s.test, false));
+                }
+            }
+            AstKind::ConditionalExpression(c) => {
+                if c.consequent.span() == prev {
+                    out.push(arm(&c.test, true));
+                } else if c.alternate.span() == prev {
+                    out.push(arm(&c.test, false));
+                }
+            }
+            AstKind::LogicalExpression(l) if l.right.span() == prev => match l.operator {
+                LogicalOperator::And => out.push(arm(&l.left, true)),
+                LogicalOperator::Or => out.push(arm(&l.left, false)),
+                _ => {}
+            },
+            AstKind::BlockStatement(b) => out.extend(returned_before(&b.body, prev, &arm)),
+            AstKind::FunctionBody(b) => out.extend(returned_before(&b.statements, prev, &arm)),
+            _ => {}
+        }
+        prev = nodes.get_node(a).span();
+    }
+    out
+}
+
+/// The `if (x) return ...` statements before the one at `prev` in a block: the code after one runs only when its
+/// test fails.
+fn returned_before(body: &[Statement], prev: Span, arm: &dyn Fn(&Expression, bool) -> Arm) -> Vec<Arm> {
+    let Some(i) = body.iter().position(|s| s.span() == prev) else { return Vec::new() };
+    body[..i]
+        .iter()
+        .filter_map(|s| match s {
+            Statement::IfStatement(s) if s.alternate.is_none() && returns(&s.consequent) => Some(arm(&s.test, false)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A statement that always returns: `return`, or a block that ends in one.
+fn returns(s: &Statement) -> bool {
+    match s {
+        Statement::ReturnStatement(_) => true,
+        Statement::BlockStatement(b) => b.body.last().is_some_and(returns),
+        _ => false,
+    }
+}
+
+/// A test as text without spaces or parentheses, and whether an odd number of `!` was stripped from it.
+fn test_text(e: &Expression, text: &str) -> (String, bool) {
+    let mut e = e.without_parentheses();
+    let mut flip = false;
+    while let Expression::UnaryExpression(u) = e {
+        if u.operator != UnaryOperator::LogicalNot {
+            break;
+        }
+        flip = !flip;
+        e = u.argument.without_parentheses();
+    }
+    let s = e.span();
+    let t: String = text[s.start as usize..s.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
+    (t, flip)
+}

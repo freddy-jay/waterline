@@ -67,6 +67,11 @@ waterline prints is named here, so this list cannot fall behind the code.
   - `screens` (only with `--all`): `draws`, `data`, `types` (screens) and `layouts` (layout hits)
 - `verify`: `ios`, `android`, `web`, each a list of `screen`, `platform`, `covers` (row ids). Opening the screens of a
   platform checks every row that reaches a screen on that platform.
+  - `states` (only when there are some): the screen draws some of the rows it covers in branches that never render
+    together (`if (wide) return <A/>`, then `return <B/>`), so one visit shows only one side. One entry per test:
+    `test` (as written, without a leading `!`), `line` (of the test), `when_true` and `otherwise` (the rows drawn on
+    each side: `id`, and `line` of the reference), `site` (the declaration that holds the test: `id`, `file`). Which
+    side a platform or a screen width shows is not known.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
   `layouts` (layout hits)
@@ -80,6 +85,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `changed[]`: `id`, `file`, `declarations` (`id`, `name`, `line`), `timing`, `draws`, `url_count`, `urls`,
   `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`
 - `verify`: `ios`, `android`, `web`, each a list of `url`, `covers` (row ids)
+  - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `skipped`: a count

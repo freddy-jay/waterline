@@ -1,0 +1,1 @@
+{ "name": "fixture-states", "private": true, "dependencies": { "expo-router": "*", "react": "*" } }
