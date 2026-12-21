@@ -710,8 +710,8 @@ workout = ["programs"]
   declarations it reports possible reasons, including test-only references, unreachable callers, tooling
   and shared packages with external consumers. Review the findings before deleting anything.
 - **Runtime import cycles.** Each group includes a shortest cycle through its first file by path.
-  Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports and
-  references to or between SQL files are excluded.
+  Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports,
+  references to or between SQL files and calls to edge functions are excluded.
 
 Use `--architecture --diff [BASE]` to see only new forbidden edges and new cycles, with counts for existing
 issues. Waterline reads the merge base into a temporary directory, applies the same feature map and removes

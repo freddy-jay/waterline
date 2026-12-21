@@ -286,8 +286,9 @@ With sets picked:
 - `cycle_count`: every runtime import cycle. `cycles`: load-time cycles first, then those only a dynamic `import()`
   closes; each `files` (how many in the set), `path` (one shortest
   cycle through its first file by path, that file again at the end), `lazy` (closed only by a dynamic `import()`) and `new` (with `--diff`: no base cycle holds all its files). With `--diff`
-  and no `--all`, only new cycles are listed. References to and between SQL files are not imports: they are in `pairs`, never in
-  `cycles`, `fan_in` or `fan_out`.
+  and no `--all`, only new cycles are listed. References to and between SQL files, and calls
+  to edge functions (`.functions.invoke('x')`, a function URL), are not imports: they are in `pairs`, never in `cycles`,
+  `fan_in` or `fan_out`.
 
 ## Errors
 
