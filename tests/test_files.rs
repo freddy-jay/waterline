@@ -58,3 +58,23 @@ fn review_carries_the_tests() {
     // Compact: files only, no chains.
     assert!(v["tests"]["direct"][0].get("chain").is_none());
 }
+
+#[test]
+fn lookalikes_by_name_without_a_use() {
+    let v = run("tests", &["src/components/ui/Button.tsx:Button", "--lookalikes"]);
+    let g = &v["lookalikes"][0];
+    assert_eq!(g["of"], "src/components/ui/Button.tsx:Button");
+    let c = g["candidates"].as_array().unwrap();
+    let names: Vec<&str> = c.iter().map(|x| x["name"].as_str().unwrap()).collect();
+    // ToolbarButton uses Button; FancyButton only wraps StepButton. Same parts first, then name only.
+    assert_eq!(names, ["StepButton", "LinkButton"]);
+    assert_eq!(c[0]["strength"], "parts");
+    assert_eq!(c[0]["shares"], serde_json::json!(["useTheme"]));
+    assert_eq!(c[0]["screens"], 1);
+    assert_eq!(c[0]["urls"], serde_json::json!(["/about"]));
+    assert_eq!(c[0]["line"], 2);
+    assert_eq!(c[1]["strength"], "name");
+    // The flags compose: one answer with both sections.
+    let both = run("tests", &["src/components/ui/Button.tsx:Button", "--lookalikes", "--tests"]);
+    assert!(both["tests"].is_object() && both["lookalikes"].is_array());
+}

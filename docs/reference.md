@@ -30,6 +30,7 @@ Use `--doctor` to troubleshoot.
 | Which declarations did the branch change? | `waterline --diff [BASE]` |
 | What should I open to check those changes? | `waterline --review [--diff BASE]` |
 | Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
+| Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
@@ -135,6 +136,29 @@ lists every one.
 
 Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, and imports built at
 runtime.
+
+## Own versions of a component
+
+`--lookalikes` lists components that may be their own version of a changed component, to find what a redesign
+should also move to the shared one. It works with files, `--diff`, `--review` and `--tests`
+(`waterline Button.tsx --tests --lookalikes` answers both before a redesign).
+
+```text
+Lookalikes of Button: 2 (a name ending in Button, and no use of it: candidates, not proof)
+  StepButton  src/components/StepButton.tsx:2  1 screen
+    name ends in Button; does not use Button; uses useTheme as Button does
+  Name only, no shared parts (weaker; often a wrapper of something else):
+  LinkButton  src/components/StepButton.tsx:4  1 screen
+    name ends in Button; does not use Button
+```
+
+A changed component is a capitalised declaration in a `.tsx`, `.jsx` or `.js` file. A candidate is a component in
+another file whose name ends in its name (`StepButton`, or `Button` itself), that does not use it and is not used by
+it, and does not only wrap another candidate. Candidates that use the same components or hooks as the changed one come
+first, then those with only the name; in each, the most screens first. Text lists 20; `--all` lists every one.
+
+This is a heuristic. A copy with another name is missed, and a candidate can be a different thing with a similar
+name (a tab, a share image). Read each one before you move it.
 
 ## CI and exit codes
 

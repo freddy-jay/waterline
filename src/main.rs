@@ -9,6 +9,7 @@ mod graph;
 mod hook;
 mod html;
 mod init;
+mod lookalikes;
 mod parse;
 mod report;
 mod resolve;
@@ -112,6 +113,11 @@ struct Cli {
     /// that runs them. With files, --diff or --review; alone, it checks the branch as --diff does. Works with --json.
     #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
     tests: bool,
+    /// List components that may be their own version of a changed component: a name that ends in its name, and no
+    /// use of it. Each with the reason, file:line and the screens it draws on. Works with files, --diff, --review,
+    /// --tests and --json.
+    #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
+    lookalikes: bool,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -398,7 +404,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     // `--brief` or `--review` alone checks the branch, as the hook does.
-    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests) && cli.targets.is_empty()) {
+    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
@@ -430,6 +436,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         (starts, changed)
     };
+    let extra = report::Extras { tests, lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)) };
     if cli.review || cli.compact {
         let base = match &diff_arg {
             Some(b) => {
@@ -439,7 +446,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             None => None,
         };
-        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, tests.as_ref());
+        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &extra);
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
@@ -450,9 +457,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let impact = if changed.is_empty() { waterline_core::Impact::default() } else { engine.impact(&starts) };
     if cli.json {
         let mut v = rep.impact_value(&changed, &skipped, &impact);
-        if let Some(t) = &tests {
-            v["tests"] = t.json(&rep, cli.compact);
-        }
+        extra.add_json(&rep, &mut v, cli.compact);
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
         if changed.is_empty() {
@@ -461,9 +466,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rep.text_impact(&changed, &impact, cli.all);
         }
         rep.text_skipped(&skipped);
-        if let Some(t) = &tests {
-            t.text(&rep, cli.all);
-        }
+        extra.text(&rep, cli.all);
     }
     if changed.is_empty() {
         return Ok(ExitCode::SUCCESS);

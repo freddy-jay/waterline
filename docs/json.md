@@ -97,6 +97,15 @@ With `--tests`, the impact and review answers get a `tests` key:
 
 With `--compact` the rows have no `chain`.
 
+## Lookalikes: `--lookalikes`
+
+With `--lookalikes`, the impact and review answers get a `lookalikes` key: one entry per changed component.
+
+- `of`: the component's id
+- `candidates[]`: `id`, `name`, `file`, `line`, `screens` (how many screens draw it), `url_count`, `urls` (the first
+  10), `shares` (components and hooks both use directly), `strength` (`parts` when `shares` is not empty, else
+  `name`), `reason` (one line)
+
 ## Screen: `waterline --screen <url>`
 
 - `graph`
