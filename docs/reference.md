@@ -439,9 +439,15 @@ What counts as one:
 - A named surface: a component whose name ends in a surface suffix (`FinishSheet`, `RowMenu`, `DeleteDialog`) and
   that renders a primitive (`Sheet`, `BottomSheet`, `Menu`, `Modal`, from a package or the app's own) or another
   named surface. `FinishSheetContent` and platform files (`FinishSheet.ios.tsx`) in the same directory are the same
-  surface. The id is `kind:Name`, with the directory added when two directories have one of that name.
+  surface. The id is `kind:Name`, with the directory added when two directories have one of that name. The kind is
+  the suffix's when it renders a primitive of that kind (a `ShareSheet` rendering a `Sheet` with a `PopUp` in a row
+  is `sheet:ShareSheet`), else that of the outermost primitive it renders.
 - A call: `Alert.alert('Finish this workout?')` is `alert:<Owner>/<title>`, where the owner is the declaration that
-  makes the call. A title is kept when the first argument is a plain string.
+  makes the call. A helper listed in `calls` gives one per call site too: `confirmDestructive({ title: 'Clear?' })`
+  in `Home` is `alert:Home/Clear?`.
+- A primitive drawn by a component that is not a named surface: `<Modal title="Finish?" />` in `Workout` is
+  `modal:Workout/Finish?`. The kind is the one `primitives` lists the name under, so put `AlertDialog` under
+  `alert` to get `alert:` ids. Icon packages do not count (`Menu` from `lucide-react`).
 - A notice: each key of a configured object of cards is `notice:<key>`. The spec is `file:Name` for a top-level
   `const Name = { ... }`, or `file:Function.name` for a local of a function (`const cards = { ... }` inside
   `NoticeSlot`); a bare name also finds a local when only one declaration of the file holds it. The file is its path
@@ -452,6 +458,14 @@ What counts as one:
 
 A spec that matches nothing, or a key that an earlier spec already made, is listed under "Problems with
 [surfaces]" by `--surfaces` and under "Notices" by `--doctor`, naming the part that failed: the file or the name.
+
+The title of a call is its first argument, or the `title` of an options object; the title of a primitive is its
+`title`. It is read from a plain string or from `t('key')`, resolved through the `locale` file (`t(key)` when it is
+not there). With no such title the id is `<kind>:<Owner>`, one for all of that owner's.
+
+`--surface` and `--journeys` accept other names for a titled one, as long as only one surface goes by it: the helper
+in place of the owner (`alert:confirmDestructive/Clear?`), the key in place of its text (`alert:Home/t(clear.title)`),
+and the id without its title (`alert:Home`).
 
 A surface is on the screens that draw one of its declarations. The rules are set under `[surfaces]` in
 [Config](#config); a list given there replaces the default.
@@ -478,7 +492,9 @@ Opens: 4
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
-  `ActionSheet` it opens), the control opens the popup, from the screens that draw it.
+  `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
+  nothing but a primitive (`FinishConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
+  its moves leave from it.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
 - A move comes from the screens that draw its declaration, from the popup it is part of (a sheet's button), and from
   the notice whose card draws it.
@@ -508,7 +524,7 @@ Write the main flows down once and check them on every change. A journeys file (
 { "lifter": [ { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish this workout?"] } ] }
 ```
 
-`waterline --journeys` fails with exit code 2 when a step names no screen or popup, or when no edge leads to a step
+`waterline --journeys` fails with exit code 2 when a step names no screen or popup (or several), or when no edge leads to a step
 from the one before (see [Which control opens what](#which-control-opens-what)). So a change that removes the button
 or the route breaks the check, not the user. Each step that connects shows the control that makes it.
 

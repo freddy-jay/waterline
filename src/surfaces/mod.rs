@@ -6,8 +6,10 @@
 //! - A named surface: a component whose name ends in a surface suffix (`FinishSheet`, `RowMenu`, `DeleteDialog`)
 //!   and that renders a primitive of a kind (`Sheet`, `Modal`, `Menu`, from a package or the app's own) or another
 //!   named surface. `XContent` is part of `X`, and a platform file (`X.ios.tsx`) is the same surface.
-//! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDestructive('Delete set?')`), is
-//!   `alert:<Owner>/<title>`, where the owner is the declaration that makes the call.
+//! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDestructive({ title: 'Delete set?' })`),
+//!   is `alert:<Owner>/<title>`, where the owner is the declaration that makes the call.
+//! - A primitive drawn by a component that is no named surface: `<Modal title="Finish?" />` in `Workout` is
+//!   `modal:Workout/Finish?`, or `modal:Workout` with no title.
 //! - A notice: each key of a configured object of cards is `notice:<key>`. The object is a top-level `const`
 //!   (`src/notices.ts:CARDS`) or a local of a function (`src/NoticeSlot.tsx:NoticeSlot.cards`), and the components
 //!   its values draw are inside the notice. A spec that matches nothing is a problem, reported by `--surfaces` and
@@ -128,8 +130,11 @@ pub struct Surface {
     pub nodes: Vec<u32>,
     /// What found it: `renders Sheet`, `calls Alert.alert`, `key of CARDS`.
     pub how: String,
-    /// For a notice, the components its card draws (`ResumeCard`): their moves leave from the notice.
+    /// Declarations whose moves leave from it: for a notice the components its card draws (`ResumeCard`), for a
+    /// drawn primitive the component when it draws nothing else.
     pub inside: Vec<u32>,
+    /// Other ids a journey may use for it: `alert:<helper>/<title>`, or the id with no title or with its key.
+    pub aliases: Vec<String>,
 }
 
 impl Surface {
@@ -141,6 +146,8 @@ impl Surface {
 
 pub struct Surfaces {
     pub list: Vec<Surface>,
+    /// Translation keys to text, from the configured locale file.
+    pub locale: Option<Value>,
     /// Configured rules that matched nothing or clash: `notices: src/x.tsx:cards: ...`.
     pub problems: Vec<String>,
 }
@@ -176,16 +183,50 @@ fn dir_of(f: &str) -> &str {
     f.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-pub fn find(rep: &Report) -> Surfaces {
+/// The name a call or an element is listed under: its declaration, or the file at the top level.
+fn owner_name<'r>(rep: &'r Report, n: u32) -> &'r str {
+    match rep.built.graph.node_name[n as usize].as_str() {
+        INIT => file_stem(rep.file(rep.built.graph.node_file[n as usize])),
+        name => name,
+    }
+}
+
+fn id_of(kind: &str, owner: &str, title: Option<&str>) -> String {
+    match title {
+        Some(t) => format!("{kind}:{owner}/{t}"),
+        None => format!("{kind}:{owner}"),
+    }
+}
+
+/// `a.b.c` in nested JSON, or the flat key.
+fn lookup(v: &Value, key: &str) -> Option<String> {
+    if let Some(s) = v.get(key).and_then(Value::as_str) {
+        return Some(s.to_string());
+    }
+    key.split('.').try_fold(v, |v, k| v.get(k)).and_then(Value::as_str).map(String::from)
+}
+
+/// A title as a reader sees it: `t(key)` resolved through the locale, when it can be.
+fn shown_title(locale: Option<&Value>, title: &str) -> String {
+    let key = title.strip_prefix("t(").and_then(|r| r.strip_suffix(')'));
+    key.and_then(|k| lookup(locale?, k)).unwrap_or_else(|| title.to_string())
+}
+
+/// Packages of icons, where `Menu` is a picture and not a menu.
+fn is_icons(spec: &str) -> bool {
+    ["icon", "lucide", "phosphor", "feather"].iter().any(|w| spec.contains(w))
+}
+
+pub fn find<'r>(rep: &'r Report) -> Surfaces {
     let g = &rep.built.graph;
     let rules = &rep.cfg.surfaces;
     let file_of = |n: u32| rep.file(g.node_file[n as usize]);
     let runtime = |n: u32| rep.engine.deps(n).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(t, _)| t);
     // The primitive kinds a node renders directly: a package component or an app declaration of that name.
-    let renders = |n: u32| -> Vec<(&str, String)> {
-        let mut out: Vec<(&str, String)> = Vec::new();
-        for (_, imported) in rep.built.packages.get(&n).into_iter().flatten() {
-            if let Some(k) = rules.primitive_kind(imported) {
+    let renders = |n: u32| -> Vec<(&'r str, String)> {
+        let mut out: Vec<(&'r str, String)> = Vec::new();
+        for (spec, imported) in rep.built.packages.get(&n).into_iter().flatten() {
+            if let Some(k) = rules.primitive_kind(imported).filter(|_| !is_icons(spec)) {
                 out.push((k, imported.clone()));
             }
         }
@@ -196,6 +237,22 @@ pub fn find(rep: &Report) -> Surfaces {
             }
         }
         out
+    };
+
+    // How deep a node draws an element of that name: its least depth, or none.
+    let depth = |n: u32, name: &str| -> Option<u32> {
+        rep.built.elements.get(&n).into_iter().flatten().filter(|(e, ..)| e == name).map(|(_, d, _)| *d).min()
+    };
+    // Of the primitives a named surface renders, the one of its suffix's kind (`ShareSheet` rendering `Sheet`, with a
+    // `PopUp` for a row), else the outermost.
+    let outermost = |n: u32, found: Vec<(&'r str, String)>| -> Option<(&'r str, String)> {
+        let own = rules.named(&g.node_name[n as usize]).map(|(_, s)| suffix_kind(s));
+        let by_depth = |(_, name): &(&str, String)| depth(n, name).unwrap_or(u32::MAX);
+        let suffixed: Vec<&(&str, String)> = found.iter().filter(|(k, _)| Some(*k) == own).collect();
+        match suffixed.into_iter().min_by_key(|x| by_depth(x)) {
+            Some(x) => Some(x.clone()),
+            None => found.into_iter().min_by_key(by_depth),
+        }
     };
 
     // Named surfaces: components ending in a suffix that render a primitive, or another named surface (repeat until
@@ -218,7 +275,7 @@ pub fn find(rep: &Report) -> Surfaces {
             if kind_of.contains_key(&n) {
                 continue;
             }
-            let found = renders(n).into_iter().next().or_else(|| {
+            let found = outermost(n, renders(n)).or_else(|| {
                 runtime(n).find_map(|t| kind_of.get(&t).map(|(k, _)| (*k, g.node_name[t as usize].clone())))
             });
             if let Some((k, via)) = found {
@@ -250,6 +307,7 @@ pub fn find(rep: &Report) -> Surfaces {
             nodes: Vec::new(),
             how: how.clone(),
             inside: Vec::new(),
+            aliases: Vec::new(),
         });
         s.nodes.push(n);
     }
@@ -283,33 +341,86 @@ pub fn find(rep: &Report) -> Surfaces {
         list.push(s);
     }
 
-    // Calls: one surface per (kind, owner, title).
-    let mut calls: BTreeMap<String, Surface> = BTreeMap::new();
-    for (&n, cs) in &rep.built.calls {
-        for (callee, title) in cs {
-            let Some(k) = rules.call_kind(callee) else { continue };
-            let owner = match g.node_name[n as usize].as_str() {
-                INIT => file_stem(file_of(n)).to_string(),
-                name => name.to_string(),
-            };
-            let id = match title {
-                Some(t) => format!("{k}:{owner}/{t}"),
-                None => format!("{k}:{owner}"),
-            };
-            let s = calls.entry(id.clone()).or_insert_with(|| Surface {
-                id,
-                kind: kind_static(k),
-                name: title.clone().unwrap_or_else(|| owner.clone()),
-                nodes: Vec::new(),
-                how: format!("calls {callee}"),
-                inside: Vec::new(),
-            });
-            if !s.nodes.contains(&n) {
-                s.nodes.push(n);
+    // Calls and drawn primitives: one surface per (kind, owner, title).
+    let locale: Option<Value> = rules.locale.as_ref().and_then(|p| {
+        let text = std::fs::read_to_string(rep.cfg.root.join(p)).ok()?;
+        serde_json::from_str(&text).ok()
+    });
+    let mut titled: BTreeMap<String, Surface> = BTreeMap::new();
+    let mut add = |n: u32, k: &str, raw: Option<&String>, how: String, helper: Option<&str>| -> String {
+        let owner = owner_name(rep, n);
+        let title = raw.map(|t| shown_title(locale.as_ref(), t));
+        let id = id_of(k, owner, title.as_deref());
+        let s = titled.entry(id.clone()).or_insert_with(|| Surface {
+            id: id.clone(),
+            kind: kind_static(k),
+            name: title.clone().unwrap_or_else(|| owner.to_string()),
+            nodes: Vec::new(),
+            how,
+            inside: Vec::new(),
+            aliases: Vec::new(),
+        });
+        if !s.nodes.contains(&n) {
+            s.nodes.push(n);
+        }
+        let mut also = vec![id_of(k, owner, None), id_of(k, owner, raw.map(String::as_str))];
+        also.extend(helper.map(|h| id_of(k, h, title.as_deref())));
+        for a in also {
+            if a != id && !s.aliases.contains(&a) {
+                s.aliases.push(a);
             }
         }
+        id
+    };
+    let mut callers: Vec<u32> = rep.built.calls.keys().copied().collect();
+    callers.sort_unstable();
+    for n in callers {
+        for (callee, title) in &rep.built.calls[&n] {
+            let Some(k) = rules.call_kind(callee) else { continue };
+            // `alert:confirmDestructive/<title>` names it too; `Alert.alert` is no helper.
+            let helper = (!callee.contains('.')).then_some(callee.as_str());
+            add(n, k, title.as_ref(), format!("calls {callee}"), helper);
+        }
     }
-    list.extend(calls.into_values());
+    let mut roots: Vec<(String, u32)> = Vec::new();
+    for n in 0..g.node_name.len() as u32 {
+        let name = &g.node_name[n as usize];
+        let Some(elements) = rep.built.elements.get(&n) else { continue };
+        if !is_component(name)
+            || rules.named(name).is_some()
+            || rules.primitive_kind(name).is_some()
+            || rep.built.reexports.contains(&n)
+            || crate::config::is_test_file(file_of(n))
+        {
+            continue;
+        }
+        let prims = renders(n);
+        // Per outermost element of the component, the surface it is.
+        let mut top: BTreeSet<Option<String>> = BTreeSet::new();
+        for (element, depth, title) in elements {
+            // `<DropdownMenu.Root>` is its `DropdownMenu`; the titles of its other parts are items, not popups.
+            let (base, part) = element.split_once('.').map_or((element.as_str(), false), |(b, _)| (b, true));
+            let id = prims
+                .iter()
+                .find(|(_, p)| p == base)
+                .map(|(k, p)| add(n, k, title.as_ref().filter(|_| !part), format!("draws {p}"), None));
+            if *depth == 0 {
+                top.insert(id);
+            }
+        }
+        // A component that is only a popup: showing it opens the popup, and its moves leave from it.
+        if top.len() == 1
+            && let Some(Some(id)) = top.pop_first()
+        {
+            roots.push((id, n));
+        }
+    }
+    for (id, n) in roots {
+        if let Some(s) = titled.get_mut(&id) {
+            s.inside.push(n);
+        }
+    }
+    list.extend(titled.into_values());
 
     // Notices: the keys of each configured object of cards, each with the components its value draws.
     let mut problems = Vec::new();
@@ -346,11 +457,12 @@ pub fn find(rep: &Report) -> Surfaces {
                 nodes: vec![owner],
                 how: format!("key of {name}"),
                 inside,
+                aliases: Vec::new(),
             });
         }
     }
     list.sort_by(|a, b| (KINDS.iter().position(|k| *k == a.kind), &a.id).cmp(&(KINDS.iter().position(|k| *k == b.kind), &b.id)));
-    Surfaces { list, problems }
+    Surfaces { list, locale, problems }
 }
 
 /// The source file a notice spec names: its path from the repo root, from a source root or from the app, with or
@@ -422,8 +534,20 @@ struct Placed {
 }
 
 impl Surfaces {
+    /// The surface of that id, else those that go by it as an alias.
+    pub fn named(&self, id: &str) -> Vec<&Surface> {
+        match self.list.iter().find(|s| s.id == id) {
+            Some(s) => vec![s],
+            None => self.list.iter().filter(|s| s.aliases.iter().any(|a| a == id)).collect(),
+        }
+    }
+
+    /// The one surface an id or an alias names.
     pub fn get(&self, id: &str) -> Option<&Surface> {
-        self.list.iter().find(|s| s.id == id)
+        match self.named(id).as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
     }
 
     fn place(&self, rep: &Report, s: &Surface) -> Placed {

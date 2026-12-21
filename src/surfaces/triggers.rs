@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::scan::element_title;
 use crate::parse::{link_of, static_string};
 
 /// A label as written: plain text, or a translation key that a locale file may resolve.
@@ -31,9 +32,9 @@ pub struct Trigger {
 pub enum Target {
     /// An app path (`/workout/*`).
     Link(String),
-    /// A component the file shows by state.
-    Component(String),
-    /// A call that may open a popup: (callee as written, first string argument).
+    /// A component the file shows by state, with its `title`.
+    Component(String, Option<String>),
+    /// A call that may open a popup: (callee as written, title).
     Call(String, Option<String>),
 }
 
@@ -94,8 +95,8 @@ pub struct Triggers {
     states: HashMap<String, String>,
     /// Elements with a handler: (position, trigger, what the handler does).
     handlers: Vec<Handler>,
-    /// Components shown by state: (component name, condition).
-    shows: Vec<(String, Cond)>,
+    /// Components shown by state: (component name, its title, condition).
+    shows: Vec<(String, Option<String>, Cond)>,
     /// Every navigation and call, to keep the ones no handler makes.
     all: Vec<(u32, Act)>,
 }
@@ -132,7 +133,7 @@ fn attr_expr<'b, 'a>(a: &'b JSXAttribute<'a>) -> Option<&'b Expression<'a>> {
 }
 
 /// `t('key')`, `i18n.t('key')`, `translate('key')` as a key.
-fn translation(e: &Expression) -> Option<String> {
+pub fn translation(e: &Expression) -> Option<String> {
     let Expression::CallExpression(c) = e.without_parentheses() else { return None };
     let name = match c.callee.without_parentheses() {
         Expression::Identifier(i) => i.name.as_str(),
@@ -277,9 +278,10 @@ fn value_of(e: Option<&Expression>) -> Value {
     }
 }
 
-fn jsx_name(e: &Expression) -> Option<String> {
+/// The name and the title of an element.
+fn jsx_name(e: &Expression) -> Option<(String, Option<String>)> {
     match e.without_parentheses() {
-        Expression::JSXElement(el) => element_name(&el.opening_element.name),
+        Expression::JSXElement(el) => Some((element_name(&el.opening_element.name)?, element_title(&el.opening_element))),
         _ => None,
     }
 }
@@ -335,7 +337,7 @@ impl Triggers {
                     Act::Set(setter, v) if v != Value::Off => self
                         .shows
                         .iter()
-                        .filter(|(_, c)| {
+                        .filter(|(_, _, c)| {
                             let (var, want) = match c {
                                 Cond::Var(var) => (var, None),
                                 Cond::Eq(var, lit) => (var, Some(lit)),
@@ -343,7 +345,7 @@ impl Triggers {
                             self.states.get(var) == Some(&setter)
                                 && want.is_none_or(|lit| v == Value::Lit(lit.clone()))
                         })
-                        .map(|(name, _)| ("opens", Target::Component(name.clone())))
+                        .map(|(name, title, _)| ("opens", Target::Component(name.clone(), title.clone())))
                         .collect(),
                     _ => vec![],
                 };
@@ -436,7 +438,7 @@ impl<'a> Visit<'a> for Triggers {
             } else if is_setter(&name) && !name.contains('.') {
                 self.act(pos, Act::Set(name.clone(), value_of(first)));
             } else if !SKIP.contains(&name.as_str()) {
-                let title = first.and_then(static_string);
+                let title = crate::surfaces::scan::call_title(first);
                 if title.is_some() || name.contains('.') {
                     self.act(pos, Act::Call(name.clone(), title));
                 }
@@ -450,16 +452,16 @@ impl<'a> Visit<'a> for Triggers {
 
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
         if it.operator == LogicalOperator::And
-            && let (Some(name), Some(c)) = (jsx_name(&it.right), cond_of(&it.left))
+            && let (Some((name, title)), Some(c)) = (jsx_name(&it.right), cond_of(&it.left))
         {
-            self.shows.push((name, c));
+            self.shows.push((name, title, c));
         }
         walk::walk_logical_expression(self, it);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        if let (Some(name), Some(c)) = (jsx_name(&it.consequent), cond_of(&it.test)) {
-            self.shows.push((name, c));
+        if let (Some((name, title)), Some(c)) = (jsx_name(&it.consequent), cond_of(&it.test)) {
+            self.shows.push((name, title, c));
         }
         walk::walk_conditional_expression(self, it);
     }
@@ -504,7 +506,7 @@ impl<'a> Visit<'a> for Triggers {
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
                 && let Some(c) = cond_of(e)
             {
-                self.shows.push((n.clone(), c));
+                self.shows.push((n.clone(), element_title(&it.opening_element), c));
             }
             self.visit_jsx_attribute_item(item);
         }
@@ -576,9 +578,9 @@ mod tests {
             vec![
                 (None, "replace", Target::Link("/login".into())),
                 (s("Button \"Finish\""), "opens", Target::Call("Alert.alert".into(), s("Finish this workout?"))),
-                (s("Item \"Delete\""), "opens", Target::Component("DeleteDialog".into())),
+                (s("Item \"Delete\""), "opens", Target::Component("DeleteDialog".into(), None)),
                 (s("Link \"See all\""), "link", Target::Link("/history".into())),
-                (s("Pressable \"More\""), "opens", Target::Component("EndSheet".into())),
+                (s("Pressable \"More\""), "opens", Target::Component("EndSheet".into(), None)),
                 (s("Pressable t(edit.title)"), "push", Target::Link("/program/edit".into())),
             ]
         );

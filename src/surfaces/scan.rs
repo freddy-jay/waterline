@@ -1,5 +1,6 @@
 //! What the surface layer needs from one parsed file, beside the declaration graph: calls that may open a popup
-//! (`Alert.alert('Delete?')`, `confirmDestructive('Delete?')`) with their first string argument, and the keys of
+//! (`Alert.alert('Delete?')`, `confirmDestructive({ title: t('delete.title') })`) with their title, the components
+//! each declaration draws (`<AlertDialog title="Finish?" />`) with how deep and their title, and the keys of
 //! object literals held in a `const` (a table of notice cards), at the top level or inside a component. Positions
 //! only: `parse` gives each to the declarations that hold it.
 
@@ -11,15 +12,53 @@ use crate::parse::static_string;
 /// Calls and object keys, with their source position.
 #[derive(Default)]
 pub struct Scan {
-    /// (position, callee as written: `Alert.alert`, `confirm`, first argument when it is a plain string).
+    /// (position, callee as written: `Alert.alert`, `confirm`, its title as `call_title` reads it).
     pub calls: Vec<(u32, String, Option<String>)>,
+    /// Every capitalised JSX element: (position, name as written, how many elements and fragments it is inside, its
+    /// `title`).
+    pub elements: Vec<(u32, String, u32, Option<String>)>,
     /// Every `const X = { ... }`, top level or inside a function: (position, `X`, its keys, each with the components its
     /// value draws: `{ unfinished: <ResumeCard /> }`).
     pub objects: Vec<(u32, String, Keys)>,
+    depth: u32,
 }
 
 /// The keys of an object literal, each with the components its value draws.
 pub type Keys = Vec<(String, Vec<String>)>;
+
+/// The title a call or an element gives its popup: a plain string, or `t('key')` kept as `t(key)` for the locale
+/// to resolve.
+pub fn title_of(e: &Expression) -> Option<String> {
+    let e = e.without_parentheses();
+    static_string(e).or_else(|| super::triggers::translation(e).map(|k| format!("t({k})")))
+}
+
+/// The title of a call: its first argument as `title_of` reads it, or the `title` of an options object
+/// (`confirmDestructive({ title, message })`).
+pub fn call_title(first: Option<&Expression>) -> Option<String> {
+    let e = first?.without_parentheses();
+    title_of(e).or_else(|| match e {
+        Expression::ObjectExpression(o) => o.properties.iter().find_map(|p| match p {
+            ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|k| k.as_str() == Some("title")) => {
+                title_of(&p.value)
+            }
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// The `title` of an element, as `title_of` reads it.
+pub fn element_title(o: &JSXOpeningElement) -> Option<String> {
+    o.attributes.iter().find_map(|a| match a {
+        JSXAttributeItem::Attribute(a) if matches!(&a.name, JSXAttributeName::Identifier(i) if i.name == "title") => match &a.value {
+            Some(JSXAttributeValue::StringLiteral(s)) => Some(crate::parse::js_text(s.value)),
+            Some(JSXAttributeValue::ExpressionContainer(c)) => c.expression.as_expression().and_then(title_of),
+            _ => None,
+        },
+        _ => None,
+    })
+}
 
 /// Callees never worth keeping: translation and module calls take a string but open nothing.
 const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
@@ -38,7 +77,7 @@ pub fn callee(e: &Expression) -> Option<String> {
 impl<'a> Visit<'a> for Scan {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Some(name) = callee(&it.callee).filter(|n| !SKIP.contains(&n.as_str())) {
-            let title = it.arguments.first().and_then(|a| a.as_expression()).and_then(static_string);
+            let title = call_title(it.arguments.first().and_then(|a| a.as_expression()));
             // A call with no string first argument is kept only as a member call (`Alert.alert(t('x'))`): a plain
             // `f(x)` is too common to keep.
             if title.is_some() || name.contains('.') {
@@ -46,6 +85,23 @@ impl<'a> Visit<'a> for Scan {
             }
         }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        let o = &it.opening_element;
+        if let Some(name) = element_name(&o.name).filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())) {
+            let title = element_title(o);
+            self.elements.push((it.span.start, name, self.depth, title));
+        }
+        self.depth += 1;
+        walk::walk_jsx_element(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_jsx_fragment(&mut self, it: &JSXFragment<'a>) {
+        self.depth += 1;
+        walk::walk_jsx_fragment(self, it);
+        self.depth -= 1;
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
@@ -62,17 +118,21 @@ impl<'a> Visit<'a> for Scan {
 #[derive(Default)]
 struct Drawn(Vec<String>);
 
+/// `Sheet`, or `Menu.Item` for a member of an identifier.
+fn element_name(n: &JSXElementName) -> Option<String> {
+    match n {
+        JSXElementName::IdentifierReference(i) => Some(i.name.to_string()),
+        JSXElementName::MemberExpression(m) => match &m.object {
+            JSXMemberExpressionObject::IdentifierReference(o) => Some(format!("{}.{}", o.name, m.property.name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl<'a> Visit<'a> for Drawn {
     fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
-        let name = match &it.name {
-            JSXElementName::IdentifierReference(i) => Some(i.name.to_string()),
-            JSXElementName::MemberExpression(m) => match &m.object {
-                JSXMemberExpressionObject::IdentifierReference(o) => Some(format!("{}.{}", o.name, m.property.name)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(n) = name.filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+        if let Some(n) = element_name(&it.name).filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
             && !self.0.contains(&n)
         {
             self.0.push(n);

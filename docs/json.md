@@ -195,7 +195,7 @@ With `--compact` the `reached` rows have no `chain`.
 ## Surfaces: `waterline --surfaces` and `--surface <id>`
 
 - `surfaces[]`: `id` (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`, `notice:streak`), `kind` (`sheet`,
-  `menu`, `modal`, `alert`, `toast` or `notice`), `name`, `how` (`renders Sheet`, `calls Alert.alert`,
+  `menu`, `modal`, `alert`, `toast` or `notice`), `name`, `how` (`renders Sheet`, `draws Modal`, `calls Alert.alert`,
   `key of CARDS`), `declarations[]` (`id`, `line`), `screens` (how many show it), `url_count`, `urls`
 - `edges[]`: every move the app makes, as below
 - `problems[]`: the `[surfaces]` rules that matched nothing or clash, as text naming the part that failed
@@ -213,7 +213,8 @@ not in the locale file), `declaration`, `file`, `line`
 
 - `ok`: every journey connects (the exit code is 2 when not)
 - `journeys[]`: `persona`, `name`, `ok`, `steps[]`: `id`, `edge` (the edge from the step before, or null for the first
-  step and a broken one), `problem` (null, `names no screen or popup`, or `no edge from <id>`)
+  step and a broken one), `problem` (null, `names no screen or popup`, `names <n> popups: ...` or
+  `no edge from <id>`)
 
 ## Top: `waterline --top`
 

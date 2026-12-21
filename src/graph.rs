@@ -48,6 +48,8 @@ pub struct Built {
     pub packages: HashMap<u32, Vec<(String, String)>>,
     pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
     pub objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>>,
+    /// Per node, the capitalised elements it draws: (name, how many elements it is inside, `title`).
+    pub elements: HashMap<u32, Vec<(String, u32, Option<String>)>>,
     /// Per node, the moves it makes (navigations and popups opened), with the control that makes each.
     pub moves: HashMap<u32, Vec<crate::surfaces::triggers::Edge>>,
     /// With `[system]`: the database, entry points beside the screens, and how sure each crossing is.
@@ -523,6 +525,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
     let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
     let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::new();
+    let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::new();
     let mut moves: Vec<(u32, Vec<(u32, crate::surfaces::triggers::Move)>)> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
@@ -566,6 +569,9 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             }
             if !d.objects.is_empty() {
                 objects.insert(id, d.objects.clone());
+            }
+            if !d.elements.is_empty() {
+                elements.insert(id, d.elements.clone());
             }
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
@@ -918,6 +924,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         packages,
         calls,
         objects,
+        elements,
         moves: move_edges,
         system,
     })

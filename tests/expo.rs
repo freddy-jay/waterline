@@ -1661,3 +1661,93 @@ fn a_notice_card_held_in_a_local_connects_its_screen_to_where_the_card_goes() {
     assert_eq!(steps[2]["edge"]["trigger"]["label"], "Resume", "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
+    let dir = std::env::temp_dir().join(format!("waterline-popup-ids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let journeys = r#"{ "listener": [
+        { "name": "Finish", "steps": ["screen:/player", "modal:FinishConfirm/Finish this session?", "screen:/done"] },
+        { "name": "Clear, by the helper", "steps": ["screen:/", "alert:confirmDestructive/Clear the list?"] },
+        { "name": "Clear, with no title", "steps": ["screen:/", "alert:Home"] },
+        { "name": "Info", "steps": ["screen:/player", "modal:Player/About"] },
+        { "name": "Two of them", "steps": ["alert:Player"] }
+    ] }"#;
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "waterline.toml",
+            "[surfaces]\nprimitives = { sheet = [\"Sheet\"], menu = [\"PopUp\", \"Menu\"], modal = [\"AlertDialog\"] }\ncalls = { alert = [\"Alert.alert\", \"confirmDestructive\"] }\nlocale = \"en.json\"\n",
+        ),
+        ("en.json", r#"{ "finish": { "title": "Finish this session?" }, "clear": { "title": "Clear the list?" } }"#),
+        ("waterline.journeys.json", journeys),
+        ("ui/PopUp.tsx", "export function PopUp() { return null; }\n"),
+        ("ui/Sheet.tsx", "export function Sheet({ children }) { return children; }\n"),
+        ("ui/AlertDialog.tsx", "export function AlertDialog() { return null; }\n"),
+        // The menu is imported first and drawn inside the sheet.
+        (
+            "components/ShareSheet.tsx",
+            "import { PopUp } from '../ui/PopUp';\nimport { Sheet } from '../ui/Sheet';\nexport function ShareSheet() { return <Sheet><Row><PopUp title=\"Sort\" /></Row></Sheet>; }\n",
+        ),
+        // No suffix, and nothing but the primitive: the component is the popup.
+        (
+            "components/FinishConfirm.tsx",
+            "import { router } from 'expo-router';\nimport { AlertDialog } from '../ui/AlertDialog';\nexport function FinishConfirm({ visible }) {\n  return <AlertDialog visible={visible} title={t('finish.title')} onConfirm={() => router.replace('/done')} />;\n}\n",
+        ),
+        (
+            "lib/confirm.ts",
+            "import { Alert } from 'react-native';\nfunction ask(title) { Alert.alert(title); }\nexport function confirmDestructive({ title }) { ask(title); }\n",
+        ),
+        // `Menu` from an icon package is a picture.
+        (
+            "app/index.tsx",
+            "import { Menu } from 'lucide-react-native';\nimport { ShareSheet } from '../components/ShareSheet';\nimport { confirmDestructive } from '../lib/confirm';\nexport default function Home() {\n  return <><Menu /><ShareSheet /><Button title=\"Clear\" onPress={() => confirmDestructive({ message: 'x', title: t('clear.title') })} /></>;\n}\n",
+        ),
+        (
+            "app/player.tsx",
+            "import { useState } from 'react';\nimport { Alert } from 'react-native';\nimport { AlertDialog } from '../ui/AlertDialog';\nimport { FinishConfirm } from '../components/FinishConfirm';\nexport default function Player() {\n  const [open, setOpen] = useState(false);\n  const [info, setInfo] = useState(false);\n  const a = () => Alert.alert('One');\n  const b = () => Alert.alert('Two');\n  return <><Button title=\"Finish\" onPress={() => setOpen(true)} /><Button title=\"Info\" onPress={() => setInfo(true)} /><FinishConfirm visible={open} /><AlertDialog title=\"About\" visible={info} /><AlertDialog visible={false} title={t('gone.key')} /></>;\n}\n",
+        ),
+        ("app/done.tsx", "export default function Done() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--surfaces"]);
+    assert_eq!(code, 0, "{v}");
+    let ids: Vec<&str> = v["surfaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "sheet:ShareSheet",
+            "modal:FinishConfirm/Finish this session?",
+            "modal:Player/About",
+            "modal:Player/t(gone.key)",
+            "alert:Home/Clear the list?",
+            "alert:Player/One",
+            "alert:Player/Two",
+            "alert:ask",
+        ],
+        "{v}"
+    );
+    assert_eq!(v["surfaces"][0]["how"], "renders Sheet", "{v}");
+
+    let (v, code) = run_in(&dir, &["--journeys"]);
+    assert_eq!(code, 2, "{v}");
+    let j = v["journeys"].as_array().unwrap();
+    for x in &j[..4] {
+        assert_eq!(x["ok"], true, "{x}");
+    }
+    let label = |i: usize, s: usize| j[i]["steps"][s]["edge"]["trigger"]["label"].clone();
+    assert_eq!((label(0, 1), label(1, 1), label(3, 1)), ("Finish".into(), "Clear".into(), "Info".into()), "{v}");
+    assert_eq!(j[4]["steps"][0]["problem"], "names 2 popups: alert:Player/One, alert:Player/Two", "{v}");
+
+    // An alias names the surface for `--surface` too.
+    let (v, code) = run_in(&dir, &["--surface", "alert:confirmDestructive/Clear the list?"]);
+    assert_eq!((code, v["surface"]["id"].as_str()), (0, Some("alert:Home/Clear the list?")), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
