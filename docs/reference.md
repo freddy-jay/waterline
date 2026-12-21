@@ -86,8 +86,9 @@ to change the scope. Each row gives the affected screen and URL counts and a cha
 Waterline groups declarations from the same file when they reach the same screens with the same timing.
 
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
-that reaches at least half the screens and at least eight screens is marked `broad`. Waterline picks screens
-for narrower changes first, then adds a screen for a broad change only if necessary.
+that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
+8/16 screens]`): only those screens show it. Waterline picks screens for narrower changes first, then adds a
+screen for a broad change only if necessary.
 
 If a change reaches only a layout, a selected screen under that layout can cover it on the applicable platforms.
 Review the remaining layout changes under “Not covered by these screens”. The checklist can omit other routes
