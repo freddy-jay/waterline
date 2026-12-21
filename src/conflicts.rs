@@ -356,7 +356,6 @@ impl<'a> Repo<'a> {
         let load = || keys.iter().map(|k| cache::get::<Part>(&self.cache, k)).collect::<Vec<_>>();
         let done = |got: &[Option<Part>]| got[0].as_ref().is_some_and(|p| p.outside.is_some()) || got.iter().all(Option::is_some);
         let mut got = load();
-        let hits: Vec<bool> = got.iter().map(Option::is_some).collect();
         let mut lock = None;
         while !done(&got) && lock.is_none() {
             lock = cache::lock(&self.cache, &keys[0]);
@@ -365,12 +364,15 @@ impl<'a> Repo<'a> {
                 got = load();
             }
         }
+        // Parts this process did not make, whether they were there at the start or another process made them.
+        let hits: Vec<bool> = got.iter().map(Option::is_some).collect();
         if !done(&got) {
             use rayon::prelude::*;
             let cfg = Config::load(wroot, self.config)?;
+            // A cache that cannot be written costs speed, not the result.
             let put = |got: &mut Vec<Option<Part>>, i: usize, part: Part| -> Result<()> {
                 cache::count(&cache::MISSES);
-                cache::put(&self.cache, &keys[i], &part)?;
+                let _ = cache::put(&self.cache, &keys[i], &part);
                 got[i] = Some(part);
                 Ok(())
             };

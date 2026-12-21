@@ -56,15 +56,23 @@ pub fn report_stats() {
     }
 }
 
-/// A 128-bit hash (two seeded std hashes) fed piece by piece. It also covers this waterline's version and build, so a
-/// new waterline never reads an older one's entries.
+/// A 128-bit hash (two seeded std hashes) fed piece by piece. It also covers this waterline's version and build, and
+/// the size and time of its binary (a build from uncommitted code has the same commit), so a new waterline never reads
+/// an older one's entries.
+static EXE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| format!("{} {:?}", m.len(), m.modified().ok()))
+        .unwrap_or_default()
+});
+
 pub struct Digest([std::collections::hash_map::DefaultHasher; 2]);
 
 impl Digest {
     pub fn new() -> Digest {
         let mut hs = [std::collections::hash_map::DefaultHasher::new(), std::collections::hash_map::DefaultHasher::new()];
         for (seed, h) in hs.iter_mut().enumerate() {
-            (seed, FORMAT, crate::report::VERSION, crate::report::BUILD).hash(h);
+            (seed, FORMAT, crate::report::VERSION, crate::report::BUILD, &*EXE).hash(h);
         }
         Digest(hs)
     }
