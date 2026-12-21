@@ -14,6 +14,7 @@ mod init;
 mod lookalikes;
 mod parse;
 mod reads_source;
+mod refresh;
 mod report;
 mod resolve;
 mod review;
@@ -517,7 +518,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         (starts, changed)
     };
-    let extra = report::Extras { tests, lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)) };
+    let extra = report::Extras {
+        tests,
+        lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)),
+        refresh: (!cfg.refresh.is_empty()).then(|| refresh::find(&rep, &starts)),
+    };
     if cli.review || cli.compact {
         let base = match &diff_arg {
             Some(b) => {

@@ -55,6 +55,8 @@ impl Skipped {
 pub struct Extras {
     pub tests: Option<crate::test_reach::Tests>,
     pub lookalikes: Option<crate::lookalikes::Lookalikes>,
+    /// Declared `[[refresh]]` entries the change reaches; None when none are declared.
+    pub refresh: Option<crate::refresh::Refresh>,
 }
 
 impl Extras {
@@ -66,6 +68,9 @@ impl Extras {
         if let Some(l) = &self.lookalikes {
             v["lookalikes"] = l.json(rep);
         }
+        if let Some(r) = &self.refresh {
+            v["refresh"] = r.json(rep, compact);
+        }
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
@@ -74,6 +79,9 @@ impl Extras {
         }
         if let Some(l) = &self.lookalikes {
             l.text(rep, all);
+        }
+        if let Some(r) = &self.refresh {
+            r.text(rep, all);
         }
     }
 }
