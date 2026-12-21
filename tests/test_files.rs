@@ -78,3 +78,32 @@ fn lookalikes_by_name_without_a_use() {
     let both = run("tests", &["src/components/ui/Button.tsx:Button", "--lookalikes", "--tests"]);
     assert!(both["tests"].is_object() && both["lookalikes"].is_array());
 }
+
+#[test]
+fn source_guards_are_their_own_group() {
+    let v = run("reads-source", &["src/ui/Field.tsx:Field", "--tests"]);
+    // The guards import nothing from the change: they stay out of the import groups.
+    assert_eq!(files(&v, "direct"), ["test/render.test.ts"]);
+    assert!(v["tests"]["integration"].as_array().unwrap().is_empty());
+    let reads = v["tests"]["reads_source"].as_array().unwrap();
+    // A path read by the reader call itself is certain; a list of paths read in a loop is a possible guard.
+    // A bare file name, a path in a comment, and a path in a test that reads nothing do not count.
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert_eq!(reads[0]["file"], "test/direct-read.test.ts");
+    assert_eq!(reads[0]["reads"], "src/ui/Field.tsx");
+    assert_eq!(reads[0]["path"], "../src/ui/Field.tsx");
+    assert_eq!(reads[0]["line"], 5);
+    assert_eq!(reads[0]["certain"], true);
+    assert_eq!(reads[1]["file"], "test/key.test.ts");
+    assert_eq!(reads[1]["line"], 2);
+    assert_eq!(reads[1]["certain"], false);
+    // They run with the others.
+    assert_eq!(v["tests"]["run"][0]["files"], serde_json::json!(["test/direct-read.test.ts", "test/key.test.ts", "test/render.test.ts"]));
+}
+
+#[test]
+fn source_guards_of_another_file_stay_out() {
+    let v = run("reads-source", &["src/ui/Other.tsx", "--tests"]);
+    // direct-read.test.ts names Other.tsx only in a comment.
+    assert!(v["tests"]["reads_source"].as_array().unwrap().is_empty());
+}
