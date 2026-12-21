@@ -101,8 +101,12 @@ With `--tests`, the impact and review answers get a `tests` key:
 - `direct[]`, `integration[]`, `mocked[]`: `file`, `chain` (test first, change last). `integration` rows add
   `distance` (hops from the test to the change); `mocked` rows add `mock`, the id of the first mocked declaration on the
   chain, and their `chain` is the way the test would take without its mocks.
+- `reads_source[]`: tests that read a changed file as text (`readFileSync` and the like) with its exact path, and no
+  import edge: `file` (the test), `reads` (the changed file), `line` (where the test writes the path), `path` (as the
+  test writes it), `certain` (`true` when the path is an argument of the reader call on that line, `false` for a
+  possible guard, such as a list of paths read in a loop). A test can be here and in another group.
 - `run[]`: one per package: `dir`, `runner` (`npx vitest run`, `npx jest`, or `null` when none is found), `command`
-  (copyable), `files` (relative to `dir`). Mocked tests are left out.
+  (copyable), `files` (relative to `dir`). Mocked tests are left out; tests that read the source are in.
 
 With `--compact` the rows have no `chain`.
 

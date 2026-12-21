@@ -100,8 +100,9 @@ that use the same declaration. It can't tell you whether the UI actually worked.
 
 ### Output for agents
 
-- `--brief` summarizes counts, screens and shared layouts. On its own it checks the branch. It can stay silent
-  when nothing reaches a screen.
+- `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch
+  and names the base on the first line (`Waterline ⚠ · vs origin/main · 3 files changed · 20 screens draw it`); a
+  broad change says so on that line too. It can stay silent when nothing reaches a screen.
 - `--review --json` includes `changed`, `verify`, `verify_same`, `uncovered` and `skipped`. Add `--all` for
   full screen lists. A row includes up to ten URLs and the count of additional URLs in `urls_more`.
 - `--review --json --compact` produces one minified line without chains. `verify` maps each platform to
@@ -131,6 +132,8 @@ Tests that run this change: 6 of 8 test files
     test/Card.test.tsx  via src/components/ui/Card.tsx:Card
   Mocked: the test replaces it, so it cannot check it: 1
     test/CardMocked.test.tsx  mocks src/components/ui/Button.tsx:Button
+  Reads source: the test reads the file as text, with no import: 1
+    test/keys.test.ts  possible guard, reads src/components/ui/Button.tsx at line 2
   Run them:
     cd apps/app && npx vitest run test/Button.test.tsx test/Card.test.tsx ...
 ```
@@ -140,6 +143,12 @@ Tests that run this change: 6 of 8 test files
 - **Mocked**: every way from the test to the change passes through a module the test replaces with `vi.mock` or
   `jest.mock`. A mock whose factory spreads the real exports (`...(await importOriginal())`) replaces only the
   keys it lists. A mock with no factory, or a factory waterline cannot read, replaces the whole module.
+- **Reads source**: the test reads the changed file as text (`readFileSync`, `readFile`, `createReadStream`,
+  `Bun.file`) and writes its exact path: from the repo root, from the test's package, or relative to the test file. A
+  source guard that checks a file still holds some pattern fails when it changes, though it imports nothing. The path
+  and its line are the evidence. When the path is not an argument of the reader call on that line, as with a list of
+  paths read in a loop, the test is a **possible guard**. A bare file name never matches. These tests are in the run
+  command too.
 
 A test file is `*.test.*`, `*.spec.*` or a file under `__tests__/`. With `--tests` the `ignore` globs that name tests or
 specs are dropped, so test helpers are in the graph too; test files are never screens. Type-only imports do not run
@@ -147,8 +156,8 @@ code, so they do not count. The command runs the direct and integration tests, o
 or `npx jest`, from the nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
 lists every one.
 
-Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, and imports built at
-runtime.
+Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at
+runtime, and source reads of paths built at runtime (`join("src", name)`).
 
 ## Across the system: `--impact`
 
@@ -469,6 +478,12 @@ names may ask you to review them again.
 | First edit of a route | The route's `--screen` view. |
 | Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |
+
+The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's default branch. A
+branch built on another one also counts the parent's changes. In that worktree, `waterline base feature/cards` checks
+against the parent instead, and `waterline base --clear` goes back to the default. `waterline base` shows the current
+base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
+still checks the whole branch. `--conflicts` always compares worktrees against the default branch.
 
 The hooks never block the agent. On current `main`, Waterline saves each worktree summary as it arrives in
 `.git/waterline/others.json` and refreshes after a minute through the shared cache. Later edits can surface
