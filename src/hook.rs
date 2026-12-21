@@ -397,21 +397,55 @@ mod tests {
 }
 
 /// Whether a shell command runs `git commit`, and in which directory: `Some(None)` for the current one,
-/// `Some(Some(dir))` for `git -C DIR commit` or after `cd DIR &&`. Simple quoting only (no `$()`, no escapes).
+/// `Some(Some(dir))` for `git -C DIR commit` or after `cd DIR &&`. Quotes are honoured; `$()` and escapes are not.
 pub fn commit_dir(command: &str) -> Option<Option<String>> {
-    let mut dir: Option<String> = None;
-    for part in command.split(|c| c == ';' || c == '&' || c == '|' || c == '\n') {
-        let words: Vec<String> = part.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect();
-        let (first, rest) = match words.split_first() {
-            Some(x) => x,
-            None => continue,
+    // Split into simple commands (at `;`, `&`, `|`, newlines and parentheses outside quotes), each into words.
+    let mut parts: Vec<Vec<String>> = vec![Vec::new()];
+    let (mut word, mut quote, mut open) = (String::new(), None::<char>, false);
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => (quote, open) = (Some(c), true),
+            (None, c) if c.is_whitespace() || ";&|()".contains(c) => {
+                if open || !word.is_empty() {
+                    parts.last_mut().unwrap().push(std::mem::take(&mut word));
+                    open = false;
+                }
+                if c != ' ' && c != '\t' {
+                    parts.push(Vec::new());
+                }
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if open || !word.is_empty() {
+        parts.last_mut().unwrap().push(word);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let join = |prev: Option<String>, d: &str| -> Option<String> {
+        let d = match d.strip_prefix('~') {
+            Some(rest) => format!("{home}{rest}"),
+            None => d.to_string(),
         };
+        Some(match prev {
+            Some(p) if !d.starts_with('/') => format!("{p}/{d}"),
+            _ => d,
+        })
+    };
+    let mut dir: Option<String> = None;
+    for words in &parts {
+        // Skip what may come before the command itself: `then`, `!`, `env`, variable assignments.
+        let words: Vec<&str> = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|w| ["then", "do", "else", "!", "{", "env", "command"].contains(w) || (w.contains('=') && !w.starts_with('-')))
+            .collect();
+        let Some((&first, rest)) = words.split_first() else { continue };
         if first == "cd" {
-            if let Some(d) = rest.first() {
-                dir = Some(match dir {
-                    Some(prev) if !d.starts_with('/') && !d.starts_with('~') => format!("{prev}/{d}"),
-                    _ => d.clone(),
-                });
+            match rest.first() {
+                Some(&"-") | None => dir = None,
+                Some(d) => dir = join(dir, d),
             }
             continue;
         }
@@ -421,13 +455,10 @@ pub fn commit_dir(command: &str) -> Option<Option<String>> {
         let mut at = dir.clone();
         let mut i = 0;
         while i < rest.len() {
-            match rest[i].as_str() {
+            match rest[i] {
                 "-C" => {
                     if let Some(d) = rest.get(i + 1) {
-                        at = Some(match at {
-                            Some(prev) if !d.starts_with('/') => format!("{prev}/{d}"),
-                            _ => d.clone(),
-                        });
+                        at = join(at, d);
                     }
                     i += 2;
                 }
@@ -454,5 +485,12 @@ mod commit_tests {
         assert_eq!(commit_dir("ls; git status"), None);
         assert_eq!(commit_dir("echo git commit"), None);
         assert_eq!(commit_dir("git log --grep commit"), None);
+        assert_eq!(commit_dir("git -C \"a b\" commit"), Some(Some("a b".into())));
+        assert_eq!(commit_dir("if x; then git commit -m 'y'; fi"), Some(None));
+        assert_eq!(commit_dir("GIT_AUTHOR_NAME=x git commit"), Some(None));
+        assert_eq!(commit_dir("(cd sub && git commit)"), Some(Some("sub".into())));
+        assert_eq!(commit_dir("git commit-tree x"), None);
+        assert_eq!(commit_dir("echo 'git commit'"), None);
+        assert!(commit_dir("cd ~/wt && git commit").unwrap().unwrap().ends_with("/wt"));
     }
 }

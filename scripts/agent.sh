@@ -37,6 +37,8 @@ install() {
     mark="$dir/.waterline-install-tried"
     [ "$1" = hook ] && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ] && return 1
     touch "$mark" || return 1
+    # A download killed outright (SIGKILL skips the trap) leaves its directory: clear old ones.
+    find "$dir" -maxdepth 1 -name '.waterline.??????' -mmin +10 -exec rm -rf {} + 2>/dev/null
     # Work next to the final path, so the last step is one rename: a hook running at the same time never sees half
     # a binary.
     tmp=$(mktemp -d "$dir/.waterline.XXXXXX") || return 1
