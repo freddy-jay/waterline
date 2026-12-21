@@ -298,11 +298,13 @@ impl Schema {
     pub fn overloads(&self, name: &str, arity: Option<usize>) -> Vec<String> {
         match arity {
             Some(a) => vec![format!("{name}/{a}")],
+            // `name/` sorts before every `name/arity`, so a range finds the overloads without reading every definition.
             None => self
                 .defs
-                .keys()
-                .filter(|(k, key)| *k == Kind::Function && key.rsplit_once('/').is_some_and(|(n, _)| n == name))
-                .map(|(_, key)| key.clone())
+                .range((Kind::Function, format!("{name}/"))..)
+                .take_while(|((k, key), _)| *k == Kind::Function && key.strip_prefix(name).is_some_and(|r| r.starts_with('/')))
+                .map(|((_, key), _)| key.clone())
+                .filter(|key| key.rsplit_once('/').is_some_and(|(n, _)| n == name))
                 .collect(),
         }
     }
