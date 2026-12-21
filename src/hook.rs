@@ -260,6 +260,7 @@ pub fn speak(
     changed: &[Changed],
     skipped: &[Skipped],
     impact: &Impact,
+    base: &str,
 ) -> Result<Option<(&'static str, String)>> {
     if input["stop_hook_active"] == true {
         return Ok(None); // the agent is already continuing because of a stop hook
@@ -272,7 +273,7 @@ pub fn speak(
         serde_json::to_string_pretty(&rep.impact_value(changed, skipped, impact))?,
     )?;
     let last = state.join("last");
-    let Some((brief, broad)) = rep.brief_text(changed, impact) else {
+    let Some((brief, broad)) = rep.brief_text(changed, impact, Some(base)) else {
         let _ = std::fs::remove_file(&last); // the next result is new again
         return Ok(None);
     };

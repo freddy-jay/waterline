@@ -395,16 +395,18 @@ impl Report<'_> {
         }
     }
 
-    /// Three lines for an agent: counts, the first screens, the layouts. Nothing when no screen is reached.
+    /// At most three lines for an agent: counts (and the base they are against, for a branch), the first screens,
+    /// the layouts. Nothing when no screen is reached.
     /// Broad: a layout that draws it wraps every screen, or it draws on a quarter of them or more.
-    pub fn brief(&self, changed: &[Changed], r: &Impact) {
-        if let Some((text, _)) = self.brief_text(changed, r) {
+    pub fn brief(&self, changed: &[Changed], r: &Impact, base: Option<&str>) {
+        if let Some((text, _)) = self.brief_text(changed, r, base) {
             println!("{text}");
         }
     }
 
-    /// The brief, and whether the change is broad.
-    pub fn brief_text(&self, changed: &[Changed], r: &Impact) -> Option<(String, bool)> {
+    /// The brief, and whether the change is broad. `base`: what the changed files were read against, named on the
+    /// first line, so a branch built on another one does not read the other's changes as its own.
+    pub fn brief_text(&self, changed: &[Changed], r: &Impact, base: Option<&str>) -> Option<(String, bool)> {
         let g = &self.built.graph;
         if r.draws.is_empty() && r.layouts.is_empty() && r.data.is_empty() {
             return None;
@@ -420,8 +422,9 @@ impl Report<'_> {
         let broad = wraps_all || r.draws.len() * 4 >= g.screens.len().max(4);
         let files = changed.len();
         let mut head = format!(
-            "Waterline{} · {files} {} changed · {} screens draw it",
+            "Waterline{}{} · {files} {} changed · {} screens draw it",
             if broad { " ⚠" } else { "" },
+            base.map(|b| format!(" · vs {b}")).unwrap_or_default(),
             if files == 1 { "file" } else { "files" },
             r.draws.len()
         );
@@ -430,6 +433,9 @@ impl Report<'_> {
         }
         if !r.data.is_empty() {
             head += &format!(" · {} get it as data", r.data.len());
+        }
+        if broad {
+            head += " · broad: review regression coverage";
         }
         out.push(head);
         if !urls.is_empty() {
@@ -449,9 +455,6 @@ impl Report<'_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push(format!("Shared layouts draw it: {list}."));
-        }
-        if broad {
-            out.push("Broad change: review regression coverage.".into());
         }
         Some((out.join("\n"), broad))
     }
