@@ -1,0 +1,11 @@
+[verify]
+roles = ["customer", "guest"]
+values = { quantity = "9999" }
+
+[[verify.screen]]
+url = "/checkout"
+states = ["in-stock", "low-stock"]
+
+[[verify.screen]]
+url = "/orders/[id]"
+path = "/orders/1"

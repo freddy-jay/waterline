@@ -99,6 +99,25 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   screen's `platform` in a group is the platforms that group holds it on: a screen can be in `a_only` for
   `ios` and in `b_only` for `web`. A group with no screen has `screens: 0` and an empty `list`.
 
+## Scenarios: `waterline --scenarios`
+
+- `commit`, `files[]` (`file`, `note`)
+- `scenarios[]`, one per visit:
+  - `id`: a stable name for the visit (`checkout-700-de-guest`)
+  - `screen`, `path` (what to open; `null` when the URL has a parameter and `[verify]` gives no path), `platforms`
+  - `viewport` (`width`, `height`) for the web, else `null`; `device` (`phone`, `tablet`) for iOS and Android, else `null`
+  - `locale`, `role`, `state`: `null` when not known or not set
+  - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`
+  - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
+  - `covers` (row ids), `why`
+  - `switch`: the layout switch it starts at: `at`, `test`, `file`, `line`; `null` when there is none
+- `states[]`: other states the change draws: `url`, `kind` (`loading`, `error`, `empty`, `disabled`, `offline`), `test`,
+  `file`, `line`
+- `roles_in_source`: roles the code compares with, when `[verify]` lists none
+- `left_out[]`: `url`, `switches`: layout switches past the limit, not checked
+- `uncovered`: ids of the changes no screen draws
+- `skipped[]`: `file`, `reason`
+
 ## Tests: `--tests`
 
 With `--tests`, the impact and review answers get a `tests` key:
