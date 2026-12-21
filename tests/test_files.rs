@@ -13,22 +13,29 @@ fn files(v: &Value, group: &str) -> Vec<String> {
 #[test]
 fn groups_direct_integration_and_mocked() {
     let v = run("tests", &["src/components/ui/Button.tsx:Button", "--tests"]);
-    assert_eq!(v["tests"]["test_files"], 8);
+    assert_eq!(v["tests"]["test_files"], 10);
     // Imported by the test itself, through the barrel; a partial mock that keeps the other exports keeps Button.
     assert_eq!(files(&v, "direct"), ["test/Button.test.tsx", "test/Partial.test.tsx"]);
     // Through a component, a test helper, a screen, or only loaded by a mock factory's `import()`.
     assert_eq!(
         files(&v, "integration"),
-        ["src/app/__tests__/home.test.tsx", "test/Card.test.tsx", "test/Factory.test.tsx", "test/Helper.test.tsx"]
+        [
+            "src/app/__tests__/home.test.tsx",
+            "test/Card.test.tsx",
+            "test/DirectUnderBarrelMock.test.tsx",
+            "test/Factory.test.tsx",
+            "test/Helper.test.tsx",
+        ]
     );
     // Mocks the module Button lives in: the Card it renders never draws the real one.
-    assert_eq!(files(&v, "mocked"), ["test/CardMocked.test.tsx"]);
+    // A barrel mocked with no spread replaces every name it passes on.
+    assert_eq!(files(&v, "mocked"), ["test/CardMocked.test.tsx", "test/WholeBarrelMock.test.tsx"]);
     assert_eq!(v["tests"]["mocked"][0]["mock"], "src/components/ui/Button.tsx:Button");
     // A type-only import runs nothing.
     assert!(!v["tests"].to_string().contains("Types.test"));
     let run = &v["tests"]["run"][0];
     assert_eq!(run["runner"], "npx vitest run");
-    assert_eq!(run["files"].as_array().unwrap().len(), 6);
+    assert_eq!(run["files"].as_array().unwrap().len(), 7);
     assert!(run["command"].as_str().unwrap().starts_with("npx vitest run src/app/__tests__/home.test.tsx test/Button.test.tsx"));
 }
 
@@ -45,7 +52,8 @@ fn test_files_are_never_screens() {
 fn review_carries_the_tests() {
     let v = run("tests", &["src/components/ui/Card.tsx", "--review", "--tests", "--compact"]);
     // Mocking Button leaves Card real.
-    assert_eq!(files(&v, "direct"), ["test/Card.test.tsx", "test/CardMocked.test.tsx"]);
+    // Mocking the barrel's Card leaves a direct import of Card.tsx real.
+    assert_eq!(files(&v, "direct"), ["test/Card.test.tsx", "test/CardMocked.test.tsx", "test/DirectUnderBarrelMock.test.tsx"]);
     assert_eq!(files(&v, "integration"), ["src/app/__tests__/home.test.tsx"]);
     // Compact: files only, no chains.
     assert!(v["tests"]["direct"][0].get("chain").is_none());

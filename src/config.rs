@@ -226,7 +226,8 @@ impl Config {
     /// Put test files and their helpers in the graph: drop the `ignore` globs that name tests or specs.
     pub fn with_tests(&mut self) {
         self.tests = true;
-        self.ignore.retain(|g| !(g.contains("test") || g.contains("spec")));
+        const TESTS: [&str; 7] = ["__tests__", "/test/", "/tests/", "/spec/", "/specs/", ".test.", ".spec."];
+        self.ignore.retain(|g| !TESTS.iter().any(|t| format!("/{g}/").contains(t)));
     }
 
     pub fn is_hub(&self, file: &str) -> bool {

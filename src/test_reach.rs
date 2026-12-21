@@ -177,7 +177,8 @@ impl Tests {
     }
 
     fn command_line(dir: &str, cmd: Option<&str>, files: &[String]) -> String {
-        let list = files.join(" ");
+        let quote = |f: &String| if f.contains(char::is_whitespace) { format!("'{f}'") } else { f.clone() };
+        let list = files.iter().map(quote).collect::<Vec<_>>().join(" ");
         match (dir, cmd) {
             (_, None) => list,
             ("", Some(c)) => format!("{c} {list}"),
