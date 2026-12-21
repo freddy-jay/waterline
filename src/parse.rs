@@ -69,6 +69,8 @@ pub struct Decl {
     /// The object literals it holds in a `const`, itself or a local (`const cards = { a: <A />, b: <B /> }`): (name,
     /// keys, each with the components its value draws).
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
+    /// The app paths it returns, when it is a function that does (`playlistHref`).
+    pub returns: Vec<String>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
     /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
@@ -752,6 +754,11 @@ pub fn parse(path: &Path, text: &str) -> Module {
         let line = b.line(pos);
         for d in owners(pos) {
             b.m.decls[d].moves.push((line, m.clone()));
+        }
+    }
+    for d in &mut b.m.decls {
+        if let Some(paths) = trig.returns.get(&d.name) {
+            d.returns = paths.clone();
         }
     }
     for (pos, name, keys) in scan.objects {

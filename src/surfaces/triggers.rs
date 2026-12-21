@@ -32,6 +32,9 @@ pub struct Trigger {
 pub enum Target {
     /// An app path (`/workout/*`).
     Link(String),
+    /// The paths a function returns, by its name as called: `playlistHref`, or `nav.playlistHref`. Kept only for a
+    /// function of another file, which the graph resolves.
+    Returned(String),
     /// A component the file shows by state, with its `title`.
     Component(String, Option<String>),
     /// A call that may open a popup: (callee as written, title).
@@ -46,7 +49,7 @@ pub struct Move {
     pub trigger: Option<Trigger>,
 }
 
-/// A move of a graph node, its link resolved: the screens a `Link` target opens.
+/// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens.
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub line: u32,
@@ -63,7 +66,7 @@ enum Value {
 
 #[derive(Debug, Clone)]
 enum Act {
-    Nav(&'static str, String),
+    Nav(&'static str, Target),
     Call(String, Option<String>),
     Set(String, Value),
     Fn(String),
@@ -91,6 +94,8 @@ pub struct Triggers {
     stack: Vec<Vec<(u32, Act)>>,
     /// Named functions of the file (`const finish = () => ...`): what each does.
     named: HashMap<String, Vec<(u32, Act)>>,
+    /// Named functions of the file that return app paths (`const playlistHref = (id) => ({ pathname: ... })`).
+    pub returns: HashMap<String, Vec<String>>,
     /// `const [open, setOpen] = useState(...)`: state to setter.
     states: HashMap<String, String>,
     /// Elements with a handler: (position, trigger, what the handler does).
@@ -210,25 +215,83 @@ fn label_of(el: &JSXElement) -> Option<Label> {
     text_label(&el.children)
 }
 
-/// The app path of `'/x'` or `{ pathname: '/x' }`.
-fn path_of(e: &Expression) -> Option<String> {
+/// Where an href goes: `'/x'`, `{ pathname: '/x' }`, each branch of `a ? '/x' : '/y'` or `x ?? '/y'`, and the call of
+/// a function that returns one of these (`playlistHref(id)`).
+fn paths_of(e: &Expression) -> Vec<Target> {
     match e.without_parentheses() {
-        Expression::ObjectExpression(o) => o.properties.iter().find_map(|p| match p {
-            ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|k| k.as_str() == Some("pathname")) => {
-                path_of(&p.value)
-            }
-            _ => None,
-        }),
+        Expression::ObjectExpression(o) => o
+            .properties
+            .iter()
+            .find_map(|p| match p {
+                ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|k| k.as_str() == Some("pathname")) => {
+                    Some(paths_of(&p.value))
+                }
+                _ => None,
+            })
+            .unwrap_or_default(),
+        Expression::ConditionalExpression(c) => [paths_of(&c.consequent), paths_of(&c.alternate)].concat(),
+        Expression::LogicalExpression(l) => [paths_of(&l.left), paths_of(&l.right)].concat(),
+        Expression::TSAsExpression(x) => paths_of(&x.expression),
+        Expression::TSSatisfiesExpression(x) => paths_of(&x.expression),
+        Expression::TSNonNullExpression(x) => paths_of(&x.expression),
+        Expression::CallExpression(c) => crate::surfaces::scan::callee(&c.callee).map(Target::Returned).into_iter().collect(),
         e => {
             let s = static_string(e).or_else(|| match e {
                 Expression::TemplateLiteral(t) => {
                     Some(t.quasis.iter().map(|q| q.value.raw.as_str()).collect::<Vec<_>>().join("*"))
                 }
                 _ => None,
-            })?;
-            if s == "/" { Some(s) } else { link_of(&s) }
+            });
+            s.and_then(|s| if s == "/" { Some(s) } else { link_of(&s) }).map(Target::Link).into_iter().collect()
         }
     }
+}
+
+/// The app paths a function returns, on every branch; not those of the functions inside it.
+#[derive(Default)]
+struct Returns(Vec<String>);
+
+impl Returns {
+    fn add(&mut self, e: &Expression) {
+        for t in paths_of(e) {
+            if let Target::Link(l) = t
+                && !self.0.contains(&l)
+            {
+                self.0.push(l);
+            }
+        }
+    }
+
+    fn of_body(body: &FunctionBody) -> Vec<String> {
+        let mut r = Returns::default();
+        r.visit_function_body(body);
+        r.0
+    }
+
+    fn of(f: &Expression) -> Vec<String> {
+        let mut r = Returns::default();
+        match f.without_parentheses() {
+            Expression::ArrowFunctionExpression(a) => match a.get_expression() {
+                Some(e) => r.add(e),
+                None => walk::walk_arrow_function_expression(&mut r, a),
+            },
+            Expression::FunctionExpression(f) => return f.body.as_ref().map(|b| Returns::of_body(b)).unwrap_or_default(),
+            _ => {}
+        }
+        r.0
+    }
+}
+
+impl<'a> Visit<'a> for Returns {
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        if let Some(e) = &it.argument {
+            self.add(e);
+        }
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_semantic::ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 }
 
 /// When a component is shown: `open`, `kind === 'delete'`, `!!item`, `item != null`.
@@ -300,6 +363,23 @@ impl Triggers {
         }
     }
 
+    fn returned(&mut self, name: &str, paths: Vec<String>) {
+        if !paths.is_empty() {
+            self.returns.entry(name.to_string()).or_default().extend(paths);
+        }
+    }
+
+    /// The targets of an href: a function of this file gives the paths it returns.
+    fn arrive(&self, to: Target) -> Vec<Target> {
+        match &to {
+            Target::Returned(name) => match self.returns.get(name) {
+                Some(paths) => paths.iter().cloned().map(Target::Link).collect(),
+                None => vec![to],
+            },
+            _ => vec![to],
+        }
+    }
+
     fn collect<F: FnOnce(&mut Self)>(&mut self, f: F) -> Vec<(u32, Act)> {
         self.stack.push(Vec::new());
         f(self);
@@ -324,7 +404,7 @@ impl Triggers {
 
     /// The moves of the file, each with its position: the handler's element, or the call itself when no handler
     /// makes it.
-    pub fn moves(self) -> Vec<(u32, Move)> {
+    pub fn moves(&self) -> Vec<(u32, Move)> {
         let mut out = Vec::new();
         let mut used: HashSet<u32> = HashSet::new();
         for (pos, trigger, acts) in &self.handlers {
@@ -332,7 +412,7 @@ impl Triggers {
             self.flatten(acts, &mut HashSet::new(), &mut flat);
             for (at, a) in flat {
                 let to = match a {
-                    Act::Nav(via, l) => vec![(via, Target::Link(l))],
+                    Act::Nav(via, to) => self.arrive(to).into_iter().map(|to| (via, to)).collect(),
                     Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
                     Act::Set(setter, v) if v != Value::Off => self
                         .shows
@@ -355,16 +435,16 @@ impl Triggers {
                 }
             }
         }
-        for (pos, a) in self.all {
-            if used.contains(&pos) {
+        for (pos, a) in &self.all {
+            if used.contains(pos) {
                 continue;
             }
-            let (via, to) = match a {
-                Act::Nav(via, l) => (via, Target::Link(l)),
-                Act::Call(c, t) => ("opens", Target::Call(c, t)),
+            let to = match a.clone() {
+                Act::Nav(via, to) => self.arrive(to).into_iter().map(|to| (via, to)).collect(),
+                Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
                 _ => continue,
             };
-            out.push((pos, Move { via, to, trigger: None }));
+            out.extend(to.into_iter().map(|(via, to)| (*pos, Move { via, to, trigger: None })));
         }
         out
     }
@@ -376,6 +456,9 @@ impl<'a> Visit<'a> for Triggers {
             Some(id) => {
                 let name = id.name.to_string();
                 let acts = self.collect(|s| walk::walk_function(s, it, flags));
+                if let Some(b) = &it.body {
+                    self.returned(&name, Returns::of_body(b));
+                }
                 self.named.entry(name).or_default().extend(acts);
             }
             None => walk::walk_function(self, it, flags),
@@ -406,6 +489,7 @@ impl<'a> Visit<'a> for Triggers {
             }) {
                 let name = id.name.to_string();
                 let acts = self.collect(|s| s.visit_expression(f));
+                self.returned(&name, Returns::of(f));
                 self.named.entry(name).or_default().extend(acts);
                 if let Some(init) = &it.init
                     && !std::ptr::eq(init, f)
@@ -433,8 +517,11 @@ impl<'a> Visit<'a> for Triggers {
                 "replace" => Some("replace"),
                 _ => None,
             };
-            if let (Some(via), true, Some(l)) = (nav, name.contains('.'), first.and_then(path_of)) {
-                self.act(pos, Act::Nav(via, l));
+            let to = nav.filter(|_| name.contains('.')).and(first).map(paths_of).unwrap_or_default();
+            if let (Some(via), false) = (nav, to.is_empty()) {
+                for t in to {
+                    self.act(pos, Act::Nav(via, t));
+                }
             } else if is_setter(&name) && !name.contains('.') {
                 self.act(pos, Act::Set(name.clone(), value_of(first)));
             } else if !SKIP.contains(&name.as_str()) {
@@ -490,16 +577,17 @@ impl<'a> Visit<'a> for Triggers {
                 continue;
             }
             if an == "href" {
-                let l = match a.value.as_ref() {
+                let to: Vec<Target> = match a.value.as_ref() {
                     Some(JSXAttributeValue::StringLiteral(s)) => {
                         let s = s.value.as_str().unwrap_or("");
-                        if s == "/" { Some(s.to_string()) } else { link_of(s) }
+                        let l = if s == "/" { Some(s.to_string()) } else { link_of(s) };
+                        l.map(Target::Link).into_iter().collect()
                     }
-                    _ => attr_expr(a).and_then(path_of),
+                    _ => attr_expr(a).map(paths_of).unwrap_or_default(),
                 };
-                if let Some(l) = l {
-                    self.all.push((a.span.start, Act::Nav("link", l.clone())));
-                    acts.push((a.span.start, Act::Nav("link", l)));
+                for t in to {
+                    self.all.push((a.span.start, Act::Nav("link", t.clone())));
+                    acts.push((a.span.start, Act::Nav("link", t)));
                 }
             }
             if let (Some(n), true, Some(e)) = (&name, SHOW.contains(&an.as_str()), attr_expr(a))
@@ -547,6 +635,45 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn an_href_from_a_function_or_a_branch_is_the_paths_it_gives() {
+        let got = moves(
+            r#"
+            const bodyHref = (id: string) => ({ pathname: '/body/[id]', params: { id } }) as Href;
+            function statsHref(kind) {
+              const label = () => { return '/nested'; };
+              if (kind === 'body') return '/stats/body';
+              switch (kind) { case 'all': return { pathname: '/stats' }; default: return bodyHref(kind); }
+            }
+            export function Stats() {
+              const localHref = () => `/local/${x}`;
+              return <>
+                <Button title="Body" onPress={() => router.push(bodyHref(1))} />
+                <Button title="Stats" onPress={() => router.push(statsHref(kind))} />
+                <Button title="Either" onPress={() => router.navigate(ok ? '/a' : { pathname: '/b' })} />
+                <Link href={localHref()}>Local</Link>
+                <Link href={playlistHref(1) ?? '/none'}>Playlist</Link>
+              </>;
+            }
+            "#,
+        );
+        let to: Vec<(&str, &Target)> = got.iter().map(|(t, _, to)| (t.as_deref().unwrap(), to)).collect();
+        let link = |l: &str| Target::Link(l.into());
+        assert_eq!(
+            to,
+            [
+                ("Button \"Body\"", &link("/body/[id]")),
+                ("Button \"Either\"", &link("/a")),
+                ("Button \"Either\"", &link("/b")),
+                ("Button \"Stats\"", &link("/stats")),
+                ("Button \"Stats\"", &link("/stats/body")),
+                ("Link \"Local\"", &link("/local/*")),
+                ("Link \"Playlist\"", &link("/none")),
+                ("Link \"Playlist\"", &Target::Returned("playlistHref".into())),
+            ]
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::parse::{self, Decl, INIT, Module, WHOLE, When};
 use crate::resolve::{CODE_EXT, Resolver};
 use crate::routes::Adapter;
+use crate::surfaces::triggers::Target;
 
 /// The graph plus what the CLI needs beside the engine.
 pub struct Built {
@@ -527,6 +528,8 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::new();
     let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::new();
     let mut moves: Vec<(u32, Vec<(u32, crate::surfaces::triggers::Move)>)> = Vec::new();
+    let mut returns: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut called: HashMap<(u32, String), Vec<u32>> = HashMap::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
     let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
@@ -573,8 +576,26 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             if !d.elements.is_empty() {
                 elements.insert(id, d.elements.clone());
             }
+            if !d.returns.is_empty() {
+                returns.insert(id, d.returns.clone());
+            }
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
+                // `router.push(playlistHref(id))`: the function that name is, through this file's import.
+                for (_, mv) in &d.moves {
+                    let Target::Returned(name) = &mv.to else { continue };
+                    let (head, member) = name.split_once('.').map_or((name.as_str(), None), |(h, m)| (h, Some(m)));
+                    let Some(bd) = m.bindings.get(head) else { continue };
+                    let wanted = match member {
+                        Some(m) if bd.imported == "*" => m,
+                        None => bd.imported.as_str(),
+                        _ => continue,
+                    };
+                    for t in b.resolve(file, &bd.spec) {
+                        let to = b.resolve_name(&t, wanted);
+                        called.entry((id, name.clone())).or_default().extend(to);
+                    }
+                }
             }
             if m.has(INIT) && d.name != INIT {
                 add(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
@@ -719,6 +740,21 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     for (from, to, flags) in std::mem::take(&mut b.extra) {
         add(&mut deps, from, to, flags);
     }
+    // A function called through a barrel is the one behind it.
+    for fns in called.values_mut() {
+        let mut seen: HashSet<u32> = fns.iter().copied().collect();
+        let mut i = 0;
+        while i < fns.len() {
+            if b.rex.contains(&fns[i])
+                && let Some(next) = deps.get(fns[i] as usize)
+            {
+                let mut next: Vec<u32> = next.keys().copied().filter(|&n| seen.insert(n)).collect();
+                next.sort_unstable();
+                fns.extend(next);
+            }
+            i += 1;
+        }
+    }
     let mut sys_ranges: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
     let system = cfg.system.as_ref().map(|sys| {
         let decl_nodes: HashMap<&str, Vec<u32>> = files
@@ -820,13 +856,18 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             let list = ms
                 .into_iter()
                 .map(|(line, mv)| {
-                    let screens = match &mv.to {
-                        crate::surfaces::triggers::Target::Link(l) => (0..screens.len())
-                            .filter(|&si| adapter.opens(l, &screens[si].url))
-                            .map(|si| si as u32)
-                            .collect(),
+                    let links: Vec<&String> = match &mv.to {
+                        Target::Link(l) => vec![l],
+                        Target::Returned(name) => {
+                            let fns = called.get(&(nd, name.clone())).into_iter().flatten();
+                            fns.filter_map(|f| returns.get(f)).flatten().collect()
+                        }
                         _ => Vec::new(),
                     };
+                    let screens = (0..screens.len())
+                        .filter(|&si| links.iter().any(|l| adapter.opens(l, &screens[si].url)))
+                        .map(|si| si as u32)
+                        .collect();
                     crate::surfaces::triggers::Edge { line, mv, screens }
                 })
                 .collect();

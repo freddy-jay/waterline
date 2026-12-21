@@ -58,7 +58,7 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     for &n in owners {
         for e in &rep.built.moves[&n] {
             let tos: Vec<To> = match &e.mv.to {
-                Target::Link(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
+                Target::Link(_) | Target::Returned(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
                 Target::Call(callee, title) => {
                     let Some(k) = rules.call_kind(callee) else { continue };
                     let id = id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref());
