@@ -1,0 +1,12 @@
+adapter = "glob"
+screens = ["src/screens/*.tsx"]
+ignore = ["e2e/**", "dist/**"]
+
+[verify]
+roles = ["customer"]
+values = { quantity = "9999" }
+
+[[verify.screen]]
+url = "src/screens/CheckoutScreen"
+path = "/checkout"
+states = ["two-lines"]

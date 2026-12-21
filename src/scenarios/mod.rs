@@ -7,6 +7,8 @@
 
 pub mod config;
 mod facts;
+pub mod playwright;
+mod widths;
 
 use std::collections::BTreeSet;
 
@@ -22,6 +24,9 @@ const NARROWEST: u32 = 320;
 const LAYOUTS: usize = 5;
 /// A switch from this width on is one a tablet shows.
 const TABLET: std::ops::RangeInclusive<u32> = 481..=1024;
+/// The window widths of a phone held upright, and of a tablet either way.
+const PHONES: std::ops::RangeInclusive<u32> = 320..=480;
+const TABLETS: std::ops::RangeInclusive<u32> = 600..=1366;
 
 /// One screen that `--review` picked, or that `--on` names.
 pub struct Open {
@@ -29,8 +34,8 @@ pub struct Open {
     pub platforms: Vec<&'static str>,
     /// The ids of the changes it shows.
     pub covers: Vec<String>,
-    /// The changed declarations behind them, each with its chain from the screen.
-    pub changes: Vec<u32>,
+    /// The changed declarations behind each of them, and its chain from the screen.
+    pub changes: Vec<Vec<u32>>,
     pub chains: Vec<Vec<u32>>,
 }
 
@@ -41,6 +46,8 @@ pub struct Need {
     pub holds: bool,
     pub file: String,
     pub line: u32,
+    /// The declaration that holds the test.
+    pub site: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +85,8 @@ pub struct Plan {
     pub roles: Vec<String>,
     /// Per screen URL: layout switches left out of the list.
     pub left_out: Vec<(String, usize)>,
+    /// Per screen URL: platforms where the change never shows on it, so no visit is planned.
+    pub never: Vec<(String, Vec<&'static str>)>,
 }
 
 /// The app's languages, from locale files in the graph and the usual directories: (code, size), by code.
@@ -176,16 +185,17 @@ fn opens(url: &str) -> bool {
     !url.contains([':', '[', '*', '$'])
 }
 
-/// The layouts to check: a start width each, the narrowest first, with the switch it begins at.
-fn layouts(facts: &Facts, widths: Option<&[u32]>, platforms: &[&str]) -> (Vec<(u32, Option<Switch>)>, usize) {
+/// The layouts to check: a start width each, the narrowest first, with the switch it begins at. Only widths that show
+/// the change.
+fn layouts(facts: &Facts, widths: Option<&[u32]>, platforms: &[&str], shows: &dyn Fn(u32) -> bool) -> (Vec<(u32, Option<Switch>)>, usize) {
     if let Some(w) = widths {
-        let set: BTreeSet<u32> = w.iter().copied().chain([NARROWEST]).collect();
+        let set: BTreeSet<u32> = w.iter().copied().chain([NARROWEST]).filter(|&w| shows(w)).collect();
         return (set.into_iter().map(|w| (w, None)).collect(), 0);
     }
     let mut near: Vec<&Switch> = facts
         .switches
         .iter()
-        .filter(|s| s.at > NARROWEST && platforms.iter().any(|p| waterline_core::label_has(s.platform.as_deref(), p)))
+        .filter(|s| s.at > NARROWEST && shows(s.at) && platforms.iter().any(|p| waterline_core::label_has(s.platform.as_deref(), p)))
         .collect();
     near.sort_by_key(|s| (s.at, s.distance));
     near.dedup_by_key(|s| s.at);
@@ -193,9 +203,21 @@ fn layouts(facts: &Facts, widths: Option<&[u32]>, platforms: &[&str]) -> (Vec<(u
     let left_out = near.len().saturating_sub(LAYOUTS - 1);
     near.truncate(LAYOUTS - 1);
     near.sort_by_key(|s| s.at);
-    let mut out = vec![(NARROWEST, None)];
+    let mut out: Vec<(u32, Option<Switch>)> = if shows(NARROWEST) { vec![(NARROWEST, None)] } else { Vec::new() };
     out.extend(near.into_iter().map(|s| (s.at, Some(s.clone()))));
     (out, left_out)
+}
+
+/// One window or device to open a screen in.
+struct Visit {
+    window: Window,
+    platforms: Vec<&'static str>,
+    why: String,
+    switch: Option<Switch>,
+    /// The changes it can show, by their place in `Open::covers`.
+    shows: Vec<usize>,
+    /// Carries the extra roles and states.
+    main: bool,
 }
 
 pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
@@ -208,7 +230,7 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
     let ships = ships(rep);
     let mut read = Read::default();
     let seen = crate::states::Seen::new(rep);
-    let mut out = Plan { scenarios: Vec::new(), states: Vec::new(), roles: Vec::new(), left_out: Vec::new() };
+    let mut out = Plan { scenarios: Vec::new(), states: Vec::new(), roles: Vec::new(), left_out: Vec::new(), never: Vec::new() };
     for o in opens_ {
         let on: Vec<&'static str> = o.platforms.iter().copied().filter(|p| ships.contains(p)).collect();
         if on.is_empty() {
@@ -227,14 +249,34 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
             }
             v
         };
-        let f = facts::find(rep, &mut read, &o.changes, &above);
-        let needs: BTreeSet<Need> = o.chains.iter().flat_map(|c| rep.needs(&seen, c)).collect();
-        let needs: Vec<Need> = needs.into_iter().collect();
+        let f = facts::find(rep, &mut read, &o.changes.concat(), &above);
+        let needs: Vec<Vec<Need>> = o.chains.iter().map(|c| rep.needs(&seen, c)).collect();
+        let all: Vec<usize> = (0..o.covers.len()).collect();
+        // The changes that some of these window widths can show on one of the platforms.
+        let shown = |at: &[u32], on: &[&str]| -> Vec<usize> {
+            let can = |i: usize| on.iter().any(|p| at.iter().any(|&w| widths::can_hold(rep, &read, &needs[i], w, p)));
+            all.iter().copied().filter(|&i| can(i)).collect()
+        };
+        // Between two switches nothing changes, so a range of widths is as good as its ends and the switches in it.
+        let across = |range: std::ops::RangeInclusive<u32>, on: &[&str]| -> Vec<usize> {
+            let turns = f.switches.iter().flat_map(|s| [s.at.saturating_sub(1), s.at]).filter(|w| range.contains(w));
+            shown(&turns.chain([*range.start(), *range.end()]).collect::<Vec<_>>(), on)
+        };
         let locale = if f.translated { longest.clone() } else { usual.clone() };
         let roles = rule.and_then(|r| r.roles.as_ref()).unwrap_or(&v.roles);
         let states = rule.map(|r| r.states.as_slice()).unwrap_or_default();
-        let (bands, left_out) = layouts(&f, v.widths.as_deref(), &["web"]);
-        let native: Vec<&'static str> = on.iter().copied().filter(|p| *p != "web").collect();
+        let (mut bands, mut left_out) = layouts(&f, v.widths.as_deref(), &["web"], &|w| !shown(&[w], &["web"]).is_empty());
+        let of_native = on.iter().copied().filter(|p| *p != "web");
+        let mut native: Vec<&'static str> = of_native.clone().filter(|p| !across(PHONES, &[p]).is_empty() || !across(TABLETS, &[p]).is_empty()).collect();
+        // Nothing shows it, as far as the source tells: better visits to look at than none.
+        if native.is_empty() && (bands.is_empty() || !on.contains(&"web")) {
+            (bands, left_out) = layouts(&f, v.widths.as_deref(), &["web"], &|_| true);
+            native = of_native.collect();
+        }
+        let never: Vec<&'static str> = on.iter().copied().filter(|p| if *p == "web" { bands.is_empty() } else { !native.contains(p) }).collect();
+        if !never.is_empty() {
+            out.never.push((s.url.clone(), never));
+        }
         if left_out > 0 && on.contains(&"web") {
             out.left_out.push((s.url.clone(), left_out));
         }
@@ -245,28 +287,46 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
         }
         // The layout whose switch is nearest the change carries the extra roles and states.
         let main = bands.iter().enumerate().min_by_key(|(_, b)| b.1.as_ref().map_or(u32::MAX, |s| s.distance)).map_or(0, |b| b.0);
-        let mut windows: Vec<(Window, Vec<&'static str>, String, Option<Switch>, bool)> = Vec::new();
+        let or_all = |v: Vec<usize>| if v.is_empty() { all.clone() } else { v };
+        let mut visits: Vec<Visit> = Vec::new();
         if on.contains(&"web") {
             for (i, (w, sw)) in bands.iter().enumerate() {
-                let why = match (sw, i) {
-                    (Some(_), _) => format!("the layout switches at {w} px"),
-                    (None, 0) => "the narrowest phone".to_string(),
-                    (None, _) => format!("{w} px is in [verify] widths"),
+                let why = match sw {
+                    Some(_) => format!("the layout switches at {w} px"),
+                    None if *w == NARROWEST => "the narrowest phone".to_string(),
+                    None => format!("{w} px is in [verify] widths"),
                 };
-                windows.push((Window::Size(*w, if *w < 600 { 844 } else { 900 }), vec!["web"], why, sw.clone(), i == main));
+                let window = Window::Size(*w, if *w < 600 { 844 } else { 900 });
+                visits.push(Visit { window, platforms: vec!["web"], why, switch: sw.clone(), shows: or_all(shown(&[*w], &["web"])), main: i == main });
             }
         }
         if !native.is_empty() {
-            let (native_bands, _) = layouts(&f, v.widths.as_deref(), &native);
-            let tablet = native_bands.iter().find(|b| TABLET.contains(&b.0) && (b.1.is_some() || v.widths.is_some()));
-            windows.push((Window::Device("phone"), native.clone(), "a phone".into(), None, tablet.is_none()));
-            if let Some((w, sw)) = tablet {
-                windows.push((Window::Device("tablet"), native, format!("a tablet: the layout switches at {w}"), sw.clone(), true));
+            let (native_bands, _) = layouts(&f, v.widths.as_deref(), &native, &|_| true);
+            let phone = across(PHONES, &native);
+            let mut tablet = native_bands
+                .iter()
+                .filter(|b| TABLET.contains(&b.0) && (b.1.is_some() || v.widths.is_some()))
+                .map(|(w, sw)| (format!("a tablet: the layout switches at {w}"), sw.clone(), across((*w).max(*TABLETS.start())..=*TABLETS.end(), &native)))
+                .find(|t| !t.2.is_empty());
+            if tablet.is_none() && phone.is_empty() {
+                tablet = Some(("a tablet".to_string(), None, across(TABLETS, &native))).filter(|t| !t.2.is_empty());
+            }
+            if tablet.is_none() || !phone.is_empty() {
+                let main = tablet.is_none();
+                visits.push(Visit { window: Window::Device("phone"), platforms: native.clone(), why: "a phone".into(), switch: None, shows: or_all(phone), main });
+            }
+            if let Some((why, switch, shows)) = tablet {
+                visits.push(Visit { window: Window::Device("tablet"), platforms: native, why, switch, shows, main: true });
             }
         }
         let path = rule.and_then(|r| r.path.clone()).or_else(|| opens(&s.url).then(|| s.url.clone()));
-        let mut add = |w: &(Window, Vec<&'static str>, String, Option<Switch>, bool), role: Option<&String>, state: Option<&String>, extra: Option<String>| {
-            let window = match w.0 {
+        // A visit that shows some of the changes types in their fields only.
+        let fields: Vec<Vec<Field>> = visits
+            .iter()
+            .map(|w| if w.shows == all { f.fields.clone() } else { facts::find(rep, &mut read, &w.shows.iter().flat_map(|&i| o.changes[i].clone()).collect::<Vec<_>>(), &above).fields })
+            .collect();
+        let mut add = |w: &Visit, fields: &[Field], role: Option<&String>, state: Option<&String>, extra: Option<String>| {
+            let window = match w.window {
                 Window::Size(w, _) => w.to_string(),
                 Window::Device(d) => d.to_string(),
             };
@@ -283,27 +343,27 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
                 screen: o.screen,
                 url: s.url.clone(),
                 path: path.clone(),
-                platforms: w.1.clone(),
-                window: w.0.clone(),
+                platforms: w.platforms.clone(),
+                window: w.window.clone(),
                 locale: locale.clone(),
                 role: role.cloned(),
                 state: state.cloned(),
-                needs: needs.clone(),
-                fields: f.fields.iter().map(|f| (f.clone(), extreme(f, &v.values))).collect(),
-                covers: o.covers.clone(),
-                why: extra.unwrap_or_else(|| w.2.clone()),
-                switch: w.3.clone(),
+                needs: w.shows.iter().flat_map(|&i| needs[i].iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect(),
+                fields: fields.iter().map(|f| (f.clone(), extreme(f, &v.values))).collect(),
+                covers: w.shows.iter().map(|&i| o.covers[i].clone()).collect(),
+                why: extra.unwrap_or_else(|| w.why.clone()),
+                switch: w.switch.clone(),
             });
         };
-        for w in &windows {
-            add(w, roles.first(), states.first(), None);
+        for (w, fields) in visits.iter().zip(&fields) {
+            add(w, fields, roles.first(), states.first(), None);
         }
-        for w in windows.iter().filter(|w| w.4) {
+        for (w, fields) in visits.iter().zip(&fields).filter(|(w, _)| w.main) {
             for r in roles.iter().skip(1) {
-                add(w, Some(r), states.first(), Some(format!("another role: {r}")));
+                add(w, fields, Some(r), states.first(), Some(format!("another role: {r}")));
             }
             for st in states.iter().skip(1) {
-                add(w, roles.first(), Some(st), Some(format!("another state: {st}")));
+                add(w, fields, roles.first(), Some(st), Some(format!("another state: {st}")));
             }
         }
         for st in f.states {
@@ -355,6 +415,7 @@ impl Plan {
             "states": self.states.iter().map(|(u, s)| json!({ "url": u, "kind": s.kind, "test": s.test, "file": s.file, "line": s.line })).collect::<Vec<_>>(),
             "roles_in_source": self.roles,
             "left_out": self.left_out.iter().map(|(u, n)| json!({ "url": u, "switches": n })).collect::<Vec<_>>(),
+            "never_shown": self.never.iter().map(|(u, p)| json!({ "url": u, "platforms": p })).collect::<Vec<_>>(),
             "uncovered": uncovered,
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
         })
@@ -402,6 +463,9 @@ impl Plan {
         }
         for (u, n) in &self.left_out {
             println!("\n{u}: {n} more layout {} left out. {}", if *n == 1 { "switch" } else { "switches" }, rep.d("Set [verify] widths to choose."));
+        }
+        for (u, p) in &self.never {
+            println!("\n{u} never shows the change on {}. {}", p.join(", "), rep.d("To check another screen there: --on URL."));
         }
         if !uncovered.is_empty() {
             println!("\n{}", rep.b("No scenario: no screen draws it"));

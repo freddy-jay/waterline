@@ -109,12 +109,13 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `locale`, `role`, `state`: `null` when not known or not set
   - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`
   - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
-  - `covers` (row ids), `why`
+  - `covers`: ids of the changes this visit can show, `why`
   - `switch`: the layout switch it starts at: `at`, `test`, `file`, `line`; `null` when there is none
 - `states[]`: other states the change draws: `url`, `kind` (`loading`, `error`, `empty`, `disabled`, `offline`), `test`,
   `file`, `line`
 - `roles_in_source`: roles the code compares with, when `[verify]` lists none
 - `left_out[]`: `url`, `switches`: layout switches past the limit, not checked
+- `never_shown[]`: `url`, `platforms`: where a test the change needs always fails on that screen, so no visit is planned
 - `uncovered`: ids of the changes no screen draws
 - `skipped[]`: `file`, `reason`
 
@@ -229,7 +230,8 @@ not in the locale file), `declaration`, `file`, `line`
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found
-- `system` (with `[system]` only): `migrations` (files read), `definitions` (count per kind), `entries` (count per
+- `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when
+  `[system]` is written), `migrations` (files read), `definitions` (count per kind), `entries` (count per
   kind), `sql_tests`, `unknown`
 - `notices[]` (with `[surfaces] notices` only): `spec`, and `declaration` and `keys` when it matches, or `problem`
   naming the part that failed
@@ -292,8 +294,9 @@ With sets picked:
 - `cycle_count`: every runtime import cycle. `cycles`: load-time cycles first, then those only a dynamic `import()`
   closes; each `files` (how many in the set), `path` (one shortest
   cycle through its first file by path, that file again at the end), `lazy` (closed only by a dynamic `import()`) and `new` (with `--diff`: no base cycle holds all its files). With `--diff`
-  and no `--all`, only new cycles are listed. References to and between SQL files are not imports: they are in `pairs`, never in
-  `cycles`, `fan_in` or `fan_out`.
+  and no `--all`, only new cycles are listed. References to and between SQL files, and calls
+  to edge functions (`.functions.invoke('x')`, a function URL), are not imports: they are in `pairs`, never in `cycles`,
+  `fan_in` or `fan_out`.
 
 ## Errors
 

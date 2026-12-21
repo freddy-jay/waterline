@@ -754,7 +754,7 @@ pub fn target(rep: &Report, raw: &str) -> Option<Result<Vec<u32>, String>> {
     }
     let name = raw.strip_prefix("db:")?;
     let Some(s) = rep.built.system.as_ref() else {
-        return Some(Err("db: targets need a [system] table with migrations in waterline.toml".into()));
+        return Some(Err("db: targets need SQL migrations: there is no supabase/migrations here, and no [system] table in waterline.toml that names another directory".into()));
     };
     let name = name.strip_suffix("()").unwrap_or(name);
     let key = crate::system::sql::norm(name);

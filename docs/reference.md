@@ -158,12 +158,15 @@ Each part comes from the code between the screen and the change, and from what t
 - **Widths** are where the layout switches: a window width compared with a number or a named constant, a media query, or
   a default Tailwind prefix. Each layout gets one visit at the narrowest window that shows it, where it breaks first.
   A component's own width is not a window width. Five layouts at most; the switches nearest the change win.
+  A width where the change cannot show gets no visit: `phone ? <Sheet/> : null`, where `const phone = width < 600`,
+  leaves out 600. It is read through constants, named numbers and hooks. A test that cannot be read leaves nothing out.
 - **Language** is the one with the largest locale file (`locales/de.json`, `messages/de/*.json`) when the text is
   translated.
 - **Fields** get the longest value they take, from `maxLength` and the keyboard type.
 - **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it.
 - **Also drawn** lists loading, error, empty, disabled and offline branches of the change.
-- On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024.
+- On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024; again only a device that
+  can show the change.
 
 What the source cannot say goes in `waterline.toml`. Every key is optional.
 
@@ -183,6 +186,48 @@ states = ["paid", "refunded"]            # the usual one first; each other state
 ```
 
 A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file is not seen: list it in `widths`.
+
+### Run them with Playwright
+
+`waterline --scenarios --playwright e2e` writes the web visits as a Playwright spec. Waterline does not run it.
+
+| File | |
+| --- | --- |
+| `waterline.spec.ts` | One test per visit. Written again on every run. |
+| `waterline.checks.ts` | The checks. Written again on every run. |
+| `waterline.open.ts` | Opens a visit. Written once, then yours: Waterline never changes it. |
+
+Each test opens the screen, checks the layout, types the extreme values and checks again, with a screenshot of both. The
+checks read the drawn page, so they need no baseline images. They report:
+
+- a page wider than its window, or a control that runs off it
+- text squeezed to a character or two a line
+- text that runs out of its box
+- a typed value its field cuts off
+- controls drawn over each other (padding that only widens the tap area does not count)
+- fields side by side at different heights, or one column of fields whose edges differ
+
+An extreme value goes to the input whose name, label or placeholder holds the field's name. Inputs with a translated
+label take the other fields in order, numbers in number inputs.
+
+`waterline.open.ts` starts as a plain `page.goto`. An app with sign-in or seeded data does that there, from the visit's
+`role`, `state` and `needs`. It is a Playwright fixture, so it can use the ones your tests already have:
+
+```ts
+import { test as base } from './fixtures';
+
+export const test = base.extend<{ open: (s: Scenario) => Promise<Page> }>({
+  open: async ({ signInAs }, use) => {
+    await use(async (s) => {
+      const page = await signInAs(s.role ?? 'customer', { viewport: s.viewport, locale: s.locale ?? undefined });
+      await page.goto(s.path ?? s.url);
+      return page;
+    });
+  },
+});
+```
+
+[`examples/shop`](../examples/shop) is a complete example that CI runs.
 
 ## Tests to run
 
@@ -264,6 +309,9 @@ What it depends on
   trigger strava_touch on strava_connections  supabase/migrations/20260101000000_init.sql:18  inferred
 ```
 
+With no `[system]` in `waterline.toml`, `--impact` finds the server code by its layout (see
+[Detected without config](#detected-without-config)), so it works in a repo that was never set up.
+
 Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
 with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`.
@@ -314,6 +362,26 @@ dollar quotes and comments respected) and reads the ones a schema is made of.
 
 A definition a later migration replaces or drops stays as a node with no links, named `(replaced later)` or
 `(dropped later)`, so a diff on an old migration names it.
+
+### Detected without config
+
+When `waterline.toml` has no `[system]` table, or there is no such file, `--impact` looks for these at the root, in the
+app and in directories up to two levels deep (`apps/api`), and adds their code to `sources`:
+
+| Layout | Becomes |
+| --- | --- |
+| `supabase/migrations`, `supabase/tests` | the database and its SQL tests |
+| `supabase/functions/NAME/index.ts`, or the `entrypoint` that `supabase/config.toml` sets | an endpoint, or a webhook when a word of its name is `webhook`. Directories that start with `_` are shared code. |
+| `wrangler.toml`, `wrangler.json`, `wrangler.jsonc` | a worker: its `main`, under its `name`, with its cron schedules, and the workspace packages it uses. A `main` that a build writes is left out. |
+| `netlify/functions` | an endpoint or webhook per function |
+
+`--doctor` lists what was detected. Any `[system]` table replaces all of it, and an empty one turns it off. Write one
+for what a layout cannot say: who notices a break (`who`), generated files, test commands, and SQL kept elsewhere. Only
+the first Supabase project is read. Prisma, Drizzle and D1 migrations are not detected, as waterline does not follow
+the calls to them.
+
+Only `--impact` and `--doctor` look, so other queries and the hooks cost the same as before, and see the server only
+when `[system]` is written.
 
 ### `[system]`
 
@@ -743,8 +811,8 @@ workout = ["programs"]
   declarations it reports possible reasons, including test-only references, unreachable callers, tooling
   and shared packages with external consumers. Review the findings before deleting anything.
 - **Runtime import cycles.** Each group includes a shortest cycle through its first file by path.
-  Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports and
-  references to or between SQL files are excluded.
+  Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports,
+  references to or between SQL files and calls to edge functions are excluded.
 
 Use `--architecture --diff [BASE]` to see only new forbidden edges and new cycles, with counts for existing
 issues. Waterline reads the merge base into a temporary directory, applies the same feature map and removes

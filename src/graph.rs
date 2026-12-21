@@ -110,13 +110,15 @@ impl Built {
 type Deps = Vec<HashMap<u32, u32>>;
 
 /// Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
-fn add_edge(deps: &mut Deps, from: u32, to: u32, flags: u32) {
+/// Returns whether the edge is new.
+fn add_edge(deps: &mut Deps, from: u32, to: u32, flags: u32) -> bool {
     if from == to {
-        return;
+        return false;
     }
     if deps.len() <= from as usize {
         deps.resize_with(from as usize + 1, HashMap::new);
     }
+    let new = !deps[from as usize].contains_key(&to);
     let e = deps[from as usize].entry(to).or_insert(flags);
     // Low flags hold only when both edges have them; the platforms are those of either edge, and an edge with no
     // limit runs on all. The edge is as early as its earliest reference (render, then maybe, then later).
@@ -129,6 +131,7 @@ fn add_edge(deps: &mut Deps, from: u32, to: u32, flags: u32) {
         _ => 0,
     };
     *e = (*e & flags & !PLATFORM_BITS & !(LATER | MAYBE_LATER)) | plat | timing;
+    new
 }
 
 /// The edges as the engine takes them (CSR), sorted by target so the same code gives the same graph.
