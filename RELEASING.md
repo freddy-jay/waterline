@@ -9,12 +9,15 @@ Cut a release after each batch of merged fixes, so the install script (and every
    store and a screen file as targets. It runs doctor, top, architecture and each target with both and lists
    what changed. Read every `CHANGED` diff: each must be one a merged change meant to make. Anything else is a bug to
    fix before the tag. Keep each app's targets in your own notes, not in this repository.
-3. Tag `main`: `git tag -a vX.Y.Z -m "waterline X.Y.Z" && git push origin vX.Y.Z`. The Release workflow builds the
+3. Full checks on the exact `main` commit you will tag: `cargo test --locked` and `cargo clippy --locked --all-targets --
+   -D clippy::correctness -D clippy::suspicious`. A PR can merge without being up to date with `main`, so two PRs that
+   only break together show up here first.
+4. Tag that commit: `git tag -a vX.Y.Z -m "waterline X.Y.Z" && git push origin vX.Y.Z`. The Release workflow builds the
    binaries and publishes them with `SHA256SUMS`.
-4. On a branch: in `scripts/agent.sh`, set `VERSION=X.Y.Z` and the three sums from the release's `SHA256SUMS`. Check
+5. On a branch: in `scripts/agent.sh`, set `VERSION=X.Y.Z` and the three sums from the release's `SHA256SUMS`. Check
    that it installs (for example in a Linux container with `CLAUDE_CODE_REMOTE=true sh scripts/agent.sh --version`),
    and merge it by PR.
-5. Repositories that copied `scripts/agent.sh` as `.claude/waterline.sh` copy it again.
+6. Repositories that copied `scripts/agent.sh` as `.claude/waterline.sh` copy it again.
 
 Between releases, maintainers run `main` on their own machine (`cargo install --path . --locked` after each merge), so
 real use finds problems before a release does.
