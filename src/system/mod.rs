@@ -166,6 +166,9 @@ pub struct SystemBuilt {
     pub entries: Vec<Entry>,
     /// Edges found by name only (dynamic SQL, a URL, a column name): (from, to).
     pub inferred: HashSet<(u32, u32)>,
+    /// Edges only a call to an endpoint makes (`.functions.invoke('x')`, its URL), from code to the entry's file: a
+    /// request to another deployment, not an import.
+    pub requests: HashSet<(u32, u32)>,
     /// Per node: what it could not follow.
     pub unknown: Vec<(u32, String)>,
     /// The node of each SQL test file.
@@ -178,7 +181,8 @@ pub struct SystemBuilt {
 /// What `graph::build` hands over to link the system in: ways to make nodes and edges.
 pub struct Linker<'a> {
     pub node: &'a mut dyn FnMut(&str, &str) -> u32,
-    pub edge: &'a mut dyn FnMut(u32, u32, u32),
+    /// True when the edge was not there before.
+    pub edge: &'a mut dyn FnMut(u32, u32, u32) -> bool,
     pub ranges: &'a mut HashMap<String, Vec<(String, u32, u32)>>,
 }
 
@@ -368,7 +372,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
             }
         }
     };
-    let link_uses = |from: u32, uses: &[(Use, bool)], own: Option<&String>, skip_own: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32)| {
+    let link_uses = |from: u32, uses: &[(Use, bool)], own: Option<&String>, skip_own: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32) -> bool| {
         let tables = tables_of(uses, own);
         let mut to = Vec::new();
         for (u, inf) in uses {
@@ -516,7 +520,9 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 }
             }
             for (t, inferred) in targets {
-                edge(x.node, t, 0);
+                if edge(x.node, t, 0) && matches!(c.target, Target::Endpoint) {
+                    out.requests.insert((x.node, t));
+                }
                 if inferred {
                     out.inferred.insert((x.node, t));
                 }
