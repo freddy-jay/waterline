@@ -51,7 +51,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a
   diff
 - `commit`: the commit the graph was built at
-- `files[]`: `file`, `note`
+- `files[]`: `file`, `note`; one entry per changed file, however many targets name it
 - `changed[]`: one row per changed declaration, or per whole changed file. Declarations of one file with the same
   reach share a row.
   - `id`: the row's first declaration, or the file for a whole file

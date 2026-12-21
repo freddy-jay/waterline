@@ -708,12 +708,28 @@ fn from_targets(
         if nodes.is_empty() {
             bail!("no top-level declaration {} in {f}", sym.unwrap_or("?"));
         }
-        starts.extend(nodes);
-        changed.push(Changed {
-            file: f,
-            names: sym.map(|s| vec![s.to_string()]),
-            note: None,
-        });
+        for nd in nodes {
+            if !starts.contains(&nd) {
+                starts.push(nd);
+            }
+        }
+        // Two targets in one file are one changed file: `a.tsx:Field a.tsx:useField` lists both names, and a bare
+        // `a.tsx` among them makes it the whole file.
+        match changed.iter_mut().find(|c: &&mut Changed| c.file == f) {
+            Some(c) => match (&mut c.names, sym) {
+                (Some(ns), Some(s)) => {
+                    if !ns.iter().any(|n| n == s) {
+                        ns.push(s.to_string());
+                    }
+                }
+                (names, _) => *names = None,
+            },
+            None => changed.push(Changed {
+                file: f,
+                names: sym.map(|s| vec![s.to_string()]),
+                note: None,
+            }),
+        }
     }
     Ok((starts, changed))
 }

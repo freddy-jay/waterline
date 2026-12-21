@@ -443,6 +443,23 @@ fn review_merges_declarations_that_reach_the_same_screens() {
 }
 
 #[test]
+fn review_counts_a_file_once_when_two_targets_name_it() {
+    let args = ["--review", "src/lib/actions.ts:share", "src/lib/actions.ts:report", "src/lib/actions.ts:share"];
+    let v = run("expo", &args);
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0]["file"], "src/lib/actions.ts");
+    let names: Vec<&str> = v["changed"][0]["declarations"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["share", "report"], "both declaration rows stay, the repeat is dropped");
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(fixture("expo")).args(args).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Review · 1 file changed"));
+    // A bare file among them makes it the whole file.
+    let whole = run("expo", &["--review", "src/lib/actions.ts:share", "src/lib/actions.ts"]);
+    assert_eq!(whole["files"].as_array().unwrap().len(), 1);
+    assert_eq!(whole["changed"][0]["id"], "src/lib/actions.ts");
+}
+
+#[test]
 fn screen_has_a_context_group_and_leaves_out_theme_tokens() {
     let s = &run("expo", &["--screen", "/about"])["screens"][0];
     let names = |k: &str| s[k].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
