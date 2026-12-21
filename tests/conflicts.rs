@@ -282,3 +282,159 @@ fn platform_versions_do_not_share_a_screen() {
     );
     assert!(v["conflicts"].as_array().unwrap().iter().any(|c| c["kind"] == "screen"), "{v}");
 }
+
+/// Runs waterline with `WATERLINE_STATS` set: the JSON output and the stats line it prints on stderr.
+fn run_stats(repo: &Path, args: &[&str]) -> (serde_json::Value, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .env("WATERLINE_STATS", "1")
+        .arg("--repo")
+        .arg(repo)
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    let v = serde_json::from_slice(&out.stdout).unwrap();
+    (v, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn worktree(main: &Path, ext: &str, branch: &str) -> std::path::PathBuf {
+    let dir = main.with_extension(ext);
+    let _ = std::fs::remove_dir_all(&dir);
+    git(main, &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()]);
+    dir
+}
+
+/// A summary is kept and reused while the worktree stays as it was, and read again after any change to it: a second
+/// edit to a file already changed, a staged change, a new untracked file.
+#[test]
+fn a_kept_summary_is_never_stale() {
+    let main = temp_repo("conflicts-stale");
+    let a = worktree(&main, "a", "a");
+    let b = worktree(&main, "b", "b");
+    edit(&a, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    edit(&b, "src/components/ui/Card.tsx", "<div>", "<section>");
+    let args = ["--conflicts", "--diff", "main", "--all-worktrees"];
+    let (first, stats) = run_stats(&main, &args);
+    assert!(stats.contains("graph builds 2"), "{stats}");
+    let (again, stats) = run_stats(&main, &args);
+    assert!(stats.contains("graph builds 0"), "nothing changed: {stats}");
+    assert!(again["sets"].as_array().unwrap().iter().all(|s| s["graph"]["cached"] == true));
+    assert_eq!(first["conflicts"], again["conflicts"]);
+
+    // A second edit to the file a already changed: now a also changes BUTTON_HEIGHT.
+    edit(&a, "src/components/ui/Button.tsx", "= 44", "= 48");
+    let (v, stats) = run_stats(&main, &args);
+    assert!(stats.contains("graph builds 1"), "{stats}");
+    assert_eq!(
+        v["sets"][0]["changed"],
+        serde_json::json!(["src/components/ui/Button.tsx:BUTTON_HEIGHT", "src/components/ui/Button.tsx:Button"])
+    );
+    // Staged, then the same content unstaged again: the same state, so the kept summary serves.
+    git(&a, &["add", "-A"]);
+    let (v2, _) = run_stats(&main, &args);
+    assert_eq!(v2["sets"][0]["changed"], v["sets"][0]["changed"]);
+    // A new untracked file b's Card now uses.
+    std::fs::write(b.join("src/components/ui/Badge.tsx"), "export function Badge() { return <i />; }\n").unwrap();
+    edit(&b, "src/components/ui/Card.tsx", "import { Button } from './Button';", "import { Button } from './Button';\nimport { Badge } from './Badge';");
+    let (v, _) = run_stats(&main, &args);
+    let changed = v["sets"][1]["changed"].as_array().unwrap();
+    assert!(changed.iter().any(|c| c == "src/components/ui/Badge.tsx:Badge"), "{changed:?}");
+    for d in [&a, &b] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// Worktrees whose changes cannot be in the graph build no graph. Two worktrees in the same state share one summary.
+#[test]
+fn clean_and_outside_worktrees_build_no_graph() {
+    let main = temp_repo("conflicts-filter");
+    let docs = worktree(&main, "docs", "docs");
+    std::fs::write(docs.join("NOTES.md"), "notes\n").unwrap();
+    git(&docs, &["add", "NOTES.md"]);
+    let _clean = worktree(&main, "clean", "clean");
+    let x = worktree(&main, "x", "x");
+    let y = worktree(&main, "y", "y");
+    for d in [&x, &y] {
+        edit(d, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    }
+    let (v, stats) = run_stats(&main, &["--conflicts", "--diff", "main", "--all-worktrees"]);
+    assert!(stats.contains("graph builds 1"), "x and y share one build; docs and clean need none: {stats}");
+    assert_eq!(v["clean"], 2, "main and clean");
+    assert_eq!(v["outside"][0]["name"], "docs");
+    assert_eq!(v["outside"][0]["files"], 1);
+    assert_eq!(v["conflicts"][0]["kind"], "same");
+    for d in [&docs, &_clean, &x, &y] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// Agents that start at once on the same worktrees build each summary once and agree.
+#[test]
+fn concurrent_runs_agree() {
+    let main = temp_repo("conflicts-concurrent");
+    let a = worktree(&main, "a", "a");
+    let b = worktree(&main, "b", "b");
+    edit(&a, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    edit(&b, "src/components/ui/Card.tsx", "<div>", "<section>");
+    let spawn = || {
+        Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(["--repo", main.to_str().unwrap(), "--conflicts", "--diff", "main", "--all-worktrees", "--json"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let runs: Vec<_> = (0..4).map(|_| spawn()).collect();
+    let outs: Vec<serde_json::Value> =
+        runs.into_iter().map(|c| serde_json::from_slice(&c.wait_with_output().unwrap().stdout).unwrap()).collect();
+    for o in &outs[1..] {
+        assert_eq!(o["conflicts"], outs[0]["conflicts"]);
+        assert_eq!(o["sets"][0]["changed"], outs[0]["sets"][0]["changed"]);
+    }
+    assert_eq!(outs[0]["conflicts"][0]["kind"], "builds_on");
+    // No lock and no temporary file is left behind.
+    let cache = main.join(".git/waterline/cache");
+    let left: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".lock") || n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    for d in [&a, &b] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// `--mine` compares the worktree it runs in with each other active one, and no other pair.
+#[test]
+fn mine_compares_only_pairs_with_this_worktree() {
+    let main = temp_repo("conflicts-mine");
+    let a = worktree(&main, "a", "a");
+    let b = worktree(&main, "b", "b");
+    let c = worktree(&main, "c", "c");
+    // b and c change the same declaration; a's Card builds on b's and c's Button.
+    edit(&a, "src/components/ui/Card.tsx", "<div>", "<section>");
+    edit(&a, "src/components/ui/Card.tsx", "</div>", "</section>");
+    edit(&b, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    edit(&c, "src/components/ui/Button.tsx", "<button />", "<button type='submit' />");
+    let (v, _) = run_in(&a, &["--conflicts", "--diff", "main", "--mine"]);
+    assert_eq!(v["mine"], "a");
+    let kinds: Vec<(&str, &str, &str)> = v["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["kind"].as_str().unwrap(), c["set"].as_str().unwrap_or(""), c["on"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(kinds, [("builds_on", "a", "b"), ("builds_on", "a", "c")], "b and c are not compared with each other");
+    // The main checkout has no change: nothing to compare.
+    let (v, _) = run_in(&main, &["--conflicts", "--diff", "main", "--mine"]);
+    assert_eq!(v["mine"], serde_json::Value::Null);
+    assert_eq!(v["conflicts"], serde_json::json!([]));
+    for d in [&a, &b, &c] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}

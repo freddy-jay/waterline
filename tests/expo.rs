@@ -935,3 +935,65 @@ fn a_plain_file_shadowed_by_twins_does_not_widen_the_platform() {
     assert!(v["layouts_draw"].as_array().unwrap().is_empty(), "types only: {v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The edit hook never marks a file as checked before it has something to check it against: an edit before the other
+/// worktrees are read says nothing, and the next edit of that file gets the finding. A new finding on a file already
+/// reported goes out too, once. A read that was cut short (a killed `hook warm`) is redone.
+#[test]
+fn hook_reports_findings_found_after_the_first_edit() {
+    let dir = temp_repo("hook-late");
+    let waterline = |args: &[&str], stdin: &str| {
+        use std::io::Write;
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(args)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let git = |d: &std::path::Path, a: &[&str]| assert!(Command::new("git").args(a).current_dir(d).status().unwrap().success());
+    let wt = dir.with_extension("wt");
+    let _ = std::fs::remove_dir_all(&wt);
+    git(&dir, &["worktree", "add", "-q", "-b", "other", wt.to_str().unwrap()]);
+    let b = wt.join("src/components/ui/Button.tsx");
+    std::fs::write(&b, std::fs::read_to_string(&b).unwrap().replace("<button", "<button data-x")).unwrap();
+    let state = dir.join(".git/waterline");
+    std::fs::create_dir_all(&state).unwrap();
+    // A read is running (a fresh lock) and has found nothing yet.
+    std::fs::write(state.join("warming"), "").unwrap();
+    let edit = format!(r#"{{"session_id":"s1","tool_input":{{"file_path":"{}"}}}}"#, dir.join("src/components/ui/Button.tsx").display());
+    assert_eq!(waterline(&["hook", "edit"], &edit), "", "nothing read yet");
+    std::fs::remove_file(state.join("warming")).unwrap();
+    waterline(&["hook", "warm"], "");
+    let out = waterline(&["hook", "edit"], &edit);
+    assert!(out.contains("other also changes Button"), "the next edit of the file gets it: {out}");
+    assert_eq!(waterline(&["hook", "edit"], &edit), "", "once");
+    // The other worktree changes one more declaration of the file: that is new, so it goes out once.
+    std::fs::write(&b, std::fs::read_to_string(&b).unwrap().replace("= 44", "= 48")).unwrap();
+    waterline(&["hook", "warm"], "");
+    let out = waterline(&["hook", "edit"], &edit);
+    assert!(out.contains("BUTTON_HEIGHT"), "{out}");
+    assert_eq!(waterline(&["hook", "edit"], &edit), "");
+
+    // A killed read: its lock is stale and its list unfinished. The next edit starts a new read, which finishes it.
+    let kept = std::fs::read_to_string(state.join("others.json")).unwrap();
+    std::fs::write(state.join("others.json"), kept.replace(r#""complete":true"#, r#""complete":false"#)).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    std::fs::write(state.join("warming"), "").unwrap();
+    std::fs::File::options().write(true).open(state.join("warming")).unwrap().set_modified(old).unwrap();
+    let edit2 = edit.replace("\"s1\"", "\"s2\"");
+    let out = waterline(&["hook", "edit"], &edit2);
+    assert!(out.contains("other also changes"), "what was read so far is used: {out}");
+    let finished = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::read_to_string(state.join("others.json")).is_ok_and(|t| t.contains(r#""complete":true"#))
+    });
+    assert!(finished, "a new read finished the list");
+    git(&dir, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

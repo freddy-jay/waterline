@@ -44,6 +44,10 @@ pub struct Set {
     layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
     /// For a fork shared with another worktree past the base: what this set changes after it (ids, removed ids too).
     since: HashMap<String, Since>,
+    /// A worktree with nothing uncommitted (no change, no untracked file).
+    clean: bool,
+    /// Its summary came from the cache: no graph was built for it in this run.
+    cached: bool,
 }
 
 /// What a set changes after a fork point, and what that code uses.
@@ -52,11 +56,31 @@ struct Since {
     uses: HashMap<String, Use>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Use {
     /// Changed declaration first, the used declaration last.
     chain: Vec<String>,
     /// Why the use is weak, when it is: through a hub, only in a handler or effect, only types, a side-effect import.
-    note: Option<&'static str>,
+    #[serde(with = "note")]
+    note: Note,
+}
+
+/// A use's note. An alias, so serde does not take the `&'static str` for a borrow of its input.
+type Note = Option<&'static str>;
+
+/// The notes a use can carry, kept in the cache by their text.
+const NOTES: [&str; 5] = ["via a hub", "types only", "later", "side-effect import", "timing unknown"];
+
+mod note {
+    pub fn serialize<S: serde::Serializer>(n: &Option<&'static str>, s: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(n, s)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'static str>, D::Error> {
+        let n: Option<String> = serde::Deserialize::deserialize(d)?;
+        n.map(|n| super::NOTES.iter().copied().find(|k| *k == n).ok_or_else(|| serde::de::Error::custom(format!("unknown note {n}"))))
+            .transpose()
+    }
 }
 
 enum Conflict {
@@ -181,28 +205,54 @@ struct Origin {
     head: Option<String>,
 }
 
-fn summarize(o: Origin, built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: BTreeSet<String>) -> Set {
+/// What a change since one commit (`from`) reaches in one worktree's graph: the unit the cache keeps, the same for
+/// `--conflicts` and the hook. It depends only on the commit, the uncommitted files, `from` and the config, never on
+/// which worktree holds them, so worktrees and agents on the same state share it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Part {
+    /// Set when no graph was needed because nothing changed in it: the changed files git sees (0: none at all).
+    outside: Option<usize>,
+    changed: BTreeSet<String>,
+    removed: BTreeSet<String>,
+    /// The start line of each id a finding can show: the changed ids and every hop of a chain.
+    lines: HashMap<String, u32>,
+    /// files, declarations, unresolved imports, parse errors, build ms.
+    graph: [usize; 5],
+    uses: HashMap<String, Use>,
+    screens: BTreeMap<String, u8>,
+    layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
+    /// For the hook: what the changed code uses directly, and the files that use it directly (see `direct`).
+    direct: Vec<String>,
+    dependents: Vec<String>,
+}
+
+fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: BTreeSet<String>) -> Part {
     let g = &built.graph;
     let impact = engine.impact(starts);
+    let changed: BTreeSet<String> = starts.iter().map(|&s| id(built, s)).collect();
+    let uses = uses(built, engine, starts);
+    let wanted: HashSet<&str> =
+        changed.iter().map(String::as_str).chain(uses.values().flat_map(|u| u.chain.iter().map(String::as_str))).collect();
     let mut lines = HashMap::new();
     for nd in 0..g.node_name.len() as u32 {
+        let key = id(built, nd);
+        if !wanted.contains(key.as_str()) || lines.contains_key(&key) {
+            continue;
+        }
         let f = &g.files[g.node_file[nd as usize] as usize];
         let n = &g.node_name[nd as usize];
         if let Some(l) = built.ranges.get(f).and_then(|r| r.iter().find(|(m, _, _)| m == n)) {
-            lines.entry(id(built, nd)).or_insert(l.1);
+            lines.insert(key, l.1);
         }
     }
-    Set {
-        name: o.name,
-        source: o.source,
-        branch: o.branch,
-        path: o.path,
-        head: o.head,
-        changed: starts.iter().map(|&s| id(built, s)).collect(),
+    let (direct, dependents) = direct(built, engine, starts);
+    Part {
+        outside: None,
+        changed,
         removed,
         lines,
         graph: [g.files.len(), g.node_name.len(), built.unresolved.len(), built.parse_errors.len(), ms as usize],
-        uses: uses(built, engine, starts),
+        uses,
         screens: impact
             .draws
             .iter()
@@ -218,8 +268,259 @@ fn summarize(o: Origin, built: &Built, ms: u128, engine: &Engine, starts: &[u32]
                 (g.files[l.file as usize].clone(), h.platform.clone(), wraps)
             })
             .collect(),
-        since: HashMap::new(),
+        direct,
+        dependents,
     }
+}
+
+fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached: bool) -> Set {
+    Set {
+        name: o.name,
+        source: o.source,
+        branch: o.branch,
+        path: o.path,
+        head: o.head,
+        changed: p.changed,
+        removed: p.removed,
+        lines: p.lines,
+        graph: p.graph,
+        uses: p.uses,
+        screens: p.screens,
+        layouts: p.layouts,
+        since,
+        clean,
+        cached,
+    }
+}
+
+/// What reading the worktrees of one repo shares: the cache, the base and the config.
+struct Repo<'a> {
+    root: PathBuf,
+    cache: PathBuf,
+    base: String,
+    /// The base's commit; `None` when it names none (then nothing about it is kept).
+    base_sha: Option<String>,
+    config: Option<&'a Path>,
+    config_text: Vec<u8>,
+}
+
+impl<'a> Repo<'a> {
+    fn new(root: &Path, config: Option<&'a Path>, base: String) -> Result<Repo<'a>> {
+        let cache = crate::cache::dir(&diff::common_dir(root)?)?;
+        crate::cache::prune(&cache);
+        let base_sha = diff::git(root, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).ok();
+        let config_text = config.map(std::fs::read).transpose()?.unwrap_or_default();
+        Ok(Repo { root: root.to_path_buf(), cache, base, base_sha, config, config_text })
+    }
+
+    /// `make`'s answer for (`what`, the base, `head`), kept when it is `Some`: only for answers that two commits fix.
+    fn memo<T: serde::Serialize + serde::de::DeserializeOwned>(&self, what: &str, head: &str, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        let Some(b) = &self.base_sha else { return make() };
+        let k = crate::cache::key(&[what.as_bytes(), b.as_bytes(), head.as_bytes()]);
+        if let Some(v) = crate::cache::get(&self.cache, &k) {
+            return Some(v);
+        }
+        let v = make()?;
+        let _ = crate::cache::put(&self.cache, &k, &v);
+        Some(v)
+    }
+
+    fn base_rev(&self) -> &str {
+        self.base_sha.as_deref().unwrap_or(&self.base)
+    }
+
+    /// The commit `head` forked from the base at; `None` when they share no history.
+    fn merge_base(&self, head: &str) -> Option<String> {
+        self.memo("merge-base", head, || diff::git(&self.root, &["merge-base", self.base_rev(), head]).ok())
+    }
+
+    /// `head`'s commits past the base, newest first.
+    fn past(&self, head: &str) -> Vec<String> {
+        self.memo("rev-list", head, || {
+            let range = format!("{}..{head}", self.base_rev());
+            diff::git(&self.root, &["rev-list", "--topo-order", &range]).ok().map(|l| l.lines().map(String::from).collect())
+        })
+        .unwrap_or_default()
+    }
+
+    /// The parts of the worktree at `wroot` (on `head`) since each of `froms`, each with whether it came from the
+    /// cache, and whether the worktree is clean. When the first part has no change in the graph, the rest are not
+    /// made. A part another process is making is waited for, not made twice.
+    fn parts(&self, wroot: &Path, head: &str, froms: &[String]) -> Result<(Vec<(Part, bool)>, bool)> {
+        use crate::cache;
+        let (dirty, clean, untracked) = state(wroot)?;
+        let keys: Vec<String> = froms
+            .iter()
+            .map(|f| cache::key(&[b"part", &self.config_text, head.as_bytes(), dirty.as_bytes(), f.as_bytes()]))
+            .collect();
+        let load = || keys.iter().map(|k| cache::get::<Part>(&self.cache, k)).collect::<Vec<_>>();
+        let done = |got: &[Option<Part>]| got[0].as_ref().is_some_and(|p| p.outside.is_some()) || got.iter().all(Option::is_some);
+        let mut got = load();
+        let hits: Vec<bool> = got.iter().map(Option::is_some).collect();
+        let mut lock = None;
+        while !done(&got) && lock.is_none() {
+            lock = cache::lock(&self.cache, &keys[0]);
+            if lock.is_none() {
+                cache::wait(&self.cache, &keys[0]);
+                got = load();
+            }
+        }
+        if !done(&got) {
+            let cfg = Config::load(wroot, self.config)?;
+            let put = |got: &mut Vec<Option<Part>>, i: usize, part: Part| -> Result<()> {
+                cache::count(&cache::MISSES);
+                cache::put(&self.cache, &keys[i], &part)?;
+                got[i] = Some(part);
+                Ok(())
+            };
+            // First without a graph: the parts whose changed files cannot be in it.
+            let mut need = Vec::new();
+            let missing: Vec<usize> = (0..froms.len()).filter(|&i| got[i].is_none()).collect();
+            for i in missing {
+                match outside_only(wroot, &froms[i], &cfg, &untracked)? {
+                    Some(n) => {
+                        put(&mut got, i, Part { outside: Some(n), ..Part::default() })?;
+                        if i == 0 {
+                            break;
+                        }
+                    }
+                    None => need.push(i),
+                }
+            }
+            if !need.is_empty() && got[0].as_ref().is_none_or(|p| p.outside.is_none()) {
+                let (built, ms) = build(&cfg)?;
+                let engine = Engine::new(&built.graph);
+                for i in need {
+                    let (starts, _, _) = crate::from_diff(wroot, &froms[i], &built, &engine, &cfg.sources)?;
+                    let gone = removed(wroot, &froms[i], &cfg, &built)?;
+                    let part = if starts.is_empty() && gone.is_empty() {
+                        Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() }
+                    } else {
+                        summarize(&built, ms, &engine, &starts, gone)
+                    };
+                    let stop = i == 0 && part.outside.is_some();
+                    put(&mut got, i, part)?;
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        drop(lock);
+        let mut out = Vec::new();
+        for (p, hit) in got.into_iter().zip(hits) {
+            let Some(p) = p else { break };
+            if hit {
+                cache::count(&cache::HITS);
+            }
+            out.push((p, hit));
+        }
+        Ok((out, clean))
+    }
+}
+
+/// Files larger than this are known by their size and time, not read.
+const BIG: u64 = 4 << 20;
+
+/// A worktree's uncommitted state: a hash of what `git status` lists and of the current content of each file it names
+/// (a second edit to a file already changed is a new state), whether it lists nothing, and the untracked files.
+fn state(wroot: &Path) -> Result<(String, bool, Vec<String>)> {
+    let text = diff::git(wroot, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"])?;
+    let mut d = crate::cache::Digest::new();
+    let mut untracked = Vec::new();
+    let mut clean = true;
+    let mut it = text.split('\0').filter(|e| !e.is_empty());
+    while let Some(e) = it.next() {
+        clean = false;
+        d.update(e.as_bytes());
+        let (xy, path) = (e.get(..2).unwrap_or(""), e.get(3..).unwrap_or(""));
+        // A rename or copy names its old path next.
+        if (xy.contains('R') || xy.contains('C'))
+            && let Some(old) = it.next()
+        {
+            d.update(old.as_bytes());
+        }
+        if xy == "??" {
+            untracked.push(path.to_string());
+        }
+        // Content for changed tracked files and untracked code; size and time for the rest (untracked screenshots,
+        // notes and reports can be thousands, and the graph reads none of them).
+        let f = wroot.join(path);
+        let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let read = xy != "??" || crate::resolve::CODE_EXT.contains(&ext);
+        match std::fs::metadata(&f) {
+            Ok(m) if read && m.is_file() && m.len() <= BIG => d.update(&std::fs::read(&f).unwrap_or_default()),
+            Ok(m) => d.update(format!("{} {:?}", m.len(), m.modified().ok()).as_bytes()),
+            Err(_) => d.update(b"gone"),
+        }
+    }
+    Ok((d.hex(), clean, untracked))
+}
+
+/// The files the graph reads: code under the sources, not matched by `ignore` (tests, stories, mocks).
+fn in_sources(cfg: &Config) -> Result<impl Fn(&str) -> bool + '_> {
+    let mut ob = ignore::overrides::OverrideBuilder::new(&cfg.root);
+    for g in &cfg.ignore {
+        ob.add(&format!("!{g}"))?;
+    }
+    let ignored = ob.build()?;
+    Ok(move |f: &str| {
+        let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
+        crate::resolve::CODE_EXT.contains(&ext)
+            && !f.ends_with(".d.ts")
+            && !ignored.matched(cfg.root.join(f), false).is_ignore()
+            && cfg.sources.iter().any(|s| s.is_empty() || s == "." || f.starts_with(&format!("{}/", s.trim_end_matches('/'))))
+    })
+}
+
+/// Before a graph is built: when none of the files changed since `from` can be in it, the number of changed files
+/// git sees (0: none). `None` when one can be (code the graph reads, or any asset an import may load): the graph
+/// decides then.
+fn outside_only(wroot: &Path, from: &str, cfg: &Config, untracked: &[String]) -> Result<Option<usize>> {
+    // Without rename detection, a renamed file shows its old path too.
+    let names = diff::git(wroot, &["--no-optional-locks", "diff", "--no-renames", "--name-only", from])?;
+    let code = in_sources(cfg)?;
+    let could = |f: &str| {
+        let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
+        code(f) || crate::resolve::ASSET_EXT.contains(&ext)
+    };
+    if names.lines().chain(untracked.iter().map(String::as_str)).any(could) {
+        return Ok(None);
+    }
+    Ok(Some(if names.is_empty() { 0 } else { changed_files(wroot, from) }))
+}
+
+/// Changes git sees that the graph does not hold (design files, docs, other packages), counted as `git diff
+/// --name-only` lists them.
+fn changed_files(wroot: &Path, from: &str) -> usize {
+    diff::git(wroot, &["--no-optional-locks", "diff", "--name-only", from]).map(|o| o.lines().count()).unwrap_or(0)
+}
+
+/// How many worktrees are read at once: `WATERLINE_JOBS`, else 4. Each holds one graph while it builds.
+fn jobs() -> usize {
+    std::env::var("WATERLINE_JOBS").ok().and_then(|j| j.parse().ok()).filter(|&j| j > 0).unwrap_or(4)
+}
+
+/// `f` on each item, at most `jobs()` at once; the results in item order. `each` sees the results so far after each
+/// one finishes.
+fn pool<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> R + Sync, each: impl Fn(&[Option<R>]) + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out: std::sync::Mutex<Vec<Option<R>>> = std::sync::Mutex::new(items.iter().map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..jobs().min(items.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(i, item);
+                    let mut o = out.lock().unwrap();
+                    o[i] = Some(r);
+                    each(&o);
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap().into_iter().map(|r| r.expect("every item ran")).collect()
 }
 
 struct Worktree {
@@ -255,7 +556,12 @@ impl Worktree {
     }
 }
 
+/// The worktrees git knows, as `git worktree list` lists them: read from git's files when it can (with hundreds of
+/// worktrees, `git worktree list` takes most of a second), else from git.
 fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
+    if let Some(w) = diff::common_dir(root).ok().and_then(|c| read_worktrees(&c)) {
+        return Ok(w);
+    }
     let text = diff::git(root, &["worktree", "list", "--porcelain"])?;
     let mut out = Vec::new();
     for block in text.split("\n\n") {
@@ -281,13 +587,54 @@ fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
     Ok(out)
 }
 
-/// The graph of one checkout, with its own config.
-fn build(root: &Path, config: Option<&Path>) -> Result<(Config, Built, u128)> {
-    let cfg = Config::load(root, config)?;
-    let adapter = routes::adapter(&cfg)?;
+/// The worktrees under the common directory `common`, read from git's files in `git worktree list`'s order (the main
+/// one first, the rest by path), leaving out those it calls prunable (their directory is gone). `None` for a layout
+/// this does not read (a bare repo, the reftable ref store).
+fn read_worktrees(common: &Path) -> Option<Vec<Worktree>> {
+    if common.file_name()? != ".git" || common.join("reftable").exists() {
+        return None;
+    }
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    // A HEAD file: its branch (when it names one) and commit (none for a branch with no commit yet).
+    let head_of = |file: &Path| -> Option<(Option<String>, Option<String>)> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let text = text.trim();
+        let Some(r) = text.strip_prefix("ref: ") else { return Some((None, Some(text.to_string()))) };
+        let sha = std::fs::read_to_string(common.join(r))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .or_else(|| packed.lines().find_map(|l| l.strip_suffix(r)?.strip_suffix(' ').map(String::from)));
+        Some((Some(r.trim_start_matches("refs/heads/").to_string()), sha))
+    };
+    let (branch, head) = head_of(&common.join("HEAD"))?;
+    let mut out = vec![Worktree { path: common.parent()?.to_path_buf(), branch, head }];
+    let mut linked = Vec::new();
+    for e in std::fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten() {
+        let admin = e.path();
+        let Ok(gd) = std::fs::read_to_string(admin.join("gitdir")) else { continue };
+        let raw = PathBuf::from(gd.trim());
+        if !admin.join(&raw).exists() {
+            continue;
+        }
+        let Some((branch, head)) = head_of(&admin.join("HEAD")) else { continue };
+        // Written relative to the admin directory with `worktree.useRelativePaths`.
+        let gd = if raw.is_absolute() { raw } else { admin.join(raw).canonicalize().ok()? };
+        let path = gd.parent()?.to_path_buf();
+        linked.push(Worktree { path, branch, head });
+    }
+    // By the bytes of the path, as git sorts them (not by component).
+    linked.sort_by(|a, b| a.path.as_os_str().as_encoded_bytes().cmp(b.path.as_os_str().as_encoded_bytes()));
+    out.extend(linked);
+    Some(out)
+}
+
+/// The graph of one checkout.
+fn build(cfg: &Config) -> Result<(Built, u128)> {
+    crate::cache::count(&crate::cache::BUILDS);
+    let adapter = routes::adapter(cfg)?;
     let t0 = std::time::Instant::now();
-    let built = graph::build(&cfg, adapter.as_ref())?;
-    Ok((cfg, built, t0.elapsed().as_millis()))
+    let built = graph::build(cfg, adapter.as_ref())?;
+    Ok((built, t0.elapsed().as_millis()))
 }
 
 /// Declarations the worktree's changes remove: in a changed, deleted or renamed file's base version and not in its
@@ -295,19 +642,7 @@ fn build(root: &Path, config: Option<&Path>) -> Result<(Config, Built, u128)> {
 fn removed(root: &Path, base: &str, cfg: &Config, built: &Built) -> Result<BTreeSet<String>> {
     let merge_base = diff::git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string());
     let status = diff::git(root, &["diff", "--name-status", "-M", "--no-color", &merge_base])?;
-    // The files the graph would read: code under the sources, not matched by `ignore` (tests, stories, mocks).
-    let mut ob = ignore::overrides::OverrideBuilder::new(&cfg.root);
-    for g in &cfg.ignore {
-        ob.add(&format!("!{g}"))?;
-    }
-    let ignored = ob.build()?;
-    let in_sources = |f: &str| {
-        let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
-        crate::resolve::CODE_EXT.contains(&ext)
-            && !f.ends_with(".d.ts")
-            && !ignored.matched(cfg.root.join(f), false).is_ignore()
-            && cfg.sources.iter().any(|s| s.is_empty() || s == "." || f.starts_with(&format!("{}/", s.trim_end_matches('/'))))
-    };
+    let in_sources = in_sources(cfg)?;
     let mut olds: Vec<&str> = Vec::new();
     for ln in status.lines() {
         let parts: Vec<&str> = ln.split('\t').collect();
@@ -344,6 +679,7 @@ fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String>>> 
     if files.is_empty() {
         return Ok(Vec::new());
     }
+    crate::cache::count(&crate::cache::GIT);
     let mut child = std::process::Command::new("git")
         .args(["--no-optional-locks", "cat-file", "--batch"])
         .current_dir(root)
@@ -395,6 +731,8 @@ pub struct Run {
     coordinate: Vec<usize>,
     /// Sets that build on a set that coordinates: they land after those.
     after: Vec<Vec<usize>>,
+    /// With `--mine`: this worktree's set, when it has one. Only pairs with it are compared.
+    mine: Option<Option<usize>>,
 }
 
 /// What to compare: worktrees picked by path or branch (or all of them), and planned sets as `NAME=FILE[:SYMBOL]`,
@@ -405,11 +743,13 @@ pub struct Select<'a> {
     /// With `all`: only worktrees with git activity in this many seconds.
     pub since: Option<u64>,
     pub sets: &'a [String],
+    /// Compare only the pairs with the worktree waterline runs in.
+    pub mine: bool,
 }
 
 impl Select<'_> {
     pub fn is_empty(&self) -> bool {
-        self.worktrees.is_empty() && !self.all && self.sets.is_empty()
+        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine
     }
 }
 
@@ -487,13 +827,18 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         Some(b) if !b.is_empty() => b.to_string(),
         _ => diff::default_base(root)?,
     };
+    let repo = Repo::new(root, config, base.clone())?;
     let mut sets: Vec<Set> = Vec::new();
     let mut skipped = Vec::new();
     let mut clean = 0;
     let mut outside = Vec::new();
     let known = worktrees(root)?;
+    let me = root.canonicalize()?;
+    let is_me = |w: &Worktree| w.path.file_name() == me.file_name() && w.path.canonicalize().is_ok_and(|p| p == me);
     let chosen: Vec<&Worktree> = if pick.all {
-        known.iter().filter(|w| pick.since.is_none_or(|s| w.idle().is_some_and(|i| i <= s))).collect()
+        let active = |w: &Worktree| pick.since.is_none_or(|s| w.idle().is_some_and(|i| i <= s));
+        // With `--mine`, this worktree is read even when it has been quiet.
+        known.iter().filter(|w| active(w) || (pick.mine && is_me(w))).collect()
     } else {
         let mut out = Vec::new();
         for want in pick.worktrees {
@@ -512,18 +857,17 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
         out
     };
+    let mine_wt = if pick.mine { chosen.iter().position(|w| is_me(w)) } else { None };
     // Two worktrees whose branches share commits past the base: each is also read against their fork point, so
     // changes both inherited do not count as a conflict.
-    // One `git rev-list` per head lists its commits past the base, newest first; two heads that share one have a
-    // fork past the base, and the first shared commit in that order is the fork point. No git call per pair, so
-    // hundreds of worktrees stay cheap.
-    let mut past: HashMap<&String, Vec<String>> = HashMap::new();
-    for h in chosen.iter().filter_map(|w| w.head.as_ref()) {
-        if !past.contains_key(h) {
-            let list = diff::git(root, &["rev-list", "--topo-order", &format!("{base}..{h}")]).unwrap_or_default();
-            past.insert(h, list.lines().map(String::from).collect());
-        }
-    }
+    // One `git rev-list` per head lists its commits past the base, newest first (kept in the cache: two commits fix
+    // it); two heads that share one have a fork past the base, and the first shared commit in that order is the fork
+    // point. No git call per pair, so hundreds of worktrees stay cheap.
+    let mut heads: Vec<&String> = chosen.iter().filter_map(|w| w.head.as_ref()).collect();
+    heads.sort();
+    heads.dedup();
+    let lists = pool(&heads, |_, h| repo.past(h), |_| {});
+    let past: HashMap<String, Vec<String>> = heads.iter().map(|h| (*h).clone()).zip(lists).collect();
     let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, w) in chosen.iter().enumerate() {
         for c in w.head.as_ref().and_then(|h| past.get(h)).into_iter().flatten() {
@@ -537,8 +881,9 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         let mut met = HashSet::new();
         for c in past.get(hi).into_iter().flatten() {
             for &j in &holders[c.as_str()] {
-                // Two worktrees can share a head, so pairs are counted by worktree, not by head.
-                if j == i || !met.insert(j) {
+                // Two worktrees can share a head, so pairs are counted by worktree, not by head. With `--mine`, only
+                // pairs with this worktree are compared.
+                if j == i || !met.insert(j) || mine_wt.is_some_and(|m| i != m && j != m) {
                     continue;
                 }
                 forks[i].insert(c.clone());
@@ -548,37 +893,46 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             }
         }
     }
-    for (wi, wt) in chosen.into_iter().enumerate() {
+    let read = |wi: usize, wt: &&Worktree| -> Result<Option<Left>> {
         let shown = wt.path.display().to_string();
-        let set = (|| -> Result<Option<Left>> {
-            let wroot = wt.path.canonicalize()?;
-            // A worktree with no history in common with the base (another project checked out here) would show every
-            // file as changed.
-            if diff::git(&wroot, &["merge-base", &base, "HEAD"]).is_err() {
-                bail!("no history in common with {base}");
+        let wroot = wt.path.canonicalize()?;
+        // A worktree with no history in common with the base (another project checked out here) would show every
+        // file as changed.
+        let Some((head, from)) = wt.head.as_ref().and_then(|h| Some((h, repo.merge_base(h)?))) else {
+            bail!("no history in common with {base}");
+        };
+        let froms: Vec<String> = std::iter::once(from).chain(forks[wi].iter().cloned()).collect();
+        let (parts, is_clean) = repo.parts(&wroot, head, &froms)?;
+        let mut parts = parts.into_iter();
+        let (first, mut cached) = parts.next().expect("the first part");
+        match first.outside {
+            Some(0) => return Ok(None),
+            Some(files) => return Ok(Some(Left::Outside(files))),
+            None => {}
+        }
+        let mut lines = HashMap::new();
+        let mut since = HashMap::new();
+        for (mb, (p, hit)) in froms[1..].iter().zip(parts) {
+            cached &= hit;
+            lines.extend(p.lines);
+            let ids = p.changed.into_iter().chain(p.removed).collect();
+            since.insert(mb.clone(), Since { ids, uses: p.uses });
+        }
+        let o = Origin { name: wt.name(), source: "worktree", branch: wt.branch.clone(), path: Some(shown), head: wt.head.clone() };
+        let mut set = to_set(o, first, since, is_clean, cached);
+        set.lines.extend(lines);
+        Ok(Some(Left::Set(Box::new(set))))
+    };
+    let mut mine = None;
+    for (wi, (wt, got)) in chosen.iter().zip(pool(&chosen, read, |_| {})).enumerate() {
+        let shown = wt.path.display().to_string();
+        match got {
+            Ok(Some(Left::Set(s))) => {
+                if mine_wt == Some(wi) {
+                    mine = Some(sets.len());
+                }
+                sets.push(*s)
             }
-            let (cfg, built, ms) = build(&wroot, config)?;
-            let engine = Engine::new(&built.graph);
-            let (starts, _, _) = crate::from_diff(&wroot, &base, &built, &engine, &cfg.sources)?;
-            let gone = removed(&wroot, &base, &cfg, &built)?;
-            if starts.is_empty() && gone.is_empty() {
-                // Changes git sees that the graph does not hold: design files, docs, other packages.
-                let mb = diff::git(&wroot, &["merge-base", &base, "HEAD"]).unwrap_or_else(|_| base.clone());
-                let files = diff::git(&wroot, &["--no-optional-locks", "diff", "--name-only", mb.trim()]).map(|o| o.lines().count()).unwrap_or(0);
-                return Ok((files > 0).then_some(Left::Outside(files)));
-            }
-            let o = Origin { name: wt.name(), source: "worktree", branch: wt.branch.clone(), path: Some(shown.clone()), head: wt.head.clone() };
-            let mut set = summarize(o, &built, ms, &engine, &starts, gone);
-            for mb in &forks[wi] {
-                let (s2, _, _) = crate::from_diff(&wroot, mb, &built, &engine, &cfg.sources)?;
-                let mut ids: BTreeSet<String> = s2.iter().map(|&s| id(&built, s)).collect();
-                ids.extend(removed(&wroot, mb, &cfg, &built)?);
-                set.since.insert(mb.clone(), Since { ids, uses: uses(&built, &engine, &s2) });
-            }
-            Ok(Some(Left::Set(Box::new(set))))
-        })();
-        match set {
-            Ok(Some(Left::Set(s))) => sets.push(*s),
             Ok(Some(Left::Outside(files))) => outside.push((wt.name(), shown, files)),
             Ok(None) => clean += 1,
             Err(e) => skipped.push((shown, format!("{e:#}"))),
@@ -596,12 +950,13 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
                 None => planned.push((name.to_string(), vec![target.to_string()])),
             }
         }
-        let (_, built, ms) = build(root, config)?;
+        let cfg = Config::load(root, config)?;
+        let (built, ms) = build(&cfg)?;
         let engine = Engine::new(&built.graph);
         for (name, targets) in planned {
             let (starts, _) = crate::from_targets(root, &targets, &built, &engine)?;
             let o = Origin { name, source: "declared", branch: None, path: None, head: None };
-            sets.push(summarize(o, &built, ms, &engine, &starts, BTreeSet::new()));
+            sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new()), HashMap::new(), false, false));
         }
     }
     // Names must tell the sets apart.
@@ -615,21 +970,38 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
         s.name = name;
     }
-    let conflicts = compare(root, &sets, &fork_of);
+    // With `--mine` and no change of its own in the graph, there is nothing to compare.
+    let conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine) };
     let (order, coordinate, after) = order(sets.len(), &conflicts);
-    Ok(Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after })
+    Ok(Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after, mine: pick.mine.then_some(mine) })
 }
 
-fn compare(root: &Path, sets: &[Set], fork_of: &HashMap<(String, String), String>) -> Vec<Conflict> {
+/// Compares every pair of sets, or with `only` the pairs with that set. `past` holds each head's commits past the
+/// base: one branch holds another's head when its list does.
+fn compare(
+    root: &Path,
+    sets: &[Set],
+    fork_of: &HashMap<(String, String), String>,
+    past: &HashMap<String, Vec<String>>,
+    only: Option<usize>,
+) -> Vec<Conflict> {
     let mut out = Vec::new();
     let mut screens = Vec::new();
-    let holds = |x: &str, y: &str| x != y && diff::git(root, &["merge-base", "--is-ancestor", x, y]).is_ok();
-    // A lower worktree with uncommitted work holds more than its commits: compare it as any other set.
-    let clean = |s: &Set| {
-        s.path.as_ref().is_some_and(|p| diff::git(Path::new(p), &["--no-optional-locks", "status", "--porcelain"]).is_ok_and(|o| o.is_empty()))
+    // A commit past the base is in `y`'s history when `y`'s list holds it; one that is not past the base is asked of git.
+    let holds = |x: &String, y: &String| {
+        x != y
+            && match past.get(x).is_some_and(|l| l.contains(x)) {
+                true => past.get(y).is_some_and(|l| l.contains(x)),
+                false => diff::git(root, &["merge-base", "--is-ancestor", x, y]).is_ok(),
+            }
     };
+    // A lower worktree with uncommitted work holds more than its commits: compare it as any other set.
+    let clean = |s: &Set| s.path.is_some() && s.clean;
     for a in 0..sets.len() {
         for b in a + 1..sets.len() {
+            if only.is_some_and(|m| a != m && b != m) {
+                continue;
+            }
             if let (Some(ha), Some(hb)) = (&sets[a].head, &sets[b].head) {
                 let stacked = if holds(ha, hb) && clean(&sets[a]) {
                     Some((b, a))
@@ -899,6 +1271,10 @@ impl Run {
         for (i, why) in self.uncertain() {
             println!("  uncertain {}: {why}", self.sets[i].name);
         }
+        if self.mine == Some(None) {
+            println!("\nThis worktree has no change in the graph: nothing to compare.");
+            return;
+        }
         if self.sets.len() < 2 {
             println!("\nFewer than two change sets: nothing to compare.");
             return;
@@ -993,7 +1369,7 @@ impl Run {
                     "name": s.name, "source": s.source, "branch": s.branch, "path": s.path, "head": s.head,
                     "changed": s.changed, "removed": s.removed, "screens": s.screens.len(),
                     "graph": { "files": s.graph[0], "declarations": s.graph[1], "unresolved": s.graph[2],
-                               "parse_errors": s.graph[3], "ms": s.graph[4] },
+                               "parse_errors": s.graph[3], "ms": s.graph[4], "cached": s.cached },
                 })
             })
             .collect();
@@ -1024,6 +1400,7 @@ impl Run {
         let v = json!({
             "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD,
             "base": self.base, "sets": sets, "clean": self.clean, "skipped": skipped,
+            "mine": self.mine.map(|m| m.map(|i| name(&i))),
             "outside": self.outside.iter().map(|(n, p, f)| json!({ "name": n, "path": p, "files": f })).collect::<Vec<_>>(),
             "conflicts": conflicts,
             "order": {
@@ -1063,6 +1440,58 @@ mod tests {
         assert_eq!(after, [vec![2]]);
     }
 
+    /// Read from git's files, the worktrees come out as `git worktree list` gives them: same paths, branches, commits
+    /// and order (by the bytes of the path: `x-b` before `x/a`), without the prunable ones.
+    #[test]
+    fn worktrees_read_from_files_match_git() {
+        let base = std::env::temp_dir().join(format!("waterline-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let main = base.join("x");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        for (dir, args) in [
+            ("x/a", vec!["-b", "a"]),
+            ("x-b", vec!["--detach"]),
+            ("x-c", vec!["-b", "c"]),
+            ("gone", vec!["-b", "gone"]),
+        ] {
+            let mut a = vec!["worktree", "add", "-q"];
+            a.extend(args);
+            let p = base.join(dir);
+            a.push(p.to_str().unwrap());
+            git(&main, &a);
+        }
+        git(&main, &["pack-refs", "--all"]);
+        std::fs::remove_dir_all(base.join("gone")).unwrap();
+        let from_git = {
+            let text = diff::git(&main, &["worktree", "list", "--porcelain"]).unwrap();
+            let mut out = Vec::new();
+            for block in text.split("\n\n") {
+                let get = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(String::from);
+                if block.lines().any(|l| l.starts_with("prunable")) {
+                    continue;
+                }
+                let branch = get("branch ").map(|b| b.trim_start_matches("refs/heads/").to_string());
+                out.push((PathBuf::from(get("worktree ").unwrap()), branch, get("HEAD ")));
+            }
+            out
+        };
+        let read: Vec<_> = read_worktrees(&diff::common_dir(&main).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|w| (w.path.canonicalize().unwrap(), w.branch, w.head))
+            .collect();
+        let from_git: Vec<_> = from_git.into_iter().map(|(p, b, h)| (p.canonicalize().unwrap(), b, h)).collect();
+        assert_eq!(read.len(), 4);
+        assert_eq!(read, from_git);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn weak_builds_on_sets_no_order() {
         let weak = Conflict::BuildsOn { set: 1, on: 0, id: String::new(), chain: Vec::new(), note: Some("via a hub"), more: 0 };
@@ -1083,43 +1512,42 @@ pub struct Other {
     pub dependents: Vec<String>,
 }
 
-/// Every other worktree with git activity in `since` seconds, as `Other`s. Builds one graph each: slow, so the hook
-/// runs it in the background and keeps the result.
-pub fn others(root: &Path, config: Option<&Path>, since: u64) -> Result<Vec<Other>> {
+/// Every other worktree with git activity in `since` seconds, as `Other`s, most recently active first. Read through
+/// the shared cache, so only a worktree whose state changed builds a graph; `each` sees the list so far after every
+/// worktree, so the hook can use the first results while the rest are read.
+pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&Other], bool) + Sync) -> Result<Vec<Other>> {
     let base = diff::default_base(root)?;
+    let repo = Repo::new(root, config, base)?;
     let me = root.canonicalize()?;
-    let mine: HashSet<String> =
-        diff::git(root, &["rev-list", &format!("{base}..HEAD")]).unwrap_or_default().lines().map(String::from).collect();
-    let mut out = Vec::new();
-    for w in worktrees(root)? {
-        let Some(head) = &w.head else { continue };
-        if w.idle().is_none_or(|i| i > since) || w.path.canonicalize().ok().as_ref() == Some(&me) {
-            continue;
+    let all = worktrees(root)?;
+    let is_me = |w: &Worktree| w.path.file_name() == me.file_name() && w.path.canonicalize().is_ok_and(|p| p == me);
+    let my_head = match all.iter().find(|w| is_me(w)).and_then(|w| w.head.clone()) {
+        Some(h) => h,
+        None => diff::git(root, &["rev-parse", "HEAD"])?,
+    };
+    let mine: HashSet<String> = repo.past(&my_head).into_iter().collect();
+    let mut active: Vec<(&Worktree, u64)> =
+        all.iter().filter(|w| w.head.is_some() && !is_me(w)).filter_map(|w| w.idle().filter(|&i| i <= since).map(|i| (w, i))).collect();
+    active.sort_by_key(|(_, i)| *i);
+    let read = |_: usize, (w, _): &(&Worktree, u64)| -> Option<Other> {
+        let wroot = w.path.canonicalize().ok()?;
+        let head = w.head.as_ref()?;
+        let mb = repo.merge_base(head)?;
+        // The newest commit past the base that this worktree also has: the fork point.
+        let from = repo.past(head).into_iter().find(|c| mine.contains(c)).unwrap_or(mb);
+        let (parts, _) = repo.parts(&wroot, head, &[from]).ok()?;
+        let p = &parts[0].0;
+        let changed: BTreeSet<String> = p.changed.iter().chain(&p.removed).cloned().collect();
+        if changed.is_empty() {
+            return None;
         }
-        let one = (|| -> Result<Option<Other>> {
-            let wroot = w.path.canonicalize()?;
-            if diff::git(&wroot, &["merge-base", &base, "HEAD"]).is_err() {
-                return Ok(None);
-            }
-            // The newest commit past the base that this worktree also has: the fork point.
-            let past = diff::git(root, &["rev-list", "--topo-order", &format!("{base}..{head}")]).unwrap_or_default();
-            let from = past.lines().find(|c| mine.contains(*c)).map_or(base.clone(), String::from);
-            let (cfg, built, _) = build(&wroot, config)?;
-            let engine = Engine::new(&built.graph);
-            let (starts, _, _) = crate::from_diff(&wroot, &from, &built, &engine, &cfg.sources)?;
-            let mut changed: BTreeSet<String> = starts.iter().map(|&s| id(&built, s)).collect();
-            changed.extend(removed(&wroot, &from, &cfg, &built)?);
-            if changed.is_empty() {
-                return Ok(None);
-            }
-            let (uses, dependents) = direct(&built, &engine, &starts);
-            Ok(Some(Other { name: w.name(), changed: changed.into_iter().collect(), uses, dependents }))
-        })();
-        if let Ok(Some(o)) = one {
-            out.push(o);
-        }
-    }
-    Ok(out)
+        Some(Other { name: w.name(), changed: changed.into_iter().collect(), uses: p.direct.clone(), dependents: p.dependents.clone() })
+    };
+    let out = pool(&active, read, |so_far| {
+        let list: Vec<&Other> = so_far.iter().flatten().flatten().collect();
+        each(&list, so_far.iter().all(Option::is_some));
+    });
+    Ok(out.into_iter().flatten().collect())
 }
 
 /// Over strong edges (values, not types, side effects, handlers or callbacks of unknown timing): the ids the

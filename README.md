@@ -170,6 +170,7 @@ waterline --conflicts --worktree prerebase/2899 --worktree ../app-b   # by branc
 waterline --conflicts --set 'menu=src/components/ui/ActionSheet.tsx:ActionSheet' \
                    --set 'coach=src/app/(tabs)/(home,history)/program/[id].tsx:ProgramBuilder'
 waterline --conflicts --all-worktrees                   # every worktree with changes: one graph each
+waterline --conflicts --mine                            # this worktree against each other one active in 24h
 ```
 
 The list reads only the `HEAD` and `index` files git keeps per worktree, so hundreds of worktrees cost well under a
@@ -181,6 +182,20 @@ checkout; repeat it, and the same name adds a target. It splits only at the firs
 Sets meet on declaration ids (`file:name`), which hold no line number. When two picked worktrees share commits past the base, only what each changed after their fork point counts
 between them, including the chains a builds-on follows. A worktree whose changes are all outside the graph
 (design files, docs) is listed as left out, with its file count.
+
+`--mine` reads this worktree and the others active in `--since` (24h when not given), and compares only the pairs
+with this worktree.
+
+Reading many worktrees is cheap after the first time. A worktree whose changed and untracked files cannot be in the
+graph builds none. What a worktree's change reaches is kept in a cache in the git common directory
+(`.git/waterline/cache`), shared by every worktree, session and agent of the repo. An entry is named by a hash of all
+it depends on: the commit, the content of every changed file and every untracked code file (git status lists them),
+the commit it is read against, the config file and the waterline build. Any change to those is a new entry, so an
+entry is never stale; entries not written for three days are removed. Commit-to-commit answers (`merge-base`,
+`rev-list`) are kept too. While one process builds an entry, others wait for it instead of building it again; a lock
+left by a killed process is taken over after 30 seconds. A run then costs one `git status` per worktree. Worktrees are
+read four at a time (`WATERLINE_JOBS=N` to change it); each holds one graph while it builds. `WATERLINE_STATS=1`
+prints git processes, graph builds and cache hits on stderr.
 
 For each pair of sets it reports, strongest first:
 
@@ -215,10 +230,12 @@ repo and nowhere else. Codex runs a new hook only once you trust it (`/hooks` in
 
 - At session start, it tells the agent in a few lines what waterline checks and how to dig in, and reads in the
   background what every other worktree with git activity in the last day changes (kept in `.git/waterline/others.json`,
-  read again after ten minutes).
-- Before the agent first edits a file in a session, it says which of those worktrees also change that file's
-  declarations, use one of them directly, or change code the file uses directly: at most three lines, from the kept
-  summaries (about 30 ms). Codex edits (`apply_patch`) count too.
+  most recently active first, written after each worktree so the first ones are usable at once; read again after a
+  minute, through the shared cache, so only a worktree that changed builds a graph).
+- Before the agent edits a file, it says which of those worktrees also change that file's declarations, use one of
+  them directly, or change code the file uses directly: at most three lines, from the kept summaries, each said once
+  per session. A finding not known yet at the first edit (the read is still going) goes out at a later edit of the
+  file. Codex edits (`apply_patch`) count too.
 - Before the agent first edits a screen's route file in a session, it gives the agent that screen's `--screen` view.
   Only the route file counts (under the routes directory), so other edits never pay for building the graph.
 - Before `git commit`, it checks the change and speaks only when the change is broad (a layout that draws it wraps

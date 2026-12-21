@@ -1,6 +1,7 @@
 //! waterline: which screens a change reaches, before you make it.
 
 mod architecture;
+mod cache;
 mod config;
 mod conflicts;
 mod diff;
@@ -77,6 +78,10 @@ struct Cli {
     /// With --conflicts: compare every registered worktree that has changes. Builds one graph each.
     #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
     all_worktrees: bool,
+    /// With --conflicts: compare this worktree with the others active in --since (24h when not given), and only
+    /// pairs with this worktree, not every pair.
+    #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
+    mine: bool,
     /// With --conflicts: worktrees with git activity in this span (24h, 7d). Nothing picked: the list shown (24h when
     /// not given). With --all-worktrees: only those.
     #[arg(long, value_name = "SPAN", value_parser = conflicts::parse_since, requires = "conflicts")]
@@ -163,7 +168,9 @@ fn main() -> ExitCode {
         cli.cmd,
         Some(Cmd::Hook { action: HookAction::Start | HookAction::Warm | HookAction::Edit | HookAction::Commit | HookAction::Stop, .. })
     );
-    match run(cli) {
+    let result = run(cli);
+    cache::report_stats();
+    match result {
         Ok(code) => code,
         // The agent hook is advisory: an error never gets in the agent's way.
         Err(_) if quiet => ExitCode::SUCCESS,
@@ -235,7 +242,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
         }
-        let pick = conflicts::Select { worktrees: &cli.worktrees, all: cli.all_worktrees, since: cli.since, sets: &cli.sets };
+        let since = if cli.mine { cli.since.or(Some(conflicts::DAY)) } else { cli.since };
+        let pick = conflicts::Select {
+            worktrees: &cli.worktrees,
+            all: cli.all_worktrees || cli.mine,
+            since,
+            sets: &cli.sets,
+            mine: cli.mine,
+        };
         if pick.is_empty() {
             let d = conflicts::discover(&root, cli.since.unwrap_or(conflicts::DAY))?;
             if cli.json { d.json() } else if !cli.brief { d.text() }

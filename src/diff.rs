@@ -2,17 +2,20 @@
 //! and a hunk that touches only imports or comments reaches nothing.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
+    crate::cache::count(&crate::cache::GIT);
+    let t0 = std::time::Instant::now();
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
         .output()
         .context("running git")?;
+    crate::cache::since(&crate::cache::GIT_US, t0);
     if !out.status.success() {
         bail!(
             "git {}: {}",
@@ -21,6 +24,29 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// The checkout's git directory (`.git`, or the one a linked worktree's `.git` file names), read without running git
+/// when `root` is the top of the checkout.
+pub fn git_dir(root: &Path) -> Result<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Ok(dot.canonicalize()?);
+    }
+    if let Some(d) = std::fs::read_to_string(&dot).ok().and_then(|t| t.trim().strip_prefix("gitdir: ").map(PathBuf::from)) {
+        return Ok(root.join(d).canonicalize()?);
+    }
+    Ok(root.join(git(root, &["rev-parse", "--git-dir"])?).canonicalize()?)
+}
+
+/// The repo's git common directory: the same for every worktree of it.
+pub fn common_dir(root: &Path) -> Result<PathBuf> {
+    let gd = git_dir(root)?;
+    match std::fs::read_to_string(gd.join("commondir")) {
+        Ok(c) => Ok(gd.join(c.trim()).canonicalize()?),
+        Err(_) if gd.join("HEAD").exists() => Ok(gd),
+        Err(_) => Ok(root.join(git(root, &["rev-parse", "--git-common-dir"])?.trim()).canonicalize()?),
+    }
 }
 
 /// The repo's default branch as a ref to diff against: `origin/HEAD`'s target, else `origin/main`, `main`, `master`.
