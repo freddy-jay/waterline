@@ -54,13 +54,19 @@ impl Checked<'_, '_> {
     }
 }
 
-/// A node id as the edges write it, when it names one: `screen:<url>` (or a screen's id) or a surface id.
-fn node(rep: &Report, s: &Surfaces, id: &str) -> Option<String> {
+/// A node id as the edges write it, when it names one: `screen:<url>` (or a screen's id), or a surface by its id or an
+/// alias. Else why not.
+fn node(rep: &Report, s: &Surfaces, id: &str) -> Result<String, String> {
+    let none = || "names no screen or popup".to_string();
     if let Some(url) = id.strip_prefix("screen:") {
         let g = &rep.built.graph;
-        return g.screens.iter().find(|sc| sc.url == url || sc.id == url).map(|sc| format!("screen:{}", sc.url));
+        return g.screens.iter().find(|sc| sc.url == url || sc.id == url).map(|sc| format!("screen:{}", sc.url)).ok_or_else(none);
     }
-    s.get(id).map(|x| x.id.clone())
+    match s.named(id).as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => Err(none()),
+        many => Err(format!("names {} popups: {}", many.len(), many.iter().map(|x| x.id.as_str()).collect::<Vec<_>>().join(", "))),
+    }
 }
 
 pub fn check<'e, 'b>(rep: &Report, s: &Surfaces, edges: &'e Edges<'b>, file: &File) -> Vec<Checked<'e, 'b>> {
@@ -71,10 +77,13 @@ pub fn check<'e, 'b>(rep: &Report, s: &Surfaces, edges: &'e Edges<'b>, file: &Fi
             let mut steps: Vec<Step> = Vec::new();
             let mut prev: Option<String> = None;
             for id in &j.steps {
-                let Some(here) = node(rep, s, id) else {
-                    steps.push(Step { id: id.clone(), edge: None, problem: Some("names no screen or popup".into()) });
-                    prev = None;
-                    continue;
+                let here = match node(rep, s, id) {
+                    Ok(here) => here,
+                    Err(why) => {
+                        steps.push(Step { id: id.clone(), edge: None, problem: Some(why) });
+                        prev = None;
+                        continue;
+                    }
                 };
                 let mut step = Step { id: id.clone(), edge: None, problem: None };
                 if let Some(p) = &prev {

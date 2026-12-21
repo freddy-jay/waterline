@@ -5,10 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
-use waterline_core::INIT;
 
 use super::triggers::{Label, Target, Trigger};
-use super::{Surfaces, kind_static};
+use super::{Surfaces, id_of, kind_static, lookup, owner_name, shown_title};
 use crate::report::Report;
 
 /// Where a move goes.
@@ -34,26 +33,22 @@ pub struct Edges<'b> {
     locale: Option<Value>,
 }
 
-/// `a.b.c` in nested JSON, or the flat key.
-fn lookup(v: &Value, key: &str) -> Option<String> {
-    if let Some(s) = v.get(key).and_then(Value::as_str) {
-        return Some(s.to_string());
-    }
-    key.split('.').try_fold(v, |v, k| v.get(k)).and_then(Value::as_str).map(String::from)
-}
-
 pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     let g = &rep.built.graph;
     let rules = &rep.cfg.surfaces;
-    let locale = rules.locale.as_ref().and_then(|p| {
-        let text = std::fs::read_to_string(rep.cfg.root.join(p)).ok()?;
-        serde_json::from_str::<Value>(&text).ok()
-    });
+    let locale = surfaces.locale.clone();
+    let shown = |t: &Option<String>| t.as_ref().map(|t| shown_title(locale.as_ref(), t));
     let by_id: HashMap<&str, usize> = surfaces.list.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
-    // A named popup's own declarations (not the callers of an alert or the object of a notice).
+    // A named popup's own declarations, and components that are only a popup (not the callers of an alert or the
+    // object of a notice).
     let mut of_node: HashMap<u32, usize> = HashMap::new();
     for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.is_named()) {
         for &n in &s.nodes {
+            of_node.entry(n).or_insert(i);
+        }
+    }
+    for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.kind != "notice") {
+        for &n in &s.inside {
             of_node.entry(n).or_insert(i);
         }
     }
@@ -66,25 +61,23 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                 Target::Link(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
                 Target::Call(callee, title) => {
                     let Some(k) = rules.call_kind(callee) else { continue };
-                    let owner = match g.node_name[n as usize].as_str() {
-                        INIT => super::file_stem(rep.file(g.node_file[n as usize])).to_string(),
-                        name => name.to_string(),
-                    };
-                    let id = match title {
-                        Some(t) => format!("{}:{owner}/{t}", kind_static(k)),
-                        None => format!("{}:{owner}", kind_static(k)),
-                    };
+                    let id = id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref());
                     by_id.get(id.as_str()).map(|&i| To::Surface(i)).into_iter().collect()
                 }
-                // The named popup of that name the declaration uses, or one in its own file. A primitive shown
-                // by a named popup's own state (`FilterMenu` showing its `ActionSheet`) opens that popup.
-                Target::Component(name) => {
+                // The popup of that name the declaration uses, or one in its own file; else the primitive it draws
+                // itself (`Workout` showing `<Modal title="Finish?">`). A primitive shown by a named popup's own state
+                // (`FilterMenu` showing its `ActionSheet`) opens that popup.
+                Target::Component(name, title) => {
                     let fi = g.node_file[n as usize];
                     let mut cands: Vec<u32> = rep.engine.deps(n).map(|(t, _)| t).collect();
                     cands.extend(rep.engine.file_nodes[fi as usize].iter().copied());
                     let named = cands.into_iter().filter(|&t| g.node_name[t as usize] == *name).find_map(|t| of_node.get(&t));
+                    let drawn = || {
+                        let k = rules.primitive_kind(name)?;
+                        by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str())
+                    };
                     let own = || rules.primitive_kind(name).and(of_node.get(&n));
-                    named.or_else(own).map(|&i| To::Surface(i)).into_iter().collect()
+                    named.or_else(drawn).or_else(own).map(|&i| To::Surface(i)).into_iter().collect()
                 }
             };
             for to in tos {

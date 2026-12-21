@@ -61,8 +61,11 @@ pub struct Decl {
     /// For a component: the props it uses only in deferred places (see `Deferral`), and the props it calls while drawing.
     pub deferred_props: Vec<String>,
     pub drawn_props: Vec<String>,
-    /// Calls that may open a popup, as `surfaces::scan` keeps them: (callee as written, first string argument).
+    /// Calls that may open a popup, as `surfaces::scan` keeps them: (callee as written, title).
     pub calls: Vec<(String, Option<String>)>,
+    /// The capitalised elements it draws, as `surfaces::scan` keeps them: (name, how many elements it is inside,
+    /// `title`).
+    pub elements: Vec<(String, u32, Option<String>)>,
     /// The object literals it holds in a `const`, itself or a local (`const cards = { a: <A />, b: <B /> }`): (name,
     /// keys, each with the components its value draws).
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
@@ -736,6 +739,11 @@ pub fn parse(path: &Path, text: &str) -> Module {
     for (pos, callee, title) in scan.calls {
         for d in owners(pos) {
             b.m.decls[d].calls.push((callee.clone(), title.clone()));
+        }
+    }
+    for (pos, name, depth, title) in scan.elements {
+        for d in owners(pos) {
+            b.m.decls[d].elements.push((name.clone(), depth, title.clone()));
         }
     }
     let mut trig = crate::surfaces::triggers::Triggers::default();
