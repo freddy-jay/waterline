@@ -49,7 +49,8 @@ pub struct Decl {
     /// String literals that look like an app path (`/workout/*`).
     pub links: Vec<String>,
     /// `import('x')`, `require('x')` and `import('x')` types: (specifier, type only, the names used when they are
-    /// known: `import('x').then(({ f }) => ...)`, `.then((m) => m.f())`, `const { f } = await import('x')`).
+    /// known: `import('x').then(({ f }) => ...)`, `.then((m) => m.f())`, `const { f } = await import('x')`,
+    /// `import('x').T`).
     pub dynamic: Vec<(String, bool, Option<Vec<String>>)>,
     pub start_line: u32,
     pub end_line: u32,
@@ -407,6 +408,14 @@ fn import_at(e: &Expression) -> Option<u32> {
     }
 }
 
+/// The module's export that an import type names: `a` in `import('x').a.b`.
+fn first_name(q: &TSImportTypeQualifier) -> String {
+    match q {
+        TSImportTypeQualifier::Identifier(id) => id.name.to_string(),
+        TSImportTypeQualifier::QualifiedName(n) => first_name(&n.left),
+    }
+}
+
 /// The keys of `{ a, b: c }`, or None when one is computed or there is a rest element.
 fn pattern_keys(p: &ObjectPattern) -> Option<Vec<String>> {
     if p.rest.is_some() {
@@ -594,8 +603,8 @@ impl<'a> Visit<'a> for Literals {
         walk::walk_call_expression(self, it);
     }
     fn visit_ts_import_type(&mut self, it: &TSImportType<'a>) {
-        self.dynamic
-            .push((it.span.start, js(it.source.value), true, None));
+        let used = it.qualifier.as_ref().map(|q| vec![first_name(q)]);
+        self.dynamic.push((it.span.start, js(it.source.value), true, used));
         walk::walk_ts_import_type(self, it);
     }
 }
