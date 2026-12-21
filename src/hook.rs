@@ -275,22 +275,18 @@ pub fn configure(root: &Path, install: bool, config: Option<&Path>, global: bool
     }
     let cmd = |a: &str| format!("\"{}\" hook {a}{with}", exe.display());
     let start = json!({ "hooks": [{ "type": "command", "command": cmd("start"), "timeout": 10 }] });
-    let commit = |guard: bool| {
-        let mut h = json!({ "type": "command", "command": cmd("commit"), "timeout": 60 });
-        if guard {
-            h["if"] = json!("Bash(git commit *)");
-        }
-        json!({ "matcher": "Bash", "hooks": [h] })
-    };
+    // On every shell command, not only `git commit *`: a commit can also be `git -C DIR commit` or follow a `cd`.
+    // The hook itself returns at once for any other command.
+    let commit = json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": cmd("commit"), "timeout": 60 }] });
     let edit = |m: &str| json!({ "matcher": m, "hooks": [{ "type": "command", "command": cmd("edit"), "timeout": 30 }] });
     let claude_entries = vec![
         ("SessionStart", start.clone()),
         ("PreToolUse", edit("Edit|MultiEdit|Write")),
-        ("PreToolUse", commit(true)),
+        ("PreToolUse", commit.clone()),
         ("Stop", json!({ "hooks": [{ "type": "command", "command": cmd("stop"), "timeout": 60 }] })),
     ];
     // Codex's Stop can only answer by making the agent go on, so the summary stays a Claude Code hook.
-    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit(false))];
+    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit.clone())];
     write_hooks(&claude, install, &claude_entries)?;
     write_hooks(&codex, install, &codex_entries)?;
     Ok(vec![claude, codex])
@@ -397,5 +393,66 @@ mod tests {
             "model": "x",
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "notify" }] }] }
         }));
+    }
+}
+
+/// Whether a shell command runs `git commit`, and in which directory: `Some(None)` for the current one,
+/// `Some(Some(dir))` for `git -C DIR commit` or after `cd DIR &&`. Simple quoting only (no `$()`, no escapes).
+pub fn commit_dir(command: &str) -> Option<Option<String>> {
+    let mut dir: Option<String> = None;
+    for part in command.split(|c| c == ';' || c == '&' || c == '|' || c == '\n') {
+        let words: Vec<String> = part.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect();
+        let (first, rest) = match words.split_first() {
+            Some(x) => x,
+            None => continue,
+        };
+        if first == "cd" {
+            if let Some(d) = rest.first() {
+                dir = Some(match dir {
+                    Some(prev) if !d.starts_with('/') && !d.starts_with('~') => format!("{prev}/{d}"),
+                    _ => d.clone(),
+                });
+            }
+            continue;
+        }
+        if first != "git" {
+            continue;
+        }
+        let mut at = dir.clone();
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i].as_str() {
+                "-C" => {
+                    if let Some(d) = rest.get(i + 1) {
+                        at = Some(match at {
+                            Some(prev) if !d.starts_with('/') => format!("{prev}/{d}"),
+                            _ => d.clone(),
+                        });
+                    }
+                    i += 2;
+                }
+                "-c" => i += 2,
+                w if w.starts_with('-') => i += 1,
+                "commit" => return Some(at),
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::commit_dir;
+    #[test]
+    fn finds_the_commit_and_its_directory() {
+        assert_eq!(commit_dir("git commit -m x"), Some(None));
+        assert_eq!(commit_dir("git -C ../wt commit -qm 'a b'"), Some(Some("../wt".into())));
+        assert_eq!(commit_dir("cd /tmp/wt && git add -A && git commit -m x"), Some(Some("/tmp/wt".into())));
+        assert_eq!(commit_dir("cd a && git -C b commit"), Some(Some("a/b".into())));
+        assert_eq!(commit_dir("git -c user.name=x commit"), Some(None));
+        assert_eq!(commit_dir("ls; git status"), None);
+        assert_eq!(commit_dir("echo git commit"), None);
+        assert_eq!(commit_dir("git log --grep commit"), None);
     }
 }

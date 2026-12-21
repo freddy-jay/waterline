@@ -280,7 +280,7 @@ fn hook_speaks_once_and_installs_cleanly() {
     assert_eq!(v["model"], "x");
     assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1, "install twice adds once");
     assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
-    assert_eq!(v["hooks"]["PreToolUse"][1]["hooks"][0]["if"], "Bash(git commit *)");
+    assert_eq!(v["hooks"]["PreToolUse"][1]["matcher"], "Bash");
     assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
     let codex: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(".codex/hooks.json")).unwrap()).unwrap();
     assert_eq!(codex["hooks"]["PreToolUse"][0]["matcher"], "apply_patch|Edit|Write");
