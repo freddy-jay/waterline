@@ -95,6 +95,14 @@ pub struct Report<'a> {
     pub color: bool,
 }
 
+/// See `Report::parts`.
+pub(crate) struct Parts {
+    /// The screen's own declarations.
+    pub own: HashSet<u32>,
+    /// What they use directly.
+    pub uses: Vec<u32>,
+}
+
 impl Report<'_> {
     pub(crate) fn b(&self, s: &str) -> String {
         if self.color {
@@ -639,9 +647,8 @@ impl Report<'_> {
         self.built.ranges.get(self.file(file))?.iter().find(|(n, _, _)| n == name).map(|r| r.1)
     }
 
-    /// What a screen is made of, one step out of its own files: what it draws directly, sorted into groups.
-    /// Leaves out types, assets and styles. Shared UI is a component that a quarter of the screens or more draw.
-    fn composition(&self, si: u32, counts: &[u32]) -> Vec<(&'static str, Vec<u32>)> {
+    /// What a screen is made of, one step out of its own files. Leaves out types, assets and styles.
+    pub(crate) fn parts(&self, si: u32) -> Parts {
         let g = &self.built.graph;
         let s = &g.screens[si as usize];
         let mut own: HashSet<u32> = s.files.iter().copied().collect();
@@ -664,8 +671,7 @@ impl Report<'_> {
             }
         }
         let mut seen = HashSet::new();
-        let mut groups: Vec<(&'static str, Vec<u32>)> =
-            ["Components", "Logic", "State", "Context", "Shared UI"].map(|k| (k, Vec::new())).into();
+        let mut uses = Vec::new();
         let mut stack: Vec<u32> = s.nodes.clone();
         stack.extend(
             (0..g.node_file.len() as u32)
@@ -684,7 +690,6 @@ impl Report<'_> {
                     continue;
                 }
                 let name = g.node_name[to as usize].as_str();
-                let pascal = name.starts_with(|c: char| c.is_ascii_uppercase());
                 let constant = name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
                 if name == waterline_core::INIT || name == waterline_core::WHOLE || name == "styles" || constant || !seen.insert(to) {
                     continue;
@@ -693,19 +698,32 @@ impl Report<'_> {
                 if path.contains("/theme/") || path.ends_with("tokens.ts") {
                     continue; // theme tokens are noise
                 }
-                let group = if self.engine.is_hub(to) {
-                    2
-                } else if self.built.context.contains(&to) {
-                    3
-                } else if pascal && counts[to as usize] * 4 >= g.screens.len() as u32 {
-                    4
-                } else if pascal {
-                    0
-                } else {
-                    1
-                };
-                groups[group].1.push(to);
+                uses.push(to);
             }
+        }
+        Parts { own: inside, uses }
+    }
+
+    /// What a screen draws directly (`parts`), sorted into groups. Shared UI is a component that a quarter of the
+    /// screens or more draw.
+    fn composition(&self, si: u32, counts: &[u32]) -> Vec<(&'static str, Vec<u32>)> {
+        let g = &self.built.graph;
+        let mut groups: Vec<(&'static str, Vec<u32>)> =
+            ["Components", "Logic", "State", "Context", "Shared UI"].map(|k| (k, Vec::new())).into();
+        for to in self.parts(si).uses {
+            let pascal = g.node_name[to as usize].starts_with(|c: char| c.is_ascii_uppercase());
+            let group = if self.engine.is_hub(to) {
+                2
+            } else if self.built.context.contains(&to) {
+                3
+            } else if pascal && counts[to as usize] * 4 >= g.screens.len() as u32 {
+                4
+            } else if pascal {
+                0
+            } else {
+                1
+            };
+            groups[group].1.push(to);
         }
         for (_, list) in &mut groups {
             list.sort_by(|&a, &b| g.node_name[a as usize].cmp(&g.node_name[b as usize]));
@@ -843,6 +861,12 @@ impl Report<'_> {
         self.built.graph.screens.iter().position(|s| s.files.contains(&fi)).map(|i| i as u32)
     }
 
+    /// The screens a URL or an id names.
+    pub fn screens_at(&self, url: &str) -> Vec<u32> {
+        let screens = &self.built.graph.screens;
+        (0..screens.len() as u32).filter(|&i| screens[i as usize].url == url || screens[i as usize].id == url).collect()
+    }
+
     pub fn screen(
         &self,
         url: &str,
@@ -851,9 +875,7 @@ impl Report<'_> {
         popups: Option<(&crate::surfaces::Surfaces, &crate::surfaces::edges::Edges)>,
     ) -> bool {
         let g = &self.built.graph;
-        let matches: Vec<u32> = (0..g.screens.len() as u32)
-            .filter(|&i| g.screens[i as usize].url == url || g.screens[i as usize].id == url)
-            .collect();
+        let matches = self.screens_at(url);
         if matches.is_empty() {
             return false;
         }

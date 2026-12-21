@@ -52,8 +52,113 @@ pub struct Built {
     pub elements: HashMap<u32, Vec<(String, u32, Option<String>)>>,
     /// Per node, the moves it makes (navigations and popups opened), with the control that makes each.
     pub moves: HashMap<u32, Vec<crate::surfaces::triggers::Edge>>,
-    /// With `[system]`: the database, entry points beside the screens, and how sure each crossing is.
+    /// With `[system]`: the entry points beside the screens and, once linked (`link_system`), the database and how sure
+    /// each crossing is.
     pub system: Option<crate::system::SystemBuilt>,
+    /// With `[system]`, until `link_system`: the edges so far and what the code hands the linker.
+    unlinked: Option<(Deps, crate::system::Unlinked)>,
+}
+
+impl Built {
+    /// `[system]` is configured and its SQL is not read yet: the graph holds the app and the entry points' code only.
+    pub fn is_unlinked(&self) -> bool {
+        self.unlinked.is_some()
+    }
+
+    /// Not linked yet, and the links would add edges out of this declaration.
+    pub fn crosses(&self, nd: u32) -> bool {
+        self.unlinked.as_ref().is_some_and(|(_, u)| u.types.contains(&nd) || u.crossings.iter().any(|c| c.node == nd))
+    }
+
+    /// Read the SQL of `[system]` and add its nodes and links, once. Nodes made before keep their numbers.
+    pub fn link_system(&mut self, cfg: &Config) {
+        let (Some(sys), Some((mut deps, code))) = (&cfg.system, self.unlinked.take()) else { return };
+        let t0 = std::time::Instant::now();
+        let g = &mut self.graph;
+        let code_files = g.files.len();
+        let mut ids: HashMap<(u32, String), u32> = HashMap::new();
+        let mut node = |f: &str, name: &str| {
+            let fi = *self.file_index.entry(f.to_string()).or_insert_with(|| {
+                g.files.push(f.to_string());
+                g.files.len() as u32 - 1
+            });
+            *ids.entry((fi, name.to_string())).or_insert_with(|| {
+                g.node_file.push(fi);
+                g.node_name.push(name.to_string());
+                g.node_file.len() as u32 - 1
+            })
+        };
+        let mut edge = |from: u32, to: u32, flags: u32| add_edge(&mut deps, from, to, flags);
+        let entries = self.system.take().map(|s| s.entries).unwrap_or_default();
+        self.system = Some(crate::system::link(
+            cfg,
+            sys,
+            entries,
+            &code,
+            crate::system::Linker { node: &mut node, edge: &mut edge, ranges: &mut self.ranges },
+        ));
+        g.hub_files.extend((code_files..g.files.len()).filter(|&i| cfg.is_hub(&g.files[i])).map(|i| i as u32));
+        let e = Edges::new(&mut deps, g.node_file.len());
+        (g.edge_start, g.edges, g.maybe, g.lazy) = (e.start, e.edges, e.maybe, e.lazy);
+        crate::cache::count(&crate::cache::LINKS);
+        crate::cache::since(&crate::cache::LINK_US, t0);
+    }
+}
+
+/// Per node, the nodes it uses and the flags of each edge.
+type Deps = Vec<HashMap<u32, u32>>;
+
+/// Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
+fn add_edge(deps: &mut Deps, from: u32, to: u32, flags: u32) {
+    if from == to {
+        return;
+    }
+    if deps.len() <= from as usize {
+        deps.resize_with(from as usize + 1, HashMap::new);
+    }
+    let e = deps[from as usize].entry(to).or_insert(flags);
+    // Low flags hold only when both edges have them; the platforms are those of either edge, and an edge with no
+    // limit runs on all. The edge is as early as its earliest reference (render, then maybe, then later).
+    let (a, b) = (*e & PLATFORM_BITS, flags & PLATFORM_BITS);
+    let plat = if a == 0 || b == 0 || a | b == PLATFORM_BITS { 0 } else { a | b };
+    let rank = |f: u32| if f & LATER != 0 { 0 } else if f & MAYBE_LATER != 0 { 1 } else { 2 };
+    let timing = match rank(*e).max(rank(flags)) {
+        0 => LATER,
+        1 => MAYBE_LATER,
+        _ => 0,
+    };
+    *e = (*e & flags & !PLATFORM_BITS & !(LATER | MAYBE_LATER)) | plat | timing;
+}
+
+/// The edges as the engine takes them (CSR), sorted by target so the same code gives the same graph.
+struct Edges {
+    start: Vec<u32>,
+    edges: Vec<u32>,
+    maybe: Vec<(u32, u32)>,
+    lazy: Vec<(u32, u32)>,
+}
+
+impl Edges {
+    fn new(deps: &mut Deps, nodes: usize) -> Edges {
+        deps.resize_with(nodes, HashMap::new);
+        let mut out = Edges { start: Vec::with_capacity(nodes + 1), edges: Vec::new(), maybe: Vec::new(), lazy: Vec::new() };
+        for (from, d) in deps.iter().enumerate() {
+            out.start.push(out.edges.len() as u32);
+            let mut list: Vec<(u32, u32)> = d.iter().map(|(&t, &f)| (t, f)).collect();
+            list.sort_unstable();
+            for &(t, f) in &list {
+                if f & MAYBE_LATER != 0 {
+                    out.maybe.push((from as u32, t));
+                }
+                if f & LAZY != 0 {
+                    out.lazy.push((from as u32, t));
+                }
+            }
+            out.edges.extend(list.into_iter().map(|(t, f)| t << waterline_core::SHIFT | (f & !(MAYBE_LATER | LAZY))));
+        }
+        out.start.push(out.edges.len() as u32);
+        out
+    }
 }
 
 const STATE_LIBS: [&str; 7] = [
@@ -438,7 +543,16 @@ fn dedup(v: &mut Vec<u32>) {
     v.retain(|x| seen.insert(*x));
 }
 
+/// The whole graph: the app and, with `[system]`, the database linked in.
 pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
+    let mut built = build_app(cfg, adapter)?;
+    built.link_system(cfg);
+    Ok(built)
+}
+
+/// The graph of the code alone. With `[system]`, `Built::link_system` adds the rest when a query needs it
+/// (`system::need`).
+pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let files = source_files(cfg)?;
     let parsed: Vec<Module> = files
         .par_iter()
@@ -499,28 +613,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         }
     }
 
-    let mut deps: Vec<HashMap<u32, u32>> = Vec::new();
-    // Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
-    let add = |deps: &mut Vec<HashMap<u32, u32>>, from: u32, to: u32, flags: u32| {
-        if from == to {
-            return;
-        }
-        if deps.len() <= from as usize {
-            deps.resize_with(from as usize + 1, HashMap::new);
-        }
-        let e = deps[from as usize].entry(to).or_insert(flags);
-        // Low flags hold only when both edges have them; the platforms are those of either edge, and an edge with no
-        // limit runs on all. The edge is as early as its earliest reference (render, then maybe, then later).
-        let (a, b) = (*e & PLATFORM_BITS, flags & PLATFORM_BITS);
-        let plat = if a == 0 || b == 0 || a | b == PLATFORM_BITS { 0 } else { a | b };
-        let rank = |f: u32| if f & LATER != 0 { 0 } else if f & MAYBE_LATER != 0 { 1 } else { 2 };
-        let timing = match rank(*e).max(rank(flags)) {
-            0 => LATER,
-            1 => MAYBE_LATER,
-            _ => 0,
-        };
-        *e = (*e & flags & !PLATFORM_BITS & !(LATER | MAYBE_LATER)) | plat | timing;
-    };
+    let mut deps: Deps = Vec::new();
     let mut links: Vec<(u32, Vec<String>)> = Vec::new();
     let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
     let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
@@ -577,7 +670,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 moves.push((id, d.moves.clone()));
             }
             if m.has(INIT) && d.name != INIT {
-                add(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
+                add_edge(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
             }
             for (r, r_ty, later, plat, run) in &d.refs {
                 let later = if *later == When::Maybe { b.maybe_when(file, m, d, r) } else { *later };
@@ -588,7 +681,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 } | if *run { SIDE_EFFECT } else { 0 } | platform_flag(plat.as_deref());
                 if r != &d.name && m.has(r) {
                     let to = b.node(file, r);
-                    add(&mut deps, id, to, ty_flag(*r_ty) | later);
+                    add_edge(&mut deps, id, to, ty_flag(*r_ty) | later);
                 }
                 let Some(bd) = m.bindings.get(r) else {
                     continue;
@@ -606,7 +699,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                         b.resolve_name(&t, &bd.imported).into_iter().map(|n| (n, ALL)).collect()
                     };
                     for (n, mk) in targets {
-                        add(&mut deps, id, n, with_platform(ty_flag(bd.type_only || *r_ty) | later, narrow(hop, mk)));
+                        add_edge(&mut deps, id, n, with_platform(ty_flag(bd.type_only || *r_ty) | later, narrow(hop, mk)));
                     }
                 }
             }
@@ -626,7 +719,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                         None => b.module_nodes(&t, &mut HashSet::new()),
                     };
                     for (n, mk) in targets {
-                        add(&mut deps, id, n, with_platform(ty_flag(*ty) | LAZY, narrow(hop, mk)));
+                        add_edge(&mut deps, id, n, with_platform(ty_flag(*ty) | LAZY, narrow(hop, mk)));
                     }
                 }
             }
@@ -635,7 +728,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         for r in &m.reexports {
             let id = b.rex_node(file, &r.exported);
             if m.has(INIT) {
-                add(&mut deps, id, init.unwrap(), 0);
+                add_edge(&mut deps, id, init.unwrap(), 0);
             }
             for t in targets_for(&mut b, file, &r.spec, &mut unresolved) {
                 let hop = b.res_mask(&r.spec, &t);
@@ -645,13 +738,13 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     b.resolve_name(&t, &r.imported).into_iter().map(|n| (n, ALL)).collect()
                 };
                 for (n, mk) in targets {
-                    add(&mut deps, id, n, with_platform(ty_flag(r.type_only), narrow(hop, mk)));
+                    add_edge(&mut deps, id, n, with_platform(ty_flag(r.type_only), narrow(hop, mk)));
                 }
             }
         }
         if let Some(init) = init {
             for (n, mk) in side {
-                add(&mut deps, init, n, with_platform(SIDE_EFFECT, mk));
+                add_edge(&mut deps, init, n, with_platform(SIDE_EFFECT, mk));
             }
             // A route file is loaded by the router, which uses what the file exports. An export that the file's own
             // code also uses is reached through that use (an exported helper called from a click handler is not drawn).
@@ -665,18 +758,18 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 for d in &m.decls {
                     if d.name != INIT && exported.contains(d.name.as_str()) && !used_here.contains(d.name.as_str()) {
                         let to = b.node(file, &d.name);
-                        add(&mut deps, init, to, 0);
+                        add_edge(&mut deps, init, to, 0);
                     }
                 }
                 for r in &m.reexports {
                     let to = b.rex_node(file, &r.exported);
-                    add(&mut deps, init, to, ty_flag(r.type_only));
+                    add_edge(&mut deps, init, to, ty_flag(r.type_only));
                 }
                 for spec in &m.export_all {
                     for t in targets_for(&mut b, file, spec, &mut unresolved) {
                         let hop = b.res_mask(spec, &t);
                         for (n, mk) in b.module_nodes(&t, &mut HashSet::new()) {
-                            add(&mut deps, init, n, with_platform(0, narrow(hop, mk)));
+                            add_edge(&mut deps, init, n, with_platform(0, narrow(hop, mk)));
                         }
                     }
                 }
@@ -717,66 +810,38 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         }
     }
     for (from, to, flags) in std::mem::take(&mut b.extra) {
-        add(&mut deps, from, to, flags);
+        add_edge(&mut deps, from, to, flags);
     }
-    let mut sys_ranges: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
+    let mut unlinked = None;
     let system = cfg.system.as_ref().map(|sys| {
-        let decl_nodes: HashMap<&str, Vec<u32>> = files
-            .iter()
-            .zip(&parsed)
-            .map(|(f, m)| {
-                let fid = b.file_ids[f];
-                // Runtime declarations only: an entry point does not run a type.
-                (f.as_str(), m.decls.iter().filter(|d| !d.ty).filter_map(|d| b.node_ids.get(&(fid, d.name.clone())).copied()).collect())
-            })
-            .collect();
-        let crossings: Vec<crate::system::Crossing> = files
-            .iter()
-            .zip(&parsed)
-            .flat_map(|(f, m)| m.decls.iter().filter(|d| !d.boundary.is_empty()).map(move |d| (f, d)))
-            .map(|(f, d)| crate::system::Crossing {
-                node: b.node_ids[&(b.file_ids[f], d.name.clone())],
-                file: f,
-                calls: &d.boundary,
-                strings: &d.strings,
-            })
-            .collect();
-        let file_nodes = |f: &str| decl_nodes.get(f).cloned().unwrap_or_default();
-        let mut node = |f: &str, n: &str| b.node(f, n);
-        let mut edge = |from: u32, to: u32, flags: u32| add(&mut deps, from, to, flags);
-        crate::system::link(
-            cfg,
-            sys,
-            &files,
-            &crossings,
-            crate::system::Linker { node: &mut node, edge: &mut edge, file_nodes: &file_nodes, ranges: &mut sys_ranges },
-        )
+        let entries = crate::system::entries(sys, &files, |f| b.node(f, INIT));
+        // Runtime declarations only: an entry point does not run a type.
+        let decls = |b: &Builder, node: u32| -> Vec<u32> {
+            let f = b.node_file[node as usize];
+            let m = b.mods[b.file_names[f as usize].as_str()];
+            m.decls.iter().filter(|d| !d.ty).map(|d| b.node_ids[&(f, d.name.clone())]).collect()
+        };
+        // The entry runs its file: every top-level declaration of it.
+        for e in &entries {
+            for n in decls(&b, e.node) {
+                add_edge(&mut deps, e.node, n, 0);
+            }
+        }
+        let each = || files.iter().zip(&parsed).flat_map(|(f, m)| m.decls.iter().map(move |d| (f, d)));
+        let id = |f: &String, d: &Decl| b.node_ids[&(b.file_ids[f], d.name.clone())];
+        unlinked = Some(crate::system::Unlinked {
+            crossings: each()
+                .filter(|(_, d)| !d.boundary.is_empty())
+                .map(|(f, d)| crate::system::Crossing { node: id(f, d), calls: d.boundary.clone(), strings: d.strings.clone() })
+                .collect(),
+            types: each().filter(|(f, d)| !d.ty && sys.types.contains(f)).map(|(f, d)| id(f, d)).collect(),
+        });
+        crate::system::SystemBuilt { entries, ..Default::default() }
     });
     unresolved.sort();
     unresolved.dedup();
 
-    // CSR, edges sorted by target for determinism.
-    let n = b.node_file.len();
-    deps.resize_with(n, HashMap::new);
-    let mut edge_start = Vec::with_capacity(n + 1);
-    let mut edges = Vec::new();
-    let mut maybe = Vec::new();
-    let mut lazy = Vec::new();
-    for (from, d) in deps.iter().enumerate() {
-        edge_start.push(edges.len() as u32);
-        let mut list: Vec<(u32, u32)> = d.iter().map(|(&t, &f)| (t, f)).collect();
-        list.sort_unstable();
-        for &(t, f) in &list {
-            if f & MAYBE_LATER != 0 {
-                maybe.push((from as u32, t));
-            }
-            if f & LAZY != 0 {
-                lazy.push((from as u32, t));
-            }
-        }
-        edges.extend(list.into_iter().map(|(t, f)| t << waterline_core::SHIFT | (f & !(MAYBE_LATER | LAZY))));
-    }
-    edge_start.push(edges.len() as u32);
+    let Edges { start: edge_start, edges, maybe, lazy } = Edges::new(&mut deps, b.node_file.len());
 
     let screens: Vec<Screen> = routes
         .screens
@@ -803,12 +868,15 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             wraps: routes.wraps(l).into_iter().map(|i| i as u32).collect(),
         })
         .collect();
+    // The screens a link opens: the router's pick among the routes it matches (see `routes::most_specific`).
+    let opened = |l: &str| -> Vec<u32> {
+        let all: Vec<u32> = (0..screens.len()).filter(|&si| adapter.opens(l, &screens[si].url)).map(|si| si as u32).collect();
+        crate::routes::most_specific(l, all, |si| screens[si as usize].url.as_str())
+    };
     let mut node_links: Vec<(u32, Vec<u32>)> = Vec::new();
     for (nd, ls) in links {
-        let mut out: Vec<u32> = (0..screens.len())
-            .filter(|&si| ls.iter().any(|l| adapter.opens(l, &screens[si].url)))
-            .map(|si| si as u32)
-            .collect();
+        let mut out: Vec<u32> = ls.iter().flat_map(|l| opened(l)).collect();
+        out.sort_unstable();
         out.dedup();
         if !out.is_empty() {
             node_links.push((nd, out));
@@ -821,10 +889,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 .into_iter()
                 .map(|(line, mv)| {
                     let screens = match &mv.to {
-                        crate::surfaces::triggers::Target::Link(l) => (0..screens.len())
-                            .filter(|&si| adapter.opens(l, &screens[si].url))
-                            .map(|si| si as u32)
-                            .collect(),
+                        crate::surfaces::triggers::Target::Link(l) => opened(l),
                         _ => Vec::new(),
                     };
                     crate::surfaces::triggers::Edge { line, mv, screens }
@@ -854,7 +919,6 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 .collect::<Vec<_>>(),
         );
     }
-    ranges.extend(sys_ranges);
     for ((f, name), (a, z)) in std::mem::take(&mut b.star_lines) {
         if let Some(list) = ranges.get_mut(&f)
             && !list.iter().any(|(n, _, _): &(String, u32, u32)| *n == name)
@@ -927,6 +991,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         elements,
         moves: move_edges,
         system,
+        unlinked: unlinked.map(|u| (deps, u)),
     })
 }
 
