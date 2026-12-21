@@ -42,7 +42,7 @@ pub struct Switch {
 /// A text field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
-    /// Its element (`TextInput`, `EditorField`).
+    /// Its element (`TextInput`, `QtyField`).
     pub element: String,
     /// `kind`, `name` or a plain label, when the source has one.
     pub name: Option<String>,
@@ -170,7 +170,8 @@ fn reads_window(n: &str) -> bool {
     matches!(n, "useWindowDimensions" | "Dimensions" | "innerWidth" | "matchMedia" | "useMediaQuery" | "useWindowSize" | "useBreakpoint" | "useBreakpoints" | "clientWidth")
         || n.strip_prefix("use").is_some_and(|r| {
             let r = r.to_ascii_lowercase();
-            ["window", "layoutclass", "sizeclass", "widthclass", "breakpoint", "viewport", "screensize", "mediaquery"].iter().any(|k| r.contains(k))
+            // `useSizeClass` names the window by a class of its size.
+            r.ends_with("class") || ["window", "breakpoint", "viewport", "screensize", "mediaquery"].iter().any(|k| r.contains(k))
         })
 }
 
@@ -388,7 +389,7 @@ impl<'a> Visit<'a> for Reader<'_> {
             let right = num_of(&b.right).filter(|n| is_width(&b.left) || named(n));
             let left = num_of(&b.left).filter(|n| is_width(&b.right) || named(n));
             let test = self.src(b.span);
-            // Both sides can be names (`usable >= REGULAR_WIDTH`): the one that turns out to be a number counts.
+            // Both sides can be names (`inner >= TABLET_WIDTH`): the one that turns out to be a number counts.
             if let Some(num) = right {
                 self.raw.compares.push(Compare { pos, num, next, test: test.clone(), window: false });
             }
@@ -615,7 +616,7 @@ fn around(rep: &Report, changed: &[u32], above: &[u32]) -> Vec<(u32, u32, bool)>
 /// All platforms, as `mask_of_name` gives one.
 const ANY: u8 = u8::MAX;
 
-/// What `node` uses by this name, in the file it has on one of these platforms (`usePointer.web.ts`).
+/// What `node` uses by this name, in the file it has on one of these platforms (`useHover.web.ts`).
 pub(super) fn used(rep: &Report, node: u32, name: &str, on: u8) -> Option<u32> {
     let here = |flags: u32| {
         let p = ((flags & PLATFORM_BITS) >> 3) as u8;
@@ -657,7 +658,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32])
 
     let mut out = Facts::default();
     let mut seen: HashSet<(u32, u32)> = HashSet::new();
-    // A wrapper field (`<NumberField kind="reps"/>`) is numeric when the field inside it is.
+    // A wrapper field (`<QtyField name="quantity"/>`) is numeric when the field inside it is.
     let mut numeric_in: HashSet<&str> = HashSet::new();
     let mut wrapped: Vec<(usize, u32)> = Vec::new();
     for &(n, distance, below) in &nodes {

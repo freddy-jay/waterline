@@ -170,12 +170,12 @@ fn visits(tag: &str, head: &str, body: &str, args: &[&str]) -> Vec<(String, Vec<
         "useLayout.ts",
         "import { useWindowDimensions } from 'react-native';\nconst WIDE = 600;\nexport function useLayout() {\n  const { width: w } = useWindowDimensions();\n  return { phone: w < WIDE, kind: kindOf() };\n}\nexport function kindOf() {\n  const { width } = useWindowDimensions();\n  if (width < WIDE) return 'compact';\n  return 'regular';\n}\n",
     );
-    write("usePointer.ts", "export function usePointer() { return false }\n");
-    write("usePointer.web.ts", "import { useWindowDimensions } from 'react-native';\nexport const usePointer = () => useWindowDimensions().width >= 1024;\n");
+    write("useHover.ts", "export function useHover() { return false }\n");
+    write("useHover.web.ts", "import { useWindowDimensions } from 'react-native';\nexport const useHover = () => useWindowDimensions().width >= 1024;\n");
     write(
         "app/index.tsx",
         &format!(
-            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ PhoneOnly }} from '../PhoneOnly';\nimport {{ Wide }} from '../Wide';\nimport {{ WideToo }} from '../WideToo';\nimport {{ useLayout }} from '../useLayout';\nimport {{ usePointer }} from '../usePointer';\nexport default function Home(props) {{\n  {head}\n  {body}\n}}\n"
+            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ PhoneOnly }} from '../PhoneOnly';\nimport {{ Wide }} from '../Wide';\nimport {{ WideToo }} from '../WideToo';\nimport {{ useLayout }} from '../useLayout';\nimport {{ useHover }} from '../useHover';\nexport default function Home(props) {{\n  {head}\n  {body}\n}}\n"
         ),
     );
     let mut a = vec!["--scenarios"];
@@ -225,9 +225,9 @@ fn a_width_that_hides_the_change_gets_no_visit() {
 #[test]
 fn a_hook_is_read_in_the_file_of_the_platform() {
     // False on phones and tablets, a wide window on the web.
-    let head = "const pointer = usePointer();";
-    assert_eq!(windows("platform", head, "return pointer ? <PhoneOnly /> : null;"), ["1024"]);
-    assert_eq!(windows("platform-not", head, "return pointer ? null : <PhoneOnly />;"), ["320", "phone"]);
+    let head = "const hover = useHover();";
+    assert_eq!(windows("platform", head, "return hover ? <PhoneOnly /> : null;"), ["1024"]);
+    assert_eq!(windows("platform-not", head, "return hover ? null : <PhoneOnly />;"), ["320", "phone"]);
 }
 
 #[test]
@@ -248,4 +248,29 @@ fn a_visit_covers_only_the_changes_its_width_shows() {
     let v = visits("split", &head, "return phone ? <PhoneOnly /> : <Wide />;", &["PhoneOnly.tsx:PhoneOnly", "Wide.tsx:Wide"]);
     let v: Vec<(&str, Vec<&str>)> = v.iter().map(|(w, c)| (w.as_str(), c.iter().map(String::as_str).collect())).collect();
     assert_eq!(v, [("320", vec!["PhoneOnly"]), ("600", vec!["Wide"]), ("phone", vec!["PhoneOnly"]), ("tablet", vec!["Wide"])]);
+}
+
+#[test]
+fn maestro_flows_hold_the_device_visits() {
+    let dir = std::env::temp_dir().join(format!("waterline-maestro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A flow from an earlier plan goes; a file of the app's own with a like name stays.
+    std::fs::write(dir.join("waterline-old.yaml"), "# Written by `waterline --scenarios --maestro`. Do not edit").unwrap();
+    std::fs::write(dir.join("waterline-mine.yaml"), "appId: mine").unwrap();
+    let cfg = dir.join("w.toml");
+    std::fs::write(&cfg, "[verify]\napp_id = \"com.example.app\"\nscheme = \"example\"\n").unwrap();
+    let args = ["--config", cfg.to_str().unwrap(), "--scenarios", "src/components/ui/Button.tsx:Button", "--on", "/about", "--maestro", dir.to_str().unwrap()];
+    run("expo", &args);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+    let flow = read("waterline-about-phone.yaml");
+    for want in ["appId: \"com.example.app\"", "  - \"phone\"", "  - \"android\"", "LINK: \"example:///about\"", "takeScreenshot: \"about-phone-opened\""] {
+        assert!(flow.contains(want), "{want}: {flow}");
+    }
+    assert!(!dir.join("waterline-old.yaml").exists());
+    assert_eq!(read("waterline-mine.yaml"), "appId: mine");
+    std::fs::write(dir.join("waterline.open.yaml"), "# mine").unwrap();
+    run("expo", &args);
+    assert_eq!(read("waterline.open.yaml"), "# mine");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

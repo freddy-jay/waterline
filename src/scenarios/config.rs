@@ -19,9 +19,12 @@ pub struct Verify {
     /// Kinds of user, the usual one first.
     #[serde(default)]
     pub roles: Vec<String>,
-    /// Extreme values to type, by a word in the field's name: `weight = "1002.5"`.
+    /// Extreme values to type, by a word in the field's name: `quantity = "9999"`.
     #[serde(default)]
     pub values: BTreeMap<String, String>,
+    /// For Maestro flows: the app's id and its link scheme, in place of the ones in `app.json`.
+    pub app_id: Option<String>,
+    pub scheme: Option<String>,
     /// Per screen: a path to open, and the roles and states that matter there.
     #[serde(default)]
     pub screen: Vec<ScreenRule>,
@@ -35,7 +38,7 @@ pub struct ScreenRule {
     /// The path to open for it: `/post/1`.
     pub path: Option<String>,
     pub roles: Option<Vec<String>>,
-    /// Named app states to check it in, the usual one first: `["mid-workout", "empty"]`.
+    /// Named app states to check it in, the usual one first: `["two-lines", "empty"]`.
     #[serde(default)]
     pub states: Vec<String>,
 }

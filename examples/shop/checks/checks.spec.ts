@@ -5,7 +5,7 @@ import { fillExtremes, layoutProblems } from '../e2e/waterline.checks';
 const draw = (page: Page, html: string) => page.setContent(`<style>body { margin: 0; font: 16px/1.4 sans-serif } * { box-sizing: border-box }</style>${html}`);
 const values = (page: Page) => page.locator('input').evaluateAll((all) => all.map((el) => (el as HTMLInputElement).value));
 
-const width = { name: 'width', numeric: true, value: '1002.5' };
+const width = { name: 'width', numeric: true, value: '2400.5' };
 const count = { name: 'count', numeric: true, value: '999' };
 const note = { name: 'note', numeric: false, value: 'Wolfeschlegelsteinhausen' };
 
@@ -13,20 +13,20 @@ test('fields with translated labels each get their own value, in every row', asy
   const row = (n: number) => `<div><input aria-label="Breite ${n}" inputmode="decimal"><input aria-label="Anz. ${n}" inputmode="numeric"><input aria-label="Hinweis ${n}"></div>`;
   await draw(page, row(1) + row(2));
   expect(await fillExtremes(page, [count, width, note])).toBe(6);
-  expect(await values(page)).toEqual(['1002.5', '999', note.value, '1002.5', '999', note.value]);
+  expect(await values(page)).toEqual(['2400.5', '999', note.value, '2400.5', '999', note.value]);
 });
 
 test('fields without a label go by their column', async ({ page }) => {
   const row = '<div style="display: flex"><input inputmode="decimal"><input inputmode="decimal"></div>';
   await draw(page, row + row);
   await fillExtremes(page, [width, count]);
-  expect(await values(page)).toEqual(['1002.5', '999', '1002.5', '999']);
+  expect(await values(page)).toEqual(['2400.5', '999', '2400.5', '999']);
 });
 
 test('a named field keeps its value, and the rest go to the others', async ({ page }) => {
   await draw(page, '<input aria-label="Anz." inputmode="numeric"><input name="width" inputmode="decimal">');
   await fillExtremes(page, [width, count]);
-  expect(await values(page)).toEqual(['999', '1002.5']);
+  expect(await values(page)).toEqual(['999', '2400.5']);
 });
 
 test('invisible tap padding is not an overlap, and drawn boxes are', async ({ page }) => {

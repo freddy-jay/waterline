@@ -1,0 +1,8 @@
+# Types ${VALUE} in the field ${FIELD}. Written once by `waterline --scenarios --maestro`, then yours: when a field's name
+# in the source is not what the screen shows, tap it another way here (`when: { true: "${FIELD == 'quantity'}" }`).
+appId: APP_ID
+---
+- tapOn: ".*${FIELD}.*"
+- eraseText
+- inputText: ${VALUE}
+- hideKeyboard
