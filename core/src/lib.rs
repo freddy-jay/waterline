@@ -331,6 +331,30 @@ impl<'g> Engine<'g> {
         Some([1u8, 2, 4].map(|p| self.reach_by(starts, with_types, near, 0, p)))
     }
 
+    /// The platforms a whole chain (screen first, as `Walk::chain` gives it) runs on: those its route file and every
+    /// edge on it run on. A platform file further down is limited by the edges into it (an import that resolves to
+    /// `x.ios.tsx` runs on ios; an explicit `./x.web` import runs wherever its importer does).
+    fn chain_mask(&self, chain: &[u32]) -> u8 {
+        let route = chain.first().map_or(ALL, |&nd| self.file_platform[self.g.node_file[nd as usize] as usize]);
+        chain.windows(2).fold(route, |m, w| {
+            let edges = self
+                .deps(w[0])
+                .filter(|&(to, _)| to == w[1])
+                .fold(0u8, |e, (_, flags)| e | match ((flags & PLATFORM_BITS) >> 3) as u8 { 0 => ALL, a => a });
+            m & edges
+        })
+    }
+
+    /// A chain to one of `nodes` that runs on a platform of `mask`, from that platform's walk.
+    fn platform_chain(&self, nodes: &[u32], mask: u8, walks: &[Walk; 3]) -> Option<Vec<u32>> {
+        [1u8, 2, 4].iter().zip(walks).filter(|(p, _)| mask & **p != 0).find_map(|(p, w)| {
+            nodes
+                .iter()
+                .find(|n| w.parent.contains_key(n) && self.file_platform[self.g.node_file[**n as usize] as usize] & p != 0)
+                .map(|&n| w.chain(n))
+        })
+    }
+
     pub fn is_hub(&self, nd: u32) -> bool {
         self.hub[self.g.node_file[nd as usize] as usize]
     }
@@ -438,11 +462,16 @@ impl<'g> Engine<'g> {
                 let Some(&si) = self.screen_of_node.get(&nd) else {
                     continue;
                 };
-                if !seen.insert(si) {
+                if seen.contains(&si) {
                     continue;
                 }
                 let screen_nodes = &self.g.screens[si as usize].nodes;
                 let mask = screen_nodes.iter().fold(0, |m, &n| m | self.route_mask(n, plats.as_ref(), walk));
+                // No platform runs a whole chain to it (`x.web.tsx` reached only through `y.ios.tsx`): not a hit.
+                if mask == 0 {
+                    continue;
+                }
+                seen.insert(si);
                 // The chain shown is the witness of the hit: a screen that draws the change while it draws has a chain
                 // with no event or effect on it.
                 let sure_at = screen_nodes.iter().find(|n| sure.parent.contains_key(n));
@@ -451,6 +480,13 @@ impl<'g> Engine<'g> {
                     (Some(&n), _) if tier == Tier::Draws => sure.chain(n),
                     (_, Some(&n)) if tier == Tier::Draws => drawn.chain(n),
                     _ => walk.chain(nd),
+                };
+                // The chain shown runs on a platform the hit is for, not on one the hit leaves out.
+                let chain = match plats {
+                    Some(walks) if self.chain_mask(&chain) & mask == 0 => {
+                        self.platform_chain(screen_nodes, mask, walks).unwrap_or(chain)
+                    }
+                    _ => chain,
                 };
                 let via = if tier == Tier::Data {
                     self.via(&chain)
@@ -487,7 +523,8 @@ impl<'g> Engine<'g> {
             };
             for &nd in &walk.order {
                 if let Some(&li) = self.layout_of_node.get(&nd) {
-                    if seen_layouts.insert(li) {
+                    let mask = self.route_mask(nd, plats.as_ref(), walk);
+                    if mask != 0 && seen_layouts.insert(li) {
                         let t = if !d.parent.contains_key(&nd) {
                             Timing::Later
                         } else if !s.parent.contains_key(&nd) {
@@ -502,7 +539,7 @@ impl<'g> Engine<'g> {
                         };
                         out.layouts.push(LayoutHit {
                             layout: li,
-                            platform: mask_label(self.route_mask(nd, plats.as_ref(), walk)),
+                            platform: mask_label(mask),
                             timing: t,
                             chain,
                             tier,
