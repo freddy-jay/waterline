@@ -1,0 +1,6 @@
+{
+  // The product feed, rebuilt every night.
+  "name": "bookshop-feed",
+  "main": "./src/index.ts",
+  "triggers": { "crons": ["0 3 * * *"] },
+}

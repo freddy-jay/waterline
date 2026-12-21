@@ -1,0 +1,3 @@
+# Its main is written by a build: not an entry point of the source.
+name = "bookshop-site"
+main = ".open-next/worker.js"
