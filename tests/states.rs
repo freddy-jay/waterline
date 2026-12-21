@@ -80,6 +80,35 @@ fn one_state_that_draws_both_is_not_split() {
 }
 
 #[test]
+fn another_path_that_draws_both_is_not_split() {
+    // The shortest chain to Shared runs through Wide, but Compact draws Shared and Extra together (#64).
+    let (shared, extra) = ("src/app/shared.tsx:Shared", "src/app/shared.tsx:Extra");
+    let v = review(&[shared, extra]);
+    for p in ["ios", "android", "web"] {
+        let picks = v["verify"][p].as_array().unwrap();
+        assert_eq!(picks.len(), 1, "{p}: {picks:?}");
+        assert!(picks[0].get("states").is_none(), "{p}: {picks:?}");
+    }
+    assert!(!text(&[shared, extra]).contains("state"));
+    // Only Wide draws Table: that split is real.
+    let v = review(&["src/app/shared.tsx:Table", extra]);
+    let s = &v["verify"]["web"][0]["states"];
+    assert_eq!(s.as_array().unwrap().len(), 1, "{s}");
+    assert_eq!(s[0]["test"], "wide");
+    assert_eq!(s[0]["when_true"][0]["id"], "src/app/shared.tsx:Table");
+    assert_eq!(s[0]["otherwise"][0]["id"], extra);
+}
+
+#[test]
+fn another_path_that_keeps_them_apart_is_still_split() {
+    // Narrow also draws Left, but only when it does not draw Right: no state shows both.
+    let v = review(&["src/app/nested.tsx:Left", "src/app/nested.tsx:Right"]);
+    let s = &v["verify"]["web"][0]["states"];
+    assert_eq!(s.as_array().map(Vec::len), Some(1), "{s}");
+    assert_eq!(s[0]["test"], "wide");
+}
+
+#[test]
 fn compact_lists_states_by_row_id() {
     let v = review(&[TABLE, COMPACT, "--compact"]);
     assert_eq!(v["verify"]["ios"][0]["states"], json!([{ "test": "wide", "line": 8, "when_true": [TABLE], "otherwise": [COMPACT] }]));

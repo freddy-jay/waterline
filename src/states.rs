@@ -7,12 +7,14 @@
 //! pass through. Each reference there to the next declaration of a chain gets the branches around it: the arm of an
 //! `if`, `? :`, `&&` or `||` it sits in, and the `if`s before it in its block that always return. Two changes need two
 //! states when every reference to one sits on one side of a test and every reference to the other on the other side.
+//! A chain is only one path, though: before a split is reported, every other drawn path from the screen is checked too,
+//! and one place that draws both changes (`Compact` draws the shared part as well) means one state is enough.
 //! Tests are matched by their text, with `!` read as the other side. Which value a platform or a width gives is not
 //! known: the review does not say which state a platform shows. Literal platform checks (`Platform.OS`) already split
 //! the verify lists by platform.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::path::Path;
 
@@ -22,7 +24,7 @@ use oxc_ast::ast::*;
 use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, NodeId, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
-use waterline_core::INIT;
+use waterline_core::{INIT, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, mask_of_name};
 
 use crate::report::Report;
 
@@ -56,6 +58,8 @@ pub struct Seen {
     files: HashSet<String>,
     refs: RefCell<HashMap<u32, Option<Rc<Refs>>>>,
     resolved: RefCell<HashMap<(String, String), Vec<String>>>,
+    /// (screen node, change, change, platform bit) to whether one state draws both.
+    together: RefCell<HashMap<(u32, u32, u32, u8), bool>>,
 }
 
 impl Seen {
@@ -65,9 +69,9 @@ impl Seen {
 }
 
 impl Report<'_> {
-    /// The splits among `items` (index, chain from screen to change) on one screen. Empty when one state shows them
-    /// all, or when it cannot be told.
-    pub(crate) fn splits(&self, seen: &Seen, items: &[(usize, &[u32])]) -> Vec<Split> {
+    /// The splits among `items` (index, chain from screen to change) on one screen, on any of `platforms`. Empty when
+    /// one state shows them all, or when it cannot be told.
+    pub(crate) fn splits(&self, seen: &Seen, items: &[(usize, &[u32])], platforms: &[&str]) -> Vec<Split> {
         let mut out: BTreeMap<(u32, String), Split> = BTreeMap::new();
         for (a, &(i, ca)) in items.iter().enumerate() {
             for &(j, cb) in &items[a + 1..] {
@@ -77,12 +81,16 @@ impl Report<'_> {
                 }
                 let site = ca[common - 1];
                 let (na, nb) = (ca[common], cb[common]);
-                let refs = seen.refs.borrow_mut().entry(site).or_insert_with(|| self.refs_in(site).map(Rc::new)).clone();
-                let Some(refs) = refs else { continue };
+                let Some(refs) = self.refs_of(seen, site) else { continue };
                 let (Some(ra), Some(rb)) = (self.arms_of(seen, &refs, site, na), self.arms_of(seen, &refs, site, nb)) else {
                     continue;
                 };
                 let Some((test, side, line)) = opposed(&ra, &rb) else { continue };
+                // The chains are one path each: another path may draw both in one state.
+                let (ta, tb) = (ca[ca.len() - 1], cb[cb.len() - 1]);
+                if platforms.iter().all(|p| self.drawn_together(seen, ca[0], ta, tb, mask_of_name(p))) {
+                    continue;
+                }
                 let s = out.entry((site, test.clone())).or_insert_with(|| Split { site, test, line, yes: Vec::new(), no: Vec::new() });
                 // The first reference's line: the last arm of each list holds it.
                 let at = |r: &[Vec<Arm>]| r.iter().filter_map(|arms| arms.last().map(|a| a.2)).min().unwrap_or(line);
@@ -109,8 +117,7 @@ impl Report<'_> {
     pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<crate::scenarios::Need> {
         let mut out = Vec::new();
         for w in chain.windows(2) {
-            let refs = seen.refs.borrow_mut().entry(w[0]).or_insert_with(|| self.refs_in(w[0]).map(Rc::new)).clone();
-            let Some(uses) = refs.and_then(|r| self.arms_of(seen, &r, w[0], w[1])) else { continue };
+            let Some(uses) = self.refs_of(seen, w[0]).and_then(|r| self.arms_of(seen, &r, w[0], w[1])) else { continue };
             let Some((first, rest)) = uses.split_first() else { continue };
             if first.len() < 2 || self.reaches_without(chain[0], chain[chain.len() - 1], (w[0], w[1])) {
                 continue;
@@ -141,6 +148,87 @@ impl Report<'_> {
                     stack.push(t);
                 }
             }
+        }
+        false
+    }
+
+    fn refs_of(&self, seen: &Seen, site: u32) -> Option<Rc<Refs>> {
+        seen.refs.borrow_mut().entry(site).or_insert_with(|| self.refs_in(site).map(Rc::new)).clone()
+    }
+
+    /// True when one state of the screen at `root` can draw both `a` and `b` on a platform (its bit): some declaration
+    /// it draws has a reference on the way to `a` and another on the way to `b` that no test keeps apart, or is itself
+    /// one of the two and draws the other. A reference whose branches cannot be read counts as always drawn.
+    fn drawn_together(&self, seen: &Seen, root: u32, a: u32, b: u32, platform: u8) -> bool {
+        let key = (root, a.min(b), a.max(b), platform);
+        if let Some(&known) = seen.together.borrow().get(&key) {
+            return known;
+        }
+        let found = self.find_together(seen, root, a, b, platform);
+        seen.together.borrow_mut().insert(key, found);
+        found
+    }
+
+    fn find_together(&self, seen: &Seen, root: u32, a: u32, b: u32, platform: u8) -> bool {
+        // The declarations the screen draws, as in the draws tier: not through a store, a side-effect import, a type,
+        // or an event handler. Kept backwards, to find what leads to each change.
+        let mut users: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut reached = HashSet::from([root]);
+        let mut queue = VecDeque::from([root]);
+        while let Some(n) = queue.pop_front() {
+            if n != root && self.engine.is_hub(n) {
+                continue;
+            }
+            for (to, flags) in self.engine.deps(n) {
+                let on = ((flags & PLATFORM_BITS) >> 3) as u8;
+                if flags & (TYPE_ONLY | SIDE_EFFECT | LATER) != 0 || (on != 0 && on & platform == 0) {
+                    continue;
+                }
+                users.entry(to).or_default().push(n);
+                if reached.insert(to) {
+                    queue.push_back(to);
+                }
+            }
+        }
+        let leads_to = |target: u32| {
+            let mut set = HashSet::from([target]);
+            let mut stack = vec![target];
+            while let Some(n) = stack.pop() {
+                for &u in users.get(&n).into_iter().flatten() {
+                    if set.insert(u) {
+                        stack.push(u);
+                    }
+                }
+            }
+            set
+        };
+        let (to_a, to_b) = (leads_to(a), leads_to(b));
+        if !to_a.contains(&root) || !to_b.contains(&root) {
+            return false;
+        }
+        // Down from the screen, through the declarations that lead to both.
+        let mut visited = HashSet::from([root]);
+        let mut queue = VecDeque::from([root]);
+        while let Some(n) = queue.pop_front() {
+            if n == a || n == b {
+                return true;
+            }
+            let next = |set: &HashSet<u32>| -> BTreeSet<u32> {
+                self.engine.deps(n).map(|(to, _)| to).filter(|to| set.contains(to) && users[to].contains(&n)).collect()
+            };
+            let (na, nb) = (next(&to_a), next(&to_b));
+            let refs = self.refs_of(seen, n);
+            let arms = |to: u32| refs.as_ref().and_then(|r| self.arms_of(seen, r, n, to)).unwrap_or_else(|| vec![Vec::new()]);
+            let arms_b: Vec<(u32, Vec<Vec<Arm>>)> = nb.iter().map(|&y| (y, arms(y))).collect();
+            for &x in &na {
+                let ax = arms(x);
+                for (_, ay) in arms_b.iter().filter(|(y, _)| *y != x) {
+                    if ax.iter().any(|p| ay.iter().any(|q| opposed(std::slice::from_ref(p), std::slice::from_ref(q)).is_none())) {
+                        return true;
+                    }
+                }
+            }
+            queue.extend(na.intersection(&nb).copied().filter(|&c| visited.insert(c)));
         }
         false
     }
