@@ -940,6 +940,17 @@ impl Report<'_> {
             if let Some(s) = crate::system::doctor_json(self) {
                 out["system"] = s;
             }
+            if !c.surfaces.notices.is_empty() {
+                out["notices"] = c
+                    .surfaces
+                    .notices
+                    .iter()
+                    .map(|spec| match crate::surfaces::notice(self, spec) {
+                        Ok((n, _, keys)) => json!({ "spec": spec, "declaration": self.decl_id(n), "keys": keys.iter().map(|(k, _)| k).collect::<Vec<_>>() }),
+                        Err(why) => json!({ "spec": spec, "problem": why }),
+                    })
+                    .collect();
+            }
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
             return;
         }
@@ -1029,6 +1040,17 @@ impl Report<'_> {
             println!("\n{} {}", self.b(&format!("Screens: {}", urls.len())), urls[..urls.len().min(12)].join(", "));
             if more > 0 {
                 println!("  +{more} more (`--doctor --json` lists them all)");
+            }
+        }
+        if !c.surfaces.notices.is_empty() {
+            println!("\n{}", self.b("Notices"));
+            for spec in &c.surfaces.notices {
+                match crate::surfaces::notice(self, spec) {
+                    Ok((_, _, keys)) => {
+                        println!("  {spec}  {}", self.d(&format!("{} keys: {}", keys.len(), keys.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "))))
+                    }
+                    Err(why) => println!("  {spec}  matches nothing: {why}"),
+                }
             }
         }
         crate::system::doctor_text(self);

@@ -198,11 +198,14 @@ With `--compact` the `reached` rows have no `chain`.
   `menu`, `modal`, `alert`, `toast` or `notice`), `name`, `how` (`renders Sheet`, `calls Alert.alert`,
   `key of CARDS`), `declarations[]` (`id`, `line`), `screens` (how many show it), `url_count`, `urls`
 - `edges[]`: every move the app makes, as below
+- `problems[]`: the `[surfaces]` rules that matched nothing or clash, as text naming the part that failed
+  (`notices: src/x.tsx:cards: src/x.tsx has no object ...`)
 - `--surface <id>` answers `surface`: one entry as above plus `shown_on[]` (`url`, `id`, `platform`, `timing`,
   `chain`) and `opened_by[]` (edges)
 
 An edge: `from` (the ids it comes from: `screen:<url>` for each screen that draws its declaration, and the popup it
-is part of), `to` (`screen:<url>` or a surface id), `via` (`push`, `replace`, `link` or `opens`), `trigger` (null, or
+is part of, and the notice whose card draws it), `to` (`screen:<url>` or a surface id), `via` (`push`, `replace`,
+`link`, `opens` or `shows`), `trigger` (null, or
 `element`, `label` and `key`: the translation key when the label came from one; `label` is null when the key is
 not in the locale file), `declaration`, `file`, `line`
 
@@ -227,6 +230,8 @@ not in the locale file), `declaration`, `file`, `line`
 - `warnings[]`: what to fix, such as no screens found
 - `system` (with `[system]` only): `migrations` (files read), `definitions` (count per kind), `entries` (count per
   kind), `sql_tests`, `unknown`
+- `notices[]` (with `[surfaces] notices` only): `spec`, and `declaration` and `keys` when it matches, or `problem`
+  naming the part that failed
 
 ## Init: `waterline init`
 

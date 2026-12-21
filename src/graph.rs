@@ -43,10 +43,11 @@ pub struct Built {
     pub mocks: HashMap<u32, Vec<u32>>,
     /// For the surface layer (`surfaces`): per node, the package imports it uses at runtime as (spec, imported name), with
     /// the local name for a default or namespace import,
-    /// the calls that may open a popup, and the keys of the object literal it holds.
+    /// the calls that may open a popup, and the object literals it holds in a `const` (name, keys, the components each
+    /// value draws).
     pub packages: HashMap<u32, Vec<(String, String)>>,
     pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
-    pub keys: HashMap<u32, Vec<String>>,
+    pub objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>>,
     /// Per node, the moves it makes (navigations and popups opened), with the control that makes each.
     pub moves: HashMap<u32, Vec<crate::surfaces::triggers::Edge>>,
     /// With `[system]`: the database, entry points beside the screens, and how sure each crossing is.
@@ -521,7 +522,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut links: Vec<(u32, Vec<String>)> = Vec::new();
     let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
     let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
-    let mut keys: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::new();
     let mut moves: Vec<(u32, Vec<(u32, crate::surfaces::triggers::Move)>)> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
@@ -563,8 +564,8 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             if !d.calls.is_empty() {
                 calls.insert(id, d.calls.clone());
             }
-            if !d.keys.is_empty() {
-                keys.insert(id, d.keys.clone());
+            if !d.objects.is_empty() {
+                objects.insert(id, d.objects.clone());
             }
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
@@ -916,7 +917,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         mocks,
         packages,
         calls,
-        keys,
+        objects,
         moves: move_edges,
         system,
     })

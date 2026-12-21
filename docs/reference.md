@@ -442,7 +442,16 @@ What counts as one:
   surface. The id is `kind:Name`, with the directory added when two directories have one of that name.
 - A call: `Alert.alert('Finish this workout?')` is `alert:<Owner>/<title>`, where the owner is the declaration that
   makes the call. A title is kept when the first argument is a plain string.
-- A notice: each key of a configured object of cards is `notice:<key>`.
+- A notice: each key of a configured object of cards is `notice:<key>`. The spec is `file:Name` for a top-level
+  `const Name = { ... }`, or `file:Function.name` for a local of a function (`const cards = { ... }` inside
+  `NoticeSlot`); a bare name also finds a local when only one declaration of the file holds it. The file is its path
+  from the repository root (`apps/app/src/components/home/NoticeSlot.tsx`), from a source root or from the app, with
+  or without the extension, or the end of a path that only one file has. The components a key's value draws
+  (`unfinished: <ResumeCard />`) are inside the notice: the declaration that holds the object shows it, and their
+  moves leave from it, so `screen:/` → `notice:unfinished` → `screen:/player` connects.
+
+A spec that matches nothing, or a key that an earlier spec already made, is listed under "Problems with
+[surfaces]" by `--surfaces` and under "Notices" by `--doctor`, naming the part that failed: the file or the name.
 
 A surface is on the screens that draw one of its declarations. The rules are set under `[surfaces]` in
 [Config](#config); a list given there replaces the default.
@@ -460,7 +469,8 @@ Opens: 4
   Button "See summary"  push screen:/summary  components/FinishSheet.tsx:4  in sheet:FinishSheet
 ```
 
-- `via` is `push` (`router.push`, `navigate`, `dismissTo`), `replace`, `link` (an `href`) or `opens` (a popup).
+- `via` is `push` (`router.push`, `navigate`, `dismissTo`), `replace`, `link` (an `href`), `opens` (a popup) or
+  `shows` (a notice, from the declaration that holds its card).
 - The trigger is the nearest JSX element with an `on...` handler that makes the move, directly or through a
   function of the same file (`onPress={discard}`). Its label comes from `label`, `title`, `accessibilityLabel`,
   `aria-label`, `text` or `name`, else from its text. `t('key')` is resolved through the `locale` JSON file when one
@@ -470,7 +480,8 @@ Opens: 4
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
-- A move comes from the screens that draw its declaration, and from the popup it is part of (a sheet's button).
+- A move comes from the screens that draw its declaration, from the popup it is part of (a sheet's button), and from
+  the notice whose card draws it.
 
 Only navigation in calls and `href` attributes makes an edge. A path in a data table is not one; "Opened from"
 still counts every path in the code.
@@ -480,7 +491,7 @@ still counts every path in the code.
 primitives = { sheet = ["Sheet", "BottomSheet"], menu = ["DropdownMenu"], modal = ["Modal"] }
 calls = { alert = ["Alert.alert", "confirmDestructive"], toast = ["Toast.show", "showToast"] }
 suffixes = ["Sheet", "Menu", "Dialog", "Modal", "Toast", "Popover", "Picker", "Prompt", "Viewer"]
-notices = ["src/notices.ts:CARDS"]
+notices = ["src/notices.ts:CARDS", "src/components/home/NoticeSlot.tsx:NoticeSlot.cards"]
 locale = "src/locales/en.json"
 ```
 
