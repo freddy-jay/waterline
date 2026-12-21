@@ -184,6 +184,48 @@ states = ["paid", "refunded"]            # the usual one first; each other state
 
 A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file is not seen: list it in `widths`.
 
+### Run them with Playwright
+
+`waterline --scenarios --playwright e2e` writes the web visits as a Playwright spec. Waterline does not run it.
+
+| File | |
+| --- | --- |
+| `waterline.spec.ts` | One test per visit. Written again on every run. |
+| `waterline.checks.ts` | The checks. Written again on every run. |
+| `waterline.open.ts` | Opens a visit. Written once, then yours: Waterline never changes it. |
+
+Each test opens the screen, checks the layout, types the extreme values and checks again, with a screenshot of both. The
+checks read the drawn page, so they need no baseline images. They report:
+
+- a page wider than its window, or a control that runs off it
+- text squeezed to a character or two a line
+- text that runs out of its box
+- a typed value its field cuts off
+- controls drawn over each other (padding that only widens the tap area does not count)
+- fields side by side at different heights, or one column of fields whose edges differ
+
+An extreme value goes to the input whose name, label or placeholder holds the field's name. Inputs with a translated
+label take the other fields in order, numbers in number inputs.
+
+`waterline.open.ts` starts as a plain `page.goto`. An app with sign-in or seeded data does that there, from the visit's
+`role`, `state` and `needs`. It is a Playwright fixture, so it can use the ones your tests already have:
+
+```ts
+import { test as base } from './fixtures';
+
+export const test = base.extend<{ open: (s: Scenario) => Promise<Page> }>({
+  open: async ({ signInAs }, use) => {
+    await use(async (s) => {
+      const page = await signInAs(s.role ?? 'customer', { viewport: s.viewport, locale: s.locale ?? undefined });
+      await page.goto(s.path ?? s.url);
+      return page;
+    });
+  },
+});
+```
+
+[`examples/shop`](../examples/shop) is a complete example that CI runs.
+
 ## Tests to run
 
 `--tests` adds the test files that run the change, with a command to run them. It works with files, `--diff` and

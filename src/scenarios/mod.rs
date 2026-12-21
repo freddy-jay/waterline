@@ -7,6 +7,7 @@
 
 pub mod config;
 mod facts;
+pub mod playwright;
 
 use std::collections::BTreeSet;
 
