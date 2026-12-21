@@ -447,10 +447,6 @@ impl Report<'_> {
         }
     }
 
-    pub fn json_impact(&self, changed: &[Changed], skipped: &[Skipped], r: &Impact) {
-        println!("{}", serde_json::to_string_pretty(&self.impact_value(changed, skipped, r)).unwrap());
-    }
-
     pub fn impact_value(&self, changed: &[Changed], skipped: &[Skipped], r: &Impact) -> Value {
         let g = &self.built.graph;
         let hit = |h: &Hit| {

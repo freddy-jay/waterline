@@ -84,6 +84,19 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `skipped`: a count
 
+## Tests: `--tests`
+
+With `--tests`, the impact and review answers get a `tests` key:
+
+- `test_files`: how many test files the graph holds
+- `direct[]`, `integration[]`, `mocked[]`: `file`, `chain` (test first, change last). `integration` rows add
+  `distance` (hops from the test to the change); `mocked` rows add `mock`, the id of the first mocked declaration on the
+  chain, and their `chain` is the way the test would take without its mocks.
+- `run[]`: one per package: `dir`, `runner` (`npx vitest run`, `npx jest`, or `null` when none is found), `command`
+  (copyable), `files` (relative to `dir`). Mocked tests are left out.
+
+With `--compact` the rows have no `chain`.
+
 ## Screen: `waterline --screen <url>`
 
 - `graph`

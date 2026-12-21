@@ -119,6 +119,7 @@ needs its own analysis with the relevant source available.
 | Planning parallel work | `waterline --conflicts` | Recently active worktrees to choose from |
 | Before merging | `waterline --conflicts --all-worktrees` | Overlapping changes, crossing dependencies and a suggested merge order |
 | Before handing off | `waterline --review --json --compact` | One line of JSON with changed IDs and screens to check per platform |
+| Before handing off | `waterline --review --tests` | The tests that run the change (direct, through other code, mocked) and a command to run them |
 | During review | `waterline --html map.html` | An interactive offline map for exploring the same graph |
 
 ### Give the agent a verification rule

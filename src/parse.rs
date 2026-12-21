@@ -89,6 +89,8 @@ pub struct Module {
     pub export_all_lines: HashMap<String, (u32, u32)>,
     /// The parser gave up on this file; its declarations may be incomplete.
     pub parse_error: Option<String>,
+    /// `vi.mock('x', ...)` and `jest.mock('x', ...)`: (specifier, the names replaced, None for every name).
+    pub mocks: Vec<(String, Option<Vec<String>>)>,
 }
 
 impl Module {
@@ -337,6 +339,38 @@ struct Literals {
     dynamic: Vec<(u32, String, bool, Option<Vec<String>>)>,
     /// Names used from the module of the `import()` that starts at this position, found by its parent node.
     used: HashMap<u32, Vec<String>>,
+    mocks: Vec<(String, Option<Vec<String>>)>,
+}
+
+/// The names a `vi.mock` or `jest.mock` factory replaces: the keys of the object it returns when that object also
+/// spreads other exports in (`...await importOriginal()`); None for the whole module (no factory, no spread, or a
+/// factory it cannot read).
+fn mock_names(factory: Option<&Argument>) -> Option<Vec<String>> {
+    fn returned<'b, 'a>(body: &'b FunctionBody<'a>) -> Option<&'b Expression<'a>> {
+        match body.statements.last()? {
+            Statement::ReturnStatement(r) => r.argument.as_ref(),
+            _ => None,
+        }
+    }
+    let obj = match factory?.as_expression()?.without_parentheses() {
+        Expression::ArrowFunctionExpression(a) => match &a.body {
+            ArrowFunctionBody::FunctionBody(f) => returned(f)?,
+            e => e.as_expression()?,
+        },
+        Expression::FunctionExpression(f) => returned(f.body.as_ref()?)?,
+        _ => return None,
+    };
+    let Expression::ObjectExpression(o) = obj.without_parentheses() else { return None };
+    let mut keys = Vec::new();
+    let mut spread = false;
+    for p in &o.properties {
+        match p {
+            ObjectPropertyKind::SpreadProperty(_) => spread = true,
+            ObjectPropertyKind::ObjectProperty(op) => keys.push(op.key.static_name()?.as_str()?.to_string()),
+            ObjectPropertyKind::MethodProperty(m) => keys.push(m.key.static_name()?.as_str()?.to_string()),
+        }
+    }
+    spread.then_some(keys)
 }
 
 /// The start of a static `import('x')`, through parentheses and `await`.
@@ -509,6 +543,13 @@ impl<'a> Visit<'a> for Literals {
                 }
             }
         }
+        if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
+            && matches!(&m.object, Expression::Identifier(o) if o.name == "vi" || o.name == "jest")
+            && (m.property.name == "mock" || m.property.name == "doMock")
+            && let Some(spec) = it.arguments.first().and_then(|a| a.as_expression()).and_then(static_string)
+        {
+            self.mocks.push((spec, mock_names(it.arguments.get(1))));
+        }
         if let Expression::Identifier(id) = &it.callee {
             if id.name == "require" {
                 if let Some(s) = it
@@ -665,6 +706,7 @@ pub fn parse(path: &Path, text: &str) -> Module {
             b.m.decls[d].links.push(l.clone());
         }
     }
+    b.m.mocks = std::mem::take(&mut lits.mocks);
     for (pos, s, t, used) in lits.dynamic {
         for d in owners(pos) {
             b.m.decls[d].dynamic.push((s.clone(), t, used.clone()));

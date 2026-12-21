@@ -229,7 +229,7 @@ impl Report<'_> {
         if it.whole_file { self.file(self.built.graph.node_file[it.node as usize]).to_string() } else { self.decl_id(it.node) }
     }
 
-    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool) {
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, tests: Option<&crate::test_reach::Tests>) {
         let g = &self.built.graph;
         // A whole changed file is one item; a file changed in places gives one item per changed declaration.
         let whole: BTreeSet<&str> = changed.iter().filter(|c| c.names.is_none()).map(|c| c.file.as_str()).collect();
@@ -304,6 +304,10 @@ impl Report<'_> {
                 })).collect::<Vec<_>>(),
                 "skipped": skipped.len(),
             });
+            let mut v = v;
+            if let Some(t) = tests {
+                v["tests"] = t.json(self, true);
+            }
             println!("{}", serde_json::to_string(&v).unwrap());
             return;
         }
@@ -390,6 +394,10 @@ impl Report<'_> {
                 "uncovered": uncovered_json,
                 "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
             });
+            let mut v = v;
+            if let Some(t) = tests {
+                v["tests"] = t.json(self, false);
+            }
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
             return;
         }
@@ -493,6 +501,9 @@ impl Report<'_> {
             }
         }
         self.text_skipped(skipped);
+        if let Some(t) = tests {
+            t.text(self, all);
+        }
     }
 }
 

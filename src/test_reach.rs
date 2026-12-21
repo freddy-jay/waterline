@@ -1,0 +1,263 @@
+//! `--tests`: the test files that run a change. A test file is a starting point, as a screen is: it runs what its
+//! code imports, through every runtime edge (types do not run). A test that would reach the change only through a
+//! module it mocks (`vi.mock`, `jest.mock`) replaces it, so it cannot check it.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::Path;
+
+use serde_json::{Value, json};
+use waterline_core::TYPE_ONLY;
+
+use crate::report::Report;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// The test file's own code uses the change (through barrels at most), or the change is in the test file.
+    Direct,
+    /// Through other code: a component, a hook, a helper.
+    Integration,
+    /// Every way to the change passes through a module the test mocks.
+    Mocked,
+}
+
+pub struct Hit {
+    pub file: u32,
+    pub kind: Kind,
+    /// Test node first, changed node last. For `Mocked`: the way the test would take without its mocks.
+    pub chain: Vec<u32>,
+    /// For `Mocked`: the first mocked node on `chain`.
+    pub mock: Option<u32>,
+}
+
+pub struct Tests {
+    pub hits: Vec<Hit>,
+    pub total: usize,
+}
+
+/// Where a walk may go: only through `useful` nodes, never into `blocked`, and over a dynamic `import()` edge only
+/// when `lazy` is None.
+struct Rules<'a> {
+    useful: &'a HashSet<u32>,
+    blocked: &'a HashSet<u32>,
+    lazy: Option<&'a HashSet<(u32, u32)>>,
+}
+
+/// A breadth-first walk forward from `from`, over runtime edges, as `rules` allow: the shortest chain to a node in
+/// `goal`.
+fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, rules: &Rules) -> Option<Vec<u32>> {
+    let Rules { useful, blocked, lazy } = *rules;
+    let mut parent: std::collections::HashMap<u32, u32> = from.iter().map(|&n| (n, u32::MAX)).collect();
+    let mut queue: VecDeque<u32> = from.iter().copied().filter(|n| !blocked.contains(n)).collect();
+    while let Some(cur) = queue.pop_front() {
+        if goal.contains(&cur) {
+            let mut chain = vec![cur];
+            let mut at = cur;
+            while parent[&at] != u32::MAX {
+                at = parent[&at];
+                chain.push(at);
+            }
+            chain.reverse();
+            return Some(chain);
+        }
+        for (to, flags) in rep.engine.deps(cur) {
+            if flags & TYPE_ONLY != 0
+                || !useful.contains(&to)
+                || blocked.contains(&to)
+                || parent.contains_key(&to)
+                || lazy.is_some_and(|l| l.contains(&(cur, to)))
+            {
+                continue;
+            }
+            parent.insert(to, cur);
+            queue.push_back(to);
+        }
+    }
+    None
+}
+
+pub fn find(rep: &Report, starts: &[u32]) -> Tests {
+    let g = &rep.built.graph;
+    let goal: HashSet<u32> = starts.iter().copied().collect();
+    // Every node with a runtime way to the change: the forward walks stay inside it.
+    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); g.node_file.len()];
+    for from in 0..g.node_file.len() as u32 {
+        for (to, flags) in rep.engine.deps(from) {
+            if flags & TYPE_ONLY == 0 {
+                rev[to as usize].push(from);
+            }
+        }
+    }
+    let mut useful: HashSet<u32> = goal.clone();
+    let mut queue: Vec<u32> = starts.to_vec();
+    while let Some(n) = queue.pop() {
+        for &from in &rev[n as usize] {
+            if useful.insert(from) {
+                queue.push(from);
+            }
+        }
+    }
+    let none = HashSet::new();
+    let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
+    let mut hits = Vec::new();
+    for &t in &rep.built.tests {
+        let own = &rep.engine.file_nodes[t as usize];
+        if !own.iter().any(|n| useful.contains(n)) {
+            continue;
+        }
+        let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
+        // Direct: the test's own code imports it (a static import, through barrel entries at most). An `import()`,
+        // as a mock factory's `...await import('./Button')` is, only loads it for other code to use.
+        let near: HashSet<u32> = useful
+            .iter()
+            .copied()
+            .filter(|&n| g.node_file[n as usize] == t || rep.built.reexports.contains(&n) || goal.contains(&n))
+            .collect();
+        let strict = |useful| Rules { useful, blocked: &blocked, lazy: Some(&lazy) };
+        let loose = Rules { useful: &useful, blocked: &blocked, lazy: None };
+        if let Some(chain) = walk(rep, own, &goal, &strict(&near)) {
+            hits.push(Hit { file: t, kind: Kind::Direct, chain, mock: None });
+        } else if let Some(chain) = walk(rep, own, &goal, &strict(&useful)).or_else(|| walk(rep, own, &goal, &loose)) {
+            hits.push(Hit { file: t, kind: Kind::Integration, chain, mock: None });
+        } else if let Some(chain) = walk(rep, own, &goal, &Rules { useful: &useful, blocked: &none, lazy: None }) {
+            let mock = chain.iter().copied().find(|n| blocked.contains(n));
+            hits.push(Hit { file: t, kind: Kind::Mocked, chain, mock });
+        }
+    }
+    hits.sort_by(|a, b| (a.kind, a.chain.len(), rep.file(a.file)).cmp(&(b.kind, b.chain.len(), rep.file(b.file))));
+    Tests { hits, total: rep.built.tests.len() }
+}
+
+/// The test runner of the package that holds `file`: the nearest package.json up to the repo root that depends on
+/// vitest or jest. (package directory, command).
+fn runner(root: &Path, file: &str) -> Option<(String, &'static str)> {
+    let mut dir = Path::new(file).parent();
+    while let Some(d) = dir {
+        if let Ok(text) = std::fs::read_to_string(root.join(d).join("package.json"))
+            && let Ok(p) = serde_json::from_str::<Value>(&text)
+        {
+            let has = |name: &str| ["dependencies", "devDependencies"].iter().any(|k| p[k].get(name).is_some());
+            let cmd = if has("vitest") {
+                Some("npx vitest run")
+            } else if has("jest") {
+                Some("npx jest")
+            } else {
+                None
+            };
+            if let Some(cmd) = cmd {
+                return Some((d.to_string_lossy().replace('\\', "/"), cmd));
+            }
+        }
+        if d.as_os_str().is_empty() {
+            break;
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+impl Tests {
+    fn of(&self, k: Kind) -> impl Iterator<Item = &Hit> {
+        self.hits.iter().filter(move |h| h.kind == k)
+    }
+
+    /// One command per package: the tests that run the change (not the mocked ones), paths relative to the package.
+    /// Files under no package with a known runner are listed with `runner: null`.
+    pub fn commands(&self, rep: &Report) -> Vec<(String, Option<&'static str>, Vec<String>)> {
+        let mut by: BTreeMap<(String, Option<&'static str>), Vec<String>> = BTreeMap::new();
+        for h in self.hits.iter().filter(|h| h.kind != Kind::Mocked) {
+            let f = rep.file(h.file);
+            let (dir, cmd) = runner(&rep.cfg.root, f).map_or((String::new(), None), |(d, c)| (d, Some(c)));
+            let rel = if dir.is_empty() { f.to_string() } else { f.strip_prefix(&format!("{dir}/")).unwrap_or(f).to_string() };
+            by.entry((dir, cmd)).or_default().push(rel);
+        }
+        by.into_iter().map(|((d, c), mut files)| {
+            files.sort();
+            (d, c, files)
+        }).collect()
+    }
+
+    fn command_line(dir: &str, cmd: Option<&str>, files: &[String]) -> String {
+        let list = files.join(" ");
+        match (dir, cmd) {
+            (_, None) => list,
+            ("", Some(c)) => format!("{c} {list}"),
+            (d, Some(c)) => format!("cd {d} && {c} {list}"),
+        }
+    }
+
+    pub fn text(&self, rep: &Report, all: bool) {
+        let n = |k| self.of(k).count();
+        let runs = n(Kind::Direct) + n(Kind::Integration);
+        println!("\n{}", rep.b(&format!("Tests that run this change: {runs} of {} test files", self.total)));
+        let limit = if all { usize::MAX } else { 20 };
+        let more = |shown: usize, count: usize| {
+            if count > shown {
+                println!("    {}", rep.d(&format!("+{} more (--all lists them)", count - shown)));
+            }
+        };
+        for (k, head) in [
+            (Kind::Direct, "Direct: the test uses it itself"),
+            (Kind::Integration, "Integration: through other code, nearest first"),
+            (Kind::Mocked, "Mocked: the test replaces it, so it cannot check it"),
+        ] {
+            let count = n(k);
+            if count == 0 {
+                continue;
+            }
+            println!("  {} {count}", rep.b(&format!("{head}:")));
+            for h in self.of(k).take(limit) {
+                let f = rep.file(h.file);
+                let tail = match k {
+                    Kind::Direct => String::new(),
+                    Kind::Integration => match h.chain[..h.chain.len() - 1].iter().find(|&&nd| rep.built.graph.node_file[nd as usize] != h.file) {
+                        Some(&v) => rep.d(&format!("  via {}", rep.decl_id(v))),
+                        None => rep.d("  loads it with import()"),
+                    },
+                    Kind::Mocked => h.mock.map_or(String::new(), |m| rep.d(&format!("  mocks {}", rep.decl_id(m)))),
+                };
+                println!("    {f}{tail}");
+            }
+            more(count.min(limit), count);
+        }
+        if runs > 0 {
+            println!("  {}", rep.b("Run them:"));
+            for (d, c, files) in self.commands(rep) {
+                if c.is_none() {
+                    println!("    {}", rep.d("(no vitest or jest found in a package.json: the files)"));
+                }
+                println!("    {}", Self::command_line(&d, c, &files));
+            }
+        }
+        println!(
+            "  {}",
+            rep.d("Not seen: tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime.")
+        );
+    }
+
+    /// For `--json`. `compact`: files only, no chains.
+    pub fn json(&self, rep: &Report, compact: bool) -> Value {
+        let row = |h: &Hit| {
+            let mut v = if compact { json!({ "file": rep.file(h.file) }) } else { json!({ "file": rep.file(h.file), "chain": rep.hops_json(&h.chain) }) };
+            if h.kind == Kind::Integration {
+                v["distance"] = json!(h.chain.len() - 1);
+            }
+            if let Some(m) = h.mock {
+                v["mock"] = json!(rep.decl_id(m));
+            }
+            v
+        };
+        let list = |k| self.of(k).map(row).collect::<Vec<_>>();
+        json!({
+            "test_files": self.total,
+            "direct": list(Kind::Direct),
+            "integration": list(Kind::Integration),
+            "mocked": list(Kind::Mocked),
+            "run": self.commands(rep).into_iter().map(|(d, c, files)| json!({
+                "dir": d,
+                "runner": c,
+                "command": Self::command_line(&d, c, &files),
+                "files": files,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}

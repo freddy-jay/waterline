@@ -36,6 +36,9 @@ pub struct Built {
     /// Side-effect imports (`import './x'`) of a file with no top-level code: (importing file, imported file). The
     /// file is loaded, but nothing in it runs, so no edge stands for it in the graph; `--architecture` counts it.
     pub loads: Vec<(String, String)>,
+    /// With `--tests`: the test files, and per test file the nodes its `vi.mock`/`jest.mock` calls replace.
+    pub tests: Vec<u32>,
+    pub mocks: HashMap<u32, Vec<u32>>,
 }
 
 const STATE_LIBS: [&str; 7] = [
@@ -439,7 +442,12 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .collect();
     let file_set: HashSet<String> = files.iter().cloned().collect();
     let resolver = Resolver::new(cfg, &file_set);
-    let routes = adapter.routes(&files);
+    // A test file is never a route, even under the routes directory.
+    let routes = if cfg.tests {
+        adapter.routes(&files.iter().filter(|f| !crate::config::is_test_file(f)).cloned().collect::<Vec<_>>())
+    } else {
+        adapter.routes(&files)
+    };
     let route_files: HashSet<&str> = routes
         .screens
         .iter()
@@ -646,6 +654,31 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             }
         }
     }
+    // What each test file mocks: the names it replaces in the module it names (a barrel's own entry, not the file
+    // behind it, as the test runner swaps that module only), or every node of the module.
+    let tests: Vec<u32> = if cfg.tests {
+        files.iter().filter(|f| crate::config::is_test_file(f)).map(|f| b.file_ids[f]).collect()
+    } else {
+        Vec::new()
+    };
+    let mut mocks: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut whole_mocks: Vec<(u32, u32)> = Vec::new();
+    for &t in &tests {
+        let file = b.file_names[t as usize].clone();
+        for (spec, names) in &mods[file.as_str()].mocks {
+            for target in b.resolve(&file, spec) {
+                match names {
+                    Some(names) => {
+                        for n in names {
+                            let nodes = b.definers(&target, n, &mut HashSet::new());
+                            mocks.entry(t).or_default().extend(nodes);
+                        }
+                    }
+                    None => whole_mocks.push((t, b.file(&target))),
+                }
+            }
+        }
+    }
     for (from, to, flags) in std::mem::take(&mut b.extra) {
         add(&mut deps, from, to, flags);
     }
@@ -756,6 +789,10 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         })
         .map(|(f, _)| f.clone())
         .collect();
+    for (t, f) in whole_mocks {
+        let nodes = (0..b.node_file.len() as u32).filter(|&n| b.node_file[n as usize] == f);
+        mocks.entry(t).or_default().extend(nodes);
+    }
     let graph = Graph {
         files: b.file_names.clone(),
         node_file: b.node_file.clone(),
@@ -785,6 +822,8 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         reexports: b.rex.clone(),
         context,
         loads,
+        tests,
+        mocks,
     })
 }
 
