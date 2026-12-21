@@ -18,9 +18,9 @@ target() {
 
 sum() {
     case "$1" in
-        x86_64-unknown-linux-musl) echo SHA_X86_64_LINUX ;;
-        aarch64-unknown-linux-musl) echo SHA_AARCH64_LINUX ;;
-        aarch64-apple-darwin) echo SHA_AARCH64_MACOS ;;
+        x86_64-unknown-linux-musl) echo e7926e80df8165491ea9afeff9a948e318212dcd7d1b0286d016ec798b836026 ;;
+        aarch64-unknown-linux-musl) echo 28cc32f9f90e21125382f6442c5e5c8f33be7981e5d76e74e5e8244f43d04972 ;;
+        aarch64-apple-darwin) echo 1b50ee02e73d33f8a0ec78dd73461f914eb3081ebebed52c89b82b3bbc5f7518 ;;
     esac
 }
 
@@ -29,18 +29,23 @@ install() {
     want=$(sum "$t")
     [ -n "$t" ] && [ -n "$want" ] || return 1
     name="waterline-v$VERSION-$t"
-    tmp=$(mktemp -d) || return 1
-    curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" \
-        "https://github.com/freddy-jay/waterline/releases/download/v$VERSION/$name.tar.gz" || return 1
-    got=$( (sha256sum "$tmp/$name.tar.gz" 2>/dev/null || shasum -a 256 "$tmp/$name.tar.gz") | cut -d' ' -f1)
-    if [ "$got" != "$want" ]; then
-        echo "waterline: checksum mismatch for $name.tar.gz" >&2
-        rm -rf "$tmp"
-        return 1
+    dir="$HOME/.local/bin"
+    mkdir -p "$dir" || return 1
+    # Work next to the final path, so the last step is one rename: a hook running at the same time never sees half
+    # a binary.
+    tmp=$(mktemp -d "$dir/.waterline.XXXXXX") || return 1
+    ok=false
+    if curl -fsSL --retry 2 --connect-timeout 5 --max-time 25 -o "$tmp/$name.tar.gz" \
+        "https://github.com/freddy-jay/waterline/releases/download/v$VERSION/$name.tar.gz"; then
+        got=$( (sha256sum "$tmp/$name.tar.gz" 2>/dev/null || shasum -a 256 "$tmp/$name.tar.gz") | cut -d' ' -f1)
+        if [ "$got" = "$want" ]; then
+            tar -xzf "$tmp/$name.tar.gz" -C "$tmp" && mv -f "$tmp/$name/waterline" "$dir/waterline" && ok=true
+        else
+            echo "waterline: checksum mismatch for $name.tar.gz" >&2
+        fi
     fi
-    tar -xzf "$tmp/$name.tar.gz" -C "$tmp" && mkdir -p "$HOME/.local/bin" &&
-        mv "$tmp/$name/waterline" "$HOME/.local/bin/waterline"
     rm -rf "$tmp"
+    [ "$ok" = true ]
 }
 
 remote=false
