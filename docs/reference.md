@@ -191,7 +191,7 @@ the hooks to worktrees of this repository. Open `/hooks` in Codex to trust a new
 | Event | What the agent sees |
 | --- | --- |
 | Session start | A short guide. Waterline reads recently active worktrees in the background, newest first. |
-| Before editing | Up to three lines on declarations another worktree changes or uses directly, including direct dependencies of the edited file. Codex `apply_patch` edits count. |
+| Before editing | Up to three lines on declarations another worktree changes or uses directly, including direct dependencies of the edited file. A Codex `apply_patch` counts for every file it adds or updates; one patch says at most four parts. |
 | First edit of a route | The route's `--screen` view. |
 | Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |

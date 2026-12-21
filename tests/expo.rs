@@ -997,3 +997,44 @@ fn hook_reports_findings_found_after_the_first_edit() {
     git(&dir, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn codex_patch_checks_every_file() {
+    let dir = temp_repo("patch");
+    let edit = |session: &str, paths: &[&str]| {
+        use std::io::Write;
+        let changes: String = paths.iter().map(|p| format!("*** Update File: {p}\n@@\n+// x\n")).collect();
+        let input = serde_json::json!({
+            "session_id": session,
+            "cwd": dir,
+            "tool_name": "apply_patch",
+            "tool_input": { "command": format!("*** Begin Patch\n{changes}*** End Patch") },
+        });
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(["hook", "edit"])
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = |out: &str| {
+        let v: Value = serde_json::from_str(out).unwrap();
+        v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+    };
+    // A route after a component in one patch: the route's screen is said.
+    let first = text(&edit("a", &["src/components/ui/Button.tsx", "src/app/about.tsx"]));
+    assert!(first.contains("/about"), "{first}");
+    // The same route alone later in the session: already said.
+    assert_eq!(edit("a", &["src/app/about.tsx"]), "");
+    // The other order says the same.
+    assert_eq!(text(&edit("b", &["src/app/about.tsx", "src/components/ui/Button.tsx"])), first);
+    // A patch naming the same file twice says it once.
+    let twice = text(&edit("c", &["src/app/about.tsx", "src/app/about.tsx"]));
+    assert_eq!(twice.matches("/about").count(), first.matches("/about").count());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
