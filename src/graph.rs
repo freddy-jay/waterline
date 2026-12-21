@@ -39,6 +39,12 @@ pub struct Built {
     /// With `--tests`: the test files, and per test file the nodes its `vi.mock`/`jest.mock` calls replace.
     pub tests: Vec<u32>,
     pub mocks: HashMap<u32, Vec<u32>>,
+    /// For the surface layer (`surfaces`): per node, the package imports it uses at runtime as (spec, imported name), with
+    /// the local name for a default or namespace import,
+    /// the calls that may open a popup, and the keys of the object literal it holds.
+    pub packages: HashMap<u32, Vec<(String, String)>>,
+    pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
+    pub keys: HashMap<u32, Vec<String>>,
 }
 
 const STATE_LIBS: [&str; 7] = [
@@ -507,6 +513,9 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         *e = (*e & flags & !PLATFORM_BITS & !(LATER | MAYBE_LATER)) | plat | timing;
     };
     let mut links: Vec<(u32, Vec<String>)> = Vec::new();
+    let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
+    let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
+    let mut keys: HashMap<u32, Vec<String>> = HashMap::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
     let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
@@ -544,6 +553,12 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             if !d.links.is_empty() {
                 links.push((id, d.links.clone()));
             }
+            if !d.calls.is_empty() {
+                calls.insert(id, d.calls.clone());
+            }
+            if !d.keys.is_empty() {
+                keys.insert(id, d.keys.clone());
+            }
             if m.has(INIT) && d.name != INIT {
                 add(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
             }
@@ -561,6 +576,11 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 let Some(bd) = m.bindings.get(r) else {
                     continue;
                 };
+                if !bd.type_only && !*r_ty && !resolver.is_local(&bd.spec) {
+                    // `import BottomSheet from ...` and `import * as Menu from ...` go by their local name.
+                    let name = if bd.imported == "default" || bd.imported == "*" { r.clone() } else { bd.imported.clone() };
+                    packages.entry(id).or_default().push((bd.spec.clone(), name));
+                }
                 for t in targets_for(&mut b, file, &bd.spec, &mut unresolved) {
                     let hop = b.res_mask(&bd.spec, &t);
                     let targets: Vec<(u32, u8)> = if bd.imported == "*" {
@@ -824,6 +844,9 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         loads,
         tests,
         mocks,
+        packages,
+        calls,
+        keys,
     })
 }
 

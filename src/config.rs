@@ -29,6 +29,8 @@ pub struct FileConfig {
     /// For `--architecture`: feature name to path rules (a directory ends in `/`), plus `allow`: feature to the
     /// features it may use.
     pub features: Option<toml::Table>,
+    /// For `--surfaces`: what makes a popup or card a node (see `surfaces`).
+    pub surfaces: Option<crate::surfaces::RulesFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +56,8 @@ pub struct Config {
     pub allow: Vec<(String, Vec<String>)>,
     /// With `--tests`: test files are in the graph, so the tests that reach a change can be found. Off by default.
     pub tests: bool,
+    /// `[surfaces]`, with the defaults filled in.
+    pub surfaces: crate::surfaces::Rules,
 }
 
 /// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
@@ -200,6 +204,7 @@ impl Config {
         packages.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
 
         let (features, allow) = features_of(fc.features)?;
+        let surfaces = crate::surfaces::Rules::from_file(fc.surfaces)?;
         Ok(Config {
             root: root.to_path_buf(),
             adapter,
@@ -220,6 +225,7 @@ impl Config {
             features,
             allow,
             tests: false,
+            surfaces,
         })
     }
 

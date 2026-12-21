@@ -119,7 +119,16 @@ With `--lookalikes`, the impact and review answers get a `lookalikes` key: one e
 
 - `graph`
 - `screens[]`: a screen plus `components`, `logic`, `state`, `context`, `shared_ui` (each a list of `id`, `name`,
-  `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs) and, with `--all`, `built_from`
+  `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs), `popups` (the surfaces it can show: `id`,
+  `kind`, `name`) and, with `--all`, `built_from`
+
+## Surfaces: `waterline --surfaces` and `--surface <id>`
+
+- `surfaces[]`: `id` (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`, `notice:streak`), `kind` (`sheet`,
+  `menu`, `modal`, `alert`, `toast` or `notice`), `name`, `how` (`renders Sheet`, `calls Alert.alert`,
+  `key of CARDS`), `declarations[]` (`id`, `line`), `screens` (how many show it), `url_count`, `urls`
+- `--surface <id>` answers `surface`: one entry as above plus `shown_on[]`: `url`, `id`, `platform`, `timing`,
+  `chain`
 
 ## Top: `waterline --top`
 
