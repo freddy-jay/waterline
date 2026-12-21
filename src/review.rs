@@ -101,7 +101,11 @@ impl Report<'_> {
     fn split_apart(&self, seen: &crate::states::Seen, row: &[Vec<waterline_core::Hit>], draws: &[waterline_core::Hit]) -> bool {
         draws.iter().take(4).any(|h| {
             row.iter().any(|other| {
-                other.iter().find(|o| o.screen == h.screen).is_some_and(|o| !self.splits(seen, &[(0, &o.chain), (1, &h.chain)]).is_empty())
+                other.iter().find(|o| o.screen == h.screen).is_some_and(|o| {
+                    let on = |p: &&str| label_has(o.platform.as_deref(), p) && label_has(h.platform.as_deref(), p);
+                    let platforms: Vec<&str> = ["ios", "android", "web"].into_iter().filter(on).collect();
+                    !self.splits(seen, &[(0, &o.chain), (1, &h.chain)], &platforms).is_empty()
+                })
             })
         })
     }
@@ -231,7 +235,7 @@ impl Report<'_> {
                                 .map(|h| (i, h.chain.as_slice()))
                         })
                         .collect();
-                    p.splits = self.splits(seen, &chains);
+                    p.splits = self.splits(seen, &chains, &[plat]);
                 }
                 (plat, out)
             })
