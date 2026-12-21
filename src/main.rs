@@ -57,6 +57,11 @@ struct Cli {
     /// and each screen that shows it, with the chain why. Works with --json.
     #[arg(long, value_name = "ID", conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces"])]
     surface: Option<String>,
+    /// Check the main flows written in a journeys file (default `waterline.journeys.json`): each step must name a
+    /// screen or popup, and an edge must lead to it from the step before. Exits 2 when one breaks. Works with --json.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = surfaces::journeys::DEFAULT_FILE,
+        conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface"])]
+    journeys: Option<std::path::PathBuf>,
     /// List the files (or declarations, with --by-declaration) the most screens draw from.
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "25")]
     top: Option<usize>,
@@ -409,6 +414,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(n) = cli.top {
         rep.top(n, cli.by_declaration, cli.json);
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(path) = &cli.journeys {
+        let file = surfaces::journeys::load(&rep.cfg.root.join(path))?;
+        let found = surfaces::find(&rep);
+        let edges = surfaces::edges::resolve(&rep, &found);
+        let checked = surfaces::journeys::check(&rep, &found, &edges, &file);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&surfaces::journeys::json(&rep, &found, &edges, &checked)).unwrap());
+        } else {
+            surfaces::journeys::text(&rep, &edges, &checked);
+        }
+        return Ok(if checked.iter().all(|c| c.ok()) { ExitCode::SUCCESS } else { ExitCode::from(2) });
     }
     if cli.surfaces || cli.surface.is_some() {
         let found = surfaces::find(&rep);

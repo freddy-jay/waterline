@@ -33,6 +33,7 @@ Use `--doctor` to troubleshoot.
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
+| Do the main flows still connect? | `waterline --journeys [FILE]` |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
 | Can I explore the graph offline? | `waterline --html map.html` |
@@ -241,11 +242,33 @@ locale = "src/locales/en.json"
 The kinds are `sheet`, `menu`, `modal`, `alert`, `toast` and `notice`. A name that is itself a primitive (`Sheet`)
 is not a surface.
 
+### Journeys
+
+Write the main flows down once and check them on every change. A journeys file (default
+`waterline.journeys.json` at the repository root) maps a persona to named journeys, each a list of node ids:
+`screen:<url>` or a popup id from `--surfaces`.
+
+```json
+{ "lifter": [ { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish this workout?"] } ] }
+```
+
+`waterline --journeys` fails with exit code 2 when a step names no screen or popup, or when no edge leads to a step
+from the one before (see [Which control opens what](#which-control-opens-what)). So a change that removes the button
+or the route breaks the check, not the user. Each step that connects shows the control that makes it.
+
+```text
+BROKEN Finish a workout  (lifter)
+  1. screen:/
+  2. screen:/workout  <- Link "Start workout" link  app/index.tsx:2
+  3. alert:Workout/Finish this workout?  <- no edge from screen:/workout
+```
+
 ## CI and exit codes
 
 ```sh
 waterline --diff origin/main --fail-over 10
 waterline --conflicts --all-worktrees --fail-on builds-on
+waterline --journeys
 ```
 
 Use `--fail-over N` with the standard impact report. The first example exits with code 2 when **more than ten**

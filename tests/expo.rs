@@ -1445,3 +1445,48 @@ fn edges_name_the_control_that_opens_each_screen_and_popup() {
     assert_eq!(v["edges"].as_array().unwrap().len(), 5, "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn journeys_break_when_a_step_or_its_edge_is_gone() {
+    let dir = std::env::temp_dir().join(format!("waterline-journeys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let journeys = r#"{ "lifter": [
+        { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish this workout?"] },
+        { "name": "Back home", "steps": ["screen:/workout", "screen:/"] },
+        { "name": "Gone", "steps": ["screen:/", "sheet:Nope"] }
+    ] }"#;
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("waterline.journeys.json", journeys),
+        ("app/index.tsx", "import { Link } from 'expo-router';\nexport default function Home() { return <Link href=\"/workout\">Start</Link>; }\n"),
+        (
+            "app/workout.tsx",
+            "import { Alert } from 'react-native';\nexport default function Workout() {\n  return <Button title=\"Finish\" onPress={() => Alert.alert('Finish this workout?')} />;\n}\n",
+        ),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--journeys"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["ok"], false);
+    let j = |name: &str| v["journeys"].as_array().unwrap().iter().find(|j| j["name"] == name).unwrap().clone();
+    let finish = j("Finish a workout");
+    assert_eq!(finish["ok"], true, "{v}");
+    assert_eq!(finish["steps"][2]["edge"]["trigger"]["label"], "Finish");
+    assert_eq!(j("Back home")["steps"][1]["problem"], "no edge from screen:/workout");
+    assert_eq!(j("Gone")["steps"][1]["problem"], "names no screen or popup");
+
+    // Only the journeys that connect: exit 0. A named file is read from the repo root.
+    std::fs::write(dir.join("flows.json"), r#"{ "lifter": [ { "name": "Start", "steps": ["screen:/", "screen:/workout"] } ] }"#).unwrap();
+    let (v, code) = run_in(&dir, &["--journeys", "flows.json"]);
+    assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{v}");
+    let t = text_in(&dir, &["--journeys", "flows.json"]);
+    assert!(t.contains("all connect") && t.contains("Link \"Start\" link"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
