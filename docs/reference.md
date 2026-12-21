@@ -100,8 +100,9 @@ that use the same declaration. It can't tell you whether the UI actually worked.
 
 ### Output for agents
 
-- `--brief` summarizes counts, screens and shared layouts. On its own it checks the branch. It can stay silent
-  when nothing reaches a screen.
+- `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch
+  and names the base on the first line (`Waterline ⚠ · vs origin/main · 3 files changed · 20 screens draw it`); a
+  broad change says so on that line too. It can stay silent when nothing reaches a screen.
 - `--review --json` includes `changed`, `verify`, `verify_same`, `uncovered` and `skipped`. Add `--all` for
   full screen lists. A row includes up to ten URLs and the count of additional URLs in `urls_more`.
 - `--review --json --compact` produces one minified line without chains. `verify` maps each platform to
@@ -367,6 +368,12 @@ names may ask you to review them again.
 | First edit of a route | The route's `--screen` view. |
 | Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |
+
+The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's default branch. A
+branch built on another one also counts the parent's changes. In that worktree, `waterline base feature/cards` checks
+against the parent instead, and `waterline base --clear` goes back to the default. `waterline base` shows the current
+base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
+still checks the whole branch. `--conflicts` always compares worktrees against the default branch.
 
 The hooks never block the agent. On current `main`, Waterline saves each worktree summary as it arrives in
 `.git/waterline/others.json` and refreshes after a minute through the shared cache. Later edits can surface

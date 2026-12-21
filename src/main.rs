@@ -1,6 +1,7 @@
 //! waterline: which screens a change reaches, before you make it.
 
 mod architecture;
+mod base;
 mod cache;
 mod compare;
 mod config;
@@ -156,6 +157,17 @@ enum Cmd {
         #[arg(long)]
         no_hook: bool,
     },
+    /// The base this worktree's branch is checked against (the hook, --brief, --review and --diff with no value):
+    /// the repo's default branch, or a parent branch set here for a branch built on another one. With no REF, shows
+    /// it. Kept per worktree, outside the repo's files.
+    Base {
+        /// The branch or commit to check this worktree against, e.g. `feature/cards`.
+        #[arg(value_name = "REF")]
+        rev: Option<String>,
+        /// Go back to the repo's default branch.
+        #[arg(long, conflicts_with = "rev")]
+        clear: bool,
+    },
     /// The quiet agent hook, for Claude Code and Codex: `install` adds it to .claude/settings.local.json and
     /// .codex/hooks.json, `uninstall` removes it. `start`, `edit`, `commit` and `stop` are what the hook runs (`warm`
     /// is started by them); they never block and print nothing unless there is something to say.
@@ -262,6 +274,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             hook::warm(&root, cli.config.as_deref())?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some(Cmd::Base { rev, clear }) => {
+            base::run(&root, rev.as_deref(), clear)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Some(Cmd::Init { no_hook }) => {
             init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;
             return Ok(ExitCode::SUCCESS);
@@ -365,11 +381,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(action) = hook {
-        let base = diff::default_base(&root)?;
+        let base = base::resolve(&root)?.0;
         let (starts, changed, skipped) = from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?;
         let impact = engine.impact(&starts);
         let mut event = None;
-        if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact)? {
+        if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact, &base)? {
             event = Some(e);
             said.push(text);
         }
@@ -394,7 +410,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         let mut arch = architecture::run(&rep, true)?;
         if let Some(d) = &cli.diff {
-            let rev = if d.is_empty() { diff::default_base(&root)? } else { d.clone() };
+            let rev = base::or_resolved(&root, d)?;
             arch_against(&root, cli.config.as_deref(), &mut arch, rev)?;
         }
         if cli.json { arch.json(&rep, cli.all) } else { arch.text(&rep, cli.all) }
@@ -478,15 +494,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
+    // The base the branch is checked against: --diff BASE, else this worktree's (`waterline base`).
+    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
     let (starts, changed, skipped) = match &diff_arg {
-        Some(base) => {
-            let base = if base.is_empty() {
-                diff::default_base(&root)?
-            } else {
-                base.clone()
-            };
-            from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?
-        }
+        Some(base) => from_diff(&root, &diff::merge_base(&root, base), &built, &engine, &cfg.sources)?,
         None => {
             if cli.targets.is_empty() {
                 bail!(
@@ -510,9 +521,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if cli.review || cli.compact {
         let base = match &diff_arg {
             Some(b) => {
-                let b = if b.is_empty() { diff::default_base(&root)? } else { b.clone() };
-                let m = diff::git(&root, &["merge-base", &b, "HEAD"]).unwrap_or_else(|_| b.clone());
-                Some((b, m))
+                let m = diff::git(&root, &["merge-base", b, "HEAD"]).unwrap_or_else(|_| b.clone());
+                Some((b.clone(), m))
             }
             None => None,
         };
@@ -521,7 +531,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if cli.brief {
         let impact = engine.impact(&starts);
-        rep.brief(&changed, &impact);
+        rep.brief(&changed, &impact, diff_arg.as_deref());
         return Ok(ExitCode::SUCCESS);
     }
     let impact = if changed.is_empty() { waterline_core::Impact::default() } else { engine.impact(&starts) };
