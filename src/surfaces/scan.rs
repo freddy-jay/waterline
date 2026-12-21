@@ -7,6 +7,7 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::triggers::element_name;
 use crate::parse::static_string;
 
 /// Calls and object keys, with their source position.
@@ -117,18 +118,6 @@ impl<'a> Visit<'a> for Scan {
 /// The components a value draws: the capitalised JSX elements in it.
 #[derive(Default)]
 struct Drawn(Vec<String>);
-
-/// `Sheet`, or `Menu.Item` for a member of an identifier.
-fn element_name(n: &JSXElementName) -> Option<String> {
-    match n {
-        JSXElementName::IdentifierReference(i) => Some(i.name.to_string()),
-        JSXElementName::MemberExpression(m) => match &m.object {
-            JSXMemberExpressionObject::IdentifierReference(o) => Some(format!("{}.{}", o.name, m.property.name)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 
 impl<'a> Visit<'a> for Drawn {
     fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
