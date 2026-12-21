@@ -924,6 +924,10 @@ impl Report<'_> {
                 "screens": self.built.graph.screens.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
                 "warnings": if self.built.graph.screens.is_empty() { vec![no_screens_hint(c)] } else { vec![] },
             });
+            let mut out = out;
+            if let Some(s) = crate::system::doctor_json(self) {
+                out["system"] = s;
+            }
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
             return;
         }
@@ -1015,6 +1019,7 @@ impl Report<'_> {
                 println!("  +{more} more (`--doctor --json` lists them all)");
             }
         }
+        crate::system::doctor_text(self);
     }
 
     pub fn html(&self, out: &Path) -> Result<()> {

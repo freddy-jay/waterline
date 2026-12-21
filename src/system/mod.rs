@@ -1,0 +1,564 @@
+//! The system around the app: database migrations, edge functions, webhooks, workers and scheduled jobs. With a
+//! `[system]` table in waterline.toml, the graph also holds the database's functions, tables, columns, policies,
+//! triggers, views and jobs, read from the migrations, and the calls that cross from code into them (`.rpc('x')`,
+//! `.from('t')`, `.functions.invoke('f')`). `--impact` then answers, for any starting point: what could break, who
+//! would notice, how to verify it, and what it depends on.
+//!
+//! Every connection carries how sure it is: confirmed (an import, a call by its exact name, a statement that names
+//! it), inferred (a name found in dynamic SQL or a URL, a column matched by name), or unknown (a call whose target is
+//! built at runtime). An unknown is reported as missing evidence, never as a break.
+
+pub mod calls;
+pub mod impact;
+pub mod sql;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+
+use anyhow::{Result, bail};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde::Deserialize;
+
+use crate::config::Config;
+use calls::Target;
+use sql::{Kind, Schema, Use};
+
+/// `[system]` as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemFile {
+    /// Directories of SQL migrations, read in file name order.
+    pub migrations: Option<Vec<String>>,
+    /// Directories (or files) of SQL tests: each is a test that runs the functions and tables it names.
+    pub sql_tests: Option<Vec<String>>,
+    /// How to run tests, by glob: `"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"`. `{files}` is the list
+    /// of matching test files; a command without it runs once as written. Where globs overlap, the first in sorted order wins.
+    pub run: Option<BTreeMap<String, String>>,
+    /// Files generated from the database schema (`database.types.ts`): their declarations depend, as types, on every
+    /// table, view, column and function.
+    pub types: Option<Vec<String>>,
+    /// A generated file to the source it is built from (`"supabase/functions/_shared/core.js" =
+    /// "packages/core/src/index.ts"`): an import of the generated file is an import of the source.
+    pub generated: Option<BTreeMap<String, String>>,
+    /// Entry points beside the app's screens.
+    pub entry: Option<Vec<EntryFile>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryFile {
+    /// `endpoint` (an HTTP function the app or others call), `webhook` (called by an outside service), `worker`, or
+    /// `job` (run on a schedule).
+    pub kind: String,
+    /// Globs of the files that are entry points of this kind. The name is the file's directory for an `index` file,
+    /// else its name.
+    pub files: Vec<String>,
+    /// Who notices when it breaks (`Strava, when an athlete disconnects`).
+    pub who: Option<String>,
+}
+
+pub const KINDS: [&str; 4] = ["endpoint", "webhook", "worker", "job"];
+
+#[derive(Debug, Clone)]
+pub struct EntryRule {
+    pub kind: String,
+    pub globs: GlobSet,
+    pub who: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct System {
+    pub migrations: Vec<String>,
+    pub sql_tests: Vec<String>,
+    /// (glob, the glob as written, command), in sorted order.
+    pub run: Vec<(GlobSet, String, String)>,
+    pub types: Vec<String>,
+    pub generated: Vec<(String, String)>,
+    pub entries: Vec<EntryRule>,
+}
+
+impl System {
+    pub fn from_file(f: SystemFile) -> Result<System> {
+        let trim = |v: Option<Vec<String>>| -> Vec<String> {
+            v.unwrap_or_default().into_iter().map(|x| x.trim_end_matches('/').to_string()).collect()
+        };
+        let mut entries = Vec::new();
+        for e in f.entry.unwrap_or_default() {
+            if !KINDS.contains(&e.kind.as_str()) {
+                bail!("system.entry: kind {:?} (expected {})", e.kind, KINDS.join(", "));
+            }
+            let mut b = GlobSetBuilder::new();
+            for g in &e.files {
+                b.add(Glob::new(g)?);
+            }
+            entries.push(EntryRule { kind: e.kind, globs: b.build()?, who: e.who });
+        }
+        Ok(System {
+            migrations: trim(f.migrations),
+            sql_tests: trim(f.sql_tests),
+            run: f
+                .run
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(g, c)| -> Result<_> { Ok((GlobSetBuilder::new().add(Glob::new(&g)?).build()?, g, c)) })
+                .collect::<Result<Vec<_>>>()?,
+            types: f.types.unwrap_or_default(),
+            generated: f.generated.unwrap_or_default().into_iter().collect(),
+            entries,
+        })
+    }
+
+    /// Directories whose changes the diff should read beside the code sources.
+    pub fn dirs(&self) -> Vec<String> {
+        self.migrations.iter().chain(&self.sql_tests).cloned().collect()
+    }
+}
+
+/// An entry point that is not a screen.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub kind: String,
+    pub name: String,
+    pub node: u32,
+    pub who: Option<String>,
+    /// For a job: its schedule and command.
+    pub schedule: Option<String>,
+    pub command: Option<String>,
+}
+
+/// What a system node is, for reports.
+#[derive(Debug, Clone)]
+pub struct NodeInfo {
+    pub kind: Kind,
+    pub key: String,
+    /// For a policy: its roles.
+    pub roles: Vec<String>,
+    /// What the node stands for: the live definition, one a later migration replaced, or a later change to it.
+    pub role: Role,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Def,
+    Replaced,
+    /// The verb is the node name's start.
+    Change,
+}
+
+/// The system layer of a built graph.
+#[derive(Debug, Default)]
+pub struct SystemBuilt {
+    pub entries: Vec<Entry>,
+    /// Edges found by name only (dynamic SQL, a URL, a column name): (from, to).
+    pub inferred: HashSet<(u32, u32)>,
+    /// Per node: what it could not follow.
+    pub unknown: Vec<(u32, String)>,
+    /// The node of each SQL test file.
+    pub sql_tests: Vec<u32>,
+    /// Database nodes: what each is.
+    pub info: HashMap<u32, NodeInfo>,
+    pub sql_files: usize,
+}
+
+/// What `graph::build` hands over to link the system in: ways to make nodes and edges.
+pub struct Linker<'a> {
+    pub node: &'a mut dyn FnMut(&str, &str) -> u32,
+    pub edge: &'a mut dyn FnMut(u32, u32, u32),
+    /// Nodes of a parsed code file (declarations, `(module)` if it has top-level code).
+    pub file_nodes: &'a dyn Fn(&str) -> Vec<u32>,
+    pub ranges: &'a mut HashMap<String, Vec<(String, u32, u32)>>,
+}
+
+/// One code declaration's calls into other systems.
+pub struct Crossing<'a> {
+    pub node: u32,
+    pub file: &'a str,
+    pub calls: &'a [calls::Call],
+    pub strings: &'a [String],
+}
+
+fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in dirs {
+        let path = cfg.root.join(d);
+        if path.is_file() {
+            if let Ok(t) = fs::read_to_string(&path) {
+                out.push((d.clone(), t));
+            }
+            continue;
+        }
+        let walker = ignore::WalkBuilder::new(&path).require_git(false).build();
+        for e in walker.flatten() {
+            if e.file_type().is_some_and(|t| t.is_file()) && e.path().extension().is_some_and(|x| x == "sql")
+                && let Ok(rel) = e.path().strip_prefix(&cfg.root)
+                && let Ok(t) = fs::read_to_string(e.path())
+            {
+                out.push((rel.to_string_lossy().replace('\\', "/"), t));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.rsplit('/').next().cmp(&b.0.rsplit('/').next()).then(a.0.cmp(&b.0)));
+    out
+}
+
+/// The entry name of a file: its directory for `index.*`, else its name without extensions.
+pub fn entry_name(file: &str) -> String {
+    let mut parts = file.rsplit('/');
+    let base = parts.next().unwrap_or(file);
+    let stem = base.split('.').next().unwrap_or(base);
+    if stem == "index" {
+        parts.next().unwrap_or(stem).to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// A node's name for people. A function's key is `name/arity`: `name()`, or `name(2 args)` when it has overloads.
+fn label(kind: Kind, key: &str, multi: &HashSet<String>) -> String {
+    match kind {
+        Kind::Function => {
+            let (n, a) = key.rsplit_once('/').unwrap_or((key, "0"));
+            if multi.contains(n) {
+                format!("{n}({a} args)")
+            } else {
+                format!("{n}()")
+            }
+        }
+        Kind::Table => format!("table {key}"),
+        Kind::Column => key.to_string(),
+        Kind::Policy => {
+            let (t, p) = key.split_once('/').unwrap_or(("", key));
+            format!("policy \"{p}\" on {t}")
+        }
+        Kind::Trigger => {
+            let (t, p) = key.split_once('/').unwrap_or(("", key));
+            format!("trigger {p} on {t}")
+        }
+        Kind::View => format!("view {key}"),
+        Kind::Job => format!("job {key}"),
+    }
+}
+
+pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Crossing], l: Linker) -> SystemBuilt {
+    let Linker { node, edge, file_nodes, ranges } = l;
+    let mut out = SystemBuilt::default();
+    let migrations = read_dir_sql(cfg, &sys.migrations);
+    out.sql_files = migrations.len();
+    let schema = Schema::read(&migrations);
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut multi: HashSet<String> = HashSet::new();
+    for (k, key) in schema.defs.keys() {
+        if *k == Kind::Function {
+            let n = key.rsplit_once('/').map_or(key.as_str(), |(n, _)| n).to_string();
+            if !seen_names.insert(n.clone()) {
+                multi.insert(n);
+            }
+        }
+    }
+    let label = |k: Kind, key: &str| label(k, key, &multi);
+
+    // Nodes: one per live definition, one per replaced definition, one per change. Names are unique per file.
+    let mut taken: HashSet<(String, String)> = HashSet::new();
+    let mut unique = |file: &str, name: String| -> String {
+        let mut n = name.clone();
+        let mut i = 2;
+        while !taken.insert((file.to_string(), n.clone())) {
+            n = format!("{name} #{i}");
+            i += 1;
+        }
+        n
+    };
+    let mut by_key: HashMap<(Kind, String), u32> = HashMap::new();
+    let add_range = |ranges: &mut HashMap<String, Vec<(String, u32, u32)>>, file: &str, name: &str, lines: (u32, u32)| {
+        ranges.entry(file.to_string()).or_default().push((name.to_string(), lines.0, lines.1));
+    };
+    for (k, d) in &schema.defs {
+        let name = unique(&d.file, label(d.kind, &d.key));
+        let id = node(&d.file, &name);
+        add_range(ranges, &d.file, &name, d.lines);
+        by_key.insert(k.clone(), id);
+        out.info.insert(id, NodeInfo { kind: d.kind, key: d.key.clone(), roles: d.roles.clone(), role: Role::Def });
+    }
+    for (d, why) in &schema.replaced {
+        let name = unique(&d.file, format!("{} ({why})", label(d.kind, &d.key)));
+        let id = node(&d.file, &name);
+        add_range(ranges, &d.file, &name, d.lines);
+        out.info.insert(id, NodeInfo { kind: d.kind, key: d.key.clone(), roles: d.roles.clone(), role: Role::Replaced });
+    }
+    // Make sure a migration with no definition still is a file of the graph.
+    for (f, _) in &migrations {
+        ranges.entry(f.clone()).or_default();
+    }
+
+    // Entry points among the code files: the last rule that matches a file wins.
+    let mut entry_of_name: HashMap<String, u32> = HashMap::new();
+    for f in code_files {
+        let Some(rule) = sys.entries.iter().rev().find(|r| r.globs.is_match(f)) else { continue };
+        let init = node(f, crate::parse::INIT);
+        // The entry runs its file: every top-level declaration of it.
+        for n in file_nodes(f) {
+            edge(init, n, 0);
+        }
+        let name = entry_name(f);
+        let fid_node = init;
+        out.entries.push(Entry {
+            kind: rule.kind.clone(),
+            name: name.clone(),
+            node: fid_node,
+            who: rule.who.clone(),
+            schedule: None,
+            command: None,
+        });
+        entry_of_name.insert(name, fid_node);
+    }
+
+    // What a use points at: (node, inferred).
+    let tables_of = |uses: &[(Use, bool)], own: Option<&String>| -> Vec<String> {
+        let mut t: Vec<String> = uses
+            .iter()
+            .filter_map(|(u, _)| match u {
+                Use::Table(n) => Some(n.clone()),
+                _ => None,
+            })
+            .chain(own.cloned())
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    };
+    let resolve = |u: &Use, inf: bool, tables: &[String], out: &mut Vec<(u32, bool)>| match u {
+        Use::Call(n) => {
+            let exact = schema.overloads(n, None);
+            if !exact.is_empty() {
+                out.extend(exact.iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).map(|&id| (id, inf)));
+            } else {
+                let short = n.rsplit('.').next().unwrap_or(n);
+                out.extend(schema.overloads(short, None).iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).map(|&id| (id, true)));
+            }
+        }
+        Use::Table(n) => {
+            for k in [Kind::Table, Kind::View] {
+                if let Some(&id) = by_key.get(&(k, n.clone())) {
+                    out.push((id, inf));
+                }
+            }
+        }
+        Use::Column(c) => {
+            for t in tables {
+                if let Some(&id) = by_key.get(&(Kind::Column, format!("{t}.{c}"))) {
+                    out.push((id, true));
+                }
+            }
+        }
+        Use::Endpoint(n) => {
+            if let Some(&id) = entry_of_name.get(n) {
+                out.push((id, true));
+            }
+        }
+    };
+    let link_uses = |from: u32, uses: &[(Use, bool)], own: Option<&String>, skip_own: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32)| {
+        let tables = tables_of(uses, own);
+        let mut to = Vec::new();
+        for (u, inf) in uses {
+            if skip_own && matches!(u, Use::Table(t) if Some(t) == own) {
+                continue;
+            }
+            resolve(u, *inf, &tables, &mut to);
+        }
+        for (t, inf) in to {
+            if t == from {
+                continue;
+            }
+            edge(from, t, 0);
+            if inf {
+                out.inferred.insert((from, t));
+            } else {
+                out.inferred.remove(&(from, t));
+            }
+        }
+    };
+    for (k, d) in &schema.defs {
+        let id = by_key[k];
+        link_uses(id, &d.uses, d.table.as_ref(), d.kind == Kind::Policy, &mut out, edge);
+        for u in &d.unknown {
+            out.unknown.push((id, u.clone()));
+        }
+        // A table depends on its policies and triggers: every read or write of it goes through them. A column
+        // depends on its table.
+        if let (Some(t), true) = (&d.table, matches!(d.kind, Kind::Policy | Kind::Trigger | Kind::Column)) {
+            let tk = (Kind::Table, t.clone());
+            if let Some(&tid) = by_key.get(&tk) {
+                if d.kind == Kind::Column {
+                    edge(id, tid, 0);
+                } else {
+                    edge(tid, id, 0);
+                    // Only a write runs a trigger, and code that names the table may only read it.
+                    if d.kind == Kind::Trigger {
+                        out.inferred.insert((tid, id));
+                    }
+                }
+            }
+        }
+        if d.kind == Kind::Job {
+            let file_node = id;
+            out.entries.push(Entry {
+                kind: "job".into(),
+                name: d.key.clone(),
+                    node: file_node,
+                who: None,
+                schedule: d.schedule.clone(),
+                command: d.command.clone(),
+            });
+        }
+    }
+    // A change made after the definition: what it changes depends on it.
+    for c in &schema.changes {
+        let target = by_key.get(&c.target).copied();
+        let key = &c.target.1;
+        let what = match c.target.0 {
+            Kind::Function => format!("{} {}", c.verb, label(Kind::Function, key)),
+            Kind::Table | Kind::View if c.verb.contains("table") || c.verb.ends_with("into") || c.verb.ends_with("from") || c.verb == "update" => {
+                format!("{} {key}", c.verb)
+            }
+            Kind::Policy | Kind::Trigger => format!("{} {}", c.verb, label(c.target.0, key)),
+            Kind::Column => format!("{} {key}", c.verb),
+            _ => format!("{} on {key}", c.verb),
+        };
+        let name = unique(&c.file, what);
+        let id = node(&c.file, &name);
+        add_range(ranges, &c.file, &name, c.lines);
+        out.info.insert(id, NodeInfo { kind: c.target.0, key: c.target.1.clone(), roles: Vec::new(), role: Role::Change });
+        if let Some(t) = target {
+            edge(t, id, 0);
+            // An index changes how fast a query runs, not what it returns.
+            if c.verb == "create index" {
+                out.inferred.insert((t, id));
+            }
+        }
+        let own = (c.target.0 == Kind::Table).then(|| c.target.1.clone());
+        link_uses(id, &c.uses, own.as_ref(), true, &mut out, edge);
+    }
+
+    // Code that crosses into the database or an endpoint.
+    for x in crossings {
+        let mut tables: Vec<String> = Vec::new();
+        for c in x.calls {
+            let Some(name) = &c.name else {
+                let what = match c.target {
+                    Target::Rpc => "calls a database function named at runtime (.rpc)",
+                    Target::Table => continue,
+                    Target::Endpoint => "calls an edge function named at runtime (.functions.invoke)",
+                };
+                out.unknown.push((x.node, format!("{what}, line {}", c.line)));
+                continue;
+            };
+            let target = match c.target {
+                Target::Rpc => {
+                    let ids: Vec<u32> = schema.overloads(&sql::norm(name), None).iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).copied().collect();
+                    // Every overload: which one runs depends on the arguments.
+                    for &id in ids.iter().skip(1) {
+                        edge(x.node, id, 0);
+                    }
+                    ids.first().copied()
+                }
+                Target::Table => {
+                    let n = sql::norm(name);
+                    let t = by_key.get(&(Kind::Table, n.clone())).or_else(|| by_key.get(&(Kind::View, n.clone()))).copied();
+                    if t.is_some() {
+                        tables.push(n);
+                    }
+                    t
+                }
+                Target::Endpoint => entry_of_name.get(name).copied(),
+            };
+            match target {
+                Some(t) => {
+                    edge(x.node, t, 0);
+                    if c.inferred {
+                        out.inferred.insert((x.node, t));
+                    }
+                }
+                None => match c.target {
+                    Target::Rpc => out.unknown.push((x.node, format!("calls database function {name}, which no migration defines (line {})", c.line))),
+                    Target::Endpoint if !c.inferred => {
+                        out.unknown.push((x.node, format!("calls edge function {name}, which no entry point names (line {})", c.line)))
+                    }
+                    _ => {}
+                },
+            }
+        }
+        // Columns: names in the declaration's strings that are columns of a table it reads or writes.
+        tables.sort();
+        tables.dedup();
+        let names: HashSet<&String> = x.strings.iter().collect();
+        for t in &tables {
+            for c in schema.columns.get(t).into_iter().flatten() {
+                if names.contains(c)
+                    && let Some(&id) = by_key.get(&(Kind::Column, format!("{t}.{c}")))
+                {
+                    edge(x.node, id, 0);
+                    out.inferred.insert((x.node, id));
+                }
+            }
+        }
+        let _ = x.file;
+    }
+
+    // Generated types: every declaration of the file is typed by the whole schema.
+    let schema_nodes: Vec<u32> = by_key
+        .iter()
+        .filter(|((k, _), _)| matches!(k, Kind::Table | Kind::View | Kind::Column | Kind::Function))
+        .map(|(_, &id)| id)
+        .collect();
+    for f in &sys.types {
+        for n in file_nodes(f) {
+            for &t in &schema_nodes {
+                edge(n, t, waterline_core::TYPE_ONLY);
+            }
+        }
+    }
+
+    // SQL tests: a test runs the functions it calls and reads the tables it names.
+    for (f, text) in read_dir_sql(cfg, &sys.sql_tests) {
+        let id = node(&f, crate::parse::INIT);
+        let last = text.lines().count().max(1) as u32;
+        ranges.entry(f.clone()).or_default().push((crate::parse::INIT.to_string(), 1, last));
+        let mut uses = Vec::new();
+        let mut unknown = Vec::new();
+        sql::body_uses(&sql::tokens(&text, 1), &mut uses, &mut unknown, false);
+        uses.retain(|(u, _)| !matches!(u, Use::Column(_)));
+        link_uses(id, &uses, None, false, &mut out, edge);
+        out.sql_tests.push(id);
+    }
+    out
+}
+
+/// Counts for `--doctor`: what the system layer read.
+fn counts(rep: &crate::report::Report) -> Option<(BTreeMap<&'static str, usize>, BTreeMap<String, usize>, usize, usize, usize)> {
+    let s = rep.built.system.as_ref()?;
+    let mut defs: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for i in s.info.values().filter(|i| i.role == Role::Def) {
+        *defs.entry(i.kind.word()).or_default() += 1;
+    }
+    let mut entries: BTreeMap<String, usize> = BTreeMap::new();
+    for e in &s.entries {
+        *entries.entry(e.kind.clone()).or_default() += 1;
+    }
+    Some((defs, entries, s.sql_files, s.sql_tests.len(), s.unknown.len()))
+}
+
+pub fn doctor_json(rep: &crate::report::Report) -> Option<serde_json::Value> {
+    let (defs, entries, files, tests, unknown) = counts(rep)?;
+    Some(serde_json::json!({ "migrations": files, "definitions": defs, "entries": entries, "sql_tests": tests, "unknown": unknown }))
+}
+
+pub fn doctor_text(rep: &crate::report::Report) {
+    let Some((defs, entries, files, tests, unknown)) = counts(rep) else { return };
+    let plural = |k: &str| if let Some(s) = k.strip_suffix('y') { format!("{s}ies") } else { format!("{k}s") };
+    let list = |m: Vec<(String, usize)>| m.into_iter().map(|(k, n)| format!("{n} {}", plural(&k))).collect::<Vec<_>>().join(", ");
+    println!("\n{}", rep.b("System"));
+    println!("  migrations {files} files: {}", list(defs.into_iter().map(|(k, n)| (k.to_string(), n)).collect()));
+    println!("  entries    {}", if entries.is_empty() { "none (add [[system.entry]] rules)".to_string() } else { list(entries.into_iter().collect()) });
+    println!("  sql tests  {tests}");
+    println!("  unknown    {unknown} calls the readers could not follow (`--impact` lists those near a change)");
+}

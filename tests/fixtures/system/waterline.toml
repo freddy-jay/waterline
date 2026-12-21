@@ -1,0 +1,21 @@
+sources = ["app", "lib", "test", "core", "supabase/functions"]
+routes = "app"
+hubs = ["lib/store.ts"]
+
+[system]
+migrations = ["supabase/migrations"]
+sql_tests = ["supabase/tests"]
+types = ["lib/database.types.ts"]
+generated = { "supabase/functions/_shared/core.js" = "core/index.ts" }
+
+[system.run]
+"supabase/tests/*.sql" = "sh scripts/db_test.sh {files}"
+
+[[system.entry]]
+kind = "endpoint"
+files = ["supabase/functions/*/index.ts"]
+
+[[system.entry]]
+kind = "webhook"
+files = ["supabase/functions/strava-webhook/index.ts"]
+who = "Strava, when an athlete disconnects"

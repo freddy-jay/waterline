@@ -1,0 +1,108 @@
+//! Calls in JS and TS code that cross into another system: `.rpc('name')` (a database function), `.from('table')`
+//! (a table), `.functions.invoke('name')` and `fetch('.../functions/v1/name')` (an edge function), plus the short
+//! strings beside them, which may name columns.
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+
+use crate::parse::static_string;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A database function: `.rpc('name')`.
+    Rpc,
+    /// A table or view: `.from('name')`.
+    Table,
+    /// An edge function: `.functions.invoke('name')`, or a URL with `/functions/v1/name`.
+    Endpoint,
+}
+
+#[derive(Debug, Clone)]
+pub struct Call {
+    pub target: Target,
+    /// The name, when the code writes it as a string; None when it is built at runtime.
+    pub name: Option<String>,
+    /// Found in a URL template, not a plain name.
+    pub inferred: bool,
+    pub line: u32,
+}
+
+#[derive(Default)]
+pub struct Calls {
+    /// (position, call).
+    pub calls: Vec<(u32, Call)>,
+    /// (position, string): short identifier-like strings (`'display_name'`, `'id, name'` split), for column matching.
+    pub strings: Vec<(u32, String)>,
+}
+
+/// The method name of a call's callee: `x.rpc(...)` is `rpc`, `x.rpc<T>(...)` too.
+fn method<'a>(c: &'a CallExpression<'a>) -> Option<(&'a str, &'a Expression<'a>)> {
+    match c.callee.without_parentheses() {
+        Expression::StaticMemberExpression(m) => Some((m.property.name.as_str(), &m.object)),
+        _ => None,
+    }
+}
+
+impl<'a> Visit<'a> for Calls {
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let first = it.arguments.first().and_then(|a| a.as_expression());
+        let name = first.and_then(static_string);
+        let pos = it.span.start;
+        if let Some((m, obj)) = method(it) {
+            let target = match m {
+                "rpc" => Some(Target::Rpc),
+                "from" if first.is_some() => {
+                    // `Array.from(x)` and `Buffer.from(x)` take no table name.
+                    let global = matches!(obj.without_parentheses(), Expression::Identifier(o) if o.name.chars().next().is_some_and(char::is_uppercase));
+                    // `supabase.storage.from('bucket')` names a storage bucket.
+                    let storage = matches!(obj.without_parentheses(), Expression::StaticMemberExpression(o) if o.property.name == "storage");
+                    (!global && !storage && name.as_deref().is_none_or(is_table_name)).then_some(Target::Table)
+                }
+                "invoke" => {
+                    let on_functions = matches!(obj.without_parentheses(), Expression::StaticMemberExpression(o) if o.property.name == "functions");
+                    on_functions.then_some(Target::Endpoint)
+                }
+                _ => None,
+            };
+            if let Some(target) = target {
+                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, line: 0 }));
+            }
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        let s = crate::parse::js_text(it.value);
+        self.string(it.span.start, &s);
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        let text: String = it.quasis.iter().map(|q| q.value.raw.to_string()).collect::<Vec<_>>().join("*");
+        if let Some(n) = crate::system::sql::endpoint_in(&text) {
+            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0 }));
+        }
+        walk::walk_template_literal(self, it);
+    }
+}
+
+impl Calls {
+    fn string(&mut self, pos: u32, s: &str) {
+        if let Some(n) = crate::system::sql::endpoint_in(s) {
+            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0 }));
+            return;
+        }
+        if s.len() > 400 {
+            return;
+        }
+        // `select('id, name, sets(count)')`, `eq('user_id', x)`, `order('created_at')`: names in a short string.
+        for part in s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if part.len() > 1 && part.len() < 64 && part.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_') {
+                self.strings.push((pos, part.to_string()));
+            }
+        }
+    }
+}
+
+fn is_table_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}

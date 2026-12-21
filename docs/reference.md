@@ -150,6 +150,116 @@ lists every one.
 Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, and imports built at
 runtime.
 
+## Across the system: `--impact`
+
+`--impact` answers one question for any starting point, whether it is a component, an endpoint, a webhook, a scheduled
+job, a database function, a table or a column: **if I change this, what could break, who would notice, and how can I
+verify it?** It also lists what the change depends on, the other direction.
+
+```sh
+waterline --impact db:strava_forget_athlete        # a database function
+waterline --impact "db:table strava_connections"   # a table (also db:view, db:job, db:policy, db:trigger)
+waterline --impact db:profiles.display_name        # a column
+waterline --impact entry:strava-webhook            # an endpoint, webhook or worker by name
+waterline --impact lib/strava.ts:stravaStatus      # code, as everywhere else
+waterline --impact --diff                          # the branch, migrations included
+```
+
+```text
+Impact · db:strava_forget_athlete
+
+What could break: 1 entry points (1 confirmed, 0 inferred)
+  webhooks: 1
+    strava-webhook  confirmed
+      why: supabase/functions/strava-webhook/index.ts  >  supabase/migrations/20260101000000_init.sql:27 strava_forget_athlete()
+
+Who would notice
+  webhook strava-webhook: Strava, when an athlete disconnects
+
+How to verify
+  tests: 1 of 3 test files reach it
+    supabase/tests/strava.sql  confirmed
+    run: sh scripts/db_test.sh supabase/tests/strava.sql
+  by hand:
+    send strava-webhook a test event
+
+What it depends on
+  strava_forget()  supabase/migrations/20260101000000_init.sql:21  confirmed
+  table strava_connections  supabase/migrations/20260101000000_init.sql:8  confirmed
+  strava_connections.athlete_id  supabase/migrations/20260101000000_init.sql:10  inferred
+  trigger strava_touch on strava_connections  supabase/migrations/20260101000000_init.sql:18  inferred
+```
+
+Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
+`[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
+with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`.
+
+Every answer says how sure it is:
+
+- **confirmed**: every link on the way is an import, a call by its exact name (`.rpc('save_program')`,
+  `.functions.invoke('strava')`, `perform public.strava_forget(...)`), or a statement that names its object.
+- **inferred**: some link was found by name only: a column named in a `select('id, name')` string or a function body,
+  a name in dynamic SQL, an edge function URL in a string, a trigger on a table the code may only read, an index.
+- **through shared state**: the entry point reaches it only through a `hubs` file, such as a store. Counted, and listed
+  with `--all`.
+- **types only**: only type imports reach it, the generated database types for one. A type check covers it.
+- **unknown**: a call the readers could not follow: `.rpc(name)` with a name built at runtime, a function no migration
+  defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns near the change are listed as
+  missing evidence. They never count as a break.
+
+Who would notice: people on a screen (with the roles of the row-level security policies on the way, when there are
+some), an endpoint's callers in the code, a webhook's `who`, and for a job, that no one sees it run.
+
+### Reading the database
+
+Migrations are read in file name order, as they apply. The reader is not a SQL parser: it splits statements (quotes,
+dollar quotes and comments respected) and reads the ones a schema is made of.
+
+| Statement | Becomes |
+| --- | --- |
+| `create function` | a function node per name and number of arguments, so overloads stand side by side; the latest definition wins. Its body's calls, tables and column names are its links. |
+| `alter function ... rename to` | the definition moves to the new name (a wrapper that calls `f_before_x()` reaches the old body) |
+| `create table`, `alter table ... add column` | a table node and one node per column |
+| `create policy`, `create trigger` | a node the table depends on: any read or write of the table goes through it |
+| `create view` | a view node, with the tables and functions it reads |
+| `cron.schedule('name', 'schedule', 'command')` | a job, an entry point, with what its command calls |
+| `alter`, `grant`, `revoke`, `create index`, `insert`, `update`, `delete`, a drop | a node for the change, which the changed object depends on, so a diff that only grants or alters still reaches the object's users |
+
+A definition a later migration replaces or drops stays as a node with no links, named `(replaced later)` or
+`(dropped later)`, so a diff on an old migration names it.
+
+### `[system]`
+
+```toml
+[system]
+migrations = ["supabase/migrations"]
+sql_tests = ["supabase/tests"]
+# Generated from the schema: their declarations depend, as types, on every table, column and function.
+types = ["apps/app/src/lib/database.types.ts"]
+# A generated file stands for its source: an import of the bundle is an import of the source.
+generated = { "supabase/functions/_shared/core.js" = "packages/core/src/index.ts" }
+
+[system.run]
+"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"
+
+[[system.entry]]
+kind = "endpoint"                  # endpoint, webhook, worker or job
+files = ["supabase/functions/*/index.ts"]
+
+[[system.entry]]
+kind = "webhook"
+files = ["supabase/functions/strava-webhook/index.ts"]
+who = "Strava, when an athlete removes the app on their side"
+```
+
+The code of the entry points must be in `sources` (`sources = ["apps/app", "packages/core/src",
+"supabase/functions"]`). An entry's name is its directory for an `index` file, else its file name; it is the name that
+`.functions.invoke('name')` and `/functions/v1/name` match. When rules overlap, the last one that matches a file wins.
+`run` maps globs to the command that runs those test files; `{files}` is the list. `--doctor` shows what was read.
+
+Not seen: SQL run from outside the migrations (the dashboard, scripts), an HTTP call whose URL is read at runtime
+(listed as unknown), calls between edge functions by URL variable, and a column whose name the code builds at runtime.
+
 ## Own versions of a component
 
 `--lookalikes` lists components that may be their own version of a changed component, to find what a redesign

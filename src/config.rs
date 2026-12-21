@@ -31,6 +31,8 @@ pub struct FileConfig {
     pub features: Option<toml::Table>,
     /// For `--surfaces`: what makes a popup or card a node (see `surfaces`).
     pub surfaces: Option<crate::surfaces::RulesFile>,
+    /// For `--impact`: the rest of the system beside the app (see `system`).
+    pub system: Option<crate::system::SystemFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,8 @@ pub struct Config {
     pub tests: bool,
     /// `[surfaces]`, with the defaults filled in.
     pub surfaces: crate::surfaces::Rules,
+    /// `[system]`: migrations, SQL tests, generated files and entry points. None when the file has no `[system]`.
+    pub system: Option<crate::system::System>,
 }
 
 /// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
@@ -205,6 +209,7 @@ impl Config {
 
         let (features, allow) = features_of(fc.features)?;
         let surfaces = crate::surfaces::Rules::from_file(fc.surfaces)?;
+        let system = fc.system.map(crate::system::System::from_file).transpose()?;
         Ok(Config {
             root: root.to_path_buf(),
             adapter,
@@ -226,6 +231,7 @@ impl Config {
             allow,
             tests: false,
             surfaces,
+            system,
         })
     }
 

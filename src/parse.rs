@@ -70,6 +70,10 @@ pub struct Decl {
     /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
     /// runs or draws. A name that is also a value (`const Size` and `type Size`) is not.
     pub ty: bool,
+    /// Calls into another system (`.rpc('x')`, `.from('t')`, `.functions.invoke('f')`), with their lines.
+    pub boundary: Vec<crate::system::calls::Call>,
+    /// For a declaration with a `boundary` call: the short names in its strings, which may be columns.
+    pub strings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -457,6 +461,10 @@ fn callback_uses(arg: &Argument) -> Option<Vec<String>> {
 }
 
 /// A JS string as Rust text (lone surrogates become U+FFFD).
+pub fn js_text(s: JSStr) -> String {
+    js(s)
+}
+
 fn js(s: JSStr) -> String {
     s.as_str()
         .map_or_else(|| s.display().to_string(), String::from)
@@ -740,6 +748,21 @@ pub fn parse(path: &Path, text: &str) -> Module {
     for (pos, keys) in scan.keys {
         for d in owners(pos) {
             b.m.decls[d].keys = keys.clone();
+        }
+    }
+    let mut sys = crate::system::calls::Calls::default();
+    sys.visit_program(program);
+    for (pos, mut c) in sys.calls {
+        c.line = b.line(pos);
+        for d in owners(pos) {
+            b.m.decls[d].boundary.push(c.clone());
+        }
+    }
+    for (pos, s) in sys.strings {
+        for d in owners(pos) {
+            if !b.m.decls[d].boundary.is_empty() {
+                b.m.decls[d].strings.push(s.clone());
+            }
         }
     }
     for (pos, s, t, used) in lits.dynamic {

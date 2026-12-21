@@ -1,0 +1,170 @@
+//! `--impact` over the system fixture: an Expo app, Supabase edge functions (one a webhook), SQL migrations with
+//! functions, tables, a policy, a trigger and a scheduled job, SQL tests and a generated bundle. Each kind of
+//! connection has a case here, and each case checks how sure the answer says it is.
+
+mod common;
+
+use common::{chain, copy_dir, fixture, run, run_in};
+use serde_json::Value;
+
+fn names(v: &Value, key: &str) -> Vec<String> {
+    v[key].as_array().unwrap().iter().map(|h| format!("{} {} {}", h["kind"].as_str().unwrap(), h["name"].as_str().unwrap(), h["sure"].as_str().unwrap())).collect()
+}
+
+fn tests(v: &Value) -> Vec<String> {
+    v["verify"]["tests"].as_array().unwrap().iter().map(|t| format!("{} {}", t["file"].as_str().unwrap(), t["sure"].as_str().unwrap())).collect()
+}
+
+fn depends(v: &Value) -> Vec<String> {
+    v["depends_on"].as_array().unwrap().iter().map(|d| format!("{} {}", d["name"].as_str().unwrap(), d["sure"].as_str().unwrap())).collect()
+}
+
+fn unknown(v: &Value) -> Vec<String> {
+    v["unknown"].as_array().unwrap().iter().map(|u| format!("{}: {}", u["at"].as_str().unwrap(), u["why"].as_str().unwrap())).collect()
+}
+
+#[test]
+fn webhook_to_edge_function_to_database_function_to_tables() {
+    // Strava calls the webhook, which calls strava_forget_athlete, which calls strava_forget, which deletes from
+    // strava_connections. A change to either function reaches the webhook, and only the webhook.
+    for f in ["db:strava_forget_athlete", "db:strava_forget"] {
+        let v = run("system", &["--impact", f]);
+        assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"], "{f}");
+        let hit = &v["could_break"][0];
+        assert_eq!(hit["who"], "Strava, when an athlete disconnects");
+        assert_eq!(hit["check"], "send strava-webhook a test event");
+        let c = chain(hit);
+        assert_eq!(c[0], "supabase/functions/strava-webhook/index.ts:(top-level code)", "{c:?}");
+        assert!(c.last().unwrap().ends_with("strava_forget()") || c.last().unwrap().ends_with("strava_forget_athlete()"), "{c:?}");
+        // The SQL test that calls the function, with the command from [system.run].
+        assert_eq!(tests(&v), vec!["supabase/tests/strava.sql confirmed"], "{f}");
+        assert_eq!(v["verify"]["run"][0]["command"], "sh scripts/db_test.sh supabase/tests/strava.sql");
+    }
+    // The other direction: what the webhook's function depends on, down to the table and its trigger.
+    let v = run("system", &["--impact", "db:strava_forget_athlete"]);
+    let d = depends(&v);
+    for want in ["strava_forget() confirmed", "table strava_connections confirmed", "strava_connections.athlete_id inferred", "trigger strava_touch on strava_connections inferred"] {
+        assert!(d.contains(&want.to_string()), "{want}: {d:?}");
+    }
+}
+
+#[test]
+fn entry_points_are_targets_and_depend_on_what_they_call() {
+    let v = run("system", &["--impact", "entry:strava-webhook"]);
+    assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"]);
+    let d = depends(&v);
+    assert!(d.contains(&"strava_forget_athlete() confirmed".to_string()), "{d:?}");
+    assert!(d.contains(&"strava_forget() confirmed".to_string()), "{d:?}");
+    // The endpoint reads the table through a shared helper with `.from('strava_connections')`.
+    let v = run("system", &["--impact", "entry:strava"]);
+    assert!(depends(&v).contains(&"table strava_connections confirmed".to_string()), "{:?}", depends(&v));
+}
+
+#[test]
+fn the_app_reaches_the_database_through_rpc_and_from() {
+    // rpc('strava_status') from a screen, with the code test that runs it. Both overloads are the function.
+    let v = run("system", &["--impact", "db:strava_status"]);
+    assert_eq!(names(&v, "could_break"), vec!["screen /settings confirmed"]);
+    assert_eq!(v["could_break"][0]["who"], "people who open /settings");
+    assert_eq!(tests(&v), vec!["test/strava.test.ts confirmed"]);
+    // A table: the screen that reads it, and the SQL test that names it.
+    let v = run("system", &["--impact", "db:table profiles"]);
+    assert_eq!(names(&v, "could_break"), vec!["screen /profile confirmed"]);
+    assert_eq!(tests(&v), vec!["supabase/tests/profiles.sql confirmed"]);
+    // A column, matched by its name in the select string: inferred, never confirmed.
+    let v = run("system", &["--impact", "db:profiles.display_name"]);
+    assert_eq!(names(&v, "could_break"), vec!["screen /profile inferred"]);
+    assert!(depends(&v).contains(&"policy \"profiles_read\" on profiles confirmed".to_string()), "{:?}", depends(&v));
+}
+
+#[test]
+fn the_app_reaches_an_edge_function_through_invoke() {
+    let v = run("system", &["--impact", "supabase/functions/_shared/db.ts:connection"]);
+    let got = names(&v, "could_break");
+    assert_eq!(got, vec!["screen /settings confirmed", "endpoint strava confirmed"], "{got:?}");
+    // Who notices a break in the endpoint: the screens that call it.
+    let strava = v["could_break"].as_array().unwrap().iter().find(|h| h["name"] == "strava").unwrap();
+    assert_eq!(strava["who"], "its callers: /settings");
+}
+
+#[test]
+fn a_generated_bundle_stands_for_its_source() {
+    // The push function imports `_shared/core.js`, built from core/index.ts.
+    let v = run("system", &["--impact", "core/index.ts"]);
+    assert_eq!(names(&v, "could_break"), vec!["endpoint push confirmed"]);
+}
+
+#[test]
+fn scheduled_jobs_are_entry_points() {
+    let v = run("system", &["--impact", "db:purge_strava"]);
+    assert_eq!(names(&v, "could_break"), vec!["job purge-strava confirmed"]);
+    let hit = &v["could_break"][0];
+    assert!(hit["who"].as_str().unwrap().contains("17 3 * * *"), "{hit}");
+    assert_eq!(hit["check"], "run job purge-strava once: select public.purge_strava()");
+}
+
+#[test]
+fn unknowns_are_missing_evidence_not_breaks() {
+    // A call named at runtime and a call to a function no migration defines: listed as unknown, and no entry point
+    // is claimed for them.
+    let v = run("system", &["--impact", "lib/unknown.ts"]);
+    assert!(v["could_break"].as_array().unwrap().is_empty(), "{}", v["could_break"]);
+    let u = unknown(&v);
+    assert!(u.iter().any(|x| x.starts_with("lib/unknown.ts:callByName: calls a database function named at runtime")), "{u:?}");
+    assert!(u.iter().any(|x| x.contains("no_such_function, which no migration defines")), "{u:?}");
+    // SQL that builds its query or URL at runtime.
+    let v = run("system", &["--impact", "db:notify_push", "db:rebuild"]);
+    let u = unknown(&v);
+    assert!(u.iter().any(|x| x.contains("calls an HTTP URL it reads at runtime (push_function_url)")), "{u:?}");
+    assert!(u.iter().any(|x| x.contains("runs SQL it builds at runtime")), "{u:?}");
+    // A name that is not in the migrations is an error, not an empty answer.
+    let (v, code) = run_in(&fixture("system"), &["--impact", "db:nope"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("no database object nope"), "{v}");
+}
+
+#[test]
+fn types_only_reach_is_kept_apart() {
+    // The generated database types use every table as a type: a screen that only imports the type is not a break.
+    let v = run("system", &["--impact", "db:table strava_connections"]);
+    for h in v["could_break"].as_array().unwrap() {
+        assert_ne!(h["sure"], "types only");
+    }
+}
+
+#[test]
+fn a_migration_in_the_diff_is_a_change_to_what_it_defines() {
+    let dir = std::env::temp_dir().join(format!("waterline-system-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&fixture("system"), &dir);
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+    // A new, untracked migration that replaces strava_forget.
+    std::fs::write(
+        dir.join("supabase/migrations/20260103000000_forget.sql"),
+        "-- Forget also clears the athlete id.\ncreate or replace function public.strava_forget(p_user uuid) returns void\nlanguage sql as $$\n  delete from public.strava_connections where user_id = p_user\n$$;\n",
+    )
+    .unwrap();
+    let (v, code) = run_in(&dir, &["--impact", "--diff", "main"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["changed"][0]["file"], "supabase/migrations/20260103000000_forget.sql");
+    assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"]);
+    assert_eq!(tests(&v), vec!["supabase/tests/strava.sql confirmed"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_system_the_rest_of_waterline_is_unchanged() {
+    // The expo fixture has no [system]: --impact still answers for screens, and db: targets say what is missing.
+    let v = run("expo", &["--impact", "src/components/ui/Button.tsx:Button"]);
+    let got: Vec<String> = v["could_break"].as_array().unwrap().iter().map(|h| h["name"].as_str().unwrap().to_string()).collect();
+    assert!(got.contains(&"/about".to_string()), "{got:?}");
+    let (v, code) = run_in(&fixture("expo"), &["--impact", "db:x"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("[system]"), "{v}");
+}
