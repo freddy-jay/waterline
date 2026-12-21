@@ -140,6 +140,12 @@ is part of), `to` (`screen:<url>` or a surface id), `via` (`push`, `replace`, `l
 `element`, `label` and `key`: the translation key when the label came from one; `label` is null when the key is
 not in the locale file), `declaration`, `file`, `line`
 
+## Journeys: `waterline --journeys [FILE]`
+
+- `ok`: every journey connects (the exit code is 2 when not)
+- `journeys[]`: `persona`, `name`, `ok`, `steps[]`: `id`, `edge` (the edge from the step before, or null for the first
+  step and a broken one), `problem` (null, `names no screen or popup`, or `no edge from <id>`)
+
 ## Top: `waterline --top`
 
 - `graph`
