@@ -199,8 +199,35 @@ What counts as one:
   makes the call. A title is kept when the first argument is a plain string.
 - A notice: each key of a configured object of cards is `notice:<key>`.
 
-A surface is on the screens that draw one of its declarations. Which control opens it is not traced yet.
-The rules are set under `[surfaces]` in [Config](#config); a list given there replaces the default.
+A surface is on the screens that draw one of its declarations. The rules are set under `[surfaces]` in
+[Config](#config); a list given there replaces the default.
+
+### Which control opens what
+
+Each move a declaration makes is an edge with a `via` and, when one can be read, a trigger: the control whose
+handler makes it. `--screen` lists them under "Opens" and "Reached from", and `--surface` under "Opened by".
+
+```text
+Opens: 4
+  Pressable "Finish workout"  opens sheet:FinishSheet  app/workout.tsx:11
+  Button "Discard"  opens alert:Workout/Discard this workout?  app/workout.tsx:12
+  Link "History"  link screen:/history  app/workout.tsx:13
+  Button "See summary"  push screen:/summary  components/FinishSheet.tsx:4  in sheet:FinishSheet
+```
+
+- `via` is `push` (`router.push`, `navigate`, `dismissTo`), `replace`, `link` (an `href`) or `opens` (a popup).
+- The trigger is the nearest JSX element with an `on...` handler that makes the move, directly or through a
+  function of the same file (`onPress={discard}`). Its label comes from `label`, `title`, `accessibilityLabel`,
+  `aria-label`, `text` or `name`, else from its text. `t('key')` is resolved through the `locale` JSON file when one
+  is set, and shown as `t(key)` when not.
+- A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
+  by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
+  `setKind('delete')`).
+- A move with no handler around it (a redirect in an effect) is kept with no trigger.
+- A move comes from the screens that draw its declaration, and from the popup it is part of (a sheet's button).
+
+Only navigation in calls and `href` attributes makes an edge. A path in a data table is not one; "Opened from"
+still counts every path in the code.
 
 ```toml
 [surfaces]
@@ -208,6 +235,7 @@ primitives = { sheet = ["Sheet", "BottomSheet"], menu = ["DropdownMenu"], modal 
 calls = { alert = ["Alert.alert", "confirmDestructive"], toast = ["Toast.show", "showToast"] }
 suffixes = ["Sheet", "Menu", "Dialog", "Modal", "Toast", "Popover", "Picker", "Prompt", "Viewer"]
 notices = ["src/notices.ts:CARDS"]
+locale = "src/locales/en.json"
 ```
 
 The kinds are `sheet`, `menu`, `modal`, `alert`, `toast` and `notice`. A name that is itself a primitive (`Sheet`)

@@ -12,7 +12,9 @@
 //!
 //! A surface is on the screens that draw one of its nodes, as any declaration is. Which control opens it comes later.
 
+pub mod edges;
 pub mod scan;
+pub mod triggers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -22,6 +24,7 @@ use serde_json::{Value, json};
 use waterline_core::{INIT, TYPE_ONLY};
 
 use crate::report::Report;
+use edges::{Edges, To};
 
 /// The kinds of surface, in the order they are listed.
 pub const KINDS: [&str; 6] = ["sheet", "menu", "modal", "alert", "toast", "notice"];
@@ -38,6 +41,8 @@ pub struct RulesFile {
     pub suffixes: Option<Vec<String>>,
     /// Objects of notice cards, as `file:Export`: each key is a notice.
     pub notices: Option<Vec<String>>,
+    /// A JSON file of translations (`src/locales/en.json`) that labels a control written as `t('key')`.
+    pub locale: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +51,7 @@ pub struct Rules {
     pub calls: Vec<(String, Vec<String>)>,
     pub suffixes: Vec<String>,
     pub notices: Vec<String>,
+    pub locale: Option<String>,
 }
 
 const DEFAULT_PRIMITIVES: [(&str, &[&str]); 4] = [
@@ -88,6 +94,7 @@ impl Rules {
             calls: table(f.calls, &DEFAULT_CALLS, "calls")?,
             suffixes: f.suffixes.unwrap_or_else(|| DEFAULT_SUFFIXES.iter().map(|s| s.to_string()).collect()),
             notices: f.notices.unwrap_or_default(),
+            locale: f.locale,
         })
     }
 
@@ -119,6 +126,13 @@ pub struct Surface {
     pub how: String,
 }
 
+impl Surface {
+    /// A component of its own (`FinishSheet`), not a call or a key: its declarations are the popup itself.
+    pub fn is_named(&self) -> bool {
+        self.how.starts_with("renders")
+    }
+}
+
 pub struct Surfaces {
     pub list: Vec<Surface>,
 }
@@ -129,6 +143,25 @@ fn kind_static(k: &str) -> &'static str {
 
 fn is_component(name: &str) -> bool {
     name != INIT && name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().any(|c| c.is_ascii_lowercase())
+}
+
+/// `app/workout.tsx` is `workout`: the owner name of a call at a file's top level.
+fn file_stem(f: &str) -> &str {
+    f.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("")
+}
+
+/// The declarations a screen's code reaches at runtime.
+fn reach(rep: &Report, si: u32) -> HashSet<u32> {
+    let mut seen: HashSet<u32> = rep.built.graph.screens[si as usize].nodes.iter().copied().collect();
+    let mut stack: Vec<u32> = seen.iter().copied().collect();
+    while let Some(n) = stack.pop() {
+        for (t, f) in rep.engine.deps(n) {
+            if f & TYPE_ONLY == 0 && seen.insert(t) {
+                stack.push(t);
+            }
+        }
+    }
+    seen
 }
 
 fn dir_of(f: &str) -> &str {
@@ -247,7 +280,7 @@ pub fn find(rep: &Report) -> Surfaces {
         for (callee, title) in cs {
             let Some(k) = rules.call_kind(callee) else { continue };
             let owner = match g.node_name[n as usize].as_str() {
-                INIT => file_of(n).rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string(),
+                INIT => file_stem(file_of(n)).to_string(),
                 name => name.to_string(),
             };
             let id = match title {
@@ -376,16 +409,21 @@ impl Surfaces {
         v
     }
 
-    pub fn json(&self, rep: &Report) -> Value {
+    pub fn json(&self, rep: &Report, edges: &Edges) -> Value {
         json!({
             "schema": crate::report::SCHEMA,
             "waterline": crate::report::VERSION,
             "surfaces": self.list.iter().map(|s| self.entry(rep, s, false)).collect::<Vec<_>>(),
+            "edges": edges.all_json(rep, self),
         })
     }
 
+    fn index(&self, s: &Surface) -> usize {
+        self.list.iter().position(|x| x.id == s.id).unwrap_or(usize::MAX)
+    }
+
     /// `--surface ID`: one surface, with each screen that shows it and the chain why.
-    pub fn one_text(&self, rep: &Report, s: &Surface) {
+    pub fn one_text(&self, rep: &Report, s: &Surface, edges: &Edges) {
         println!("{}", rep.b(&format!("{}  ({})", s.id, s.how)));
         for &n in &s.nodes {
             println!("  {}", rep.d(&format!("{}  {}", rep.built.graph.node_name[n as usize], Self::at(rep, n))));
@@ -399,40 +437,93 @@ impl Surfaces {
             println!("  {}{on}{}", sc.url, rep.timing_tag(*timing));
             println!("    {}", rep.d(&rep.hops_text(chain)));
         }
+        let by = edges.reaching(To::Surface(self.index(s)));
+        if !by.is_empty() {
+            println!("\n{}", rep.b(&format!("Opened by {}", by.len())));
+            let mut cache = HashMap::new();
+            for e in by {
+                let from = Edges::from_ids(rep, self, e.owner, &mut cache);
+                println!(
+                    "  {}  {}",
+                    edges.trigger_text(e.trigger),
+                    rep.d(&format!("{}  on {}", Edges::at(rep, e), short_list(&from)))
+                );
+            }
+        }
     }
 
-    pub fn one_json(&self, rep: &Report, s: &Surface) -> Value {
-        json!({ "schema": crate::report::SCHEMA, "waterline": crate::report::VERSION, "surface": self.entry(rep, s, true) })
+    pub fn one_json(&self, rep: &Report, s: &Surface, edges: &Edges) -> Value {
+        let mut v = self.entry(rep, s, true);
+        let mut cache = HashMap::new();
+        v["opened_by"] = edges.reaching(To::Surface(self.index(s))).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
+        json!({ "schema": crate::report::SCHEMA, "waterline": crate::report::VERSION, "surface": v })
     }
 
     /// The surfaces a screen can show: those with a node the screen's code reaches at runtime.
     pub fn on_screen(&self, rep: &Report, si: u32) -> Vec<&Surface> {
-        let mut seen: HashSet<u32> = rep.built.graph.screens[si as usize].nodes.iter().copied().collect();
-        let mut stack: Vec<u32> = seen.iter().copied().collect();
-        while let Some(n) = stack.pop() {
-            for (t, f) in rep.engine.deps(n) {
-                if f & TYPE_ONLY == 0 && seen.insert(t) {
-                    stack.push(t);
-                }
-            }
-        }
+        let seen = reach(rep, si);
         self.list.iter().filter(|s| s.nodes.iter().any(|n| seen.contains(n))).collect()
     }
 
-    pub fn screen_text(&self, rep: &Report, si: u32) -> String {
+    /// The popups a screen can show, the moves it makes (with the control) and the moves into it.
+    pub fn screen_text(&self, rep: &Report, si: u32, edges: &Edges) -> String {
+        let mut out = String::new();
         let on = self.on_screen(rep, si);
-        if on.is_empty() {
-            return String::new();
+        if !on.is_empty() {
+            out += &format!("\n{}\n", rep.b(&format!("Popups and cards: {}", on.len())));
+            for s in on {
+                out += &format!("  {}  {}\n", s.id, rep.d(&Self::at(rep, s.nodes[0])));
+            }
         }
-        let mut out = format!("\n{}\n", rep.b(&format!("Popups and cards: {}", on.len())));
-        for s in on {
-            out += &format!("  {}  {}\n", s.id, rep.d(&Self::at(rep, s.nodes[0])));
+        let opens = edges.made_on(rep, si);
+        if !opens.is_empty() {
+            out += &format!("\n{}\n", rep.b(&format!("Opens: {}", opens.len())));
+            let mut cache = HashMap::new();
+            for e in opens {
+                let inside = Edges::from_ids(rep, self, e.owner, &mut cache).into_iter().filter(|f| !f.starts_with("screen:")).collect::<Vec<_>>();
+                let inside = if inside.is_empty() { String::new() } else { format!("  in {}", inside.join(", ")) };
+                out += &format!(
+                    "  {}  {} {}  {}\n",
+                    edges.trigger_text(e.trigger),
+                    e.via,
+                    Edges::to_id(rep, self, e.to),
+                    rep.d(&format!("{}{inside}", Edges::at(rep, e)))
+                );
+            }
+        }
+        let into = edges.reaching(To::Screen(si));
+        if !into.is_empty() {
+            out += &format!("\n{}\n", rep.b(&format!("Reached from: {}", into.len())));
+            let mut cache = HashMap::new();
+            for e in into {
+                let from = Edges::from_ids(rep, self, e.owner, &mut cache);
+                out += &format!(
+                    "  {}  {} {}  {}\n",
+                    short_list(&from),
+                    edges.trigger_text(e.trigger),
+                    e.via,
+                    rep.d(&Edges::at(rep, e))
+                );
+            }
         }
         out
     }
 
-    pub fn screen_json(&self, rep: &Report, si: u32) -> Value {
-        self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name })).collect()
+    pub fn screen_json(&self, rep: &Report, si: u32, edges: &Edges) -> (Value, Value, Value) {
+        let popups = self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name })).collect();
+        let mut cache = HashMap::new();
+        let opens = edges.made_on(rep, si).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
+        let into = edges.reaching(To::Screen(si)).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
+        (popups, opens, into)
+    }
+}
+
+/// Ids for a line of text: the first three, then a count.
+fn short_list(ids: &[String]) -> String {
+    match ids.len() {
+        0 => "nowhere".to_string(),
+        n if n <= 3 => ids.join(", "),
+        n => format!("{} and {} more", ids[..3].join(", "), n - 3),
     }
 }
 

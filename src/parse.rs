@@ -65,6 +65,8 @@ pub struct Decl {
     pub calls: Vec<(String, Option<String>)>,
     /// The keys of the object literal it is initialised with (`const CARDS = { a: ..., b: ... }`).
     pub keys: Vec<String>,
+    /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
+    pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
 }
 
 #[derive(Debug, Clone)]
@@ -718,6 +720,14 @@ pub fn parse(path: &Path, text: &str) -> Module {
             b.m.decls[d].calls.push((callee.clone(), title.clone()));
         }
     }
+    let mut trig = crate::surfaces::triggers::Triggers::default();
+    trig.visit_program(program);
+    for (pos, m) in trig.moves() {
+        let line = b.line(pos);
+        for d in owners(pos) {
+            b.m.decls[d].moves.push((line, m.clone()));
+        }
+    }
     for (pos, keys) in scan.keys {
         for d in owners(pos) {
             b.m.decls[d].keys = keys.clone();
@@ -754,6 +764,8 @@ pub fn parse(path: &Path, text: &str) -> Module {
         d.sites.dedup();
         d.calls.sort();
         d.calls.dedup();
+        d.moves.sort();
+        d.moves.dedup();
     }
     b.m
 }

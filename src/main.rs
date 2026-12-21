@@ -412,17 +412,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if cli.surfaces || cli.surface.is_some() {
         let found = surfaces::find(&rep);
+        let edges = surfaces::edges::resolve(&rep, &found);
         match &cli.surface {
-            None if cli.json => println!("{}", serde_json::to_string_pretty(&found.json(&rep)).unwrap()),
+            None if cli.json => println!("{}", serde_json::to_string_pretty(&found.json(&rep, &edges)).unwrap()),
             None => found.text(&rep, cli.all),
             Some(id) => {
                 let Some(s) = found.get(id) else {
                     bail!("no surface {id}: `waterline --surfaces` lists them");
                 };
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&found.one_json(&rep, s)).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&found.one_json(&rep, s, &edges)).unwrap());
                 } else {
-                    found.one_text(&rep, s);
+                    found.one_text(&rep, s, &edges);
                 }
             }
         }
@@ -430,7 +431,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if let Some(url) = &cli.screen {
         let popups = surfaces::find(&rep);
-        if !rep.screen(url, cli.json, cli.all, Some(&popups)) {
+        let edges = surfaces::edges::resolve(&rep, &popups);
+        if !rep.screen(url, cli.json, cli.all, Some((&popups, &edges))) {
             bail!("no screen {url}: see `waterline --doctor` for the screens found");
         }
         return Ok(ExitCode::SUCCESS);

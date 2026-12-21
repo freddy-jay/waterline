@@ -1377,3 +1377,71 @@ fn lookalikes_list_platform_versions_apart() {
     assert!(t.contains("Lookalikes of Picker: 1") && t.contains("Platform versions of Picker: 1"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn edges_name_the_control_that_opens_each_screen_and_popup() {
+    let dir = std::env::temp_dir().join(format!("waterline-triggers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("waterline.toml", "[surfaces]\nlocale = \"src/locales/en.json\"\n"),
+        ("src/locales/en.json", r#"{"workout":{"finish":"Finish workout"}}"#),
+        (
+            "components/FinishSheet.tsx",
+            "import { BottomSheet } from '@gorhom/bottom-sheet';\nimport { router } from 'expo-router';\nexport function FinishSheet({ visible }) {\n  return <BottomSheet visible={visible}><Button title=\"See summary\" onPress={() => router.push('/summary')} /></BottomSheet>;\n}\n",
+        ),
+        (
+            "app/workout.tsx",
+            "import { useState } from 'react';\nimport { Alert } from 'react-native';\nimport { Link, router } from 'expo-router';\nimport { FinishSheet } from '../components/FinishSheet';\nexport default function Workout() {\n  const [open, setOpen] = useState(false);\n  const discard = () => Alert.alert('Discard this workout?');\n  useEffect(() => router.replace('/history'), []);\n  return (\n    <>\n      <Pressable onPress={() => setOpen(true)}><Text>{t('workout.finish')}</Text></Pressable>\n      <Button title=\"Discard\" onPress={discard} />\n      <Link href=\"/history\">History</Link>\n      <FinishSheet visible={open} />\n    </>\n  );\n}\n",
+        ),
+        ("app/summary.tsx", "export default function Summary() { return null; }\n"),
+        ("app/history.tsx", "export default function History() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let row = |e: &Value| {
+        let t = &e["trigger"];
+        let label = if t.is_null() { "-".to_string() } else { format!("{} {}", t["element"].as_str().unwrap(), t["label"].as_str().unwrap_or("?")) };
+        format!("{} {} {} line {}", label, e["via"].as_str().unwrap(), e["to"].as_str().unwrap(), e["line"])
+    };
+    let (v, code) = run_in(&dir, &["--screen", "/workout"]);
+    assert_eq!(code, 0, "{v}");
+    let mut opens: Vec<String> = v["screens"][0]["opens"].as_array().unwrap().iter().map(row).collect();
+    opens.sort();
+    assert_eq!(
+        opens,
+        [
+            "- replace screen:/history line 8",
+            "Button Discard opens alert:Workout/Discard this workout? line 12",
+            "Button See summary push screen:/summary line 4",
+            "Link History link screen:/history line 13",
+            "Pressable Finish workout opens sheet:FinishSheet line 11",
+        ],
+        "{v}"
+    );
+    // The translation key stays beside the text it resolved to.
+    let finish = v["screens"][0]["opens"].as_array().unwrap().iter().find(|e| e["to"] == "sheet:FinishSheet").unwrap();
+    assert_eq!(finish["trigger"]["key"], "workout.finish");
+    assert_eq!(finish["from"], serde_json::json!(["screen:/workout"]));
+
+    // A move inside a sheet comes from the sheet and from the screens that show it.
+    let (v, _) = run_in(&dir, &["--screen", "/summary"]);
+    let into = v["screens"][0]["reached_from"].as_array().unwrap();
+    assert_eq!(into.len(), 1, "{v}");
+    assert_eq!(into[0]["from"], serde_json::json!(["screen:/workout", "sheet:FinishSheet"]));
+
+    let (v, _) = run_in(&dir, &["--surface", "sheet:FinishSheet"]);
+    let by: Vec<String> = v["surface"]["opened_by"].as_array().unwrap().iter().map(row).collect();
+    assert_eq!(by, ["Pressable Finish workout opens sheet:FinishSheet line 11"], "{v}");
+    let t = text_in(&dir, &["--screen", "/workout"]);
+    assert!(t.contains("Pressable \"Finish workout\"  opens sheet:FinishSheet"), "{t}");
+    let (v, _) = run_in(&dir, &["--surfaces"]);
+    assert_eq!(v["edges"].as_array().unwrap().len(), 5, "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,0 +1,586 @@
+//! Which control makes each move, read from one parsed file. A move is a navigation (`router.push('/x')`,
+//! `<Link href="/x">`) or a popup opening (`Alert.alert('Delete?')`, or a surface shown by state:
+//! `<FinishSheet visible={open} />` after `setOpen(true)`). Its trigger is the JSX element whose handler makes it,
+//! directly or through a function of the file, labelled from `label`, `title`, `accessibilityLabel` or its text.
+//! A move with no handler around it (a redirect in an effect) keeps no trigger. Positions only: `parse` gives each
+//! edge to the declaration that holds it, and `graph` resolves its target.
+
+use std::collections::{HashMap, HashSet};
+
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+
+use crate::parse::{link_of, static_string};
+
+/// A label as written: plain text, or a translation key that a locale file may resolve.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Label {
+    Text(String),
+    Key(String),
+}
+
+/// The control: its element name (`Pressable`, `DropdownMenu.Item`) and its label when one can be read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Trigger {
+    pub element: String,
+    pub label: Option<Label>,
+}
+
+/// Where a move goes, before the graph resolves it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Target {
+    /// An app path (`/workout/*`).
+    Link(String),
+    /// A component the file shows by state.
+    Component(String),
+    /// A call that may open a popup: (callee as written, first string argument).
+    Call(String, Option<String>),
+}
+
+/// One move: `push`, `replace`, `link` or `opens`, its target and its trigger.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Move {
+    pub via: &'static str,
+    pub to: Target,
+    pub trigger: Option<Trigger>,
+}
+
+/// A move of a graph node, its link resolved: the screens a `Link` target opens.
+#[derive(Debug, Clone)]
+pub struct Edge {
+    pub line: u32,
+    pub mv: Move,
+    pub screens: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Value {
+    Off,
+    On,
+    Lit(String),
+}
+
+#[derive(Debug, Clone)]
+enum Act {
+    Nav(&'static str, String),
+    Call(String, Option<String>),
+    Set(String, Value),
+    Fn(String),
+}
+
+#[derive(Debug, Clone)]
+enum Cond {
+    Var(String),
+    Eq(String, String),
+}
+
+/// Attributes that show a component while their value holds.
+const SHOW: [&str; 7] = ["visible", "open", "isOpen", "isVisible", "show", "opened", "presented"];
+/// Attributes that label a control, best first.
+const LABELS: [&str; 6] = ["label", "title", "accessibilityLabel", "aria-label", "text", "name"];
+/// Calls that hold a string but open nothing.
+const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
+
+/// An element with a handler: its position, the control, and what the handler does.
+type Handler = (u32, Trigger, Vec<(u32, Act)>);
+
+#[derive(Default)]
+pub struct Triggers {
+    /// Collectors for the function or handler being read, innermost last.
+    stack: Vec<Vec<(u32, Act)>>,
+    /// Named functions of the file (`const finish = () => ...`): what each does.
+    named: HashMap<String, Vec<(u32, Act)>>,
+    /// `const [open, setOpen] = useState(...)`: state to setter.
+    states: HashMap<String, String>,
+    /// Elements with a handler: (position, trigger, what the handler does).
+    handlers: Vec<Handler>,
+    /// Components shown by state: (component name, condition).
+    shows: Vec<(String, Cond)>,
+    /// Every navigation and call, to keep the ones no handler makes.
+    all: Vec<(u32, Act)>,
+}
+
+fn element_name(n: &JSXElementName) -> Option<String> {
+    fn member(m: &JSXMemberExpression) -> Option<String> {
+        let obj = match &m.object {
+            JSXMemberExpressionObject::IdentifierReference(i) => i.name.to_string(),
+            JSXMemberExpressionObject::MemberExpression(inner) => member(inner)?,
+            JSXMemberExpressionObject::ThisExpression(_) => return None,
+        };
+        Some(format!("{obj}.{}", m.property.name))
+    }
+    match n {
+        JSXElementName::Identifier(i) => Some(i.name.to_string()),
+        JSXElementName::IdentifierReference(i) => Some(i.name.to_string()),
+        JSXElementName::MemberExpression(m) => member(m),
+        _ => None,
+    }
+}
+
+fn attr_name(a: &JSXAttribute) -> String {
+    match &a.name {
+        JSXAttributeName::Identifier(i) => i.name.to_string(),
+        JSXAttributeName::NamespacedName(n) => format!("{}:{}", n.namespace.name, n.name.name),
+    }
+}
+
+fn attr_expr<'b, 'a>(a: &'b JSXAttribute<'a>) -> Option<&'b Expression<'a>> {
+    match a.value.as_ref()? {
+        JSXAttributeValue::ExpressionContainer(c) => c.expression.as_expression(),
+        _ => None,
+    }
+}
+
+/// `t('key')`, `i18n.t('key')`, `translate('key')` as a key.
+fn translation(e: &Expression) -> Option<String> {
+    let Expression::CallExpression(c) = e.without_parentheses() else { return None };
+    let name = match c.callee.without_parentheses() {
+        Expression::Identifier(i) => i.name.as_str(),
+        Expression::StaticMemberExpression(m) => m.property.name.as_str(),
+        _ => return None,
+    };
+    if !matches!(name, "t" | "translate") {
+        return None;
+    }
+    c.arguments.first()?.as_expression().and_then(static_string)
+}
+
+fn label_of_expr(e: &Expression) -> Option<Label> {
+    if let Some(s) = static_string(e.without_parentheses()) {
+        let s = squash(&s);
+        return (!s.is_empty()).then_some(Label::Text(s));
+    }
+    translation(e).map(Label::Key)
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text inside an element: its text and string children, nested elements included, or its first translation.
+fn text_label(children: &[JSXChild]) -> Option<Label> {
+    fn collect(children: &[JSXChild], out: &mut Vec<Label>) {
+        for c in children {
+            match c {
+                JSXChild::Text(t) => {
+                    let s = squash(t.value.as_str());
+                    if !s.is_empty() {
+                        out.push(Label::Text(s));
+                    }
+                }
+                JSXChild::ExpressionContainer(e) => {
+                    if let Some(l) = e.expression.as_expression().and_then(label_of_expr) {
+                        out.push(l);
+                    }
+                }
+                JSXChild::Element(el) => collect(&el.children, out),
+                JSXChild::Fragment(f) => collect(&f.children, out),
+                JSXChild::Spread(_) => {}
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    collect(children, &mut parts);
+    if let Some(k) = parts.iter().find(|l| matches!(l, Label::Key(_))) {
+        return Some(k.clone());
+    }
+    let text: Vec<String> = parts.into_iter().map(|l| if let Label::Text(s) = l { s } else { String::new() }).collect();
+    let s = squash(&text.join(" "));
+    (!s.is_empty()).then_some(Label::Text(s))
+}
+
+fn label_of(el: &JSXElement) -> Option<Label> {
+    for want in LABELS {
+        for item in &el.opening_element.attributes {
+            let JSXAttributeItem::Attribute(a) = item else { continue };
+            if attr_name(a) != want {
+                continue;
+            }
+            let l = match a.value.as_ref() {
+                Some(JSXAttributeValue::StringLiteral(s)) => Some(Label::Text(squash(s.value.as_str().unwrap_or("")))),
+                Some(JSXAttributeValue::ExpressionContainer(c)) => c.expression.as_expression().and_then(label_of_expr),
+                _ => None,
+            };
+            if let Some(l) = l.filter(|l| *l != Label::Text(String::new())) {
+                return Some(l);
+            }
+        }
+    }
+    text_label(&el.children)
+}
+
+/// The app path of `'/x'` or `{ pathname: '/x' }`.
+fn path_of(e: &Expression) -> Option<String> {
+    match e.without_parentheses() {
+        Expression::ObjectExpression(o) => o.properties.iter().find_map(|p| match p {
+            ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|k| k.as_str() == Some("pathname")) => {
+                path_of(&p.value)
+            }
+            _ => None,
+        }),
+        e => {
+            let s = static_string(e).or_else(|| match e {
+                Expression::TemplateLiteral(t) => {
+                    Some(t.quasis.iter().map(|q| q.value.raw.as_str()).collect::<Vec<_>>().join("*"))
+                }
+                _ => None,
+            })?;
+            if s == "/" { Some(s) } else { link_of(&s) }
+        }
+    }
+}
+
+/// When a component is shown: `open`, `kind === 'delete'`, `!!item`, `item != null`.
+fn cond_of(e: &Expression) -> Option<Cond> {
+    match e.without_parentheses() {
+        Expression::Identifier(i) => Some(Cond::Var(i.name.to_string())),
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => match u.argument.without_parentheses() {
+            Expression::UnaryExpression(inner) if inner.operator == UnaryOperator::LogicalNot => cond_of(&inner.argument),
+            _ => None,
+        },
+        Expression::BinaryExpression(b) => {
+            let var = |e: &Expression| match e.without_parentheses() {
+                Expression::Identifier(i) => Some(i.name.to_string()),
+                _ => None,
+            };
+            let (v, other) = match (var(&b.left), var(&b.right)) {
+                (Some(v), _) => (v, &b.right),
+                (None, Some(v)) => (v, &b.left),
+                _ => return None,
+            };
+            match b.operator {
+                BinaryOperator::StrictEquality | BinaryOperator::Equality => static_string(other).map(|s| Cond::Eq(v, s)),
+                BinaryOperator::StrictInequality | BinaryOperator::Inequality => Some(Cond::Var(v)),
+                _ => None,
+            }
+        }
+        Expression::StaticMemberExpression(m) => match m.object.without_parentheses() {
+            Expression::Identifier(i) => Some(Cond::Var(i.name.to_string())),
+            _ => None,
+        },
+        Expression::LogicalExpression(l) if l.operator == LogicalOperator::And => cond_of(&l.left),
+        _ => None,
+    }
+}
+
+fn value_of(e: Option<&Expression>) -> Value {
+    match e.map(|e| e.without_parentheses()) {
+        None => Value::On,
+        Some(Expression::BooleanLiteral(b)) => if b.value { Value::On } else { Value::Off },
+        Some(Expression::NullLiteral(_)) => Value::Off,
+        Some(Expression::Identifier(i)) if i.name == "undefined" => Value::Off,
+        Some(e) => match static_string(e) {
+            Some(s) if s.is_empty() => Value::Off,
+            Some(s) => Value::Lit(s),
+            None => Value::On,
+        },
+    }
+}
+
+fn jsx_name(e: &Expression) -> Option<String> {
+    match e.without_parentheses() {
+        Expression::JSXElement(el) => element_name(&el.opening_element.name),
+        _ => None,
+    }
+}
+
+fn is_setter(name: &str) -> bool {
+    name.strip_prefix("set").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+impl Triggers {
+    fn act(&mut self, pos: u32, a: Act) {
+        if matches!(a, Act::Nav(..) | Act::Call(..)) {
+            self.all.push((pos, a.clone()));
+        }
+        if let Some(top) = self.stack.last_mut() {
+            top.push((pos, a));
+        }
+    }
+
+    fn collect<F: FnOnce(&mut Self)>(&mut self, f: F) -> Vec<(u32, Act)> {
+        self.stack.push(Vec::new());
+        f(self);
+        self.stack.pop().unwrap_or_default()
+    }
+
+    /// What a list of acts does in the end, through the named functions it calls.
+    fn flatten(&self, acts: &[(u32, Act)], seen: &mut HashSet<String>, out: &mut Vec<(u32, Act)>) {
+        for (pos, a) in acts {
+            match a {
+                Act::Fn(name) => {
+                    if seen.insert(name.clone())
+                        && let Some(inner) = self.named.get(name)
+                    {
+                        self.flatten(inner, seen, out);
+                    }
+                }
+                a => out.push((*pos, a.clone())),
+            }
+        }
+    }
+
+    /// The moves of the file, each with its position: the handler's element, or the call itself when no handler
+    /// makes it.
+    pub fn moves(self) -> Vec<(u32, Move)> {
+        let mut out = Vec::new();
+        let mut used: HashSet<u32> = HashSet::new();
+        for (pos, trigger, acts) in &self.handlers {
+            let mut flat = Vec::new();
+            self.flatten(acts, &mut HashSet::new(), &mut flat);
+            for (at, a) in flat {
+                let to = match a {
+                    Act::Nav(via, l) => vec![(via, Target::Link(l))],
+                    Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
+                    Act::Set(setter, v) if v != Value::Off => self
+                        .shows
+                        .iter()
+                        .filter(|(_, c)| {
+                            let (var, want) = match c {
+                                Cond::Var(var) => (var, None),
+                                Cond::Eq(var, lit) => (var, Some(lit)),
+                            };
+                            self.states.get(var) == Some(&setter)
+                                && want.is_none_or(|lit| v == Value::Lit(lit.clone()))
+                        })
+                        .map(|(name, _)| ("opens", Target::Component(name.clone())))
+                        .collect(),
+                    _ => vec![],
+                };
+                for (via, to) in to {
+                    used.insert(at);
+                    out.push((*pos, Move { via, to, trigger: Some(trigger.clone()) }));
+                }
+            }
+        }
+        for (pos, a) in self.all {
+            if used.contains(&pos) {
+                continue;
+            }
+            let (via, to) = match a {
+                Act::Nav(via, l) => (via, Target::Link(l)),
+                Act::Call(c, t) => ("opens", Target::Call(c, t)),
+                _ => continue,
+            };
+            out.push((pos, Move { via, to, trigger: None }));
+        }
+        out
+    }
+}
+
+impl<'a> Visit<'a> for Triggers {
+    fn visit_function(&mut self, it: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
+        match &it.id {
+            Some(id) => {
+                let name = id.name.to_string();
+                let acts = self.collect(|s| walk::walk_function(s, it, flags));
+                self.named.entry(name).or_default().extend(acts);
+            }
+            None => walk::walk_function(self, it, flags),
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPattern::ArrayPattern(p), Some(init)) = (&it.id, &it.init)
+            && let Expression::CallExpression(c) = init.without_parentheses()
+            && crate::surfaces::scan::callee(&c.callee).is_some_and(|n| n == "useState" || n == "React.useState")
+            && let [ArrayPatternElement::BindingIdentifier(v), ArrayPatternElement::BindingIdentifier(s), ..] =
+                p.elements.as_slice()
+        {
+            self.states.insert(v.name.to_string(), s.name.to_string());
+        }
+        // `const finish = () => ...`, `useCallback(() => ...)` too.
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
+            let body = match init.without_parentheses() {
+                Expression::CallExpression(c)
+                    if crate::surfaces::scan::callee(&c.callee).is_some_and(|n| n.ends_with("useCallback")) =>
+                {
+                    c.arguments.first().and_then(|a| a.as_expression())
+                }
+                e => Some(e),
+            };
+            if let Some(f) = body.filter(|f| {
+                matches!(f.without_parentheses(), Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+            }) {
+                let name = id.name.to_string();
+                let acts = self.collect(|s| s.visit_expression(f));
+                self.named.entry(name).or_default().extend(acts);
+                if let Some(init) = &it.init
+                    && !std::ptr::eq(init, f)
+                {
+                    // the rest of `useCallback(fn, deps)`
+                    if let Expression::CallExpression(c) = init.without_parentheses() {
+                        for a in c.arguments.iter().skip(1) {
+                            self.visit_argument(a);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        let pos = it.span.start;
+        if let Some(name) = crate::surfaces::scan::callee(&it.callee) {
+            let first = it.arguments.first().and_then(|a| a.as_expression());
+            let method = name.rsplit('.').next().unwrap_or("");
+            let nav = match method {
+                "push" | "navigate" | "dismissTo" => Some("push"),
+                "replace" => Some("replace"),
+                _ => None,
+            };
+            if let (Some(via), true, Some(l)) = (nav, name.contains('.'), first.and_then(path_of)) {
+                self.act(pos, Act::Nav(via, l));
+            } else if is_setter(&name) && !name.contains('.') {
+                self.act(pos, Act::Set(name.clone(), value_of(first)));
+            } else if !SKIP.contains(&name.as_str()) {
+                let title = first.and_then(static_string);
+                if title.is_some() || name.contains('.') {
+                    self.act(pos, Act::Call(name.clone(), title));
+                }
+                if !name.contains('.') {
+                    self.act(pos, Act::Fn(name));
+                }
+            }
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
+        if it.operator == LogicalOperator::And
+            && let (Some(name), Some(c)) = (jsx_name(&it.right), cond_of(&it.left))
+        {
+            self.shows.push((name, c));
+        }
+        walk::walk_logical_expression(self, it);
+    }
+
+    fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
+        if let (Some(name), Some(c)) = (jsx_name(&it.consequent), cond_of(&it.test)) {
+            self.shows.push((name, c));
+        }
+        walk::walk_conditional_expression(self, it);
+    }
+
+    fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
+        let pos = it.span.start;
+        let name = element_name(&it.opening_element.name);
+        let mut acts = Vec::new();
+        for item in &it.opening_element.attributes {
+            let a = match item {
+                JSXAttributeItem::Attribute(a) => a,
+                JSXAttributeItem::SpreadAttribute(s) => {
+                    self.visit_expression(&s.argument);
+                    continue;
+                }
+            };
+            let an = attr_name(a);
+            let is_handler = an.strip_prefix("on").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
+            if is_handler && let Some(e) = attr_expr(a) {
+                // `onPress={finish}` names a function; `onPress={() => ...}` is read in place.
+                if let Expression::Identifier(id) = e.without_parentheses() {
+                    acts.push((a.span.start, Act::Fn(id.name.to_string())));
+                } else {
+                    acts.extend(self.collect(|s| s.visit_expression(e)));
+                }
+                continue;
+            }
+            if an == "href" {
+                let l = match a.value.as_ref() {
+                    Some(JSXAttributeValue::StringLiteral(s)) => {
+                        let s = s.value.as_str().unwrap_or("");
+                        if s == "/" { Some(s.to_string()) } else { link_of(s) }
+                    }
+                    _ => attr_expr(a).and_then(path_of),
+                };
+                if let Some(l) = l {
+                    self.all.push((a.span.start, Act::Nav("link", l.clone())));
+                    acts.push((a.span.start, Act::Nav("link", l)));
+                }
+            }
+            if let (Some(n), true, Some(e)) = (&name, SHOW.contains(&an.as_str()), attr_expr(a))
+                && n.starts_with(|c: char| c.is_ascii_uppercase())
+                && let Some(c) = cond_of(e)
+            {
+                self.shows.push((n.clone(), c));
+            }
+            self.visit_jsx_attribute_item(item);
+        }
+        if !acts.is_empty()
+            && let Some(element) = name
+        {
+            self.handlers.push((pos, Trigger { element, label: label_of(it) }, acts));
+        }
+        for c in &it.children {
+            self.visit_jsx_child(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+
+    fn moves(src: &str) -> Vec<(Option<String>, &'static str, Target)> {
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, src, SourceType::tsx()).parse();
+        let mut t = Triggers::default();
+        t.visit_program(&ret.program);
+        let mut out: Vec<_> = t
+            .moves()
+            .into_iter()
+            .map(|(_, m)| {
+                let label = m.trigger.map(|t| match t.label {
+                    Some(Label::Text(s)) => format!("{} {s:?}", t.element),
+                    Some(Label::Key(k)) => format!("{} t({k})", t.element),
+                    None => t.element,
+                });
+                (label, m.via, m.to)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn handlers_name_the_control_that_moves() {
+        let got = moves(
+            r#"
+            export function Workout() {
+              const [open, setOpen] = useState(false);
+              const [kind, setKind] = useState(null);
+              const finish = () => Alert.alert('Finish this workout?');
+              useEffect(() => { router.replace('/login'); }, []);
+              return <>
+                <Button title="Finish" onPress={finish} />
+                <Pressable onPress={() => router.push({ pathname: '/program/edit' })}><Text>{t('edit.title')}</Text></Pressable>
+                <Pressable accessibilityLabel="More" onPress={() => setOpen(true)} />
+                <Link href="/history">See all</Link>
+                <Item onSelect={() => setKind('delete')}>Delete</Item>
+                <Item onSelect={() => setOpen(false)}>Close</Item>
+                <EndSheet visible={open} />
+                {kind === 'delete' && <DeleteDialog />}
+                {kind === 'rename' && <RenameDialog />}
+              </>;
+            }
+            "#,
+        );
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(
+            got,
+            vec![
+                (None, "replace", Target::Link("/login".into())),
+                (s("Button \"Finish\""), "opens", Target::Call("Alert.alert".into(), s("Finish this workout?"))),
+                (s("Item \"Delete\""), "opens", Target::Component("DeleteDialog".into())),
+                (s("Link \"See all\""), "link", Target::Link("/history".into())),
+                (s("Pressable \"More\""), "opens", Target::Component("EndSheet".into())),
+                (s("Pressable t(edit.title)"), "push", Target::Link("/program/edit".into())),
+            ]
+        );
+    }
+}
