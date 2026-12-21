@@ -1,6 +1,7 @@
 //! waterline: which screens a change reaches, before you make it.
 
 mod architecture;
+mod cache;
 mod config;
 mod conflicts;
 mod diff;
@@ -77,6 +78,10 @@ struct Cli {
     /// With --conflicts: compare every registered worktree that has changes. Builds one graph each.
     #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
     all_worktrees: bool,
+    /// With --conflicts: compare this worktree with the others active in --since (24h when not given), and only
+    /// pairs with this worktree, not every pair.
+    #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
+    mine: bool,
     /// With --conflicts: worktrees with git activity in this span (24h, 7d). Nothing picked: the list shown (24h when
     /// not given). With --all-worktrees: only those.
     #[arg(long, value_name = "SPAN", value_parser = conflicts::parse_since, requires = "conflicts")]
@@ -163,7 +168,9 @@ fn main() -> ExitCode {
         cli.cmd,
         Some(Cmd::Hook { action: HookAction::Start | HookAction::Warm | HookAction::Edit | HookAction::Commit | HookAction::Stop, .. })
     );
-    match run(cli) {
+    let result = run(cli);
+    cache::report_stats();
+    match result {
         Ok(code) => code,
         // The agent hook is advisory: an error never gets in the agent's way.
         Err(_) if quiet => ExitCode::SUCCESS,
@@ -235,7 +242,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
         }
-        let pick = conflicts::Select { worktrees: &cli.worktrees, all: cli.all_worktrees, since: cli.since, sets: &cli.sets };
+        let since = if cli.mine { cli.since.or(Some(conflicts::DAY)) } else { cli.since };
+        let pick = conflicts::Select {
+            worktrees: &cli.worktrees,
+            all: cli.all_worktrees || cli.mine,
+            since,
+            sets: &cli.sets,
+            mine: cli.mine,
+        };
         if pick.is_empty() {
             let d = conflicts::discover(&root, cli.since.unwrap_or(conflicts::DAY))?;
             if cli.json { d.json() } else if !cli.brief { d.text() }
@@ -309,7 +323,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff::default_base(&root)?;
-        let (starts, changed, skipped) = from_diff(&root, &base, &built, &engine, &cfg.sources)?;
+        let (starts, changed, skipped) = from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?;
         let impact = engine.impact(&starts);
         let mut event = None;
         if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact)? {
@@ -378,7 +392,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 base.clone()
             };
-            from_diff(&root, &base, &built, &engine, &cfg.sources)?
+            from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?
         }
         None => {
             if cli.targets.is_empty() {
@@ -520,9 +534,10 @@ fn from_targets(
     Ok((starts, changed))
 }
 
+/// The declarations changed since `merge_base` (see `diff::merge_base`).
 fn from_diff(
     root: &Path,
-    base: &str,
+    merge_base: &str,
     built: &graph::Built,
     engine: &Engine,
     sources: &[String],
@@ -536,7 +551,7 @@ fn from_diff(
     let mut starts = Vec::new();
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
-    for (f, lines) in diff::touched(root, base, sources)? {
+    for (f, lines) in diff::touched(root, merge_base, sources)? {
         let Some(&fi) = built.file_index.get(&f) else {
             skipped.push(Skipped::of(f));
             continue;

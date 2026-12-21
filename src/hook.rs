@@ -45,25 +45,34 @@ pub fn edited_file(root: &Path, input: &Value) -> Option<String> {
     Some(path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
 }
 
-/// True the first time `what` is met in this session (the session id from the hook's input).
+/// The file of what was said in this session (the session id from the hook's input): one line each. One file per
+/// session, so sessions in one worktree never overwrite each other; lines are appended, so two hooks of one session
+/// at once lose none.
+fn said_file(root: &Path, input: &Value) -> Result<PathBuf> {
+    let dir = state_dir(root)?.join(SAID);
+    std::fs::create_dir_all(&dir)?;
+    let session = input["session_id"].as_str().unwrap_or("");
+    Ok(dir.join(crate::cache::key(&[session.as_bytes()])))
+}
+
+fn was_said(file: &Path, what: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l == what))
+}
+
+fn mark_said(file: &Path, what: &str) -> Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    f.write_all(format!("{}\n", what.replace('\n', " ")).as_bytes())?;
+    Ok(())
+}
+
+/// True the first time `what` is met in this session.
 fn first_time(root: &Path, input: &Value, what: &str) -> Result<bool> {
-    let state = state_dir(root)?;
-    std::fs::create_dir_all(&state)?;
-    let seen_file = state.join("seen");
-    let session = format!("{} ", input["session_id"].as_str().unwrap_or(""));
-    let key = format!("{session}{what}");
-    // Keep only this session's lines, so the file does not grow across sessions.
-    let mut seen: Vec<String> = std::fs::read_to_string(&seen_file)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| l.starts_with(&session))
-        .map(String::from)
-        .collect();
-    if seen.contains(&key) {
+    let file = said_file(root, input)?;
+    if was_said(&file, what) {
         return Ok(false);
     }
-    seen.push(key);
-    std::fs::write(&seen_file, seen.join("\n") + "\n")?;
+    mark_said(&file, what)?;
     Ok(true)
 }
 
@@ -88,21 +97,32 @@ code, and check the screens it names. To dig in: `waterline FILE:SYMBOL` (what a
 `waterline --review --diff` (what to check), `waterline --conflicts --set NAME=FILE:SYMBOL` (before splitting work). \
 Verify findings against the source; never delete code only because waterline calls it unused.";
 
-/// Cache of what the other active worktrees change, and the lock held while it is made.
+/// What the other active worktrees change (as seen from this one), the lock held while it is read, and the directory
+/// of what each session was told.
 const OTHERS: &str = "others.json";
 const WARMING: &str = "warming";
-/// The cache is read again after this many seconds.
-const FRESH: u64 = 600;
+const SAID: &str = "said";
+/// The other worktrees are read again after this many seconds. A read costs one `git status` per worktree whose
+/// summary is kept, and a graph only for a worktree that changed.
+const FRESH: u64 = 60;
+
+/// `others.json`: the other worktrees read so far, and whether the read finished.
+#[derive(serde::Deserialize)]
+struct Kept {
+    complete: bool,
+    others: Vec<crate::conflicts::Other>,
+}
 
 fn age(path: &Path) -> Option<u64> {
     let m = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     std::time::SystemTime::now().duration_since(m).ok().map(|d| d.as_secs())
 }
 
-/// Start `waterline hook warm` in the background, unless one is running (a lock younger than `FRESH`).
+/// Start `waterline hook warm` in the background, unless one is running: its lock was touched less than
+/// `cache::STALE` ago (a read touches it after each worktree, so a killed one stops blocking soon).
 pub fn spawn_warm(root: &Path, config: Option<&Path>) -> Result<()> {
     let state = state_dir(root)?;
-    if age(&state.join(WARMING)).is_some_and(|a| a < FRESH) {
+    if age(&state.join(WARMING)).is_some_and(|a| a < crate::cache::STALE.as_secs()) {
         return Ok(());
     }
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
@@ -118,7 +138,8 @@ pub fn spawn_warm(root: &Path, config: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Read what the other worktrees active in the last day change, and keep it for the edit hook.
+/// Read what the other worktrees active in the last day change, and keep it for the edit hook. The list is written
+/// after each worktree (most recently active first), so an edit meanwhile already sees the first ones.
 pub fn warm(root: &Path, config: Option<&Path>) -> Result<()> {
     let state = state_dir(root)?;
     std::fs::create_dir_all(&state)?;
@@ -126,27 +147,38 @@ pub fn warm(root: &Path, config: Option<&Path>) -> Result<()> {
     std::fs::write(&lock, "")?;
     // Written whole, then renamed, so the edit hook never reads half a file.
     let tmp = state.join(format!("{OTHERS}.{}", std::process::id()));
-    let done = crate::conflicts::others(root, config, crate::conflicts::DAY).and_then(|o| {
-        std::fs::write(&tmp, serde_json::to_string(&o)?)?;
-        Ok(std::fs::rename(&tmp, state.join(OTHERS))?)
-    });
+    let keep = |list: &[&crate::conflicts::Other], complete: bool| -> Result<()> {
+        std::fs::write(&tmp, serde_json::to_string(&json!({ "complete": complete, "others": list }))?)?;
+        std::fs::rename(&tmp, state.join(OTHERS))?;
+        // Still alive: the lock stays fresh.
+        std::fs::write(&lock, "")?;
+        Ok(())
+    };
+    let done = crate::conflicts::others(root, config, crate::conflicts::DAY, |list, complete| {
+        let _ = keep(list, complete);
+    })
+    .and_then(|o| keep(&o.iter().collect::<Vec<_>>(), true));
     let _ = std::fs::remove_file(&lock);
+    // What sessions were told: kept two days.
+    for e in std::fs::read_dir(state.join(SAID)).into_iter().flatten().flatten() {
+        if age(&e.path()).is_some_and(|a| a > 2 * crate::conflicts::DAY) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
     done
 }
 
-/// Before the first edit of `rel` in a session: which other active worktrees change its code, build on it, or change
-/// code it uses. At most three lines. Reads the kept summaries only; when they are old, starts a fresh read for next
-/// time.
+/// Before an edit of `rel`: which other active worktrees change its code, build on it, or change code it uses, each
+/// said once per session. At most three lines. Reads the kept summaries only; when they are old or the read did not
+/// finish, starts a fresh read. A finding the kept list does not hold yet (the read is still going, or the other
+/// worktree changed since) is not marked as said: it goes out on a later edit of the file.
 pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, rel: &str) -> Result<Option<String>> {
-    if !first_time(root, input, &format!("file {rel}"))? {
-        return Ok(None);
-    }
     let path = state_dir(root)?.join(OTHERS);
-    if age(&path).is_none_or(|a| a > FRESH) {
+    let kept: Option<Kept> = std::fs::read(&path).ok().and_then(|t| serde_json::from_slice(&t).ok());
+    if age(&path).is_none_or(|a| a > FRESH) || kept.as_ref().is_some_and(|k| !k.complete) {
         spawn_warm(root, config)?;
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
-    let others: Vec<crate::conflicts::Other> = serde_json::from_str(&text)?;
+    let Some(Kept { others, .. }) = kept else { return Ok(None) };
     let prefix = format!("{rel}:");
     let short = |ids: Vec<&String>| {
         let names: Vec<&str> = ids.iter().map(|i| i.rsplit(':').next().unwrap_or(i)).collect();
@@ -167,11 +199,16 @@ pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, rel: &str)
         };
         lines.push(line);
     }
+    let said = said_file(root, input)?;
+    lines.retain(|l| !was_said(&said, &format!("{rel}\t{l}")));
     if lines.is_empty() {
         return Ok(None);
     }
     let more = lines.len().saturating_sub(3);
     lines.truncate(3);
+    for l in &lines {
+        mark_said(&said, &format!("{rel}\t{l}"))?;
+    }
     if more > 0 {
         lines.push(format!("(+{more} more worktrees; `waterline --conflicts` for detail)"));
     }
@@ -229,8 +266,7 @@ pub fn new_text(root: &Path, name: &str, text: &str) -> Result<bool> {
 }
 
 pub fn state_dir(root: &Path) -> Result<PathBuf> {
-    let git_dir = crate::diff::git(root, &["rev-parse", "--git-dir"])?;
-    Ok(root.join(git_dir).join("waterline"))
+    Ok(crate::diff::git_dir(root)?.join("waterline"))
 }
 
 /// What `configure` adds, for people and agents to see.
@@ -243,11 +279,7 @@ pub const ENTRIES: [&str; 4] = [
 
 pub const CODEX: &str = ".codex/hooks.json";
 
-/// The repo's git common directory: the same for every worktree of it.
-fn common_dir(root: &Path) -> Result<PathBuf> {
-    let d = crate::diff::git(root, &["rev-parse", "--git-common-dir"])?;
-    Ok(root.join(d.trim()).canonicalize()?)
-}
+use crate::diff::common_dir;
 
 /// True when `root` is a worktree of the repo whose git common directory is `within`.
 pub fn is_within(root: &Path, within: &Path) -> bool {

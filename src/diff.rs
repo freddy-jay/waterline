@@ -2,17 +2,23 @@
 //! and a hunk that touches only imports or comments reaches nothing.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
+    crate::cache::count(&crate::cache::GIT);
+    let t0 = std::time::Instant::now();
+    // Git's parallel index preload costs more than it saves on these small reads (30 ms to under 10 for a status of
+    // a 9,000-file checkout on macOS), above all with several worktrees read at once.
     let out = Command::new("git")
+        .args(["-c", "core.preloadIndex=false"])
         .args(args)
         .current_dir(root)
         .output()
         .context("running git")?;
+    crate::cache::since(&crate::cache::GIT_US, t0);
     if !out.status.success() {
         bail!(
             "git {}: {}",
@@ -21,6 +27,29 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// The checkout's git directory (`.git`, or the one a linked worktree's `.git` file names), read without running git
+/// when `root` is the top of the checkout.
+pub fn git_dir(root: &Path) -> Result<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Ok(dot.canonicalize()?);
+    }
+    if let Some(d) = std::fs::read_to_string(&dot).ok().and_then(|t| t.trim().strip_prefix("gitdir: ").map(PathBuf::from)) {
+        return Ok(root.join(d).canonicalize()?);
+    }
+    Ok(root.join(git(root, &["rev-parse", "--git-dir"])?).canonicalize()?)
+}
+
+/// The repo's git common directory: the same for every worktree of it.
+pub fn common_dir(root: &Path) -> Result<PathBuf> {
+    let gd = git_dir(root)?;
+    match std::fs::read_to_string(gd.join("commondir")) {
+        Ok(c) => Ok(gd.join(c.trim()).canonicalize()?),
+        Err(_) if gd.join("HEAD").exists() => Ok(gd),
+        Err(_) => Ok(root.join(git(root, &["rev-parse", "--git-common-dir"])?.trim()).canonicalize()?),
+    }
 }
 
 /// The repo's default branch as a ref to diff against: `origin/HEAD`'s target, else `origin/main`, `main`, `master`.
@@ -39,14 +68,19 @@ pub fn default_base(root: &Path) -> Result<String> {
     bail!("no default branch found; pass one: --diff <base>")
 }
 
-/// Changed files and their touched lines (`None`: the whole file, as for a new untracked file). Untracked files count
-/// only under `sources` and only code or asset files: a checkout can hold thousands of untracked files that are not
-/// the app.
-pub fn touched(root: &Path, base: &str, sources: &[String]) -> Result<BTreeMap<String, Option<Vec<u32>>>> {
-    let merge_base = git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string());
+/// The commit HEAD forked from `base` at: what a branch's changes are read against (`base` itself when git cannot
+/// tell).
+pub fn merge_base(root: &Path, base: &str) -> String {
+    git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string())
+}
+
+/// Changed files since `merge_base` and their touched lines (`None`: the whole file, as for a new untracked file).
+/// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
+/// untracked files that are not the app.
+pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<BTreeMap<String, Option<Vec<u32>>>> {
     let text = git(
         root,
-        &["diff", "-U0", "--no-color", "--no-ext-diff", &merge_base],
+        &["diff", "-U0", "--no-color", "--no-ext-diff", merge_base],
     )?;
     let mut out = parse_diff(&text);
     if sources.is_empty() {

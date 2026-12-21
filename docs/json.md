@@ -117,7 +117,10 @@ With sets picked:
 - `base`: what each worktree is diffed against.
 - `sets`: each `name`, `source` (`worktree` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
   declarations the set changes, and declarations it deletes, renames or moves away), `screens` (how many draw the
-  change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms`.
+  change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms` (build time when it was built),
+  `cached` (`true` when the summary came from the cache and no graph was built in this run).
+- `mine`: with `--mine`, the name of this worktree's set (`null` when it has no change in the graph: nothing is
+  compared); `null` without `--mine`.
 - `clean`: picked worktrees with no changes. `outside`: picked worktrees whose changes are all outside the graph,
   each `name`, `path` and `files` (changed files). `skipped`: worktrees that could not be read, each `path` and `reason`.
 - `conflicts`: each has `kind`:
