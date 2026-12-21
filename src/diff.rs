@@ -90,7 +90,7 @@ pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<BTre
     args.extend(sources.iter().map(String::as_str));
     let wanted = |f: &str| {
         let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
-        crate::resolve::CODE_EXT.contains(&ext) || crate::resolve::ASSET_EXT.contains(&ext)
+        crate::resolve::CODE_EXT.contains(&ext) || crate::resolve::ASSET_EXT.contains(&ext) || ext == "sql"
     };
     for f in git(root, &args)?
         .lines()

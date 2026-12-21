@@ -20,6 +20,7 @@ mod resolve;
 mod review;
 mod routes;
 mod surfaces;
+mod system;
 mod test_reach;
 
 use std::io::IsTerminal;
@@ -140,6 +141,12 @@ struct Cli {
     /// --tests and --json.
     #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
     lookalikes: bool,
+    /// For any change (files, file:symbol, db:NAME for a database function, table, column or job, entry:NAME for an
+    /// endpoint, webhook or worker, or --diff): what could break, who would notice, how to verify it, and what it
+    /// depends on, each marked confirmed, inferred or unknown. Reads the database and entry points in `[system]` of
+    /// waterline.toml. Works with --json and --all.
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare"])]
+    impact: bool,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -330,7 +337,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     let mut cfg = Config::load(&root, cli.config.as_deref())?;
-    if cli.tests && hook.is_none() {
+    if (cli.tests || cli.impact) && hook.is_none() {
         cfg.with_tests();
     }
     let cfg = cfg;
@@ -495,20 +502,78 @@ fn run(cli: Cli) -> Result<ExitCode> {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
+    let mut diff_dirs = cfg.sources.clone();
+    if let Some(sys) = &cfg.system {
+        diff_dirs.extend(sys.dirs());
+    }
+    if cli.impact && cli.diff.is_none() && cli.targets.is_empty() {
+        bail!("--impact needs something to check: files, file:symbol, db:NAME, entry:NAME or --diff");
+    }
+    // `db:` and `entry:` targets name the system's objects, not files.
+    let mut sys_starts: Vec<u32> = Vec::new();
+    let mut sys_changed: Vec<Changed> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    for t in &cli.targets {
+        match system::impact::target(&rep, t) {
+            Some(Ok(nodes)) => {
+                sys_starts.extend(nodes);
+                sys_changed.push(Changed { file: t.clone(), names: None, note: None });
+            }
+            Some(Err(e)) => bail!("{e}"),
+            None => targets.push(t.clone()),
+        }
+    }
     // The base the branch is checked against: --diff BASE, else this worktree's (`waterline base`).
     let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
     let (starts, changed, skipped) = match &diff_arg {
-        Some(base) => from_diff(&root, &diff::merge_base(&root, base), &built, &engine, &cfg.sources)?,
+        Some(base) => from_diff(&root, &diff::merge_base(&root, base), &built, &engine, &diff_dirs)?,
+        None if targets.is_empty() && !sys_starts.is_empty() => (Vec::new(), Vec::new(), Vec::new()),
         None => {
             if cli.targets.is_empty() {
                 bail!(
                     "nothing to check: pass files, file:symbol, --diff, --screen, --top, --html or --doctor (see --help)"
                 );
             }
-            let (s, c) = from_targets(&root, &cli.targets, &built, &engine)?;
+            let (s, c) = from_targets(&root, &targets, &built, &engine)?;
             (s, c, Vec::new())
         }
     };
+    let (starts, changed) = {
+        let (mut s, mut c) = (starts, changed);
+        s.extend(sys_starts);
+        c.extend(sys_changed);
+        (s, c)
+    };
+    if cli.impact {
+        let is_test = |f: &str| config::is_test_file(f);
+        let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
+        let label = if changed.is_empty() {
+            "nothing changed".to_string()
+        } else {
+            let mut shown: Vec<String> = changed.iter().take(4).map(|c| match &c.names {
+                Some(n) if !n.is_empty() && n.len() <= 3 => format!("{}:{}", c.file, n.join(",")),
+                Some(n) if !n.is_empty() => format!("{}:{},+{}", c.file, n[..2].join(","), n.len() - 2),
+                _ => c.file.clone(),
+            }).collect();
+            if changed.len() > 4 {
+                shown.push(format!("+{} more files", changed.len() - 4));
+            }
+            shown.join("  ")
+        };
+        let imp = system::impact::find(&rep, &starts);
+        if cli.json {
+            let mut v = system::impact::json(&rep, &imp);
+            v["schema"] = serde_json::json!(report::SCHEMA);
+            v["waterline"] = serde_json::json!(report::VERSION);
+            v["changed"] = serde_json::json!(changed.iter().map(|c| serde_json::json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>());
+            v["skipped"] = serde_json::json!(skipped.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        } else {
+            system::impact::text(&rep, &label, &imp, cli.all);
+            rep.text_skipped(&skipped);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     // With --tests the graph holds test files: they get the tests section, not rows of their own.
     let tests = cli.tests.then(|| test_reach::find(&rep, &starts));
     let (starts, changed) = if cli.tests {

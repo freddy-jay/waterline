@@ -88,7 +88,24 @@ impl<'c> Resolver<'c> {
         if let Some(v) = self.cache.lock().unwrap().get(&key) {
             return v.clone();
         }
-        let out = self.resolve_uncached(from, spec);
+        let mut out = self.resolve_uncached(from, spec);
+        // A generated file (`[system] generated`) stands for the source it is built from.
+        if let Some(sys) = &self.cfg.system {
+            // Not parsed (ignored, or too big to read): the import still names it.
+            if out.is_empty()
+                && let Some(base) = self.base(from, spec)
+                && let Some((g, _)) = sys.generated.iter().find(|(g, _)| *g == base)
+            {
+                out.push(g.clone());
+            }
+            for f in out.iter_mut() {
+                if let Some((_, src)) = sys.generated.iter().find(|(g, _)| g == f)
+                    && self.files.contains(src)
+                {
+                    *f = src.clone();
+                }
+            }
+        }
         self.cache.lock().unwrap().insert(key, out.clone());
         out
     }

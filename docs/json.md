@@ -110,6 +110,25 @@ With `--tests`, the impact and review answers get a `tests` key:
 
 With `--compact` the rows have no `chain`.
 
+## Impact across the system: `waterline --impact`
+
+- `changed[]` (`file`, `names`, `note`; a `db:` or `entry:` target is its own `file`), `skipped[]` (files)
+- `could_break[]`: entry points the change reaches at runtime, confirmed first: `kind` (`screen`, `endpoint`,
+  `webhook`, `worker`, `job`), `name` (URL or entry name), `label` (the name with its tab stack, for a screen in
+  several), `sure` (`confirmed`, `inferred`), `who` (who would notice), `roles` (of the row-level security policies on
+  the chain), `check` (how to check it by hand), `chain` (entry point first, change last)
+- `through_shared_state[]`, `types_only[]`: the same rows, for entry points reached only through a `hubs` file or
+  only through types
+- `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
+  `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
+  change only through a module they mock, left out of `run`), `run[]` (`command` with `{files}` or `{files:DIR}`
+  filled in, `files` repo-relative, from `[system.run]`)
+- `depends_on[]`: database objects and entry points the change uses: `id`, `name`, `kind` (`function`, `table`,
+  `column`, `policy`, `trigger`, `view`, `job`, or `entry`), `sure`, `chain` (change first)
+- `unknown[]`: `at` (a declaration id), `why`: calls near the change that the readers could not follow
+
+The `id` of a database node is `<migration file>:<name>`, such as `supabase/migrations/x.sql:save_program()`.
+
 ## Lookalikes: `--lookalikes`
 
 With `--lookalikes`, the impact and review answers get a `lookalikes` key: one entry per changed component.
@@ -180,6 +199,8 @@ not in the locale file), `declaration`, `file`, `line`
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found
+- `system` (with `[system]` only): `migrations` (files read), `definitions` (count per kind), `entries` (count per
+  kind), `sql_tests`, `unknown`
 
 ## Init: `waterline init`
 

@@ -49,6 +49,8 @@ pub struct Built {
     pub keys: HashMap<u32, Vec<String>>,
     /// Per node, the moves it makes (navigations and popups opened), with the control that makes each.
     pub moves: HashMap<u32, Vec<crate::surfaces::triggers::Edge>>,
+    /// With `[system]`: the database, entry points beside the screens, and how sure each crossing is.
+    pub system: Option<crate::system::SystemBuilt>,
 }
 
 const STATE_LIBS: [&str; 7] = [
@@ -710,6 +712,39 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     for (from, to, flags) in std::mem::take(&mut b.extra) {
         add(&mut deps, from, to, flags);
     }
+    let mut sys_ranges: HashMap<String, Vec<(String, u32, u32)>> = HashMap::new();
+    let system = cfg.system.as_ref().map(|sys| {
+        let decl_nodes: HashMap<&str, Vec<u32>> = files
+            .iter()
+            .zip(&parsed)
+            .map(|(f, m)| {
+                let fid = b.file_ids[f];
+                // Runtime declarations only: an entry point does not run a type.
+                (f.as_str(), m.decls.iter().filter(|d| !d.ty).filter_map(|d| b.node_ids.get(&(fid, d.name.clone())).copied()).collect())
+            })
+            .collect();
+        let crossings: Vec<crate::system::Crossing> = files
+            .iter()
+            .zip(&parsed)
+            .flat_map(|(f, m)| m.decls.iter().filter(|d| !d.boundary.is_empty()).map(move |d| (f, d)))
+            .map(|(f, d)| crate::system::Crossing {
+                node: b.node_ids[&(b.file_ids[f], d.name.clone())],
+                file: f,
+                calls: &d.boundary,
+                strings: &d.strings,
+            })
+            .collect();
+        let file_nodes = |f: &str| decl_nodes.get(f).cloned().unwrap_or_default();
+        let mut node = |f: &str, n: &str| b.node(f, n);
+        let mut edge = |from: u32, to: u32, flags: u32| add(&mut deps, from, to, flags);
+        crate::system::link(
+            cfg,
+            sys,
+            &files,
+            &crossings,
+            crate::system::Linker { node: &mut node, edge: &mut edge, file_nodes: &file_nodes, ranges: &mut sys_ranges },
+        )
+    });
     unresolved.sort();
     unresolved.dedup();
 
@@ -812,6 +847,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 .collect::<Vec<_>>(),
         );
     }
+    ranges.extend(sys_ranges);
     for ((f, name), (a, z)) in std::mem::take(&mut b.star_lines) {
         if let Some(list) = ranges.get_mut(&f)
             && !list.iter().any(|(n, _, _): &(String, u32, u32)| *n == name)
@@ -882,6 +918,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         calls,
         keys,
         moves: move_edges,
+        system,
     })
 }
 
