@@ -1058,7 +1058,9 @@ fn session_start_promises_only_what_runs() {
     // Boundary checks need a feature map; Codex gets no Stop hook, so it is told what to run instead.
     assert!(text.contains("when a feature map is configured"), "{text}");
     assert!(text.contains("in Codex, run `waterline --review --diff` before reporting done"), "{text}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    // The start hook reads the other worktrees in the background (`hook warm`), which may still be writing its state
+    // under .git: the cleanup must not fail the test.
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
