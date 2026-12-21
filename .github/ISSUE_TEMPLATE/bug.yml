@@ -1,0 +1,45 @@
+name: Bug
+description: waterline crashes, errors, hangs, or a hook gets in the agent's way.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public. Do not paste private source code, file contents or secrets: file paths, symbol
+        names and short shapes of the code (renamed if needed) are enough.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `waterline --version`.
+      placeholder: waterline 0.1.1
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command, or the hook (start, edit, commit, stop) and its agent (Claude Code, Codex, cloud).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: What it printed (with `--json` if it is about a report), and the exit code.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: OS, framework (Expo Router, Next.js, React Router), and your `waterline.toml` if any. `waterline --doctor` output helps.
