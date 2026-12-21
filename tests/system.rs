@@ -67,9 +67,9 @@ fn the_app_reaches_the_database_through_rpc_and_from() {
     assert_eq!(names(&v, "could_break"), vec!["screen /settings confirmed"]);
     assert_eq!(v["could_break"][0]["who"], "people who open /settings");
     assert_eq!(tests(&v), vec!["test/strava.test.ts confirmed"]);
-    // A table: the screen that reads it, and the SQL test that names it.
+    // A table: the screen that reads it, the screens whose functions write it, and the SQL test that names it.
     let v = run("system", &["--impact", "db:table profiles"]);
-    assert_eq!(names(&v, "could_break"), vec!["screen /profile confirmed"]);
+    assert_eq!(names(&v, "could_break"), vec!["screen /profile confirmed", "screen /items confirmed", "screen /quick inferred"]);
     assert_eq!(tests(&v), vec!["supabase/tests/profiles.sql confirmed"]);
     // A column, matched by its name in the select string: inferred, never confirmed.
     let v = run("system", &["--impact", "db:profiles.display_name"]);
@@ -167,4 +167,24 @@ fn without_system_the_rest_of_waterline_is_unchanged() {
     let (v, code) = run_in(&fixture("expo"), &["--impact", "db:x"]);
     assert_eq!(code, 1);
     assert!(v["error"].as_str().unwrap().contains("[system]"), "{v}");
+}
+
+#[test]
+fn rpc_argument_names_pick_the_overload() {
+    // save_item has overloads with 3, 2 and 4 parameters (the last three with defaults). PostgREST runs the one whose
+    // parameter names fit the call's argument names, so the chain ends at that overload, and only it is confirmed.
+    let v = run("system", &["--impact", "db:save_item"]);
+    assert_eq!(names(&v, "could_break"), vec!["screen /items confirmed", "screen /quick inferred"]);
+    let c = chain(&v["could_break"][0]);
+    assert_eq!(c.last().unwrap(), "supabase/migrations/20260103000000_items.sql:save_item(3 args)", "{c:?}");
+    // {p_id, p_value} fits both the 2 and the 4 parameter overloads; a payload variable fits any. Both say so.
+    let u = unknown(&v);
+    assert!(u.contains(&"lib/items.ts:quickSave: calls save_item with arguments (p_id, p_value) that more than one overload takes: linked to 2 of its 3 overloads (line 10)".to_string()), "{u:?}");
+    assert!(u.contains(&"lib/items.ts:saveAny: calls save_item with arguments named at runtime: linked to 3 of its 3 overloads (line 15)".to_string()), "{u:?}");
+    assert!(!u.iter().any(|x| x.contains("saveForDay")), "{u:?}");
+    // The other direction: the screen that names p_day depends on the 3-argument overload only.
+    let v = run("system", &["--impact", "app/items.tsx"]);
+    let d = depends(&v);
+    assert!(d.contains(&"save_item(3 args) confirmed".to_string()), "{d:?}");
+    assert!(!d.iter().any(|x| x.starts_with("save_item(2 args)") || x.starts_with("save_item(4 args)")), "{d:?}");
 }

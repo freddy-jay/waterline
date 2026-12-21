@@ -25,6 +25,9 @@ pub struct Call {
     /// Found in a URL template, not a plain name.
     pub inferred: bool,
     pub line: u32,
+    /// For `.rpc(name, args)`: the argument names, when the code writes them (`{ p_id, p_day: d }`, or none at all);
+    /// None when they are known only at runtime (a variable, a spread, a computed key).
+    pub args: Option<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -65,7 +68,8 @@ impl<'a> Visit<'a> for Calls {
                 _ => None,
             };
             if let Some(target) = target {
-                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, line: 0 }));
+                let args = if target == Target::Rpc { rpc_args(it.arguments.get(1)) } else { Some(Vec::new()) };
+                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, line: 0, args }));
             }
         }
         walk::walk_call_expression(self, it);
@@ -79,7 +83,7 @@ impl<'a> Visit<'a> for Calls {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         let text: String = it.quasis.iter().map(|q| q.value.raw.to_string()).collect::<Vec<_>>().join("*");
         if let Some(n) = crate::system::sql::endpoint_in(&text) {
-            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0 }));
+            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0, args: Some(Vec::new()) }));
         }
         walk::walk_template_literal(self, it);
     }
@@ -88,7 +92,7 @@ impl<'a> Visit<'a> for Calls {
 impl Calls {
     fn string(&mut self, pos: u32, s: &str) {
         if let Some(n) = crate::system::sql::endpoint_in(s) {
-            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0 }));
+            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, line: 0, args: Some(Vec::new()) }));
             return;
         }
         if s.len() > 400 {
@@ -105,4 +109,21 @@ impl Calls {
 
 fn is_table_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
+/// The argument names of `.rpc(name, args)`: `{ p_id, p_day: d, 'p_value': v }` gives all three, no argument gives
+/// none, and anything else (a variable, a spread, a computed key) gives None.
+fn rpc_args(arg: Option<&Argument>) -> Option<Vec<String>> {
+    let Some(arg) = arg else { return Some(Vec::new()) };
+    let Expression::ObjectExpression(o) = arg.as_expression()?.without_parentheses() else { return None };
+    let mut out = Vec::new();
+    for p in &o.properties {
+        let ObjectPropertyKind::ObjectProperty(p) = p else { return None };
+        out.push(match &p.key {
+            PropertyKey::StaticIdentifier(id) => id.name.to_string(),
+            PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => crate::parse::js_text(s.value),
+            _ => return None,
+        });
+    }
+    Some(out)
 }

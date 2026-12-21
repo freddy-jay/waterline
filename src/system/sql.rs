@@ -237,6 +237,17 @@ pub struct Def {
     pub roles: Vec<String>,
     /// What the reader could not follow (`runs dynamic SQL`), for the unknowns of a report.
     pub unknown: Vec<String>,
+    /// For a function: its input parameters, in order (OUT parameters left out).
+    pub params: Vec<Param>,
+}
+
+/// An input parameter of a function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    /// The name, when the definition gives one (`p_id uuid`); None for `uuid` alone.
+    pub name: Option<String>,
+    /// It has a default, so a call may leave it out.
+    pub default: bool,
 }
 
 /// A statement that changes something defined elsewhere: `alter table`, `grant`, `insert into`, a drop.
@@ -482,6 +493,7 @@ impl Schema {
     fn function(&mut self, file: &str, lines: (u32, u32), t: &[Token], at: usize) {
         let Some((name, arity)) = func_refs(t, at).into_iter().next() else { return };
         let name = format!("{name}/{}", arity.unwrap_or(0));
+        let params = t.iter().skip(at).position(|x| x.tok == Tok::Punct('(')).map(|k| params_at(t, at + k)).unwrap_or_default();
         let mut uses = Vec::new();
         let mut unknown = Vec::new();
         // The body: the dollar-quoted (or quoted) string after `as`, else the rest (`begin atomic ... end`, `return`).
@@ -511,6 +523,7 @@ impl Schema {
         }
         let key = name;
         self.define(Def {
+            params,
             kind: Kind::Function,
             key,
             file: file.to_string(),
@@ -574,6 +587,7 @@ impl Schema {
             uses.push((Use::Table(p), false));
         }
         self.define(Def {
+            params: Vec::new(),
             kind: Kind::Table,
             key,
             file: file.to_string(),
@@ -594,6 +608,7 @@ impl Schema {
             return;
         }
         self.define(Def {
+            params: Vec::new(),
             kind: Kind::Column,
             key,
             file: file.to_string(),
@@ -616,6 +631,7 @@ impl Schema {
         let mut unknown = Vec::new();
         body_uses(&t[at + 1..], &mut uses, &mut unknown, false);
         self.define(Def {
+            params: Vec::new(),
             kind: Kind::View,
             key: norm(&name),
             file: file.to_string(),
@@ -645,6 +661,7 @@ impl Schema {
             None => Vec::new(),
         };
         self.define(Def {
+            params: Vec::new(),
             kind: Kind::Policy,
             key: format!("{tb}/{name}"),
             file: file.to_string(),
@@ -667,6 +684,7 @@ impl Schema {
             uses.push((Use::Call(norm(&f)), false));
         }
         self.define(Def {
+            params: Vec::new(),
             kind: Kind::Trigger,
             key: format!("{tb}/{name}"),
             file: file.to_string(),
@@ -808,6 +826,7 @@ impl Schema {
                     let mut unknown = Vec::new();
                     body_uses(&tokens(&cmd.0, cmd.1), &mut uses, &mut unknown, false);
                     self.define(Def {
+                        params: Vec::new(),
                         kind: Kind::Job,
                         key: name,
                         file: file.to_string(),
@@ -915,6 +934,79 @@ fn arity_at(t: &[Token], open: usize) -> (usize, usize) {
         count += 1;
     }
     (count, end)
+}
+
+/// Words that start a type, so an item that starts with one has no parameter name: `double precision`,
+/// `character varying(20)`, `timestamp with time zone`.
+const TYPE_STARTS: [&str; 8] = ["double", "character", "timestamp", "time", "bit", "interval", "national", "setof"];
+
+/// The input parameters of the list at `open`: `(p_id uuid, inout p_n int, p_day date default null, out ok bool)`
+/// is p_id, p_n and p_day (with a default). A parameter's name is its first word when a type follows it.
+fn params_at(t: &[Token], open: usize) -> Vec<Param> {
+    let mut out = Vec::new();
+    let mut item: Vec<&Tok> = Vec::new();
+    let mut default = false;
+    let mut depth = 0;
+    let mut push = |item: &mut Vec<&Tok>, default: &mut bool| {
+        let mut words = item.as_slice();
+        let mode = match words.first() {
+            Some(Tok::Ident(w)) if matches!(w.as_str(), "in" | "out" | "inout" | "variadic") => Some(w.as_str()),
+            _ => None,
+        };
+        if mode.is_some() {
+            words = &words[1..];
+        }
+        if mode != Some("out") && !words.is_empty() {
+            let name = match words {
+                [Tok::Ident(n), _, ..] if !TYPE_STARTS.contains(&n.as_str()) => Some(n.clone()),
+                _ => None,
+            };
+            out.push(Param { name, default: *default });
+        }
+        item.clear();
+        *default = false;
+    };
+    for x in t.iter().skip(open) {
+        match &x.tok {
+            Tok::Punct('(') => {
+                depth += 1;
+                if depth == 1 {
+                    continue;
+                }
+            }
+            Tok::Punct(')') => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Tok::Punct(',') if depth == 1 => {
+                push(&mut item, &mut default);
+                continue;
+            }
+            Tok::Ident(w) if depth == 1 && w == "default" => default = true,
+            Tok::Punct('=') if depth == 1 => default = true,
+            _ => {}
+        }
+        if depth >= 1 && !default {
+            item.push(&x.tok);
+        }
+    }
+    if !item.is_empty() {
+        push(&mut item, &mut default);
+    }
+    out
+}
+
+/// Whether a call with exactly these named arguments can run this function: every key is a parameter, and every
+/// parameter without a default is given. None when the function has an unnamed parameter, so it cannot tell.
+pub fn takes(params: &[Param], keys: &[String]) -> Option<bool> {
+    if params.iter().any(|p| p.name.is_none()) {
+        return None;
+    }
+    let named = |k: &String| params.iter().any(|p| p.name.as_ref() == Some(k));
+    let given = |p: &Param| p.default || keys.iter().any(|k| p.name.as_ref() == Some(k));
+    Some(keys.iter().all(named) && params.iter().all(given))
 }
 
 /// The name at token `i` (skipping `if not exists`, `if exists`, `only`), if it is a name.
@@ -1176,5 +1268,26 @@ mod tests {
     fn endpoint_urls() {
         assert_eq!(endpoint_in("https://x.supabase.co/functions/v1/push-message?x=1").as_deref(), Some("push-message"));
         assert_eq!(endpoint_in("/rest/v1/x"), None);
+    }
+
+    #[test]
+    fn parameters_name_the_overload_a_call_runs() {
+        let s = read(&[(
+            "m/1.sql",
+            "create function f(p_id uuid, inout p_n int, p_day date default null, out ok bool) returns record language sql as $$ select 1 $$;\n\
+             create function g(uuid, double precision) returns int language sql as $$ select 1 $$;\n\
+             create function h(p_at timestamp with time zone = now(), variadic p_tags text[] default '{}') returns int language sql as $$ select 1 $$;",
+        )]);
+        let p = |k: &str| s.defs[&(Kind::Function, k.to_string())].params.clone();
+        let named = |n: &str, default: bool| Param { name: Some(n.into()), default };
+        assert_eq!(p("f/3"), vec![named("p_id", false), named("p_n", false), named("p_day", true)]);
+        assert_eq!(p("g/2"), vec![Param { name: None, default: false }, Param { name: None, default: false }]);
+        assert_eq!(p("h/2"), vec![named("p_at", true), named("p_tags", true)]);
+        let k = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(takes(&p("f/3"), &k(&["p_id", "p_n"])), Some(true));
+        assert_eq!(takes(&p("f/3"), &k(&["p_id"])), Some(false), "p_n has no default");
+        assert_eq!(takes(&p("f/3"), &k(&["p_id", "p_n", "x"])), Some(false), "x is no parameter");
+        assert_eq!(takes(&p("g/2"), &k(&["a"])), None, "unnamed parameters cannot tell");
+        assert_eq!(takes(&p("h/2"), &[]), Some(true));
     }
 }

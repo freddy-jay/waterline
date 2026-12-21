@@ -452,14 +452,37 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
                 out.unknown.push((x.node, format!("{what}, line {}", c.line)));
                 continue;
             };
-            let target = match c.target {
+            // (node, inferred) for each thing the call reaches.
+            let targets: Vec<(u32, bool)> = match c.target {
                 Target::Rpc => {
-                    let ids: Vec<u32> = schema.overloads(&sql::norm(name), None).iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).copied().collect();
-                    // Every overload: which one runs depends on the arguments.
-                    for &id in ids.iter().skip(1) {
-                        edge(x.node, id, 0);
+                    let n = sql::norm(name);
+                    let keys = schema.overloads(&n, None);
+                    let ids: Vec<(String, u32)> = keys.iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone())).map(|&id| (k.clone(), id))).collect();
+                    match ids.len() {
+                        0 => Vec::new(),
+                        1 => vec![(ids[0].1, c.inferred)],
+                        _ => {
+                            // Overloads: the argument names pick the one that runs, the way PostgREST does.
+                            let fits = |k: &String| match &c.args {
+                                Some(args) => schema.defs.get(&(Kind::Function, k.clone())).and_then(|d| sql::takes(&d.params, args)),
+                                None => None,
+                            };
+                            let sure: Vec<u32> = ids.iter().filter(|(k, _)| fits(k) == Some(true)).map(|&(_, id)| id).collect();
+                            let maybe: Vec<u32> = ids.iter().filter(|(k, _)| fits(k).is_none()).map(|&(_, id)| id).collect();
+                            if sure.len() == 1 && maybe.is_empty() {
+                                vec![(sure[0], c.inferred)]
+                            } else {
+                                let why = match &c.args {
+                                    None => "with arguments named at runtime".to_string(),
+                                    Some(a) if sure.is_empty() && maybe.is_empty() => format!("with arguments ({}) that no overload takes", a.join(", ")),
+                                    Some(a) => format!("with arguments ({}) that more than one overload takes", a.join(", ")),
+                                };
+                                let pick: Vec<u32> = if sure.is_empty() && maybe.is_empty() { ids.iter().map(|&(_, id)| id).collect() } else { sure.into_iter().chain(maybe).collect() };
+                                out.unknown.push((x.node, format!("calls {n} {why}: linked to {} of its {} overloads (line {})", pick.len(), ids.len(), c.line)));
+                                pick.into_iter().map(|id| (id, true)).collect()
+                            }
+                        }
                     }
-                    ids.first().copied()
                 }
                 Target::Table => {
                     let n = sql::norm(name);
@@ -467,24 +490,24 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
                     if t.is_some() {
                         tables.push(n);
                     }
-                    t
+                    t.map(|t| (t, c.inferred)).into_iter().collect()
                 }
-                Target::Endpoint => entry_of_name.get(name).copied(),
+                Target::Endpoint => entry_of_name.get(name).map(|&t| (t, c.inferred)).into_iter().collect(),
             };
-            match target {
-                Some(t) => {
-                    edge(x.node, t, 0);
-                    if c.inferred {
-                        out.inferred.insert((x.node, t));
-                    }
-                }
-                None => match c.target {
+            if targets.is_empty() {
+                match c.target {
                     Target::Rpc => out.unknown.push((x.node, format!("calls database function {name}, which no migration defines (line {})", c.line))),
                     Target::Endpoint if !c.inferred => {
                         out.unknown.push((x.node, format!("calls edge function {name}, which no entry point names (line {})", c.line)))
                     }
                     _ => {}
-                },
+                }
+            }
+            for (t, inferred) in targets {
+                edge(x.node, t, 0);
+                if inferred {
+                    out.inferred.insert((x.node, t));
+                }
             }
         }
         // Columns: names in the declaration's strings that are columns of a table it reads or writes.
