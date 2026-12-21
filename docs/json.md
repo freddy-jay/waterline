@@ -120,15 +120,21 @@ With `--lookalikes`, the impact and review answers get a `lookalikes` key: one e
 - `graph`
 - `screens[]`: a screen plus `components`, `logic`, `state`, `context`, `shared_ui` (each a list of `id`, `name`,
   `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs), `popups` (the surfaces it can show: `id`,
-  `kind`, `name`) and, with `--all`, `built_from`
+  `kind`, `name`), `opens` and `reached_from` (edges, below) and, with `--all`, `built_from`
 
 ## Surfaces: `waterline --surfaces` and `--surface <id>`
 
 - `surfaces[]`: `id` (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`, `notice:streak`), `kind` (`sheet`,
   `menu`, `modal`, `alert`, `toast` or `notice`), `name`, `how` (`renders Sheet`, `calls Alert.alert`,
   `key of CARDS`), `declarations[]` (`id`, `line`), `screens` (how many show it), `url_count`, `urls`
-- `--surface <id>` answers `surface`: one entry as above plus `shown_on[]`: `url`, `id`, `platform`, `timing`,
-  `chain`
+- `edges[]`: every move the app makes, as below
+- `--surface <id>` answers `surface`: one entry as above plus `shown_on[]` (`url`, `id`, `platform`, `timing`,
+  `chain`) and `opened_by[]` (edges)
+
+An edge: `from` (the ids it comes from: `screen:<url>` for each screen that draws its declaration, and the popup it
+is part of), `to` (`screen:<url>` or a surface id), `via` (`push`, `replace`, `link` or `opens`), `trigger` (null, or
+`element`, `label` and `key`: the translation key when the label came from one; `label` is null when the key is
+not in the locale file), `declaration`, `file`, `line`
 
 ## Top: `waterline --top`
 

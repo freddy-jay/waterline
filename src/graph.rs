@@ -45,6 +45,8 @@ pub struct Built {
     pub packages: HashMap<u32, Vec<(String, String)>>,
     pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
     pub keys: HashMap<u32, Vec<String>>,
+    /// Per node, the moves it makes (navigations and popups opened), with the control that makes each.
+    pub moves: HashMap<u32, Vec<crate::surfaces::triggers::Edge>>,
 }
 
 const STATE_LIBS: [&str; 7] = [
@@ -516,6 +518,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
     let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
     let mut keys: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut moves: Vec<(u32, Vec<(u32, crate::surfaces::triggers::Move)>)> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
     let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
@@ -558,6 +561,9 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             }
             if !d.keys.is_empty() {
                 keys.insert(id, d.keys.clone());
+            }
+            if !d.moves.is_empty() {
+                moves.push((id, d.moves.clone()));
             }
             if m.has(INIT) && d.name != INIT {
                 add(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
@@ -764,6 +770,25 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             node_links.push((nd, out));
         }
     }
+    let move_edges: HashMap<u32, Vec<crate::surfaces::triggers::Edge>> = moves
+        .into_iter()
+        .map(|(nd, ms)| {
+            let list = ms
+                .into_iter()
+                .map(|(line, mv)| {
+                    let screens = match &mv.to {
+                        crate::surfaces::triggers::Target::Link(l) => (0..screens.len())
+                            .filter(|&si| adapter.opens(l, &screens[si].url))
+                            .map(|si| si as u32)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    crate::surfaces::triggers::Edge { line, mv, screens }
+                })
+                .collect();
+            (nd, list)
+        })
+        .collect();
     let hub_files = b
         .file_names
         .iter()
@@ -847,6 +872,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         packages,
         calls,
         keys,
+        moves: move_edges,
     })
 }
 

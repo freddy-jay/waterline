@@ -20,7 +20,7 @@ pub struct Scan {
 /// Callees never worth keeping: translation and module calls take a string but open nothing.
 const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
 
-fn callee(e: &Expression) -> Option<String> {
+pub fn callee(e: &Expression) -> Option<String> {
     match e.without_parentheses() {
         Expression::Identifier(id) => Some(id.name.to_string()),
         Expression::StaticMemberExpression(m) => match m.object.without_parentheses() {
