@@ -2,6 +2,7 @@
 
 mod architecture;
 mod cache;
+mod compare;
 mod config;
 mod conflicts;
 mod diff;
@@ -62,6 +63,10 @@ struct Cli {
     /// a small set of screens to open that cover every change. Works with --json.
     #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor"])]
     review: bool,
+    /// With --review: compare two targets (files or file:symbol) by the screens that draw both and those that draw
+    /// only one, over the whole graph and per platform. Asked before an edit; hooks never run it.
+    #[arg(long, requires = "review", conflicts_with_all = ["diff", "compact", "tests"])]
+    compare: bool,
     /// With --json: minified, no chains: per change its reach, the screens to check per platform, what is not
     /// covered, and ids (`file:name`) that `waterline <id>` takes to show the chains. For --review, --diff or files.
     #[arg(long, requires = "json", conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "fail_over", "all"])]
@@ -397,6 +402,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if cli.compare {
+        let [a, b] = &cli.targets[..] else {
+            bail!("--compare takes two targets: waterline --review --compare A B");
+        };
+        let side = |t: &String| -> Result<compare::Side> {
+            let (starts, changed) = from_targets(&root, std::slice::from_ref(t), &built, &engine)?;
+            Ok(compare::Side::new(&rep, t, &starts, changed))
+        };
+        let (a, b) = (side(a)?, side(b)?);
+        let c = compare::compare(&a, &b);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&c.json(&rep, &a, &b)).unwrap());
+        } else {
+            c.text(&rep, &a, &b, cli.all);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     // `--brief` or `--review` alone checks the branch, as the hook does.
     let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),

@@ -105,6 +105,15 @@ that use the same declaration. It can't tell you whether the UI actually worked.
   for the full chain. A whole-file ID is the file path. Compact mode also works with `--diff` or explicit targets.
 - [JSON reference](json.md) covers the schema, version policy and keys for each command.
 
+### Compare two changes
+
+`waterline --review --compare A B` takes two targets (files or declaration IDs) and splits the screens that
+draw them into three groups: both, A only and B only. Use it before an edit, for example to choose between
+changing a shared component and changing its callers. It counts every screen the graph reaches, not the few
+the review picks to check, and gives each group its screen and URL counts and the first screens. `--all`
+lists every screen. Platforms stay apart: a screen that draws A only on iOS and B only on web is in "A only"
+for iOS and "B only" for web, not in "both". The agent hook never runs it.
+
 ## Tests to run
 
 `--tests` adds the test files that run the change, with a command to run them. It works with files, `--diff` and

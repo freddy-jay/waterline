@@ -1205,3 +1205,68 @@ fn broad_tag_counts_the_screens_that_show_it() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[test]
+fn compare_splits_screens_by_both_and_each_only() {
+    let repo = |tag: &str, files: &[(&str, &str)]| {
+        let dir = std::env::temp_dir().join(format!("waterline-compare-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, text) in [("package.json", r#"{"dependencies":{"expo-router":"*"}}"#)].iter().chain(files) {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+        dir
+    };
+    let group = |v: &Value, g: &str| -> Vec<(String, Option<String>)> {
+        let g = v["groups"].as_array().unwrap().iter().find(|x| x["group"] == g).unwrap();
+        g["list"].as_array().unwrap().iter().map(|s| (s["url"].as_str().unwrap().to_string(), s["platform"].as_str().map(String::from))).collect()
+    };
+    let all = |u: &str| (u.to_string(), None);
+
+    // The issue's example: each reaches two screens, and only /both draws the two.
+    let dir = repo(
+        "issue",
+        &[
+            ("ui/Picker.tsx", "export function Picker() { return null; }\n"),
+            ("ui/Badge.tsx", "export function Badge() { return null; }\n"),
+            ("app/Picker.tsx", "import { Picker } from '../ui/Picker';\nexport default function Page() { return <Picker />; }\n"),
+            ("app/Badge.tsx", "import { Badge } from '../ui/Badge';\nexport default function Page() { return <Badge />; }\n"),
+            ("app/both.tsx", "import { Picker } from '../ui/Picker';\nimport { Badge } from '../ui/Badge';\nexport default function Page() { return <><Picker /><Badge /></>; }\n"),
+        ],
+    );
+    let (v, code) = run_in(&dir, &["--review", "--compare", "ui/Picker.tsx:Picker", "ui/Badge.tsx:Badge"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["a"]["ids"], serde_json::json!(["ui/Picker.tsx:Picker"]));
+    assert_eq!(group(&v, "both"), [all("/both")]);
+    assert_eq!(group(&v, "a_only"), [all("/Picker")]);
+    assert_eq!(group(&v, "b_only"), [all("/Badge")]);
+    let t = text_in(&dir, &["--review", "--compare", "ui/Picker.tsx:Picker", "ui/Badge.tsx:Badge"]);
+    assert!(t.contains("Picker only") && t.contains("/Picker") && t.contains("Badge only"), "{t}");
+    // A subset: zero counts stay.
+    let (v, _) = run_in(&dir, &["--review", "--compare", "app/both.tsx", "ui/Picker.tsx:Picker"]);
+    let a_only = v["groups"].as_array().unwrap().iter().find(|x| x["group"] == "a_only").unwrap();
+    assert_eq!((a_only["screens"].as_u64(), a_only["example"].is_null()), (Some(0), true), "{v}");
+    let (_, code) = run_in(&dir, &["--review", "--compare", "ui/Picker.tsx:Picker"]);
+    assert_eq!(code, 1, "two targets");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // One URL, two platforms: Menu.ios.tsx draws /detail on ios, Menu.tsx on android and web. Not "both".
+    let row = "import { Row } from '../Row';\nexport default function Detail() { return <Row />; }\n";
+    let dir = repo(
+        "platform",
+        &[
+            ("Menu.tsx", "export function Menu() { return null; }\n"),
+            ("Menu.ios.tsx", "export function Menu() { return null; }\n"),
+            ("Row.tsx", "import { Menu } from './Menu';\nexport function Row() { return <Menu />; }\n"),
+            ("app/detail.tsx", row),
+        ],
+    );
+    let (v, _) = run_in(&dir, &["--review", "--compare", "Menu.ios.tsx:Menu", "Menu.tsx:Menu"]);
+    assert!(group(&v, "both").is_empty(), "{v}");
+    assert_eq!(group(&v, "a_only"), [("/detail".to_string(), Some("ios".to_string()))]);
+    assert_eq!(group(&v, "b_only"), [("/detail".to_string(), Some("not ios".to_string()))]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
