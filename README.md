@@ -190,10 +190,10 @@ Reading many worktrees is cheap after the first time. A worktree whose changed a
 graph builds none. What a worktree's change reaches is kept in a cache in the git common directory
 (`.git/waterline/cache`), shared by every worktree, session and agent of the repo. An entry is named by a hash of all
 it depends on: the commit, the content of every changed file and every untracked code file (git status lists them),
-the commit it is read against, the config file and the waterline build. Any change to those is a new entry, so an
+the commit it is read against, the config file and the waterline build (its commit and its binary). Any change to those is a new entry, so an
 entry is never stale; entries not written for three days are removed. Commit-to-commit answers (`merge-base`,
 `rev-list`) are kept too. While one process builds an entry, others wait for it instead of building it again; a lock
-left by a killed process is taken over after 30 seconds. A run then costs one `git status` per worktree. Worktrees are
+left by a killed process is taken over after 30 seconds. A cache that cannot be written costs only speed. A run then costs one `git status` per worktree. Worktrees are
 read eight at a time, and at most four graphs are built at once (`WATERLINE_JOBS=N` to change it), since each holds a
 whole graph in memory. `WATERLINE_STATS=1` prints git processes, graph builds and cache hits on stderr.
 

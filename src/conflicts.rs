@@ -306,7 +306,9 @@ struct Repo<'a> {
 
 impl<'a> Repo<'a> {
     fn new(root: &Path, config: Option<&'a Path>, base: String) -> Result<Repo<'a>> {
-        let cache = crate::cache::dir(&diff::common_dir(root)?)?;
+        // A cache that cannot be made costs speed, not the result: every read misses and every write fails.
+        let common = diff::common_dir(root)?;
+        let cache = crate::cache::dir(&common).unwrap_or_else(|_| common.join("waterline").join("cache"));
         crate::cache::prune(&cache);
         let base_sha = diff::git(root, &["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).ok();
         let config_text = config.map(std::fs::read).transpose()?.unwrap_or_default();

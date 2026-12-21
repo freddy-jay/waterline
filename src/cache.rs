@@ -127,11 +127,14 @@ pub fn put<T: Serialize>(dir: &Path, key: &str, value: &T) -> Result<()> {
 }
 
 /// Held while one process makes an entry; removed when dropped.
-pub struct Lock(PathBuf);
+/// A held lock, removed when dropped. It holds no file when the cache cannot be written: the work goes on unlocked.
+pub struct Lock(Option<PathBuf>);
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -145,7 +148,8 @@ pub fn lock(dir: &Path, key: &str) -> Option<Lock> {
     let p = dir.join(format!("{key}.lock"));
     for _ in 0..2 {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(_) => return Some(Lock(p)),
+            Ok(_) => return Some(Lock(Some(p))),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Some(Lock(None)),
             Err(_) if age(&p).is_some_and(|a| a > STALE) => {
                 let _ = std::fs::remove_file(&p);
             }

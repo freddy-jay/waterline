@@ -438,3 +438,39 @@ fn mine_compares_only_pairs_with_this_worktree() {
     }
     std::fs::remove_dir_all(&main).unwrap();
 }
+
+/// A cache that cannot be written costs speed, not the result: the run ends with the same findings.
+#[cfg(unix)]
+#[test]
+fn a_read_only_cache_still_gives_the_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let main = temp_repo("conflicts-readonly");
+    let a = worktree(&main, "a", "a");
+    let b = worktree(&main, "b", "b");
+    for d in [&a, &b] {
+        edit(d, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    }
+    let cache = main.join(".git/waterline/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .args(["--repo", main.to_str().unwrap(), "--conflicts", "--diff", "main", "--all-worktrees", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            panic!("the run did not end");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(v["conflicts"][0]["kind"], "same");
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for d in [&a, &b] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
