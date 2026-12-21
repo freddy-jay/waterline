@@ -275,22 +275,18 @@ pub fn configure(root: &Path, install: bool, config: Option<&Path>, global: bool
     }
     let cmd = |a: &str| format!("\"{}\" hook {a}{with}", exe.display());
     let start = json!({ "hooks": [{ "type": "command", "command": cmd("start"), "timeout": 10 }] });
-    let commit = |guard: bool| {
-        let mut h = json!({ "type": "command", "command": cmd("commit"), "timeout": 60 });
-        if guard {
-            h["if"] = json!("Bash(git commit *)");
-        }
-        json!({ "matcher": "Bash", "hooks": [h] })
-    };
+    // On every shell command, not only `git commit *`: a commit can also be `git -C DIR commit` or follow a `cd`.
+    // The hook itself returns at once for any other command.
+    let commit = json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": cmd("commit"), "timeout": 60 }] });
     let edit = |m: &str| json!({ "matcher": m, "hooks": [{ "type": "command", "command": cmd("edit"), "timeout": 30 }] });
     let claude_entries = vec![
         ("SessionStart", start.clone()),
         ("PreToolUse", edit("Edit|MultiEdit|Write")),
-        ("PreToolUse", commit(true)),
+        ("PreToolUse", commit.clone()),
         ("Stop", json!({ "hooks": [{ "type": "command", "command": cmd("stop"), "timeout": 60 }] })),
     ];
     // Codex's Stop can only answer by making the agent go on, so the summary stays a Claude Code hook.
-    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit(false))];
+    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit.clone())];
     write_hooks(&claude, install, &claude_entries)?;
     write_hooks(&codex, install, &codex_entries)?;
     Ok(vec![claude, codex])
@@ -397,5 +393,104 @@ mod tests {
             "model": "x",
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "notify" }] }] }
         }));
+    }
+}
+
+/// Whether a shell command runs `git commit`, and in which directory: `Some(None)` for the current one,
+/// `Some(Some(dir))` for `git -C DIR commit` or after `cd DIR &&`. Quotes are honoured; `$()` and escapes are not.
+pub fn commit_dir(command: &str) -> Option<Option<String>> {
+    // Split into simple commands (at `;`, `&`, `|`, newlines and parentheses outside quotes), each into words.
+    let mut parts: Vec<Vec<String>> = vec![Vec::new()];
+    let (mut word, mut quote, mut open) = (String::new(), None::<char>, false);
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => (quote, open) = (Some(c), true),
+            (None, c) if c.is_whitespace() || ";&|()".contains(c) => {
+                if open || !word.is_empty() {
+                    parts.last_mut().unwrap().push(std::mem::take(&mut word));
+                    open = false;
+                }
+                if c != ' ' && c != '\t' {
+                    parts.push(Vec::new());
+                }
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if open || !word.is_empty() {
+        parts.last_mut().unwrap().push(word);
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let join = |prev: Option<String>, d: &str| -> Option<String> {
+        let d = match d.strip_prefix('~') {
+            Some(rest) => format!("{home}{rest}"),
+            None => d.to_string(),
+        };
+        Some(match prev {
+            Some(p) if !d.starts_with('/') => format!("{p}/{d}"),
+            _ => d,
+        })
+    };
+    let mut dir: Option<String> = None;
+    for words in &parts {
+        // Skip what may come before the command itself: `then`, `!`, `env`, variable assignments.
+        let words: Vec<&str> = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|w| ["then", "do", "else", "!", "{", "env", "command"].contains(w) || (w.contains('=') && !w.starts_with('-')))
+            .collect();
+        let Some((&first, rest)) = words.split_first() else { continue };
+        if first == "cd" {
+            match rest.first() {
+                Some(&"-") | None => dir = None,
+                Some(d) => dir = join(dir, d),
+            }
+            continue;
+        }
+        if first != "git" {
+            continue;
+        }
+        let mut at = dir.clone();
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i] {
+                "-C" => {
+                    if let Some(d) = rest.get(i + 1) {
+                        at = join(at, d);
+                    }
+                    i += 2;
+                }
+                "-c" => i += 2,
+                w if w.starts_with('-') => i += 1,
+                "commit" => return Some(at),
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::commit_dir;
+    #[test]
+    fn finds_the_commit_and_its_directory() {
+        assert_eq!(commit_dir("git commit -m x"), Some(None));
+        assert_eq!(commit_dir("git -C ../wt commit -qm 'a b'"), Some(Some("../wt".into())));
+        assert_eq!(commit_dir("cd /tmp/wt && git add -A && git commit -m x"), Some(Some("/tmp/wt".into())));
+        assert_eq!(commit_dir("cd a && git -C b commit"), Some(Some("a/b".into())));
+        assert_eq!(commit_dir("git -c user.name=x commit"), Some(None));
+        assert_eq!(commit_dir("ls; git status"), None);
+        assert_eq!(commit_dir("echo git commit"), None);
+        assert_eq!(commit_dir("git log --grep commit"), None);
+        assert_eq!(commit_dir("git -C \"a b\" commit"), Some(Some("a b".into())));
+        assert_eq!(commit_dir("if x; then git commit -m 'y'; fi"), Some(None));
+        assert_eq!(commit_dir("GIT_AUTHOR_NAME=x git commit"), Some(None));
+        assert_eq!(commit_dir("(cd sub && git commit)"), Some(Some("sub".into())));
+        assert_eq!(commit_dir("git commit-tree x"), None);
+        assert_eq!(commit_dir("echo 'git commit'"), None);
+        assert!(commit_dir("cd ~/wt && git commit").unwrap().unwrap().ends_with("/wt"));
     }
 }

@@ -31,11 +31,21 @@ install() {
     name="waterline-v$VERSION-$t"
     dir="$HOME/.local/bin"
     mkdir -p "$dir" || return 1
+    # After a failed install, hooks wait ten minutes before the next try, so a session that cannot reach GitHub does
+    # not pay for the download on every hook; a command run by hand always tries. The mark is set before the download
+    # and removed on success, so a hook killed at its timeout counts as a failure too.
+    mark="$dir/.waterline-install-tried"
+    [ "$1" = hook ] && [ -n "$(find "$mark" -mmin -10 2>/dev/null)" ] && return 1
+    touch "$mark" || return 1
+    # A download killed outright (SIGKILL skips the trap) leaves its directory: clear old ones.
+    find "$dir" -maxdepth 1 -name '.waterline.??????' -mmin +10 -exec rm -rf {} + 2>/dev/null
     # Work next to the final path, so the last step is one rename: a hook running at the same time never sees half
     # a binary.
     tmp=$(mktemp -d "$dir/.waterline.XXXXXX") || return 1
+    trap 'rm -rf "$tmp"; exit 1' HUP INT TERM
     ok=false
-    if curl -fsSL --retry 2 --connect-timeout 5 --max-time 25 -o "$tmp/$name.tar.gz" \
+    # One retry of at most 12 s each (25 s in all with the pause), inside the edit hook's 30 s timeout.
+    if curl -fsSL --retry 1 --connect-timeout 5 --max-time 12 -o "$tmp/$name.tar.gz" \
         "https://github.com/freddy-jay/waterline/releases/download/v$VERSION/$name.tar.gz"; then
         got=$( (sha256sum "$tmp/$name.tar.gz" 2>/dev/null || shasum -a 256 "$tmp/$name.tar.gz") | cut -d' ' -f1)
         if [ "$got" = "$want" ]; then
@@ -45,6 +55,8 @@ install() {
         fi
     fi
     rm -rf "$tmp"
+    trap - HUP INT TERM
+    [ "$ok" = true ] && rm -f "$mark"
     [ "$ok" = true ]
 }
 
@@ -56,12 +68,16 @@ fi
 
 bin="$HOME/.local/bin/waterline"
 if [ "$remote" = true ]; then
-    [ -x "$bin" ] && "$bin" --version 2>/dev/null | grep -q " $VERSION\$" || install >/dev/null || true
+    [ -x "$bin" ] && "$bin" --version 2>/dev/null | grep -q " $VERSION\$" || install "${1:-}" >/dev/null || true
 else
     bin=$(command -v waterline 2>/dev/null) || bin=""
 fi
 
 if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+    # At session start, say once that waterline is missing, so the agent does not wait for checks that never come.
+    if [ "${1:-}" = hook ] && [ "${2:-}" = start ]; then
+        printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"waterline is unavailable this session (it could not be installed): its hooks stay silent and `sh .claude/waterline.sh` will fail."}}'
+    fi
     [ "${1:-}" = hook ] && exit 0
     echo "waterline: not installed (https://github.com/freddy-jay/waterline)" >&2
     exit 1

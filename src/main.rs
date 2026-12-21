@@ -198,7 +198,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if let Some(d) = cli.diff.as_deref().filter(|d| d.starts_with('-')) {
         bail!("--diff {d}: not a revision");
     }
-    let root = repo_root(&cli)?;
+    let mut root = repo_root(&cli)?;
     let hook = match cli.cmd {
         Some(Cmd::Hook { action: a @ (HookAction::Install | HookAction::Uninstall), global, .. }) => {
             let install = a == HookAction::Install;
@@ -254,12 +254,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             _ => ExitCode::SUCCESS,
         });
     }
-    let cfg = Config::load(&root, cli.config.as_deref())?;
     let input = if hook.is_some() { hook::read_input() } else { serde_json::Value::Null };
-    // Codex runs the commit hook on every shell command; Claude Code only on `git commit`.
-    if hook == Some(HookAction::Commit) && !input["tool_input"]["command"].as_str().is_some_and(|c| c.contains("git commit")) {
-        return Ok(ExitCode::SUCCESS);
+    // Codex runs the commit hook on every shell command; Claude Code only on `git commit`. The commit may be in
+    // another repo or worktree (`git -C DIR commit`, `cd DIR && git commit`): check that one.
+    if hook == Some(HookAction::Commit) {
+        let Some(dir) = input["tool_input"]["command"].as_str().and_then(hook::commit_dir) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        if let Some(dir) = dir {
+            let cwd = input["cwd"].as_str().map(PathBuf::from).unwrap_or_else(|| root.clone());
+            let Ok(top) = diff::git(&cwd.join(dir), &["rev-parse", "--show-toplevel"]) else { return Ok(ExitCode::SUCCESS) };
+            root = PathBuf::from(top).canonicalize()?;
+        }
     }
+    let cfg = Config::load(&root, cli.config.as_deref())?;
     // The edit hook runs before every edit: other worktrees first, from the kept summaries; the graph only when the
     // file is under the routes.
     let mut said: Vec<String> = Vec::new();
