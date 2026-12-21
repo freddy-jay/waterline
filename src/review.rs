@@ -369,9 +369,9 @@ impl Report<'_> {
                 let mut changes = Vec::new();
                 let mut chains = Vec::new();
                 for &i in &covers {
-                    changes.extend(items[i].members.iter().copied());
+                    changes.push(items[i].members.to_vec());
                     let hit = items[i].impact.draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
-                    chains.extend(hit.min_by_key(|h| h.chain.len()).map(|h| h.chain.clone()));
+                    chains.push(hit.min_by_key(|h| h.chain.len()).map(|h| h.chain.clone()).unwrap_or_default());
                 }
                 match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains) {
                     Some(o) => o.platforms.push(plat),
