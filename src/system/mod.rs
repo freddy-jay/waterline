@@ -1,5 +1,5 @@
 //! The system around the app: database migrations, edge functions, webhooks, workers and scheduled jobs. With a
-//! `[system]` table in waterline.toml, the graph also holds the database's functions, tables, columns, policies,
+//! `[system]` table in waterline.toml, or a layout `--impact` knows (see `detect`), the graph also holds the database's functions, tables, columns, policies,
 //! triggers, views and jobs, read from the migrations, and the calls that cross from code into them (`.rpc('x')`,
 //! `.from('t')`, `.functions.invoke('f')`). `--impact` then answers, for any starting point: what could break, who
 //! would notice, how to verify it, and what it depends on.
@@ -9,6 +9,7 @@
 //! built at runtime). An unknown is reported as missing evidence, never as a break.
 
 pub mod calls;
+pub mod detect;
 pub mod impact;
 pub mod need;
 pub mod sql;
@@ -65,6 +66,8 @@ pub const KINDS: [&str; 4] = ["endpoint", "webhook", "worker", "job"];
 pub struct EntryRule {
     pub kind: String,
     pub globs: GlobSet,
+    /// The name of the entry point, when its path does not give it (`entry_name`).
+    pub name: Option<String>,
     pub who: Option<String>,
 }
 
@@ -77,6 +80,8 @@ pub struct System {
     pub types: Vec<String>,
     pub generated: Vec<(String, String)>,
     pub entries: Vec<EntryRule>,
+    /// What it was detected from (`supabase`, `apps/api/wrangler.toml`). Empty when waterline.toml declares it.
+    pub detected: Vec<String>,
 }
 
 impl System {
@@ -93,7 +98,7 @@ impl System {
             for g in &e.files {
                 b.add(Glob::new(g)?);
             }
-            entries.push(EntryRule { kind: e.kind, globs: b.build()?, who: e.who });
+            entries.push(EntryRule { kind: e.kind, globs: b.build()?, name: None, who: e.who });
         }
         Ok(System {
             migrations: trim(f.migrations),
@@ -107,6 +112,7 @@ impl System {
             types: f.types.unwrap_or_default(),
             generated: f.generated.unwrap_or_default().into_iter().collect(),
             entries,
+            detected: Vec::new(),
         })
     }
 
@@ -197,7 +203,7 @@ pub fn entries(sys: &System, code_files: &[String], mut node: impl FnMut(&str) -
         .iter()
         .filter_map(|f| {
             let rule = sys.entries.iter().rev().find(|r| r.globs.is_match(f))?;
-            Some(Entry { kind: rule.kind.clone(), name: entry_name(f), node: node(f), who: rule.who.clone(), schedule: None, command: None })
+            Some(Entry { kind: rule.kind.clone(), name: rule.name.clone().unwrap_or_else(|| entry_name(f)), node: node(f), who: rule.who.clone(), schedule: None, command: None })
         })
         .collect()
 }
@@ -575,7 +581,8 @@ fn counts(rep: &crate::report::Report) -> Option<(BTreeMap<&'static str, usize>,
 
 pub fn doctor_json(rep: &crate::report::Report) -> Option<serde_json::Value> {
     let (defs, entries, files, tests, unknown) = counts(rep)?;
-    Some(serde_json::json!({ "migrations": files, "definitions": defs, "entries": entries, "sql_tests": tests, "unknown": unknown }))
+    let detected = rep.cfg.system.as_ref().map(|s| &s.detected);
+    Some(serde_json::json!({ "detected": detected, "migrations": files, "definitions": defs, "entries": entries, "sql_tests": tests, "unknown": unknown }))
 }
 
 pub fn doctor_text(rep: &crate::report::Report) {
@@ -583,6 +590,9 @@ pub fn doctor_text(rep: &crate::report::Report) {
     let plural = |k: &str| if let Some(s) = k.strip_suffix('y') { format!("{s}ies") } else { format!("{k}s") };
     let list = |m: Vec<(String, usize)>| m.into_iter().map(|(k, n)| format!("{n} {}", plural(&k))).collect::<Vec<_>>().join(", ");
     println!("\n{}", rep.b("System"));
+    if let Some(s) = rep.cfg.system.as_ref().filter(|s| !s.detected.is_empty()) {
+        println!("  detected   {} (for --impact; a [system] table in waterline.toml replaces it)", s.detected.join(", "));
+    }
     println!("  migrations {files} files: {}", list(defs.into_iter().map(|(k, n)| (k.to_string(), n)).collect()));
     println!("  entries    {}", if entries.is_empty() { "none (add [[system.entry]] rules)".to_string() } else { list(entries.into_iter().collect()) });
     println!("  sql tests  {tests}");

@@ -1,0 +1,4 @@
+project_id = "bookshop"
+
+[functions.refund]
+entrypoint = "./functions/refund/main.ts"

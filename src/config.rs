@@ -64,7 +64,8 @@ pub struct Config {
     pub tests: bool,
     /// `[surfaces]`, with the defaults filled in.
     pub surfaces: crate::surfaces::Rules,
-    /// `[system]`: migrations, SQL tests, generated files and entry points. None when the file has no `[system]`.
+    /// `[system]`: migrations, SQL tests, generated files and entry points. None when the file has no `[system]`,
+    /// unless `system::detect` filled it in.
     pub system: Option<crate::system::System>,
     /// `[[refresh]]` entries, in file order. Empty when none are declared.
     pub refresh: Vec<crate::refresh::Entry>,
@@ -259,7 +260,7 @@ impl Config {
     }
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub fn read_json(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&strip_jsonc(&text)).ok()
 }

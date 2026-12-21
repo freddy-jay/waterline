@@ -264,6 +264,9 @@ What it depends on
   trigger strava_touch on strava_connections  supabase/migrations/20260101000000_init.sql:18  inferred
 ```
 
+With no `[system]` in `waterline.toml`, `--impact` finds the server code by its layout (see
+[Detected without config](#detected-without-config)), so it works in a repo that was never set up.
+
 Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
 with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`.
@@ -314,6 +317,26 @@ dollar quotes and comments respected) and reads the ones a schema is made of.
 
 A definition a later migration replaces or drops stays as a node with no links, named `(replaced later)` or
 `(dropped later)`, so a diff on an old migration names it.
+
+### Detected without config
+
+When `waterline.toml` has no `[system]` table, or there is no such file, `--impact` looks for these at the root, in the
+app and in directories up to two levels deep (`apps/api`), and adds their code to `sources`:
+
+| Layout | Becomes |
+| --- | --- |
+| `supabase/migrations`, `supabase/tests` | the database and its SQL tests |
+| `supabase/functions/NAME/index.ts`, or the `entrypoint` that `supabase/config.toml` sets | an endpoint, or a webhook when a word of its name is `webhook`. Directories that start with `_` are shared code. |
+| `wrangler.toml`, `wrangler.json`, `wrangler.jsonc` | a worker: its `main`, under its `name`, with its cron schedules, and the workspace packages it uses. A `main` that a build writes is left out. |
+| `netlify/functions` | an endpoint or webhook per function |
+
+`--doctor` lists what was detected. Any `[system]` table replaces all of it, and an empty one turns it off. Write one
+for what a layout cannot say: who notices a break (`who`), generated files, test commands, and SQL kept elsewhere. Only
+the first Supabase project is read. Prisma, Drizzle and D1 migrations are not detected, as waterline does not follow
+the calls to them.
+
+Only `--impact` and `--doctor` look, so other queries and the hooks cost the same as before, and see the server only
+when `[system]` is written.
 
 ### `[system]`
 

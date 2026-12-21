@@ -228,7 +228,8 @@ not in the locale file), `declaration`, `file`, `line`
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found
-- `system` (with `[system]` only): `migrations` (files read), `definitions` (count per kind), `entries` (count per
+- `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when
+  `[system]` is written), `migrations` (files read), `definitions` (count per kind), `entries` (count per
   kind), `sql_tests`, `unknown`
 - `notices[]` (with `[surfaces] notices` only): `spec`, and `declaration` and `keys` when it matches, or `problem`
   naming the part that failed
