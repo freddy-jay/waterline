@@ -1522,3 +1522,46 @@ fn lookalikes_leave_out_types() {
     assert_eq!(ids, ["ui/More.tsx:EmailInput", "ui/Phone.tsx:PhoneInput"], "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_popup_opened_by_its_own_button_is_reached_from_the_screen() {
+    // #48: FilterMenu holds the button and the sheet it shows by state. A close-only handler opens nothing.
+    let dir = std::env::temp_dir().join(format!("waterline-own-opener-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let menu = |open: &str| {
+        format!(
+            "import {{ ActionSheet }} from './ActionSheet';\nimport {{ useState }} from 'react';\nexport function FilterMenu() {{\n  const [open, setOpen] = useState(false);\n  return <><Pressable onPress={{() => setOpen({open})}} /><ActionSheet visible={{open}} onClose={{() => setOpen(false)}} /></>;\n}}\n"
+        )
+    };
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#.to_string()),
+        ("app/demo.tsx", "import { FilterMenu } from '../ui/FilterMenu';\nexport default function Demo() { return <FilterMenu />; }\n".to_string()),
+        ("ui/ActionSheet.tsx", "export function ActionSheet({ visible }) { return null; }\n".to_string()),
+        ("ui/FilterMenu.tsx", menu("true")),
+        ("journeys.json", r#"{ "tester": [ { "name": "Filter", "steps": ["screen:/demo", "sheet:FilterMenu"] } ] }"#.to_string()),
+    ];
+    for (f, text) in &files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--journeys", "journeys.json"]);
+    assert_eq!(code, 0, "{v}");
+    let (v, _) = run_in(&dir, &["--surface", "sheet:FilterMenu"]);
+    let by = v["surface"]["opened_by"].as_array().unwrap();
+    assert_eq!(by.len(), 1, "{v}");
+    assert_eq!(by[0]["trigger"]["element"], "Pressable");
+    // From the screen, not from the sheet itself.
+    assert_eq!(by[0]["from"], serde_json::json!(["screen:/demo"]));
+
+    // Negative control: the button only closes the sheet, so nothing opens it.
+    std::fs::write(dir.join("ui/FilterMenu.tsx"), menu("false")).unwrap();
+    let (v, code) = run_in(&dir, &["--journeys", "journeys.json"]);
+    assert_eq!(code, 2, "{v}");
+    let (v, _) = run_in(&dir, &["--surface", "sheet:FilterMenu"]);
+    assert_eq!(v["surface"]["opened_by"], serde_json::json!([]), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
