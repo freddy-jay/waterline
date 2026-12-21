@@ -157,6 +157,9 @@ struct Cli {
     /// With --scenarios: check the change on this screen, not on the smallest set that shows it.
     #[arg(long, value_name = "URL", requires = "scenarios")]
     on: Option<String>,
+    /// With --scenarios: write the web visits as a Playwright spec with layout checks to this directory. Runs nothing.
+    #[arg(long, value_name = "DIR", requires = "scenarios")]
+    playwright: Option<PathBuf>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -606,6 +609,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             opens = scenarios::only(&rep, url, opens)?;
         }
         let plan = scenarios::plan(&rep, &opens);
+        if let Some(dir) = &cli.playwright {
+            let (wrote, n) = scenarios::playwright::write(&plan, dir)?;
+            // stdout stays the plan, so --json still parses.
+            eprintln!("Wrote {n} Playwright {} to {}: {}", if n == 1 { "test" } else { "tests" }, dir.display(), wrote.join(", "));
+        }
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered)).unwrap());
         } else {

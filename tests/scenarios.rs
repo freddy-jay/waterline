@@ -127,3 +127,27 @@ fn a_mobile_app_gets_devices() {
     assert_eq!(s["platforms"], json!(["ios", "android"]));
     assert_eq!(s["viewport"], Value::Null);
 }
+
+#[test]
+fn playwright_files_hold_the_web_visits_and_keep_the_apps_own_opener() {
+    let dir = std::env::temp_dir().join(format!("waterline-playwright-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let v = configured(&[LINE, "--playwright", dir.to_str().unwrap()]);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    let spec = read("waterline.spec.ts");
+    // The list in the spec is JSON, and holds the plan's visits.
+    let list = spec.split_once("const scenarios: Scenario[] = ").unwrap().1.split_once(";\n").unwrap().0;
+    let list: Vec<Value> = serde_json::from_str(list).unwrap();
+    let ids = |v: &[Value]| v.iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&list), ids(v["scenarios"].as_array().unwrap()));
+    assert_eq!(list[1]["viewport"], json!({ "width": 700, "height": 900 }));
+    assert_eq!(list[1]["needs"][0]["at"], "app/checkout/page.tsx:6");
+    assert!(read("waterline.checks.ts").contains("export async function layoutProblems"));
+
+    std::fs::write(dir.join("waterline.open.ts"), "// mine").unwrap();
+    std::fs::write(dir.join("waterline.spec.ts"), "old").unwrap();
+    configured(&[LINE, "--playwright", dir.to_str().unwrap()]);
+    assert_eq!(read("waterline.open.ts"), "// mine");
+    assert_eq!(read("waterline.spec.ts"), spec);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

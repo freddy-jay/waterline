@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Plans, writes and runs the scenarios of this app: they pass on it, and fail on a build with a squeezed warning.
+# Usage: [CHROMIUM=/path/to/chrome] check.sh [waterline binary]
+set -euo pipefail
+waterline="$(realpath "${1:-$(dirname "$0")/../../target/debug/waterline}")"
+cd "$(dirname "$0")"
+rm -rf e2e
+"$waterline" --repo . --scenarios src/components/CartLine.tsx:CartLine --playwright e2e
+npm run -s typecheck
+npm run -s build
+npx playwright test
+
+WRONG=true npm run -s build
+if out="$(npx playwright test e2e 2>&1)"; then
+  echo "the squeezed warning was not caught" >&2
+  exit 1
+fi
+grep -F 'wraps to' <<<"$out" | sort -u
+grep -Eq '^ +1 failed' <<<"$out" && grep -Eq '^ +2 passed' <<<"$out" || { echo "$out"; echo "expected one failure, at 640 px" >&2; exit 1; }
+echo "caught the squeezed warning at 640 px, and only there"
