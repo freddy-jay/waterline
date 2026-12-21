@@ -561,6 +561,9 @@ Opens: 4
   function of the same file (`onPress={discard}`). Its label comes from `label`, `title`, `accessibilityLabel`,
   `aria-label`, `text` or `name`, else from its text. `t('key')` is resolved through the `locale` JSON file when one
   is set, and shown as `t(key)` when not.
+- An href can come from a branch (`router.push(done ? '/a' : '/b')`) or from a function of the repository that
+  returns a path or an object with `pathname` (`router.push(playlistHref(id))`, one hop through imports). Each path
+  it can return is an edge, with the trigger a literal would get.
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the

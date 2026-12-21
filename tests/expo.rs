@@ -1798,3 +1798,51 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
     assert_eq!((code, v["surface"]["id"].as_str()), (0, Some("alert:Home/Clear the list?")), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_move_through_an_href_helper_goes_where_the_helper_returns() {
+    let dir = std::env::temp_dir().join(format!("waterline-href-helper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "waterline.journeys.json",
+            r#"{ "listener": [
+                { "name": "Playlist", "steps": ["screen:/library", "screen:/playlist/[id]"] },
+                { "name": "Body", "steps": ["screen:/library", "screen:/stats/body"] },
+                { "name": "All stats", "steps": ["screen:/library", "screen:/stats"] }
+            ] }"#,
+        ),
+        (
+            "lib/nav.ts",
+            "export const playlistHref = (id: string): Href => ({ pathname: '/playlist/[id]', params: { id } });\nexport function statsHref(kind) {\n  if (kind === 'body') return '/stats/body';\n  return { pathname: '/stats' };\n}\nexport const title = (id) => `Playlist ${id}`;\n",
+        ),
+        // Through a barrel, renamed, and as a namespace.
+        ("lib/index.ts", "export * from './nav';\n"),
+        (
+            "components/LibraryList.tsx",
+            "import { router } from 'expo-router';\nimport { playlistHref as to } from '../lib';\nimport * as nav from '../lib/nav';\nexport function LibraryList() {\n  const open = (p) => router.push(to(p.id));\n  return <><Row title=\"Mix\" onPress={() => open(p)} /><Link href={nav.statsHref('body')}>Stats</Link></>;\n}\n",
+        ),
+        ("app/library.tsx", "import { LibraryList } from '../components/LibraryList';\nexport default function Library() { return <LibraryList />; }\n"),
+        ("app/playlist/[id].tsx", "export default function Playlist() { return null; }\n"),
+        ("app/stats/index.tsx", "export default function Stats() { return null; }\n"),
+        ("app/stats/body.tsx", "export default function Body() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--journeys"]);
+    assert_eq!(code, 0, "{v}");
+    let edge = |i: usize| v["journeys"][i]["steps"][1]["edge"].clone();
+    let by = |e: Value| (e["via"].clone(), e["trigger"]["label"].clone(), e["file"].clone());
+    assert_eq!(by(edge(0)), ("push".into(), "Mix".into(), "components/LibraryList.tsx".into()), "{v}");
+    assert_eq!(by(edge(1)), ("link".into(), "Stats".into(), "components/LibraryList.tsx".into()), "{v}");
+    let (v, _) = run_in(&dir, &["--screen", "/library"]);
+    assert_eq!(v["screens"][0]["opens"].as_array().unwrap().len(), 3, "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
