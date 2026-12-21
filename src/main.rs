@@ -146,7 +146,7 @@ struct Cli {
     /// For any change (files, file:symbol, db:NAME for a database function, table, column or job, entry:NAME for an
     /// endpoint, webhook or worker, or --diff): what could break, who would notice, how to verify it, and what it
     /// depends on, each marked confirmed, inferred or unknown. Reads the database and entry points in `[system]` of
-    /// waterline.toml. Works with --json and --all.
+    /// waterline.toml, or finds them itself when there is none (Supabase, Cloudflare Workers, Netlify). Works with --json and --all.
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare"])]
     impact: bool,
     /// Plan how to check a change: a short list of visits, each a screen, a window width where its layout switches, a
@@ -157,6 +157,9 @@ struct Cli {
     /// With --scenarios: check the change on this screen, not on the smallest set that shows it.
     #[arg(long, value_name = "URL", requires = "scenarios")]
     on: Option<String>,
+    /// With --scenarios: write the web visits as a Playwright spec with layout checks to this directory. Runs nothing.
+    #[arg(long, value_name = "DIR", requires = "scenarios")]
+    playwright: Option<PathBuf>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -350,6 +353,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if (cli.tests || cli.impact) && hook.is_none() {
         cfg.with_tests();
     }
+    if (cli.impact || cli.doctor) && hook.is_none() {
+        system::detect::apply(&mut cfg);
+    }
     let cfg = cfg;
     // The edit hook runs before every edit: other worktrees first, from the kept summaries; the graph only when the
     // file is under the routes.
@@ -392,7 +398,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let mut diff_dirs = cfg.sources.clone();
     if hook.is_some() {
         diff_arg = edit_files.is_none().then(String::new);
-    } else if asks_no_change(&cli) || built.graph.screens.is_empty() {
+    } else if asks_no_change(&cli) || (built.graph.screens.is_empty() && !(cli.impact && cfg.system.is_some())) {
         diff_arg = None;
     } else if let Some(sys) = &cfg.system {
         diff_dirs.extend(sys.dirs());
@@ -461,7 +467,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // With no screens every answer is empty, which reads as "nothing affected": say so instead. The hooks stay quiet.
-    if built.graph.screens.is_empty() {
+    // A server repo has entry points instead, which --impact answers for.
+    let entries = built.system.as_ref().is_some_and(|s| !s.entries.is_empty());
+    if built.graph.screens.is_empty() && !(cli.impact && entries) {
         bail!("{}", report::no_screens_hint(&cfg));
     }
     if let Some(out) = &cli.html {
@@ -601,6 +609,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             opens = scenarios::only(&rep, url, opens)?;
         }
         let plan = scenarios::plan(&rep, &opens);
+        if let Some(dir) = &cli.playwright {
+            let (wrote, n) = scenarios::playwright::write(&plan, dir)?;
+            // stdout stays the plan, so --json still parses.
+            eprintln!("Wrote {n} Playwright {} to {}: {}", if n == 1 { "test" } else { "tests" }, dir.display(), wrote.join(", "));
+        }
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered)).unwrap());
         } else {

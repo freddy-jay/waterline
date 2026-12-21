@@ -211,3 +211,42 @@ fn sql_references_are_not_import_cycles_and_unchanged_ones_are_not_new() {
     assert!(v["pairs"].as_array().unwrap().iter().all(|p| p["new"] == 0), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Edge functions that call each other over HTTP do not import each other. An import beside the call still counts.
+#[test]
+fn edge_function_calls_are_not_import_cycles() {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-invoke-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |f: &str, t: &str| {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    };
+    w("package.json", r#"{"name":"example","dependencies":{"expo-router":"*"}}"#);
+    w("app/index.tsx", "export default function Home() { return null }\n");
+    // a and b call each other, one by name and one by URL.
+    w("fns/a/index.ts", "export async function handler(c) { return c.functions.invoke('b'); }\n");
+    w("fns/b/index.ts", "export async function handler() { return fetch('https://x.example/functions/v1/a'); }\n");
+    // c and d import each other. Both declarations also call the function they import.
+    w("fns/c/index.ts", "import '../d/index';\nclient.functions.invoke('d');\n");
+    w("fns/d/index.ts", "import '../c/index';\nclient.functions.invoke('c');\n");
+    w(
+        "waterline.toml",
+        "sources = [\"app\", \"fns\"]\n[[system.entry]]\nkind = \"endpoint\"\nfiles = [\"fns/*/index.ts\"]\n\
+         [features]\nui = [\"app/\"]\none = [\"fns/a/\"]\ntwo = [\"fns/b/\"]\n",
+    );
+    let (v, code) = run_in(&dir, &["--architecture", "--all"]);
+    assert_eq!(code, 0, "{v}");
+    let paths: Vec<String> = v["cycles"].as_array().unwrap().iter().map(|c| c["path"].to_string()).collect();
+    assert_eq!(paths, [r#"["fns/c/index.ts","fns/d/index.ts","fns/c/index.ts"]"#]);
+    let fan = |f: &str| {
+        let e = v["fan_in"].as_array().unwrap().iter().find(|x| x["file"] == f).expect("in fan_in").clone();
+        (e["in"].as_u64().unwrap(), e["out"].as_u64().unwrap())
+    };
+    assert_eq!((fan("fns/a/index.ts"), fan("fns/c/index.ts")), ((0, 0), (1, 1)));
+    // The calls are still dependencies between features, both ways.
+    let value = |from: &str, to: &str| {
+        v["pairs"].as_array().unwrap().iter().find(|p| p["from"] == from && p["to"] == to).map(|p| p["value"].clone())
+    };
+    assert_eq!((value("one", "two"), value("two", "one")), (Some(1.into()), Some(1.into())), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

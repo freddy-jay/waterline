@@ -1,0 +1,1 @@
+{ "name": "feed", "dependencies": { "@bookshop/prices": "workspace:*" } }

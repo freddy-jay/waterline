@@ -346,13 +346,25 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
                 .or_insert(Edge { from: nd, to, types, files, new: false });
         }
     }
-    // File pairs with a value edge that is not a dynamic import(): the target loads with the importer.
+    // File pairs with a runtime import, and those where it is not a dynamic import(): the target loads with the
+    // importer. With [system] the graph also holds SQL files and calls to endpoints. A migration that names another's
+    // function, code that calls one and a request to an edge function are not imports: they stay out of the cycles
+    // and fan counts, and in the feature pairs.
     let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
-    let mut eager_pairs: HashSet<(u32, u32)> = HashSet::new();
+    let request = |e: &(u32, u32)| rep.built.system.as_ref().is_some_and(|s| s.requests.contains(e));
+    let (mut runtime_pairs, mut eager_pairs) = (HashSet::new(), HashSet::new());
     for nd in 0..g.node_name.len() as u32 {
+        let ff = g.node_file[nd as usize];
+        if sql(&g.files[ff as usize]) {
+            continue;
+        }
         for (to, fl) in rep.engine.deps(nd) {
-            let (ff, tf) = (g.node_file[nd as usize], g.node_file[to as usize]);
-            if ff != tf && fl & TYPE_ONLY == 0 && !lazy.contains(&(nd, to)) {
+            let tf = g.node_file[to as usize];
+            if ff == tf || fl & TYPE_ONLY != 0 || sql(&g.files[tf as usize]) || request(&(nd, to)) {
+                continue;
+            }
+            runtime_pairs.insert((ff, tf));
+            if !lazy.contains(&(nd, to)) {
                 eager_pairs.insert((ff, tf));
             }
         }
@@ -361,13 +373,10 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
     let mut runtime: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut eager: HashMap<u32, Vec<u32>> = HashMap::new();
     for ((ff, tf), e) in file_edges {
-        // With [system] the graph also holds SQL files. A migration that names another's function, or code that calls
-        // one, does not import it: both stay out of the cycles and fan counts, and in the feature pairs.
-        let import = !sql(&g.files[ff as usize]) && !sql(&g.files[tf as usize]);
-        if import && !e.types {
+        if runtime_pairs.contains(&(ff, tf)) {
             runtime.entry(ff).or_default().push(tf);
         }
-        if import && eager_pairs.contains(&(ff, tf)) {
+        if eager_pairs.contains(&(ff, tf)) {
             eager.entry(ff).or_default().push(tf);
         }
         if let (Some(a), Some(b)) = (own[ff as usize], own[tf as usize]) {
