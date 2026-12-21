@@ -52,6 +52,8 @@ pub struct Config {
     pub features: Vec<(String, Vec<String>)>,
     /// Feature to the features it may use besides itself and `shared`.
     pub allow: Vec<(String, Vec<String>)>,
+    /// With `--tests`: test files are in the graph, so the tests that reach a change can be found. Off by default.
+    pub tests: bool,
 }
 
 /// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
@@ -93,6 +95,12 @@ pub const DEFAULT_IGNORE: [&str; 7] = [
     "**/*.spec.*",
     "**/*.stories.*",
 ];
+/// A test file: `*.test.*`, `*.spec.*`, or any file under `__tests__/`.
+pub fn is_test_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.contains(".test.") || name.contains(".spec.") || path.starts_with("__tests__/") || path.contains("/__tests__/")
+}
+
 pub const DEFAULT_PLATFORMS: [&str; 4] = ["web", "ios", "android", "native"];
 
 impl Config {
@@ -211,7 +219,15 @@ impl Config {
             app: join("").trim_end_matches('/').to_string(),
             features,
             allow,
+            tests: false,
         })
+    }
+
+    /// Put test files and their helpers in the graph: drop the `ignore` globs that name tests or specs.
+    pub fn with_tests(&mut self) {
+        self.tests = true;
+        const TESTS: [&str; 7] = ["__tests__", "/test/", "/tests/", "/spec/", "/specs/", ".test.", ".spec."];
+        self.ignore.retain(|g| !TESTS.iter().any(|t| format!("/{g}/").contains(t)));
     }
 
     pub fn is_hub(&self, file: &str) -> bool {

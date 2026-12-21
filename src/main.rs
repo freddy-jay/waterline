@@ -14,6 +14,7 @@ mod report;
 mod resolve;
 mod review;
 mod routes;
+mod test_reach;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -107,6 +108,10 @@ struct Cli {
     /// With --diff [BASE]: list only what is new against the base's merge base (the rest is counted).
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "fail_over"])]
     architecture: bool,
+    /// List the test files that run the change, in three groups (direct, through other code, mocked), with a command
+    /// that runs them. With files, --diff or --review; alone, it checks the branch as --diff does. Works with --json.
+    #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
+    tests: bool,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -281,7 +286,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             root = PathBuf::from(top).canonicalize()?;
         }
     }
-    let cfg = Config::load(&root, cli.config.as_deref())?;
+    let mut cfg = Config::load(&root, cli.config.as_deref())?;
+    if cli.tests && hook.is_none() {
+        cfg.with_tests();
+    }
+    let cfg = cfg;
     // The edit hook runs before every edit: other worktrees first, from the kept summaries; the graph only when the
     // file is under the routes.
     let mut said: Vec<String> = Vec::new();
@@ -389,7 +398,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     // `--brief` or `--review` alone checks the branch, as the hook does.
-    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact) && cli.targets.is_empty()) {
+    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
@@ -412,6 +421,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             (s, c, Vec::new())
         }
     };
+    // With --tests the graph holds test files: they get the tests section, not rows of their own.
+    let tests = cli.tests.then(|| test_reach::find(&rep, &starts));
+    let (starts, changed) = if cli.tests {
+        let is_test = |f: &str| config::is_test_file(f);
+        let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
+        (starts, changed.into_iter().filter(|c| !is_test(&c.file)).collect::<Vec<_>>())
+    } else {
+        (starts, changed)
+    };
     if cli.review || cli.compact {
         let base = match &diff_arg {
             Some(b) => {
@@ -421,7 +439,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             None => None,
         };
-        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact);
+        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, tests.as_ref());
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
@@ -429,21 +447,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
         rep.brief(&changed, &impact);
         return Ok(ExitCode::SUCCESS);
     }
-    if changed.is_empty() {
-        if cli.json {
-            rep.json_impact(&changed, &skipped, &waterline_core::Impact::default());
-        } else {
-            println!("No app code changed.");
-            rep.text_skipped(&skipped);
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let impact = engine.impact(&starts);
+    let impact = if changed.is_empty() { waterline_core::Impact::default() } else { engine.impact(&starts) };
     if cli.json {
-        rep.json_impact(&changed, &skipped, &impact);
+        let mut v = rep.impact_value(&changed, &skipped, &impact);
+        if let Some(t) = &tests {
+            v["tests"] = t.json(&rep, cli.compact);
+        }
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
-        rep.text_impact(&changed, &impact, cli.all);
+        if changed.is_empty() {
+            println!("No app code changed.");
+        } else {
+            rep.text_impact(&changed, &impact, cli.all);
+        }
         rep.text_skipped(&skipped);
+        if let Some(t) = &tests {
+            t.text(&rep, cli.all);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(ExitCode::SUCCESS);
     }
     if let Some(n) = cli.fail_over {
         if impact.draws.len() > n {
@@ -574,6 +597,8 @@ fn from_diff(
             });
             continue;
         }
+        // A test's body is top-level code (`it(...)`): any change to a test file runs the whole file.
+        let lines = if built.tests.contains(&fi) { None } else { lines };
         let names: Option<Vec<String>> = lines.map(|lines| {
             built.ranges[&f]
                 .iter()

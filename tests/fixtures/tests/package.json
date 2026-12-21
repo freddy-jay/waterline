@@ -1,0 +1,1 @@
+{ "name": "fixture-tests", "private": true, "dependencies": { "expo-router": "*", "react": "*" }, "devDependencies": { "vitest": "*" } }

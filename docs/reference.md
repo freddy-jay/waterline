@@ -29,6 +29,7 @@ Use `--doctor` to troubleshoot.
 | Where does a file or export end up? | `waterline FILE[:SYMBOL] ...` |
 | Which declarations did the branch change? | `waterline --diff [BASE]` |
 | What should I open to check those changes? | `waterline --review [--diff BASE]` |
+| Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
@@ -102,6 +103,38 @@ that use the same declaration. It can't tell you whether the UI actually worked.
   entries with `url` and `covers`. `skipped` is a count. Run `waterline FILE:NAME` using a returned ID
   for the full chain. A whole-file ID is the file path. Compact mode also works with `--diff` or explicit targets.
 - [JSON reference](json.md) covers the schema, version policy and keys for each command.
+
+## Tests to run
+
+`--tests` adds the test files that run the change, with a command to run them. It works with files, `--diff` and
+`--review`; alone it checks the branch, as `--diff` does.
+
+```text
+Tests that run this change: 6 of 8 test files
+  Direct: the test uses it itself: 2
+    test/Button.test.tsx
+  Integration: through other code, nearest first: 4
+    test/Card.test.tsx  via src/components/ui/Card.tsx:Card
+  Mocked: the test replaces it, so it cannot check it: 1
+    test/CardMocked.test.tsx  mocks src/components/ui/Button.tsx:Button
+  Run them:
+    cd apps/app && npx vitest run test/Button.test.tsx test/Card.test.tsx ...
+```
+
+- **Direct**: the test file imports the change itself (through barrels at most), or the test file changed.
+- **Integration**: the test reaches it through other code: a component, a hook, a test helper. Nearest first.
+- **Mocked**: every way from the test to the change passes through a module the test replaces with `vi.mock` or
+  `jest.mock`. A mock whose factory spreads the real exports (`...(await importOriginal())`) replaces only the
+  keys it lists. A mock with no factory, or a factory waterline cannot read, replaces the whole module.
+
+A test file is `*.test.*`, `*.spec.*` or a file under `__tests__/`. With `--tests` the `ignore` globs that name tests or
+specs are dropped, so test helpers are in the graph too; test files are never screens. Type-only imports do not run
+code, so they do not count. The command runs the direct and integration tests, one line per package: `npx vitest run`
+or `npx jest`, from the nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
+lists every one.
+
+Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, and imports built at
+runtime.
 
 ## CI and exit codes
 
