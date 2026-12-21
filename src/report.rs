@@ -831,7 +831,7 @@ impl Report<'_> {
         self.built.graph.screens.iter().position(|s| s.files.contains(&fi)).map(|i| i as u32)
     }
 
-    pub fn screen(&self, url: &str, as_json: bool, all: bool) -> bool {
+    pub fn screen(&self, url: &str, as_json: bool, all: bool, popups: Option<&crate::surfaces::Surfaces>) -> bool {
         let g = &self.built.graph;
         let matches: Vec<u32> = (0..g.screens.len() as u32)
             .filter(|&i| g.screens[i as usize].url == url || g.screens[i as usize].id == url)
@@ -843,6 +843,9 @@ impl Report<'_> {
         if !as_json {
             for si in matches {
                 print!("{}", self.screen_text(si, &counts, all));
+                if let Some(p) = popups {
+                    print!("{}", p.screen_text(self, si));
+                }
             }
             return true;
         }
@@ -859,6 +862,9 @@ impl Report<'_> {
             urls.sort_unstable();
             urls.dedup();
             v["opened_from"] = json!(urls);
+            if let Some(p) = popups {
+                v["popups"] = p.screen_json(self, si);
+            }
             if all {
                 v["built_from"] = json!(self.built_from(si));
             }

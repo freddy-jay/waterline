@@ -61,6 +61,10 @@ pub struct Decl {
     /// For a component: the props it uses only in deferred places (see `Deferral`), and the props it calls while drawing.
     pub deferred_props: Vec<String>,
     pub drawn_props: Vec<String>,
+    /// Calls that may open a popup, as `surfaces::scan` keeps them: (callee as written, first string argument).
+    pub calls: Vec<(String, Option<String>)>,
+    /// The keys of the object literal it is initialised with (`const CARDS = { a: ..., b: ... }`).
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -447,7 +451,7 @@ fn js(s: JSStr) -> String {
         .map_or_else(|| s.display().to_string(), String::from)
 }
 
-fn static_string(e: &Expression) -> Option<String> {
+pub fn static_string(e: &Expression) -> Option<String> {
     match e {
         Expression::StringLiteral(s) => Some(js(s.value)),
         Expression::TemplateLiteral(t) if t.expressions.is_empty() => t.quasis.first().map(cooked),
@@ -707,6 +711,18 @@ pub fn parse(path: &Path, text: &str) -> Module {
         }
     }
     b.m.mocks = std::mem::take(&mut lits.mocks);
+    let mut scan = crate::surfaces::scan::Scan::default();
+    scan.visit_program(program);
+    for (pos, callee, title) in scan.calls {
+        for d in owners(pos) {
+            b.m.decls[d].calls.push((callee.clone(), title.clone()));
+        }
+    }
+    for (pos, keys) in scan.keys {
+        for d in owners(pos) {
+            b.m.decls[d].keys = keys.clone();
+        }
+    }
     for (pos, s, t, used) in lits.dynamic {
         for d in owners(pos) {
             b.m.decls[d].dynamic.push((s.clone(), t, used.clone()));
@@ -736,6 +752,8 @@ pub fn parse(path: &Path, text: &str) -> Module {
         d.dynamic.dedup();
         d.sites.sort();
         d.sites.dedup();
+        d.calls.sort();
+        d.calls.dedup();
     }
     b.m
 }

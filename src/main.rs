@@ -16,6 +16,7 @@ mod report;
 mod resolve;
 mod review;
 mod routes;
+mod surfaces;
 mod test_reach;
 
 use std::io::IsTerminal;
@@ -48,6 +49,14 @@ struct Cli {
     /// Show what one screen is built from and which screens open it.
     #[arg(long, value_name = "URL")]
     screen: Option<String>,
+    /// List the popups and cards that are not routes (sheets, menus, modals, alerts, toasts, notices), each with the
+    /// screens that show it. Rules in `[surfaces]` of waterline.toml. Works with --json.
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
+    surfaces: bool,
+    /// One popup or card by its id (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`): where it is defined
+    /// and each screen that shows it, with the chain why. Works with --json.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces"])]
+    surface: Option<String>,
     /// List the files (or declarations, with --by-declaration) the most screens draw from.
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "25")]
     top: Option<usize>,
@@ -401,8 +410,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
         rep.top(n, cli.by_declaration, cli.json);
         return Ok(ExitCode::SUCCESS);
     }
+    if cli.surfaces || cli.surface.is_some() {
+        let found = surfaces::find(&rep);
+        match &cli.surface {
+            None if cli.json => println!("{}", serde_json::to_string_pretty(&found.json(&rep)).unwrap()),
+            None => found.text(&rep, cli.all),
+            Some(id) => {
+                let Some(s) = found.get(id) else {
+                    bail!("no surface {id}: `waterline --surfaces` lists them");
+                };
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&found.one_json(&rep, s)).unwrap());
+                } else {
+                    found.one_text(&rep, s);
+                }
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(url) = &cli.screen {
-        if !rep.screen(url, cli.json, cli.all) {
+        let popups = surfaces::find(&rep);
+        if !rep.screen(url, cli.json, cli.all, Some(&popups)) {
             bail!("no screen {url}: see `waterline --doctor` for the screens found");
         }
         return Ok(ExitCode::SUCCESS);
