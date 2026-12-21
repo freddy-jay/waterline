@@ -1,7 +1,8 @@
 //! `--lookalikes`: components that may be their own version of a changed component. A candidate's name ends in the
 //! component's name (`StepButton` for `Button`, or `Card` in another file), and it neither uses the component nor is
 //! used by it. Its screens say how much a move to the shared component would reach. A name is a hint, not proof: a
-//! copy with another name is missed, and a candidate can be a different thing that shares a name.
+//! copy with another name is missed, and a candidate can be a different thing that shares a name. A type alias or an
+//! interface (`type Input`, `interface ContactInput`) is never a candidate: it draws nothing.
 //!
 //! A platform version of the component (`Picker.ios.tsx` next to `Picker.tsx`, same export) is not a lookalike: it is
 //! the same component on another platform. Those are listed apart, to check for parity, and left out of the count.
@@ -132,6 +133,8 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
                     && component_file(f)
                     && !crate::config::is_test_file(f)
                     && !rep.built.reexports.contains(&n)
+                    // A type alias or interface has nothing to draw, so nothing to move to the component.
+                    && !rep.built.types.contains(&n)
                     && !users.contains(&n)
                     && !used.contains(&n)
             })

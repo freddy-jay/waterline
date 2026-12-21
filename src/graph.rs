@@ -33,6 +33,8 @@ pub struct Built {
     pub reexports: HashSet<u32>,
     /// Declarations initialised by `createContext(...)`.
     pub context: HashSet<u32>,
+    /// Declarations that are only types (`type Props`, `interface Props`): nothing of them runs or draws.
+    pub types: HashSet<u32>,
     /// Side-effect imports (`import './x'`) of a file with no top-level code: (importing file, imported file). The
     /// file is loaded, but nothing in it runs, so no edge stands for it in the graph; `--architecture` counts it.
     pub loads: Vec<(String, String)>,
@@ -857,6 +859,12 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
         .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
         .collect();
+    let types = files
+        .iter()
+        .zip(&parsed)
+        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.ty).map(move |d| (f, &d.name)))
+        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
+        .collect();
     Ok(Built {
         graph,
         ranges,
@@ -866,6 +874,7 @@ pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         state_files,
         reexports: b.rex.clone(),
         context,
+        types,
         loads,
         tests,
         mocks,
