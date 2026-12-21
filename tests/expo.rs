@@ -1642,3 +1642,69 @@ fn a_static_route_link_does_not_open_its_dynamic_sibling() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_notice_card_held_in_a_local_connects_its_screen_to_where_the_card_goes() {
+    let dir = std::env::temp_dir().join(format!("waterline-notice-local-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let journeys = r#"{ "listener": [
+        { "name": "Resume a session left open", "steps": ["screen:/", "notice:unfinished", "screen:/player"] }
+    ] }"#;
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "waterline.toml",
+            "[surfaces]\nnotices = [\"components/home/NoticeSlot:NoticeSlot.cards\", \"home/NoticeSlot.tsx:copy\", \"components/Nope.tsx:cards\", \"components/home/NoticeSlot.tsx:missing\"]\n",
+        ),
+        ("waterline.journeys.json", journeys),
+        (
+            "components/home/NoticeSlot.tsx",
+            "import { ResumeCard } from './ResumeCard';\nimport { ReminderCard } from './ReminderCard';\nexport function NoticeSlot() {\n  const unfinished = useUnfinished();\n  const cards = {\n    unfinished: unfinished ? <ResumeCard ask={unfinished} /> : null,\n    reminder: <ReminderCard />,\n  };\n  const copy = { unfinished: { title: unfinished?.title }, reminder: { title: 'Reminder' } };\n  return cards.unfinished;\n}\n",
+        ),
+        (
+            "components/home/ResumeCard.tsx",
+            "import { router } from 'expo-router';\nexport function ResumeCard() { return <Button title=\"Resume\" onPress={() => router.push('/player')} />; }\n",
+        ),
+        ("components/home/ReminderCard.tsx", "export function ReminderCard() { return null; }\n"),
+        ("app/index.tsx", "import { NoticeSlot } from '../components/home/NoticeSlot';\nexport default function Home() { return <NoticeSlot />; }\n"),
+        ("app/player.tsx", "export default function Player() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    // A local of a function, by `Function.name` or by its bare name; the path without its extension, or its end.
+    let (v, code) = run_in(&dir, &["--surfaces"]);
+    assert_eq!(code, 0, "{v}");
+    let ids: Vec<&str> = v["surfaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["notice:reminder", "notice:unfinished"], "{v}");
+    let notice = v["surfaces"].as_array().unwrap().iter().find(|s| s["id"] == "notice:unfinished").unwrap();
+    assert_eq!(notice["urls"], serde_json::json!(["/"]), "{v}");
+    // A spec that matches nothing says which part failed.
+    assert_eq!(
+        v["problems"],
+        serde_json::json!([
+            "notices: home/NoticeSlot.tsx:copy: `unfinished` is already notice:unfinished, from components/home/NoticeSlot:NoticeSlot.cards",
+            "notices: home/NoticeSlot.tsx:copy: `reminder` is already notice:reminder, from components/home/NoticeSlot:NoticeSlot.cards",
+            "notices: components/Nope.tsx:cards: no source file components/Nope.tsx (give its path from the repo root)",
+            "notices: components/home/NoticeSlot.tsx:missing: components/home/NoticeSlot.tsx has no object `missing`",
+        ]),
+        "{v}"
+    );
+    let t = text_in(&dir, &["--surfaces"]);
+    assert!(t.contains("Problems with [surfaces]: 4") && t.contains("no object `missing`"), "{t}");
+    let t = text_in(&dir, &["--doctor"]);
+    assert!(t.contains("Notices") && t.contains("2 keys: unfinished, reminder") && t.contains("matches nothing: no source file"), "{t}");
+
+    // The screen shows the notice, and the card's button goes on from it.
+    let (v, code) = run_in(&dir, &["--journeys"]);
+    assert_eq!(code, 0, "{v}");
+    let steps = &v["journeys"][0]["steps"];
+    assert_eq!(steps[1]["edge"]["via"], "shows", "{v}");
+    assert_eq!(steps[2]["edge"]["trigger"]["label"], "Resume", "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

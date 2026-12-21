@@ -8,7 +8,10 @@
 //!   named surface. `XContent` is part of `X`, and a platform file (`X.ios.tsx`) is the same surface.
 //! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDestructive('Delete set?')`), is
 //!   `alert:<Owner>/<title>`, where the owner is the declaration that makes the call.
-//! - A notice: each key of a configured object of cards (`src/notices.ts:CARDS`) is `notice:<key>`.
+//! - A notice: each key of a configured object of cards is `notice:<key>`. The object is a top-level `const`
+//!   (`src/notices.ts:CARDS`) or a local of a function (`src/NoticeSlot.tsx:NoticeSlot.cards`), and the components
+//!   its values draw are inside the notice. A spec that matches nothing is a problem, reported by `--surfaces` and
+//!   `--doctor`.
 //!
 //! A surface is on the screens that draw one of its nodes, as any declaration is. Which control opens it comes later.
 
@@ -40,7 +43,7 @@ pub struct RulesFile {
     pub calls: Option<BTreeMap<String, Vec<String>>>,
     /// Name endings that make a component a named surface.
     pub suffixes: Option<Vec<String>>,
-    /// Objects of notice cards, as `file:Export`: each key is a notice.
+    /// Objects of notice cards, as `file:Name` or `file:Function.name`: each key is a notice.
     pub notices: Option<Vec<String>>,
     /// A JSON file of translations (`src/locales/en.json`) that labels a control written as `t('key')`.
     pub locale: Option<String>,
@@ -125,6 +128,8 @@ pub struct Surface {
     pub nodes: Vec<u32>,
     /// What found it: `renders Sheet`, `calls Alert.alert`, `key of CARDS`.
     pub how: String,
+    /// For a notice, the components its card draws (`ResumeCard`): their moves leave from the notice.
+    pub inside: Vec<u32>,
 }
 
 impl Surface {
@@ -136,6 +141,8 @@ impl Surface {
 
 pub struct Surfaces {
     pub list: Vec<Surface>,
+    /// Configured rules that matched nothing or clash: `notices: src/x.tsx:cards: ...`.
+    pub problems: Vec<String>,
 }
 
 fn kind_static(k: &str) -> &'static str {
@@ -242,6 +249,7 @@ pub fn find(rep: &Report) -> Surfaces {
             name: base.to_string(),
             nodes: Vec::new(),
             how: how.clone(),
+            inside: Vec::new(),
         });
         s.nodes.push(n);
     }
@@ -294,6 +302,7 @@ pub fn find(rep: &Report) -> Surfaces {
                 name: title.clone().unwrap_or_else(|| owner.clone()),
                 nodes: Vec::new(),
                 how: format!("calls {callee}"),
+                inside: Vec::new(),
             });
             if !s.nodes.contains(&n) {
                 s.nodes.push(n);
@@ -302,27 +311,108 @@ pub fn find(rep: &Report) -> Surfaces {
     }
     list.extend(calls.into_values());
 
-    // Notices: the keys of each configured object of cards.
+    // Notices: the keys of each configured object of cards, each with the components its value draws.
+    let mut problems = Vec::new();
+    let mut from_spec: HashMap<String, &str> = HashMap::new();
     for spec in &rules.notices {
-        let Some((file, export)) = spec.rsplit_once(':') else { continue };
-        let Some(&fi) = rep.built.file_index.get(file) else { continue };
-        for &n in &rep.engine.file_nodes[fi as usize] {
-            if g.node_name[n as usize] != export {
+        let (owner, name, keys) = match notice(rep, spec) {
+            Ok(found) => found,
+            Err(why) => {
+                problems.push(format!("notices: {spec}: {why}"));
                 continue;
             }
-            for key in rep.built.keys.get(&n).into_iter().flatten() {
-                list.push(Surface {
-                    id: format!("notice:{key}"),
-                    kind: "notice",
-                    name: key.clone(),
-                    nodes: vec![n],
-                    how: format!("key of {export}"),
-                });
+        };
+        let fi = g.node_file[owner as usize];
+        let near: Vec<u32> = rep.engine.deps(owner).map(|(t, _)| t).chain(rep.engine.file_nodes[fi as usize].iter().copied()).collect();
+        for (key, drawn) in keys {
+            if let Some(first) = from_spec.get(key) {
+                problems.push(format!("notices: {spec}: `{key}` is already notice:{key}, from {first}"));
+                continue;
             }
+            from_spec.insert(key.clone(), spec);
+            let mut inside: Vec<u32> = drawn
+                .iter()
+                .filter_map(|d| {
+                    let d = d.rsplit('.').next().unwrap_or(d);
+                    near.iter().copied().find(|&t| t != owner && g.node_name[t as usize] == d)
+                })
+                .collect();
+            inside.sort_unstable();
+            inside.dedup();
+            list.push(Surface {
+                id: format!("notice:{key}"),
+                kind: "notice",
+                name: key.clone(),
+                nodes: vec![owner],
+                how: format!("key of {name}"),
+                inside,
+            });
         }
     }
     list.sort_by(|a, b| (KINDS.iter().position(|k| *k == a.kind), &a.id).cmp(&(KINDS.iter().position(|k| *k == b.kind), &b.id)));
-    Surfaces { list }
+    Surfaces { list, problems }
+}
+
+/// The source file a notice spec names: its path from the repo root, from a source root or from the app, with or
+/// without the extension, or the one file whose path ends with it.
+fn notice_file(rep: &Report, file: &str) -> Result<u32, String> {
+    let file = file.trim_start_matches("./").trim_end_matches('/');
+    let idx = &rep.built.file_index;
+    const EXTS: [&str; 7] = ["", ".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"];
+    let mut bases = vec![file.to_string()];
+    let roots = rep.cfg.sources.iter().chain(std::iter::once(&rep.cfg.app));
+    bases.extend(roots.filter(|r| !r.is_empty() && *r != ".").map(|r| format!("{}/{file}", r.trim_end_matches('/'))));
+    for b in &bases {
+        if let Some(&fi) = EXTS.iter().find_map(|e| idx.get(&format!("{b}{e}"))) {
+            return Ok(fi);
+        }
+    }
+    let mut ends: Vec<&str> =
+        idx.keys().filter(|k| EXTS.iter().any(|e| k.ends_with(&format!("/{file}{e}")))).map(String::as_str).collect();
+    ends.sort_unstable();
+    match ends.as_slice() {
+        [one] => Ok(idx[*one]),
+        [] => Err(format!("no source file {file} (give its path from the repo root)")),
+        many => Err(format!("{file} could be {} (give its path from the repo root)", many.join(" or "))),
+    }
+}
+
+/// A notice spec (`file:Name` or `file:Function.name`) resolved to the declaration that holds the object, the
+/// object's name and its keys; or why it matches nothing, naming the part that failed.
+pub fn notice<'r>(rep: &'r Report, spec: &str) -> Result<(u32, &'r str, &'r scan::Keys), String> {
+    let g = &rep.built.graph;
+    let Some((file, name)) = spec.rsplit_once(':') else {
+        return Err("not `file:Name` (as `src/notices.ts:CARDS` or `src/NoticeSlot.tsx:NoticeSlot.cards`)".into());
+    };
+    let fi = notice_file(rep, file)?;
+    let short = rep.short(rep.file(fi));
+    let nodes = &rep.engine.file_nodes[fi as usize];
+    let held = |n: u32, obj: &str| {
+        rep.built.objects.get(&n).and_then(|os| os.iter().find(|(o, _)| o == obj)).map(|(o, keys)| (n, o.as_str(), keys))
+    };
+    let named = |n: &&u32, x: &str| g.node_name[**n as usize] == x;
+    if let Some((func, local)) = name.split_once('.') {
+        let funcs: Vec<u32> = nodes.iter().filter(|n| named(n, func)).copied().collect();
+        if funcs.is_empty() {
+            return Err(format!("{short} declares no {func}"));
+        }
+        return funcs.into_iter().find_map(|n| held(n, local)).ok_or_else(|| format!("{func} in {short} holds no object literal `{local}`"));
+    }
+    // The top-level `const Name = { ... }`, else the one declaration that holds a local object of that name.
+    if let Some(found) = nodes.iter().filter(|n| named(n, name)).find_map(|&n| held(n, name)) {
+        return Ok(found);
+    }
+    let holders: Vec<_> = nodes.iter().filter_map(|&n| held(n, name)).collect();
+    match holders.as_slice() {
+        [one] => Ok(*one),
+        [] if nodes.iter().any(|n| named(&n, name)) => Err(format!("{name} in {short} is not an object literal")),
+        [] => Err(format!("{short} has no object `{name}`")),
+        many => Err(format!(
+            "{} declarations of {short} hold `{name}` ({}): write `Function.{name}`",
+            many.len(),
+            many.iter().map(|(n, ..)| g.node_name[*n as usize].as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
 }
 
 /// A surface's place in the app: the screens that draw one of its nodes.
@@ -382,6 +472,12 @@ impl Surfaces {
         if self.list.is_empty() {
             println!("{}", rep.d("None found. [surfaces] in waterline.toml names the primitives, calls and notice cards."));
         }
+        if !self.problems.is_empty() {
+            println!("\n{}", rep.b(&format!("Problems with [surfaces]: {}", self.problems.len())));
+            for p in &self.problems {
+                println!("  {p}");
+            }
+        }
     }
 
     fn entry(&self, rep: &Report, s: &Surface, chains: bool) -> Value {
@@ -416,6 +512,7 @@ impl Surfaces {
             "waterline": crate::report::VERSION,
             "surfaces": self.list.iter().map(|s| self.entry(rep, s, false)).collect::<Vec<_>>(),
             "edges": edges.all_json(rep, self),
+            "problems": self.problems,
         })
     }
 

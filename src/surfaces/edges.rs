@@ -92,6 +92,11 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
             }
         }
     }
+    // A notice is shown by the declaration that holds its card.
+    for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.kind == "notice") {
+        let n = s.nodes[0];
+        list.push(Edge { owner: n, line: rep.line_of(n).unwrap_or(1), via: "shows", to: To::Surface(i), trigger: None });
+    }
     Edges { list, locale }
 }
 
@@ -134,8 +139,8 @@ impl<'b> Edges<'b> {
         }
     }
 
-    /// The nodes a move comes from: `screen:<url>` for each screen that draws its declaration, and the surface the
-    /// declaration is part of.
+    /// The nodes a move comes from: `screen:<url>` for each screen that draws its declaration, the surface the
+    /// declaration is part of, and the notices whose card draws it.
     pub fn from_ids(rep: &Report, s: &Surfaces, owner: u32, cache: &mut HashMap<u32, Vec<String>>) -> Vec<String> {
         cache
             .entry(owner)
@@ -152,6 +157,7 @@ impl<'b> Edges<'b> {
                 out.sort();
                 out.dedup();
                 out.extend(s.list.iter().filter(|x| x.is_named() && x.nodes.contains(&owner)).map(|x| x.id.clone()));
+                out.extend(s.list.iter().filter(|x| x.inside.contains(&owner)).map(|x| x.id.clone()));
                 out
             })
             .clone()

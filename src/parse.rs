@@ -63,8 +63,9 @@ pub struct Decl {
     pub drawn_props: Vec<String>,
     /// Calls that may open a popup, as `surfaces::scan` keeps them: (callee as written, first string argument).
     pub calls: Vec<(String, Option<String>)>,
-    /// The keys of the object literal it is initialised with (`const CARDS = { a: ..., b: ... }`).
-    pub keys: Vec<String>,
+    /// The object literals it holds in a `const`, itself or a local (`const cards = { a: <A />, b: <B /> }`): (name,
+    /// keys, each with the components its value draws).
+    pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
     /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
@@ -745,9 +746,9 @@ pub fn parse(path: &Path, text: &str) -> Module {
             b.m.decls[d].moves.push((line, m.clone()));
         }
     }
-    for (pos, keys) in scan.keys {
+    for (pos, name, keys) in scan.objects {
         for d in owners(pos) {
-            b.m.decls[d].keys = keys.clone();
+            b.m.decls[d].objects.push((name.clone(), keys.clone()));
         }
     }
     let mut sys = crate::system::calls::Calls::default();
