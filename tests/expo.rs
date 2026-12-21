@@ -1114,3 +1114,48 @@ fn a_platform_file_reached_only_through_another_platform_route_is_no_hit() {
     assert_eq!(verify(&v), ["android", "web"], "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn timing_and_chain_come_from_paths_that_run_on_the_platform() {
+    let dir = std::env::temp_dir().join(format!("waterline-platform-timing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        // Row calls `./Menu`: Menu.ios.tsx on ios, Menu.tsx elsewhere. The native route calls it on a press, the web
+        // route while it draws.
+        ("Menu.tsx", "export function show() { return null; }\n"),
+        ("Menu.ios.tsx", "export function show() { return null; }\n"),
+        ("Row.tsx", "import { show } from './Menu';\nexport function open() { return show(); }\n"),
+        ("app/detail.tsx", "import { open } from '../Row';\nexport default function Detail() { return <Pressable onPress={() => open()} />; }\n"),
+        ("app/detail.web.tsx", "import { open } from '../Row';\nexport default function Detail() { return open(); }\n"),
+        // The web layout reads Shared while it draws only behind an ios guard, and on web only on a press.
+        ("Shared.tsx", "export function read() { return null; }\n"),
+        ("Check.tsx", "import { Platform } from 'react-native';\nimport { read } from './Shared';\nexport function Check() { return Platform.OS === 'ios' ? read() : null; }\n"),
+        ("Callback.tsx", "import { read } from './Shared';\nexport function open() { return read(); }\n"),
+        ("app/_layout.tsx", "export default function Layout() { return null; }\n"),
+        ("app/_layout.web.tsx", "import { Check } from '../Check';\nimport { open } from '../Callback';\nexport default function Layout() { return <Pressable onPress={() => open()}><Check /></Pressable>; }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+    let files = |hit: &Value| -> Vec<String> { hit["chain"].as_array().unwrap().iter().map(|s| s["file"].as_str().unwrap().to_string()).collect() };
+
+    let (v, _) = run_in(&dir, &["Menu.ios.tsx:show"]);
+    let hit = &v["draws"][0];
+    assert_eq!((hit["platform"].as_str(), hit["timing"].as_str()), (Some("ios"), Some("later")), "{v}");
+    assert_eq!(files(hit), ["app/detail.tsx", "Row.tsx", "Menu.ios.tsx"]);
+    // The plain file draws on web, so its earliest timing is render, through the web route.
+    let (v, _) = run_in(&dir, &["Menu.tsx:show"]);
+    assert_eq!(v["draws"][0]["timing"], "render", "{v}");
+    assert_eq!(files(&v["draws"][0])[0], "app/detail.web.tsx");
+
+    let (v, _) = run_in(&dir, &["Shared.tsx:read"]);
+    let layout = &v["layouts_draw"][0];
+    assert_eq!(layout["file"], "app/_layout.web.tsx", "{v}");
+    assert_eq!((layout["platform"].as_str(), layout["timing"].as_str()), (Some("web"), Some("later")), "{v}");
+    assert_eq!(files(layout), ["app/_layout.web.tsx", "Callback.tsx", "Shared.tsx"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
