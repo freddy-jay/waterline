@@ -2,6 +2,9 @@
 //! component's name (`StepButton` for `Button`, or `Card` in another file), and it neither uses the component nor is
 //! used by it. Its screens say how much a move to the shared component would reach. A name is a hint, not proof: a
 //! copy with another name is missed, and a candidate can be a different thing that shares a name.
+//!
+//! A platform version of the component (`Picker.ios.tsx` next to `Picker.tsx`, same export) is not a lookalike: it is
+//! the same component on another platform. Those are listed apart, to check for parity, and left out of the count.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -22,6 +25,8 @@ pub struct Candidate {
 pub struct Group {
     pub of: u32,
     pub candidates: Vec<Candidate>,
+    /// The same component in a file for another platform: same directory, stem and export.
+    pub variants: Vec<Candidate>,
 }
 
 pub struct Lookalikes {
@@ -35,6 +40,22 @@ fn is_component(name: &str) -> bool {
 /// `useTheme`: `use` and a capital.
 fn is_hook(name: &str) -> bool {
     name.strip_prefix("use").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// `ui/Picker` and its platform (`ios`), or none: `ui/Picker.ios.tsx`, `ui/Picker.tsx`.
+fn platform_stem(f: &str) -> (&str, Option<&'static str>) {
+    let stem = f.rsplit_once('.').map_or(f, |(s, _)| s);
+    match waterline_core::platform_of(f) {
+        Some(p) => (&stem[..stem.len() - p.len() - 1], Some(p)),
+        None => (stem, None),
+    }
+}
+
+/// True when two files are one module for different platforms: `ui/Picker.tsx` and `ui/Picker.ios.tsx`, or
+/// `Picker.ios.tsx` and `Picker.android.tsx`.
+fn platform_twins(a: &str, b: &str) -> bool {
+    let ((sa, pa), (sb, pb)) = (platform_stem(a), platform_stem(b));
+    sa == sb && pa != pb
 }
 
 fn component_file(f: &str) -> bool {
@@ -115,6 +136,19 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
                     && !used.contains(&n)
             })
             .collect();
+        // The same export in a platform file of the same module is the component itself on another platform.
+        let (variants, names): (Vec<u32>, Vec<u32>) =
+            names.into_iter().partition(|&n| g.node_name[n as usize] == *name && platform_twins(file_of(n), file_of(s)));
+        let candidate = |n: u32| {
+            let impact = rep.engine.impact(&[n]);
+            let urls: BTreeSet<String> = impact.draws.iter().map(|h| g.screens[h.screen as usize].url.clone()).collect();
+            Candidate {
+                node: n,
+                screens: impact.draws.len(),
+                urls: urls.into_iter().collect(),
+                shares: parts(rep, n).intersection(&own).cloned().collect(),
+            }
+        };
         // One that uses another candidate (`VariantChip` around a local `Chip`) builds on that one: only the inner one
         // is listed.
         let set: HashSet<u32> = names.iter().copied().collect();
@@ -122,23 +156,23 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
             .iter()
             .copied()
             .filter(|&n| reach(rep, &[n], None).iter().all(|m| *m == n || !set.contains(m)))
-            .map(|n| {
-                let impact = rep.engine.impact(&[n]);
-                let urls: BTreeSet<String> = impact.draws.iter().map(|h| g.screens[h.screen as usize].url.clone()).collect();
-                Candidate {
-                    node: n,
-                    screens: impact.draws.len(),
-                    urls: urls.into_iter().collect(),
-                    shares: parts(rep, n).intersection(&own).cloned().collect(),
-                }
-            })
+            .map(candidate)
             .collect();
+        let variants: Vec<Candidate> = variants.into_iter().map(candidate).collect();
         // Built from the same parts first (a name alone is often a wrapper of something else), then the most screens.
         let key = |c: &Candidate| (c.shares.is_empty(), std::cmp::Reverse(c.screens), rep.decl_id(c.node));
         candidates.sort_by_key(key);
-        groups.push(Group { of: s, candidates });
+        groups.push(Group { of: s, candidates, variants });
     }
     Lookalikes { groups }
+}
+
+fn screens_text(n: usize) -> String {
+    match n {
+        0 => "no screen".to_string(),
+        1 => "1 screen".to_string(),
+        k => format!("{k} screens"),
+    }
 }
 
 impl Lookalikes {
@@ -167,16 +201,22 @@ impl Lookalikes {
                 }
                 let n = &rep.built.graph.node_name[c.node as usize];
                 let at = format!("{}:{}", rep.file(rep.built.graph.node_file[c.node as usize]), rep.line_of(c.node).unwrap_or(1));
-                let screens = match c.screens {
-                    0 => "no screen".to_string(),
-                    1 => "1 screen".to_string(),
-                    k => format!("{k} screens"),
-                };
-                println!("  {n}  {}  {screens}", rep.d(&at));
+                println!("  {n}  {}  {}", rep.d(&at), screens_text(c.screens));
                 println!("    {}", rep.d(&Self::reason(rep, grp.of, c)));
             }
             if grp.candidates.len() > limit {
                 println!("  {}", rep.d(&format!("+{} more (--all lists them)", grp.candidates.len() - limit)));
+            }
+            if !grp.variants.is_empty() {
+                println!(
+                    "\n{}",
+                    rep.b(&format!("Platform versions of {name}: {} (the same component for another platform: check parity, not a duplicate)", grp.variants.len()))
+                );
+                for c in &grp.variants {
+                    let f = rep.file(rep.built.graph.node_file[c.node as usize]);
+                    let on = waterline_core::platform_of(f).unwrap_or("other platforms");
+                    println!("  {name}  {}  {on}, {}", rep.d(&format!("{f}:{}", rep.line_of(c.node).unwrap_or(1))), screens_text(c.screens));
+                }
             }
         }
         if self.groups.is_empty() {
@@ -203,9 +243,36 @@ impl Lookalikes {
                             "strength": if c.shares.is_empty() { "name" } else { "parts" },
                             "reason": Self::reason(rep, grp.of, c),
                         })).collect::<Vec<_>>(),
+                        "platform_variants": grp.variants.iter().map(|c| {
+                            let f = rep.file(rep.built.graph.node_file[c.node as usize]);
+                            json!({
+                                "id": rep.decl_id(c.node),
+                                "file": f,
+                                "line": rep.line_of(c.node),
+                                "platform": waterline_core::platform_of(f),
+                                "screens": c.screens,
+                                "url_count": c.urls.len(),
+                                "urls": c.urls.iter().take(10).collect::<Vec<_>>(),
+                            })
+                        }).collect::<Vec<_>>(),
                     })
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_twins_need_one_module_and_another_platform() {
+        assert!(platform_twins("ui/Picker.tsx", "ui/Picker.ios.tsx"));
+        assert!(platform_twins("ui/Picker.ios.tsx", "ui/Picker.tsx"));
+        assert!(platform_twins("ui/Picker.ios.tsx", "ui/Picker.android.tsx"));
+        assert!(!platform_twins("ui/Picker.tsx", "local/Picker.tsx"));
+        assert!(!platform_twins("ui/Picker.tsx", "ui/Picker.tsx"));
+        assert!(!platform_twins("ui/Picker.tsx", "ui/StepPicker.ios.tsx"));
     }
 }

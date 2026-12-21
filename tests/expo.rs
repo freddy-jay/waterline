@@ -1339,3 +1339,41 @@ fn surfaces_are_nodes_with_the_screens_that_show_them() {
     assert!(t.contains("sheet: 2") && t.contains("notice:streak"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn lookalikes_list_platform_versions_apart() {
+    let dir = std::env::temp_dir().join(format!("waterline-lookalike-variants-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("app/detail.tsx", "import { Picker } from '../ui/Picker';\nexport default function Page() { return <Picker />; }\n"),
+        ("app/other.tsx", "import { Picker } from '../local/Picker';\nexport default function Page() { return <Picker />; }\n"),
+        ("ui/Picker.tsx", "export function Picker() { return null; }\n"),
+        ("ui/Picker.ios.tsx", "export function Picker() { return null; }\n"),
+        // Another module with the same name: an ordinary candidate.
+        ("local/Picker.tsx", "export function Picker() { return null; }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+    let ids = |v: &Value, key: &str| -> Vec<String> {
+        v["lookalikes"][0][key].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect()
+    };
+    // Both directions: the plain file's iOS version, and the iOS file's plain version.
+    for (target, twin, platform) in [
+        ("ui/Picker.tsx:Picker", "ui/Picker.ios.tsx:Picker", Some("ios")),
+        ("ui/Picker.ios.tsx:Picker", "ui/Picker.tsx:Picker", None),
+    ] {
+        let (v, code) = run_in(&dir, &[target, "--lookalikes"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(ids(&v, "candidates"), ["local/Picker.tsx:Picker"], "{target}: {v}");
+        assert_eq!(ids(&v, "platform_variants"), [twin], "{target}: {v}");
+        assert_eq!(v["lookalikes"][0]["platform_variants"][0]["platform"].as_str(), platform);
+    }
+    let t = text_in(&dir, &["ui/Picker.tsx:Picker", "--lookalikes"]);
+    assert!(t.contains("Lookalikes of Picker: 1") && t.contains("Platform versions of Picker: 1"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
