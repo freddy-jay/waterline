@@ -1,0 +1,54 @@
+name: Wrong result
+description: A missed or extra screen, a wrong edge or chain, a false "unused", a wrong conflict or boundary finding.
+labels: [wrong-result]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public. Do not paste private source code: give file:line references and, if needed, a small
+        renamed example that shows the same shape.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `waterline --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Missed reach (a screen or file it should list)
+        - Extra reach (a screen or file it should not list)
+        - Wrong timing or kind (draws, data only, later, types only)
+        - False "unused"
+        - Wrong conflict or landing order (--conflicts)
+        - Wrong boundary or cycle (--architecture)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: got
+    attributes:
+      label: What it said
+      description: The relevant part of the output (`--json` preferred), including the chain it shows.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: |
+        The file:line chain that proves the right answer, for example
+        `src/app/home.tsx:12 renders Card` -> `src/components/Card.tsx:5 imports Button`.
+    validations:
+      required: true

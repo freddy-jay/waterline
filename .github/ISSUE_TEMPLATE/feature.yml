@@ -1,0 +1,16 @@
+name: Feature request
+description: Something waterline should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you were doing, and where waterline fell short. A real case beats a general idea.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What it should do or print instead.
