@@ -151,3 +151,101 @@ fn playwright_files_hold_the_web_visits_and_keep_the_apps_own_opener() {
     assert_eq!(read("waterline.spec.ts"), spec);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An app of one screen that draws `PhoneOnly` and `Wide` as `body` says, planned for `args`:
+/// each visit's window or device, with the changes it covers.
+fn visits(tag: &str, head: &str, body: &str, args: &[&str]) -> Vec<(String, Vec<String>)> {
+    let dir = std::env::temp_dir().join(format!("waterline-visits-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |f: &str, t: &str| {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    };
+    write("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#);
+    write("waterline.toml", "[verify]\nplatforms = [\"ios\", \"android\", \"web\"]\n");
+    write("PhoneOnly.tsx", "import { TextInput } from 'react-native';\nexport function PhoneOnly() { return <TextInput accessibilityLabel=\"note\" /> }\n");
+    write("Wide.tsx", "import { Text } from 'react-native';\nexport function Wide() { return <Text>Wide</Text> }\n");
+    write("WideToo.tsx", "import { PhoneOnly } from './PhoneOnly';\nexport function WideToo() { return <PhoneOnly /> }\n");
+    write(
+        "useLayout.ts",
+        "import { useWindowDimensions } from 'react-native';\nconst WIDE = 600;\nexport function useLayout() {\n  const { width: w } = useWindowDimensions();\n  return { phone: w < WIDE, kind: kindOf() };\n}\nexport function kindOf() {\n  const { width } = useWindowDimensions();\n  if (width < WIDE) return 'compact';\n  return 'regular';\n}\n",
+    );
+    write("usePointer.ts", "export function usePointer() { return false }\n");
+    write("usePointer.web.ts", "import { useWindowDimensions } from 'react-native';\nexport const usePointer = () => useWindowDimensions().width >= 1024;\n");
+    write(
+        "app/index.tsx",
+        &format!(
+            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ PhoneOnly }} from '../PhoneOnly';\nimport {{ Wide }} from '../Wide';\nimport {{ WideToo }} from '../WideToo';\nimport {{ useLayout }} from '../useLayout';\nimport {{ usePointer }} from '../usePointer';\nexport default function Home(props) {{\n  {head}\n  {body}\n}}\n"
+        ),
+    );
+    let mut a = vec!["--scenarios"];
+    a.extend_from_slice(args);
+    let v = run_in(&dir, &a).0;
+    std::fs::remove_dir_all(&dir).unwrap();
+    // A platform without a visit is named.
+    let planned = |p: &str| v["scenarios"].as_array().unwrap().iter().any(|s| s["platforms"].as_array().unwrap().contains(&json!(p)));
+    let never: Vec<&str> = v["never_shown"].as_array().unwrap().iter().flat_map(|n| n["platforms"].as_array().unwrap()).map(|p| p.as_str().unwrap()).collect();
+    assert!(never.iter().all(|p| !planned(p)), "{v:#}");
+    assert_eq!(never.is_empty(), tag != "platform", "{tag}: {v:#}");
+    v["scenarios"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{v:#}"))
+        .iter()
+        .map(|s| {
+            let window = s["device"].as_str().map_or_else(|| s["viewport"]["width"].to_string(), String::from);
+            (window, s["covers"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().split(':').nth(1).unwrap().to_string()).collect())
+        })
+        .collect()
+}
+
+fn windows(tag: &str, head: &str, body: &str) -> Vec<String> {
+    visits(tag, head, body, &["PhoneOnly.tsx:PhoneOnly"]).into_iter().map(|v| v.0).collect()
+}
+
+const SIZE: &str = "const { width } = useWindowDimensions();";
+
+#[test]
+fn a_width_that_hides_the_change_gets_no_visit() {
+    // The iOS test leaves the web out as well.
+    let head = format!("{SIZE} const regular = width >= 600; const phone = Platform.OS === 'ios' && !regular;");
+    assert_eq!(windows("and", &head, "return phone ? <PhoneOnly /> : null;"), ["phone"]);
+    for (tag, head, body) in [
+        ("direct", SIZE.to_string(), "return width < 600 ? <PhoneOnly /> : null;"),
+        ("named", format!("{SIZE} const phone = width < 600;"), "return phone ? <PhoneOnly /> : null;"),
+        ("early", format!("{SIZE} const wide = width >= 600;"), "if (wide) return null;\n  return <PhoneOnly />;"),
+        ("hook", "const { phone } = useLayout();".into(), "return phone && <PhoneOnly />;"),
+        ("member", "const layout = useLayout();".into(), "return layout.kind === 'compact' ? <PhoneOnly /> : null;"),
+    ] {
+        assert_eq!(windows(tag, &head, body), ["320", "phone"], "{tag}");
+    }
+    let head = format!("{SIZE} const phone = width < 600;");
+    assert_eq!(windows("wide-only", &head, "return phone ? null : <PhoneOnly />;"), ["600", "tablet"]);
+}
+
+#[test]
+fn a_hook_is_read_in_the_file_of_the_platform() {
+    // False on phones and tablets, a wide window on the web.
+    let head = "const pointer = usePointer();";
+    assert_eq!(windows("platform", head, "return pointer ? <PhoneOnly /> : null;"), ["1024"]);
+    assert_eq!(windows("platform-not", head, "return pointer ? null : <PhoneOnly />;"), ["320", "phone"]);
+}
+
+#[test]
+fn a_width_stays_when_another_way_draws_the_change_or_the_test_cannot_be_read() {
+    let all = ["320", "600", "phone", "tablet"];
+    let head = format!("{SIZE} const phone = width < 600;");
+    assert_eq!(windows("both", &head, "return phone ? <PhoneOnly /> : <WideToo />;"), all);
+    assert_eq!(windows("same", &head, "return phone ? <PhoneOnly /> : <PhoneOnly />;"), all);
+    assert_eq!(windows("or", &head, "return phone || props.open ? <PhoneOnly /> : null;"), all);
+    // The phone of an inner function is its own.
+    let head = format!("{SIZE} const phone = width < 600; const f = (phone) => phone;");
+    assert_eq!(windows("shadow", &head, "return phone ? <PhoneOnly /> : null;"), all);
+}
+
+#[test]
+fn a_visit_covers_only_the_changes_its_width_shows() {
+    let head = format!("{SIZE} const phone = width < 600;");
+    let v = visits("split", &head, "return phone ? <PhoneOnly /> : <Wide />;", &["PhoneOnly.tsx:PhoneOnly", "Wide.tsx:Wide"]);
+    let v: Vec<(&str, Vec<&str>)> = v.iter().map(|(w, c)| (w.as_str(), c.iter().map(String::as_str).collect())).collect();
+    assert_eq!(v, [("320", vec!["PhoneOnly"]), ("600", vec!["Wide"]), ("phone", vec!["PhoneOnly"]), ("tablet", vec!["Wide"])]);
+}

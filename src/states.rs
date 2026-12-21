@@ -125,7 +125,7 @@ impl Report<'_> {
             for (test, holds, line) in first.iter().filter(|a| !a.0.is_empty()) {
                 if rest.iter().all(|u| u.iter().any(|a| a.0 == *test && a.1 == *holds)) {
                     let file = self.file(self.built.graph.node_file[w[0] as usize]).to_string();
-                    out.push(crate::scenarios::Need { test: test.clone(), holds: *holds, file, line: *line });
+                    out.push(crate::scenarios::Need { test: test.clone(), holds: *holds, file, line: *line, site: w[0] });
                 }
             }
         }
@@ -390,7 +390,7 @@ fn returns(s: &Statement) -> bool {
 }
 
 /// A test as text without spaces or parentheses, and whether an odd number of `!` was stripped from it.
-fn test_text(e: &Expression, text: &str) -> (String, bool) {
+pub(crate) fn test_text(e: &Expression, text: &str) -> (String, bool) {
     let mut e = e.without_parentheses();
     let mut flip = false;
     while let Expression::UnaryExpression(u) = e {

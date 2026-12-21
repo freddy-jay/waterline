@@ -11,8 +11,9 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use rayon::prelude::*;
-use waterline_core::{INIT, LATER, TYPE_ONLY};
+use waterline_core::{INIT, LATER, PLATFORM_BITS, TYPE_ONLY};
 
+use super::widths::{Ex, bound, given, returned};
 use crate::parse::static_string;
 use crate::report::Report;
 
@@ -97,8 +98,24 @@ struct RawField {
     max: Option<Num>,
 }
 
+/// A constant or a parameter, and what it holds.
+pub(super) struct Binding {
+    pub name: String,
+    pub line: u32,
+    pub holds: Ex,
+    /// Outside every function.
+    pub top: bool,
+}
+
+/// A test markup can hang on, as `states` writes it: without a leading `!`.
+pub(super) struct Test {
+    pub text: String,
+    pub line: u32,
+    pub holds: Ex,
+}
+
 #[derive(Default)]
-struct Raw {
+pub(super) struct Raw {
     compares: Vec<Compare>,
     fields: Vec<RawField>,
     states: Vec<(u32, &'static str, String)>,
@@ -109,7 +126,11 @@ struct Raw {
     /// Numbers with a name: `const WIDE = 600`, `const screens = { md: 768 }` as `screens.md`.
     consts: HashMap<String, f64>,
     /// Local name to the imported one.
-    imports: HashMap<String, String>,
+    pub(super) imports: HashMap<String, String>,
+    pub(super) bindings: Vec<Binding>,
+    pub(super) tests: Vec<Test>,
+    /// What each top-level function returns.
+    pub(super) functions: HashMap<String, Ex>,
     line_starts: Vec<u32>,
 }
 
@@ -166,7 +187,7 @@ fn num_of(e: &Expression) -> Option<Num> {
 }
 
 /// The widths of a media query's `min-width` and `max-width`: (width, the wider layout starts at the next one).
-fn media_widths(s: &str) -> Vec<(f64, bool)> {
+pub(super) fn media_widths(s: &str) -> Vec<(f64, bool)> {
     let mut out = Vec::new();
     for (key, next) in [("min-width", false), ("max-width", true)] {
         for (i, _) in s.match_indices(key) {
@@ -228,6 +249,8 @@ fn state_of(test: &str) -> Option<&'static str> {
 
 struct Reader<'t> {
     text: &'t str,
+    /// How many functions the walk is in.
+    deep: u32,
     raw: Raw,
 }
 
@@ -258,8 +281,33 @@ impl Reader<'_> {
         }
     }
 
+    fn branch(&mut self, e: &Expression) {
+        let mut inner = e.without_parentheses();
+        while let Expression::UnaryExpression(u) = inner
+            && u.operator == UnaryOperator::LogicalNot
+        {
+            inner = u.argument.without_parentheses();
+        }
+        let (text, _) = crate::states::test_text(e, self.text);
+        self.raw.tests.push(Test { text, line: self.raw.line(e.span().start), holds: Ex::of(inner) });
+    }
+
+    fn bind(&mut self, id: &BindingPattern, holds: Ex) {
+        let (line, top) = (self.raw.line(id.span().start), self.deep == 0);
+        self.raw.bindings.extend(bound(id, holds).into_iter().map(|(name, holds)| Binding { name, line, holds, top }));
+    }
+
+    fn function(&mut self, f: &Function) {
+        if let (Some(id), Some(b)) = (&f.id, &f.body) {
+            self.raw.functions.insert(id.name.to_string(), returned(&b.statements));
+        }
+    }
+
     fn constant(&mut self, d: &VariableDeclarator) {
         let Some(name) = d.id.get_identifier_name() else { return };
+        if let Some(e @ (Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))) = &d.init {
+            self.raw.functions.insert(name.to_string(), given(e));
+        }
         let mut init = d.init.as_ref().map(Expression::without_parentheses);
         while let Some(Expression::TSAsExpression(a)) = init {
             init = Some(a.expression.without_parentheses());
@@ -302,6 +350,31 @@ fn returns_markup(s: &Statement) -> bool {
 }
 
 impl<'a> Visit<'a> for Reader<'_> {
+    fn visit_function(&mut self, f: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
+        self.deep += 1;
+        walk::walk_function(self, f, flags);
+        self.deep -= 1;
+    }
+
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        self.deep += 1;
+        walk::walk_arrow_function_expression(self, f);
+        self.deep -= 1;
+    }
+
+    fn visit_formal_parameter(&mut self, p: &FormalParameter<'a>) {
+        self.bind(&p.pattern, Ex::Unknown);
+        walk::walk_formal_parameter(self, p);
+    }
+
+    fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+        for d in &v.declarations {
+            let holds = d.init.as_ref().filter(|_| v.kind == VariableDeclarationKind::Const).map_or(Ex::Unknown, Ex::of);
+            self.bind(&d.id, holds);
+        }
+        walk::walk_variable_declaration(self, v);
+    }
+
     fn visit_binary_expression(&mut self, b: &BinaryExpression<'a>) {
         let pos = b.span.start;
         let side = match b.operator {
@@ -343,6 +416,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         if draws(&c.consequent) || draws(&c.alternate) {
             self.test(&c.test);
         }
+        self.branch(&c.test);
         walk::walk_conditional_expression(self, c);
     }
 
@@ -350,6 +424,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         if l.operator == LogicalOperator::And && draws(&l.right) {
             self.test(&l.left);
         }
+        self.branch(&l.left);
         walk::walk_logical_expression(self, l);
     }
 
@@ -357,6 +432,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         if returns_markup(&s.consequent) {
             self.test(&s.test);
         }
+        self.branch(&s.test);
         walk::walk_if_statement(self, s);
     }
 
@@ -452,7 +528,7 @@ fn read(root: &Path, file: &str) -> Option<Raw> {
     if ret.fatal_error {
         return None;
     }
-    let mut r = Reader { text: &text, raw: Raw::default() };
+    let mut r = Reader { text: &text, deep: 0, raw: Raw::default() };
     r.raw.line_starts = std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     for st in &ret.program.body {
         match st {
@@ -463,12 +539,13 @@ fn read(root: &Path, file: &str) -> Option<Raw> {
                     }
                 }
             }
+            Statement::FunctionDeclaration(f) => r.function(f),
             Statement::VariableDeclaration(v) => v.declarations.iter().for_each(|d| r.constant(d)),
-            Statement::ExportDeclaration(e) => {
-                if let Declaration::VariableDeclaration(v) = &e.declaration {
-                    v.declarations.iter().for_each(|d| r.constant(d));
-                }
-            }
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(v) => v.declarations.iter().for_each(|d| r.constant(d)),
+                Declaration::FunctionDeclaration(f) => r.function(f),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -489,6 +566,12 @@ fn names_number(n: &str) -> bool {
 /// The files one run has read: two screens that share declarations parse a file once.
 #[derive(Default)]
 pub struct Read(HashMap<u32, Option<Raw>>);
+
+impl Read {
+    pub(super) fn of(&self, file: u32) -> Option<&Raw> {
+        self.0.get(&file)?.as_ref()
+    }
+}
 
 /// The declarations whose source matters to `changed` on a screen, each with its distance: down from the change through
 /// all it runs while drawing, and from the declarations between the screen and it (`above`) through hooks, helpers and
@@ -529,8 +612,20 @@ fn around(rep: &Report, changed: &[u32], above: &[u32]) -> Vec<(u32, u32, bool)>
     order
 }
 
+/// All platforms, as `mask_of_name` gives one.
+const ANY: u8 = u8::MAX;
+
+/// What `node` uses by this name, in the file it has on one of these platforms (`usePointer.web.ts`).
+pub(super) fn used(rep: &Report, node: u32, name: &str, on: u8) -> Option<u32> {
+    let here = |flags: u32| {
+        let p = ((flags & PLATFORM_BITS) >> 3) as u8;
+        p == 0 || p & on != 0
+    };
+    rep.engine.deps(node).find(|&(t, flags)| here(flags) && rep.built.graph.node_name[t as usize] == name).map(|d| d.0)
+}
+
 /// A named number, looked up in the file and then where its import leads.
-fn value(rep: &Report, read: &Read, node: u32, name: &str) -> Option<f64> {
+pub(super) fn value(rep: &Report, read: &Read, node: u32, name: &str, on: u8) -> Option<f64> {
     let g = &rep.built.graph;
     let raw = read.0.get(&g.node_file[node as usize])?.as_ref()?;
     if let Some(v) = raw.consts.get(name) {
@@ -540,7 +635,7 @@ fn value(rep: &Report, read: &Read, node: u32, name: &str) -> Option<f64> {
     let imported = raw.imports.get(head)?;
     let mut at = node;
     for _ in 0..4 {
-        at = rep.engine.deps(at).map(|(t, _)| t).find(|&t| g.node_name[t as usize] == *imported)?;
+        at = used(rep, at, imported, on)?;
         let key = tail.map_or(imported.clone(), |t| format!("{imported}.{t}"));
         if let Some(Some(r)) = read.0.get(&g.node_file[at as usize])
             && let Some(v) = r.consts.get(&key)
@@ -581,7 +676,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32])
         for c in raw.compares.iter().filter(|c| (c.window || window) && inside(c.pos)) {
             let v = match &c.num {
                 Num::Is(v) => Some(*v),
-                Num::Name(s) => value(rep, read, n, s),
+                Num::Name(s) => value(rep, read, n, s, ANY),
             };
             let Some(v) = v.filter(|v| WINDOW.contains(v)) else { continue };
             let at = if c.next { v.floor() as u32 + 1 } else { v.ceil() as u32 };
@@ -606,7 +701,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32])
             }
             let max_length = f.max.as_ref().and_then(|m| match m {
                 Num::Is(v) => Some(*v),
-                Num::Name(s) => value(rep, read, n, s),
+                Num::Name(s) => value(rep, read, n, s, ANY),
             });
             wrapped.push((out.fields.len(), distance));
             out.fields.push(Field {
