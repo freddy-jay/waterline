@@ -391,6 +391,16 @@ With `--json`, an error prints `{ "schema": 1, "waterline", "build", "error": ".
 
 Run the tests with `cargo test`. Each adapter has a small fixture app in `tests/fixtures/`.
 
+### Cloud sessions
+
+Claude Code cloud sessions start from a fresh machine, so they need waterline installed each time. Copy
+`scripts/agent.sh` into the repository as `.claude/waterline.sh`. In a cloud session it installs the pinned release
+binary (checked against its SHA-256) the first time it runs, then runs it: agents call
+`sh .claude/waterline.sh --review` and the like. For the hooks, add them to the committed `.claude/settings.json` with
+`sh "$CLAUDE_PROJECT_DIR/.claude/waterline.sh" hook start` (and `edit`, `commit`, `stop`) as the commands. They run
+only in cloud sessions, so they never double the hooks `waterline hook install` sets up on a computer. Threads of a
+Claude project do not run repository hooks: say in `CLAUDE.md` or `.claude/rules/` when to run it instead.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your
