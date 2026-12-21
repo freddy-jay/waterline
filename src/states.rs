@@ -104,6 +104,47 @@ impl Report<'_> {
         v
     }
 
+    /// What must hold for the last declaration of a chain to draw on its screen: the tests that every use of the next
+    /// declaration sits behind, on one side, where no other way leads from the screen to the change.
+    pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<crate::scenarios::Need> {
+        let mut out = Vec::new();
+        for w in chain.windows(2) {
+            let refs = seen.refs.borrow_mut().entry(w[0]).or_insert_with(|| self.refs_in(w[0]).map(Rc::new)).clone();
+            let Some(uses) = refs.and_then(|r| self.arms_of(seen, &r, w[0], w[1])) else { continue };
+            let Some((first, rest)) = uses.split_first() else { continue };
+            if first.len() < 2 || self.reaches_without(chain[0], chain[chain.len() - 1], (w[0], w[1])) {
+                continue;
+            }
+            for (test, holds, line) in first.iter().filter(|a| !a.0.is_empty()) {
+                if rest.iter().all(|u| u.iter().any(|a| a.0 == *test && a.1 == *holds)) {
+                    let file = self.file(self.built.graph.node_file[w[0] as usize]).to_string();
+                    out.push(crate::scenarios::Need { test: test.clone(), holds: *holds, file, line: *line });
+                }
+            }
+        }
+        out
+    }
+
+    /// True when `from` still draws `to` with the edge `cut` taken away.
+    fn reaches_without(&self, from: u32, to: u32, cut: (u32, u32)) -> bool {
+        let mut seen = HashSet::from([from]);
+        let mut stack = vec![from];
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if self.engine.is_hub(n) {
+                continue;
+            }
+            for (t, flags) in self.engine.deps(n) {
+                if flags & (waterline_core::TYPE_ONLY | waterline_core::LATER) == 0 && (n, t) != cut && seen.insert(t) {
+                    stack.push(t);
+                }
+            }
+        }
+        false
+    }
+
     /// The arms of every reference in `site` to the next node of a chain, or None when none is found.
     fn arms_of(&self, seen: &Seen, refs: &Refs, site: u32, next: u32) -> Option<Vec<Vec<Arm>>> {
         let g = &self.built.graph;

@@ -313,7 +313,8 @@ impl Report<'_> {
         if it.whole_file { self.file(self.built.graph.node_file[it.node as usize]).to_string() } else { self.decl_id(it.node) }
     }
 
-    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
+    /// The rows of a review: one per changed declaration or whole changed file, the widest first, alike ones merged.
+    fn items(&self, seen: &crate::states::Seen, starts: &[u32], changed: &[Changed]) -> Vec<Item> {
         let g = &self.built.graph;
         // A whole changed file is one item; a file changed in places gives one item per changed declaration.
         let whole: BTreeSet<&str> = changed.iter().filter(|c| c.names.is_none()).map(|c| c.file.as_str()).collect();
@@ -329,8 +330,65 @@ impl Report<'_> {
             .collect();
         // Widest first.
         items.sort_by_key(|it| (std::cmp::Reverse(it.impact.draws.len()), it.node));
+        self.merge(seen, items)
+    }
+
+    /// The screens to open to see a change, for `--scenarios`: the ones the review picks, or only the one at `on`. With
+    /// the ids of the changes that no screen draws.
+    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>) -> (Vec<crate::scenarios::Open>, Vec<String>) {
+        let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
-        let items = self.merge(&seen, items);
+        let items = self.items(&seen, starts, changed);
+        let picks: Vec<(&'static str, Vec<(u32, Vec<usize>)>)> = match on {
+            None => self.to_verify(&seen, &items).into_iter().map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers)).collect())).collect(),
+            Some(url) => ["ios", "android", "web"]
+                .into_iter()
+                .map(|plat| {
+                    let mut v: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                    for (i, it) in items.iter().enumerate() {
+                        for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
+                            let s = &g.screens[h.screen as usize];
+                            let of = v.entry(h.screen).or_default();
+                            if (s.url == url || s.id == url) && !of.contains(&i) {
+                                of.push(i);
+                            }
+                        }
+                    }
+                    // One URL shown in several tab stacks is one screen to open.
+                    (plat, v.into_iter().filter(|x| !x.1.is_empty()).take(1).collect())
+                })
+                .collect(),
+        };
+        let mut out: Vec<crate::scenarios::Open> = Vec::new();
+        for (plat, list) in picks {
+            for (screen, covers) in list {
+                let mut changes = Vec::new();
+                let mut chains = Vec::new();
+                for &i in &covers {
+                    changes.extend(items[i].members.iter().copied());
+                    let hit = items[i].impact.draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
+                    chains.extend(hit.min_by_key(|h| h.chain.len()).map(|h| h.chain.clone()));
+                }
+                match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains) {
+                    Some(o) => o.platforms.push(plat),
+                    None => out.push(crate::scenarios::Open {
+                        screen,
+                        platforms: vec![plat],
+                        covers: covers.iter().map(|&i| self.row_id(&items[i])).collect(),
+                        changes,
+                        chains,
+                    }),
+                }
+            }
+        }
+        let none = items.iter().filter(|it| it.impact.draws.is_empty()).map(|it| self.row_id(it)).collect();
+        (out, none)
+    }
+
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
+        let g = &self.built.graph;
+        let seen = crate::states::Seen::new(self);
+        let items = self.items(&seen, starts, changed);
         let verify = self.to_verify(&seen, &items);
         // Why: the shortest chain on the screen picked to check it, so the report shows the path the reviewer opens.
         // The native set first, then web.

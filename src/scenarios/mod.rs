@@ -1,0 +1,413 @@
+//! `--scenarios`: how to check a change, as a short list of concrete visits. Each names a screen, a window width or
+//! device, a language, a user role, an app state and the values to type, and says from which line it knows. Planned from
+//! the graph `--review` builds; nothing is started and no file is written.
+//!
+//! The list stays short: one visit per layout, at the narrowest window that shows it, since that is where a layout
+//! breaks first, with the longest language and extreme values at once. More roles and states add one visit each.
+
+pub mod config;
+mod facts;
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+
+use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
+use facts::{Facts, Field, Read, Switch};
+
+/// The narrowest phone still in use, and the height of the windows opened.
+const NARROWEST: u32 = 320;
+/// Layouts checked per screen: past this, the switches farthest from the change are left out (and counted).
+const LAYOUTS: usize = 5;
+/// A switch from this width on is one a tablet shows.
+const TABLET: std::ops::RangeInclusive<u32> = 481..=1024;
+
+/// One screen that `--review` picked, or that `--on` names.
+pub struct Open {
+    pub screen: u32,
+    pub platforms: Vec<&'static str>,
+    /// The ids of the changes it shows.
+    pub covers: Vec<String>,
+    /// The changed declarations behind them, each with its chain from the screen.
+    pub changes: Vec<u32>,
+    pub chains: Vec<Vec<u32>>,
+}
+
+/// A test on the way from the screen to the change that must hold (or not) for the change to draw.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Need {
+    pub test: String,
+    pub holds: bool,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone)]
+pub enum Window {
+    /// A browser window.
+    Size(u32, u32),
+    /// A phone or tablet, whatever its size.
+    Device(&'static str),
+}
+
+pub struct Scenario {
+    pub id: String,
+    pub screen: u32,
+    pub url: String,
+    /// What to open: the screen's path, or its URL when it has no parameter.
+    pub path: Option<String>,
+    pub platforms: Vec<&'static str>,
+    pub window: Window,
+    pub locale: Option<String>,
+    pub role: Option<String>,
+    pub state: Option<String>,
+    pub needs: Vec<Need>,
+    pub fields: Vec<(Field, String)>,
+    pub covers: Vec<String>,
+    /// Why this visit is in the list.
+    pub why: String,
+    pub switch: Option<Switch>,
+}
+
+pub struct Plan {
+    pub scenarios: Vec<Scenario>,
+    /// States the changed code draws, to reach by hand or name in `[verify]`: per screen URL.
+    pub states: Vec<(String, facts::State)>,
+    /// Roles the source compares with, when `[verify]` lists none.
+    pub roles: Vec<String>,
+    /// Per screen URL: layout switches left out of the list.
+    pub left_out: Vec<(String, usize)>,
+}
+
+/// The app's languages, from locale files in the graph and the usual directories: (code, size), by code.
+fn locales(rep: &Report) -> Vec<(String, u64)> {
+    const DIRS: [&str; 6] = ["locales", "locale", "i18n", "messages", "translations", "lang"];
+    let code = |s: &str| {
+        let (l, r) = s.split_once(['-', '_']).map_or((s, None), |(l, r)| (l, Some(r)));
+        (l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase()) && r.is_none_or(|r| (2..=4).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric())))
+            .then(|| s.to_string())
+    };
+    // `locales/it.json`, `messages/it/common.json`: the code is the file's stem or its directory.
+    let of = |path: &str| -> Option<String> {
+        let parts: Vec<&str> = path.split('/').collect();
+        let at = parts.iter().rposition(|p| DIRS.contains(p))?;
+        let next = parts.get(at + 1)?;
+        code(next.split('.').next().unwrap_or(next))
+    };
+    let mut found: BTreeSet<String> = rep.built.graph.files.iter().filter(|f| of(f).is_some()).cloned().collect();
+    // Files nothing imports by name (`messages/${locale}.json`).
+    let app = &rep.cfg.app;
+    for base in ["", "src", "public", "app"] {
+        for d in DIRS {
+            let dir = [app.as_str(), base, d].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join("/");
+            for e in std::fs::read_dir(rep.cfg.root.join(&dir)).into_iter().flatten().flatten() {
+                let p = format!("{dir}/{}", e.file_name().to_string_lossy());
+                if of(&p).is_none() {
+                    continue;
+                }
+                if e.path().is_dir() {
+                    found.extend(std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|x| format!("{p}/{}", x.file_name().to_string_lossy())));
+                } else {
+                    found.insert(p);
+                }
+            }
+        }
+    }
+    let mut out: std::collections::BTreeMap<String, u64> = Default::default();
+    for f in &found {
+        let size = std::fs::metadata(rep.cfg.root.join(f)).map(|m| m.len()).unwrap_or(0);
+        *out.entry(of(f).unwrap()).or_default() += size;
+    }
+    // Size stands for length, so a script of two or three bytes a letter counts per letter.
+    out.into_iter()
+        .map(|(c, n)| {
+            let per = match &c[..2] {
+                "ja" | "zh" | "ko" | "hi" | "th" | "bn" | "ta" => 3,
+                "ru" | "uk" | "bg" | "el" | "ar" | "he" | "fa" | "sr" => 2,
+                _ => 1,
+            };
+            (c, n / per)
+        })
+        .collect()
+}
+
+/// What the app ships on: `[verify] platforms`, else what its dependencies say. All three when they say nothing.
+fn ships(rep: &Report) -> Vec<&'static str> {
+    let all = ["web", "ios", "android"];
+    if let Some(p) = &rep.cfg.verify.platforms {
+        return all.into_iter().filter(|a| p.iter().any(|p| p == a)).collect();
+    }
+    let deps = crate::config::package_json(&rep.cfg.root.join(&rep.cfg.app)).map(|p| crate::config::dependency_names(&p)).unwrap_or_default();
+    let has = |n: &str| deps.iter().any(|d| d == n);
+    let native = has("react-native") || has("expo");
+    let web = has("react-dom") || has("react-native-web") || has("next");
+    match (web, native) {
+        (true, false) => vec!["web"],
+        (false, true) => vec!["ios", "android"],
+        _ => all.to_vec(),
+    }
+}
+
+/// The value to type in a field: the one `[verify.values]` gives for a word in its name, else the longest it takes.
+fn extreme(f: &Field, values: &std::collections::BTreeMap<String, String>) -> String {
+    let name = f.name.as_deref().unwrap_or(&f.element).to_lowercase();
+    if let Some((_, v)) = values.iter().find(|(k, _)| name.contains(&k.to_lowercase())) {
+        return v.clone();
+    }
+    let n = f.max_length.unwrap_or(if f.numeric { 4 } else { 60 }).clamp(1, 200) as usize;
+    if f.numeric { "9".repeat(n.min(6)) } else { "Wolfeschlegelsteinhausenbergerdorff ".chars().cycle().take(n).collect::<String>().trim_end().to_string() }
+}
+
+fn slug(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for c in parts.join("-").chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// A URL with a parameter (`/post/:id`, `/post/[id]`, `/files/*`) is not one that opens.
+fn opens(url: &str) -> bool {
+    !url.contains([':', '[', '*', '$'])
+}
+
+/// The layouts to check: a start width each, the narrowest first, with the switch it begins at.
+fn layouts(facts: &Facts, widths: Option<&[u32]>, platforms: &[&str]) -> (Vec<(u32, Option<Switch>)>, usize) {
+    if let Some(w) = widths {
+        let set: BTreeSet<u32> = w.iter().copied().chain([NARROWEST]).collect();
+        return (set.into_iter().map(|w| (w, None)).collect(), 0);
+    }
+    let mut near: Vec<&Switch> = facts
+        .switches
+        .iter()
+        .filter(|s| s.at > NARROWEST && platforms.iter().any(|p| waterline_core::label_has(s.platform.as_deref(), p)))
+        .collect();
+    near.sort_by_key(|s| (s.at, s.distance));
+    near.dedup_by_key(|s| s.at);
+    near.sort_by_key(|s| (s.distance, s.at));
+    let left_out = near.len().saturating_sub(LAYOUTS - 1);
+    near.truncate(LAYOUTS - 1);
+    near.sort_by_key(|s| s.at);
+    let mut out = vec![(NARROWEST, None)];
+    out.extend(near.into_iter().map(|s| (s.at, Some(s.clone()))));
+    (out, left_out)
+}
+
+pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
+    let v = &rep.cfg.verify;
+    let found = if v.locales.is_some() { Vec::new() } else { locales(rep) };
+    let codes: Vec<String> = v.locales.clone().unwrap_or_else(|| found.iter().map(|l| l.0.clone()).collect());
+    let longest = v.longest_locale.clone().or_else(|| found.iter().max_by_key(|l| l.1).map(|l| l.0.clone())).or_else(|| codes.last().cloned());
+    // Text that is not translated shows in the usual language, when that is known.
+    let usual = v.locales.as_ref().and_then(|l| l.first().cloned()).or_else(|| codes.iter().find(|c| *c == "en" || c.starts_with("en-") || c.starts_with("en_")).cloned());
+    let ships = ships(rep);
+    let mut read = Read::default();
+    let seen = crate::states::Seen::new(rep);
+    let mut out = Plan { scenarios: Vec::new(), states: Vec::new(), roles: Vec::new(), left_out: Vec::new() };
+    for o in opens_ {
+        let on: Vec<&'static str> = o.platforms.iter().copied().filter(|p| ships.contains(p)).collect();
+        if on.is_empty() {
+            continue;
+        }
+        let s = &rep.built.graph.screens[o.screen as usize];
+        let rule = v.rule(&s.url);
+        let above: Vec<u32> = {
+            let mut v: Vec<u32> = Vec::new();
+            for c in &o.chains {
+                for &n in &c[..c.len().saturating_sub(1)] {
+                    if !v.contains(&n) {
+                        v.push(n);
+                    }
+                }
+            }
+            v
+        };
+        let f = facts::find(rep, &mut read, &o.changes, &above);
+        let needs: BTreeSet<Need> = o.chains.iter().flat_map(|c| rep.needs(&seen, c)).collect();
+        let needs: Vec<Need> = needs.into_iter().collect();
+        let locale = if f.translated { longest.clone() } else { usual.clone() };
+        let roles = rule.and_then(|r| r.roles.as_ref()).unwrap_or(&v.roles);
+        let states = rule.map(|r| r.states.as_slice()).unwrap_or_default();
+        let (bands, left_out) = layouts(&f, v.widths.as_deref(), &["web"]);
+        let native: Vec<&'static str> = on.iter().copied().filter(|p| *p != "web").collect();
+        if left_out > 0 && on.contains(&"web") {
+            out.left_out.push((s.url.clone(), left_out));
+        }
+        for r in &f.roles {
+            if v.roles.is_empty() && !out.roles.contains(r) {
+                out.roles.push(r.clone());
+            }
+        }
+        // The layout whose switch is nearest the change carries the extra roles and states.
+        let main = bands.iter().enumerate().min_by_key(|(_, b)| b.1.as_ref().map_or(u32::MAX, |s| s.distance)).map_or(0, |b| b.0);
+        let mut windows: Vec<(Window, Vec<&'static str>, String, Option<Switch>, bool)> = Vec::new();
+        if on.contains(&"web") {
+            for (i, (w, sw)) in bands.iter().enumerate() {
+                let why = match (sw, i) {
+                    (Some(_), _) => format!("the layout switches at {w} px"),
+                    (None, 0) => "the narrowest phone".to_string(),
+                    (None, _) => format!("{w} px is in [verify] widths"),
+                };
+                windows.push((Window::Size(*w, if *w < 600 { 844 } else { 900 }), vec!["web"], why, sw.clone(), i == main));
+            }
+        }
+        if !native.is_empty() {
+            let (native_bands, _) = layouts(&f, v.widths.as_deref(), &native);
+            let tablet = native_bands.iter().find(|b| TABLET.contains(&b.0) && (b.1.is_some() || v.widths.is_some()));
+            windows.push((Window::Device("phone"), native.clone(), "a phone".into(), None, tablet.is_none()));
+            if let Some((w, sw)) = tablet {
+                windows.push((Window::Device("tablet"), native, format!("a tablet: the layout switches at {w}"), sw.clone(), true));
+            }
+        }
+        let path = rule.and_then(|r| r.path.clone()).or_else(|| opens(&s.url).then(|| s.url.clone()));
+        let mut add = |w: &(Window, Vec<&'static str>, String, Option<Switch>, bool), role: Option<&String>, state: Option<&String>, extra: Option<String>| {
+            let window = match w.0 {
+                Window::Size(w, _) => w.to_string(),
+                Window::Device(d) => d.to_string(),
+            };
+            let base = if s.url == "/" { "home" } else { &s.url };
+            let id = slug(&[base, &window, locale.as_deref().unwrap_or(""), role.map_or("", |r| r), state.map_or("", |r| r)]);
+            let mut unique = id.clone();
+            let mut i = 2;
+            while out.scenarios.iter().any(|o| o.id == unique) {
+                unique = format!("{id}-{i}");
+                i += 1;
+            }
+            out.scenarios.push(Scenario {
+                id: unique,
+                screen: o.screen,
+                url: s.url.clone(),
+                path: path.clone(),
+                platforms: w.1.clone(),
+                window: w.0.clone(),
+                locale: locale.clone(),
+                role: role.cloned(),
+                state: state.cloned(),
+                needs: needs.clone(),
+                fields: f.fields.iter().map(|f| (f.clone(), extreme(f, &v.values))).collect(),
+                covers: o.covers.clone(),
+                why: extra.unwrap_or_else(|| w.2.clone()),
+                switch: w.3.clone(),
+            });
+        };
+        for w in &windows {
+            add(w, roles.first(), states.first(), None);
+        }
+        for w in windows.iter().filter(|w| w.4) {
+            for r in roles.iter().skip(1) {
+                add(w, Some(r), states.first(), Some(format!("another role: {r}")));
+            }
+            for st in states.iter().skip(1) {
+                add(w, roles.first(), Some(st), Some(format!("another state: {st}")));
+            }
+        }
+        for st in f.states {
+            if !out.states.iter().any(|(u, x)| *u == s.url && x.kind == st.kind) {
+                out.states.push((s.url.clone(), st));
+            }
+        }
+    }
+    out
+}
+
+/// Only the screen at `url`, for `--on`.
+pub fn only(rep: &Report, url: &str, opens: Vec<Open>) -> Result<Vec<Open>> {
+    let g = &rep.built.graph;
+    if !g.screens.iter().any(|s| s.url == url || s.id == url) {
+        bail!("no screen {url}: see `waterline --doctor` for the screens found");
+    }
+    if opens.is_empty() {
+        bail!("{url} does not draw the change");
+    }
+    Ok(opens)
+}
+
+impl Plan {
+    pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], uncovered: &[String]) -> Value {
+        json!({
+            "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
+            "commit": rep.commit,
+            "files": changed.iter().map(|c| json!({ "file": c.file, "note": c.note })).collect::<Vec<_>>(),
+            "scenarios": self.scenarios.iter().map(|s| json!({
+                "id": s.id,
+                "screen": rep.screen_json(s.screen),
+                "path": s.path,
+                "platforms": s.platforms,
+                "viewport": match s.window { Window::Size(w, h) => json!({ "width": w, "height": h }), Window::Device(_) => Value::Null },
+                "device": match s.window { Window::Device(d) => json!(d), Window::Size(..) => Value::Null },
+                "locale": s.locale,
+                "role": s.role,
+                "state": s.state,
+                "needs": s.needs.iter().map(|n| json!({ "test": n.test, "holds": n.holds, "file": n.file, "line": n.line })).collect::<Vec<_>>(),
+                "fields": s.fields.iter().map(|(f, v)| json!({
+                    "element": f.element, "name": f.name, "numeric": f.numeric, "max_length": f.max_length,
+                    "value": v, "file": f.file, "line": f.line,
+                })).collect::<Vec<_>>(),
+                "covers": s.covers,
+                "why": s.why,
+                "switch": s.switch.as_ref().map(|w| json!({ "at": w.at, "test": w.test, "file": w.file, "line": w.line })),
+            })).collect::<Vec<_>>(),
+            "states": self.states.iter().map(|(u, s)| json!({ "url": u, "kind": s.kind, "test": s.test, "file": s.file, "line": s.line })).collect::<Vec<_>>(),
+            "roles_in_source": self.roles,
+            "left_out": self.left_out.iter().map(|(u, n)| json!({ "url": u, "switches": n })).collect::<Vec<_>>(),
+            "uncovered": uncovered,
+            "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn text(&self, rep: &Report, uncovered: &[String]) {
+        let n = self.scenarios.len();
+        println!("{}", rep.b(&format!("Scenarios · {n} {}", if n == 1 { "visit" } else { "visits" })));
+        if n == 0 {
+            println!("  No screen draws the change.");
+        }
+        let mut i = 0;
+        while i < n {
+            let first = &self.scenarios[i];
+            let same: Vec<&Scenario> = self.scenarios[i..].iter().take_while(|s| s.screen == first.screen && s.covers == first.covers && s.path == first.path).collect();
+            i += same.len();
+            println!("\n{}  {}", rep.b(&rep.screen_label(first.screen)), rep.d(&format!("shows {}", first.covers.join(", "))));
+            if first.path.is_none() {
+                println!("  {}", rep.d(&format!("needs a path to open: [[verify.screen]] url = {:?}, path = \"...\"", first.url)));
+            }
+            for s in &same {
+                let window = match s.window {
+                    Window::Size(w, h) => format!("{w} x {h}"),
+                    Window::Device(d) => format!("{} {d}", s.platforms.join(", ")),
+                };
+                let more: Vec<&str> = [&s.locale, &s.role, &s.state].into_iter().filter_map(|x| x.as_deref()).collect();
+                let at = s.switch.as_ref().map(|w| format!(" ({} at {}:{})", w.test, rep.short(&w.file), w.line)).unwrap_or_default();
+                println!("  {window}{}  {}", more.iter().map(|m| format!(" · {m}")).collect::<String>(), rep.d(&format!("{}{at}", s.why)));
+            }
+            for n in &first.needs {
+                println!("  first: {} {}  {}", if n.holds { "when" } else { "unless" }, n.test, rep.d(&format!("{}:{}", rep.short(&n.file), n.line)));
+            }
+            for (f, v) in &first.fields {
+                println!("  type {v:?} in {}  {}", f.name.as_ref().map_or(f.element.clone(), |n| format!("{} {n}", f.element)), rep.d(&format!("{}:{}", rep.short(&f.file), f.line)));
+            }
+        }
+        if !self.states.is_empty() {
+            println!("\n{}", rep.b("Also drawn by the change"));
+            for (u, s) in &self.states {
+                println!("  {} on {u}: {}  {}", s.kind, s.test, rep.d(&format!("{}:{}", rep.short(&s.file), s.line)));
+            }
+        }
+        if !self.roles.is_empty() {
+            println!("\nRoles in the source: {}. {}", self.roles.join(", "), rep.d("Set the ones to check in [verify] roles."));
+        }
+        for (u, n) in &self.left_out {
+            println!("\n{u}: {n} more layout {} left out. {}", if *n == 1 { "switch" } else { "switches" }, rep.d("Set [verify] widths to choose."));
+        }
+        if !uncovered.is_empty() {
+            println!("\n{}", rep.b("No scenario: no screen draws it"));
+            for u in uncovered {
+                println!("  {u}");
+            }
+        }
+    }
+}

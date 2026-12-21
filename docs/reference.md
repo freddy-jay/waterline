@@ -126,6 +126,63 @@ the review picks to check, and gives each group its screen and URL counts and th
 lists every screen. Platforms stay apart: a screen that draws A only on iOS and B only on web is in "A only"
 for iOS and "B only" for web, not in "both". The agent hook never runs it.
 
+## Scenarios
+
+`waterline --scenarios` plans how to check a change: a short list of visits, each concrete enough to run. It reads the
+source only. No app starts and no file is written, and it adds a few milliseconds to a `--review`.
+
+```sh
+waterline --scenarios                                     # the branch
+waterline --scenarios components/CartLine.tsx:CartLine    # a declaration
+waterline --scenarios components/CartLine.tsx --on /checkout   # on one screen
+```
+
+```text
+Scenarios · 3 visits
+
+/checkout  shows components/CartLine.tsx:CartLine
+  320 x 844 · de  the narrowest phone
+  700 x 900 · de  the layout switches at 700 px (w >= breakpoints.tablet at lib/useViewport.ts:8)
+  1101 x 900 · de  the layout switches at 1101 px (w > breakpoints.desktop at lib/useViewport.ts:8)
+  first: when cart  app/checkout/page.tsx:6
+  type "9999" in QtyField quantity  components/CartLine.tsx:12
+
+Also drawn by the change
+  loading on /checkout: isLoading  components/CartLine.tsx:9
+```
+
+Each part comes from the code between the screen and the change, and from what the change draws and calls:
+
+- **Screens** are the ones `--review` picks. `--on URL` checks the change on a screen you name.
+- **Widths** are where the layout switches: a window width compared with a number or a named constant, a media query, or
+  a default Tailwind prefix. Each layout gets one visit at the narrowest window that shows it, where it breaks first.
+  A component's own width is not a window width. Five layouts at most; the switches nearest the change win.
+- **Language** is the one with the largest locale file (`locales/de.json`, `messages/de/*.json`) when the text is
+  translated.
+- **Fields** get the longest value they take, from `maxLength` and the keyboard type.
+- **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it.
+- **Also drawn** lists loading, error, empty, disabled and offline branches of the change.
+- On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024.
+
+What the source cannot say goes in `waterline.toml`. Every key is optional.
+
+```toml
+[verify]
+roles = ["customer", "guest"]            # the usual one first; each other role adds one visit
+locales = ["en", "de"]                   # the default first
+longest_locale = "de"
+widths = [700, 1101]                     # in place of the ones read from the source
+platforms = ["web"]                      # in place of what package.json says
+values = { quantity = "9999" }           # by a word in the field's name
+
+[[verify.screen]]
+url = "/orders/[id]"
+path = "/orders/1"                       # a URL with a parameter needs a path to open
+states = ["paid", "refunded"]            # the usual one first; each other state adds one visit
+```
+
+A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file is not seen: list it in `widths`.
+
 ## Tests to run
 
 `--tests` adds the test files that run the change, with a command to run them. It works with files, `--diff` and
@@ -618,6 +675,7 @@ platforms = ["web", "ios", "android", "native"]
 - `[aliases]` adds to or overrides `tsconfig.json` paths. `[packages]` replaces package detection from
   `pnpm-workspace.yaml` or `package.json` workspaces. Map a package name to the directory containing
   the imported source files.
+- `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
   [Refresh after release](#refresh-after-release).
 

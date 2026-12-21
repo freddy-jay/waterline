@@ -100,7 +100,7 @@ pub struct Triggers {
     all: Vec<(u32, Act)>,
 }
 
-fn element_name(n: &JSXElementName) -> Option<String> {
+pub(crate) fn element_name(n: &JSXElementName) -> Option<String> {
     fn member(m: &JSXMemberExpression) -> Option<String> {
         let obj = match &m.object {
             JSXMemberExpressionObject::IdentifierReference(i) => i.name.to_string(),
@@ -117,7 +117,7 @@ fn element_name(n: &JSXElementName) -> Option<String> {
     }
 }
 
-fn attr_name(a: &JSXAttribute) -> String {
+pub(crate) fn attr_name(a: &JSXAttribute) -> String {
     match &a.name {
         JSXAttributeName::Identifier(i) => i.name.to_string(),
         JSXAttributeName::NamespacedName(n) => format!("{}:{}", n.namespace.name, n.name.name),

@@ -19,6 +19,7 @@ mod report;
 mod resolve;
 mod review;
 mod routes;
+mod scenarios;
 mod states;
 mod surfaces;
 mod system;
@@ -148,6 +149,14 @@ struct Cli {
     /// waterline.toml. Works with --json and --all.
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare"])]
     impact: bool,
+    /// Plan how to check a change: a short list of visits, each a screen, a window width where its layout switches, a
+    /// language, a role, a state and extreme values to type, with the source line behind each. Starts nothing. With
+    /// files, --diff, or alone (the branch). Set what the source cannot say in `[verify]`. Works with --json.
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact"])]
+    scenarios: bool,
+    /// With --scenarios: check the change on this screen, not on the smallest set that shows it.
+    #[arg(long, value_name = "URL", requires = "scenarios")]
+    on: Option<String>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -499,7 +508,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // `--brief` or `--review` alone checks the branch, as the hook does.
-    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes) && cli.targets.is_empty()) {
+    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
@@ -571,6 +580,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
         } else {
             system::impact::text(&rep, &label, &imp, cli.all);
+            rep.text_skipped(&skipped);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.scenarios {
+        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref());
+        if let Some(url) = &cli.on {
+            opens = scenarios::only(&rep, url, opens)?;
+        }
+        let plan = scenarios::plan(&rep, &opens);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered)).unwrap());
+        } else {
+            plan.text(&rep, &uncovered);
             rep.text_skipped(&skipped);
         }
         return Ok(ExitCode::SUCCESS);

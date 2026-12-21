@@ -35,6 +35,8 @@ pub struct FileConfig {
     pub system: Option<crate::system::SystemFile>,
     /// For `--review`: things outside the app to refresh when a change reaches what they show (see `refresh`).
     pub refresh: Option<Vec<crate::refresh::EntryFile>>,
+    /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
+    pub verify: Option<crate::scenarios::config::Verify>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,8 @@ pub struct Config {
     pub system: Option<crate::system::System>,
     /// `[[refresh]]` entries, in file order. Empty when none are declared.
     pub refresh: Vec<crate::refresh::Entry>,
+    /// `[verify]`, or its defaults.
+    pub verify: crate::scenarios::config::Verify,
 }
 
 /// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
@@ -215,6 +219,7 @@ impl Config {
         let surfaces = crate::surfaces::Rules::from_file(fc.surfaces)?;
         let system = fc.system.map(crate::system::System::from_file).transpose()?;
         let refresh = crate::refresh::from_file(fc.refresh)?;
+        let verify = fc.verify.unwrap_or_default().check()?;
         Ok(Config {
             root: root.to_path_buf(),
             adapter,
@@ -238,6 +243,7 @@ impl Config {
             surfaces,
             system,
             refresh,
+            verify,
         })
     }
 
@@ -258,11 +264,11 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&strip_jsonc(&text)).ok()
 }
 
-fn package_json(dir: &Path) -> Option<Value> {
+pub fn package_json(dir: &Path) -> Option<Value> {
     read_json(&dir.join("package.json"))
 }
 
-fn dependency_names(p: &Value) -> Vec<String> {
+pub fn dependency_names(p: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for k in ["dependencies", "devDependencies", "peerDependencies"] {
         if let Some(o) = p.get(k).and_then(Value::as_object) {
