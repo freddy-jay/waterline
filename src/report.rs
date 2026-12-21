@@ -50,6 +50,34 @@ impl Skipped {
     }
 }
 
+/// Sections that options add to an answer: `--tests`, `--lookalikes`.
+#[derive(Default)]
+pub struct Extras {
+    pub tests: Option<crate::test_reach::Tests>,
+    pub lookalikes: Option<crate::lookalikes::Lookalikes>,
+}
+
+impl Extras {
+    /// Add the sections to a JSON answer. `compact`: no chains.
+    pub fn add_json(&self, rep: &Report, v: &mut Value, compact: bool) {
+        if let Some(t) = &self.tests {
+            v["tests"] = t.json(rep, compact);
+        }
+        if let Some(l) = &self.lookalikes {
+            v["lookalikes"] = l.json(rep);
+        }
+    }
+
+    pub fn text(&self, rep: &Report, all: bool) {
+        if let Some(t) = &self.tests {
+            t.text(rep, all);
+        }
+        if let Some(l) = &self.lookalikes {
+            l.text(rep, all);
+        }
+    }
+}
+
 pub struct Report<'a> {
     pub cfg: &'a Config,
     pub built: &'a Built,
