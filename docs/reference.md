@@ -229,6 +229,28 @@ export const test = base.extend<{ open: (s: Scenario) => Promise<Page> }>({
 
 [`examples/shop`](../examples/shop) is a complete example that CI runs.
 
+### Run them with Maestro
+
+`waterline --scenarios --maestro .maestro/waterline` writes one flow per phone or tablet visit. Waterline does not run them.
+
+| File | |
+| --- | --- |
+| `waterline-<visit>.yaml` | One visit: opens the screen, types the extreme values, takes a screenshot before and after. Written again on every run. |
+| `waterline.open.yaml` | Opens a visit from `LINK`, `SCREEN_PATH`, `ROLE` and `STATE`. Written once, then yours. |
+| `waterline.type.yaml` | Types `VALUE` in `FIELD`. Written once, then yours: change it when the screen shows another name. |
+
+The app id and link scheme come from `app.json`, or from `app_id` and `scheme` in `[verify]`. Without an id, pass one with
+`-e APP_ID=...`. Maestro sets the language when it starts the device, not in a flow, so each flow is tagged with its device,
+platforms and language:
+
+```sh
+maestro start-device --platform ios --device-locale de_DE
+maestro test --include-tags phone .maestro/waterline
+```
+
+The screenshots are for a person or an agent to read. Maestro gives a flow no positions, so the layout checks of the
+Playwright spec do not run on a device.
+
 ## Tests to run
 
 `--tests` adds the test files that run the change, with a command to run them. It works with files, `--diff` and

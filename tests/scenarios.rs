@@ -249,3 +249,28 @@ fn a_visit_covers_only_the_changes_its_width_shows() {
     let v: Vec<(&str, Vec<&str>)> = v.iter().map(|(w, c)| (w.as_str(), c.iter().map(String::as_str).collect())).collect();
     assert_eq!(v, [("320", vec!["PhoneOnly"]), ("600", vec!["Wide"]), ("phone", vec!["PhoneOnly"]), ("tablet", vec!["Wide"])]);
 }
+
+#[test]
+fn maestro_flows_hold_the_device_visits() {
+    let dir = std::env::temp_dir().join(format!("waterline-maestro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A flow from an earlier plan goes; a file of the app's own with a like name stays.
+    std::fs::write(dir.join("waterline-old.yaml"), "# Written by `waterline --scenarios --maestro`. Do not edit").unwrap();
+    std::fs::write(dir.join("waterline-mine.yaml"), "appId: mine").unwrap();
+    let cfg = dir.join("w.toml");
+    std::fs::write(&cfg, "[verify]\napp_id = \"com.example.app\"\nscheme = \"example\"\n").unwrap();
+    let args = ["--config", cfg.to_str().unwrap(), "--scenarios", "src/components/ui/Button.tsx:Button", "--on", "/about", "--maestro", dir.to_str().unwrap()];
+    run("expo", &args);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+    let flow = read("waterline-about-phone.yaml");
+    for want in ["appId: \"com.example.app\"", "  - \"phone\"", "  - \"android\"", "LINK: \"example:///about\"", "takeScreenshot: \"about-phone-opened\""] {
+        assert!(flow.contains(want), "{want}: {flow}");
+    }
+    assert!(!dir.join("waterline-old.yaml").exists());
+    assert_eq!(read("waterline-mine.yaml"), "appId: mine");
+    std::fs::write(dir.join("waterline.open.yaml"), "# mine").unwrap();
+    run("expo", &args);
+    assert_eq!(read("waterline.open.yaml"), "# mine");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

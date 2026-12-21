@@ -1,0 +1,8 @@
+# Opens a scenario's screen. Written once by `waterline --scenarios --maestro`, then yours: sign in as ${ROLE}, bring the
+# app to ${STATE}, and go to the screen. Waterline never writes this file again.
+# It gets LINK, SCREEN_PATH, ROLE and STATE; one the scenario does not name is an empty string.
+appId: APP_ID
+---
+- launchApp
+- openLink: ${LINK}
+- waitForAnimationToEnd

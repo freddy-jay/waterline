@@ -160,6 +160,9 @@ struct Cli {
     /// With --scenarios: write the web visits as a Playwright spec with layout checks to this directory. Runs nothing.
     #[arg(long, value_name = "DIR", requires = "scenarios")]
     playwright: Option<PathBuf>,
+    /// With --scenarios: write the phone and tablet visits as Maestro flows to this directory. Runs nothing.
+    #[arg(long, value_name = "DIR", requires = "scenarios")]
+    maestro: Option<PathBuf>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -613,6 +616,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let (wrote, n) = scenarios::playwright::write(&plan, dir)?;
             // stdout stays the plan, so --json still parses.
             eprintln!("Wrote {n} Playwright {} to {}: {}", if n == 1 { "test" } else { "tests" }, dir.display(), wrote.join(", "));
+        }
+        if let Some(dir) = &cli.maestro {
+            let (n, once) = scenarios::maestro::write(&rep, &plan, dir)?;
+            let yours = if once.is_empty() { String::new() } else { format!(". Yours to edit: {}", once.join(", ")) };
+            eprintln!("Wrote {n} Maestro {} to {}{yours}", if n == 1 { "flow" } else { "flows" }, dir.display());
         }
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered)).unwrap());

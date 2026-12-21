@@ -22,6 +22,9 @@ pub struct Verify {
     /// Extreme values to type, by a word in the field's name: `weight = "1002.5"`.
     #[serde(default)]
     pub values: BTreeMap<String, String>,
+    /// For Maestro flows: the app's id and its link scheme, in place of the ones in `app.json`.
+    pub app_id: Option<String>,
+    pub scheme: Option<String>,
     /// Per screen: a path to open, and the roles and states that matter there.
     #[serde(default)]
     pub screen: Vec<ScreenRule>,

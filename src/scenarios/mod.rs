@@ -7,6 +7,7 @@
 
 pub mod config;
 mod facts;
+pub mod maestro;
 pub mod playwright;
 mod widths;
 
