@@ -156,7 +156,8 @@ runtime.
 should also move to the shared one. It works with files, `--diff`, `--review` and `--tests`
 (`waterline Button.tsx --tests --lookalikes` answers both before a redesign).
 The same component in a file for another platform (`Button.ios.tsx` next to `Button.tsx`) is listed apart, under
-"Platform versions", to check for parity: it is not counted as a lookalike.
+"Platform versions", to check for parity: it is not counted as a lookalike. A type alias or an interface with a
+matching name (`type Input`, `interface ContactInput`) is never a candidate: it draws nothing.
 
 ```text
 Lookalikes of Button: 2 (a name ending in Button, and no use of it: candidates, not proof)

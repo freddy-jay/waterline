@@ -113,7 +113,8 @@ With `--lookalikes`, the impact and review answers get a `lookalikes` key: one e
 - `of`: the component's id
 - `candidates[]`: `id`, `name`, `file`, `line`, `screens` (how many screens draw it), `url_count`, `urls` (the first
   10), `shares` (components and hooks both use directly), `strength` (`parts` when `shares` is not empty, else
-  `name`), `reason` (one line)
+  `name`), `reason` (one line). Type aliases and interfaces are never candidates; a component on no screen is
+  (`screens: 0`)
 - `platform_variants[]`: the same component for another platform (same directory, file stem and export, another
   platform suffix: `Picker.ios.tsx` for `Picker.tsx`). Not lookalikes, and not in `candidates`: check them for
   parity. `id`, `file`, `line`, `platform` (`ios`, `android`, `web`, `native`, or `null` for the plain file),

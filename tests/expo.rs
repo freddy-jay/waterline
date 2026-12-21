@@ -1490,3 +1490,35 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
     assert!(t.contains("all connect") && t.contains("Link \"Start\" link"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn lookalikes_leave_out_types() {
+    let dir = std::env::temp_dir().join(format!("waterline-lookalike-types-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("app/form.tsx", "import { Input } from '../ui/Input';\nexport default function Form() { return <Input />; }\n"),
+        ("ui/Input.tsx", "export function Input() { return null; }\n"),
+        // A type alias and an interface draw nothing; a component on no screen is still a candidate.
+        (
+            "ui/More.tsx",
+            "type Input = string;\ninterface ContactInput { name: string }\nexport function EmailInput() { return null; }\n",
+        ),
+        // A name that is both a type and a component is the component.
+        ("ui/Phone.tsx", "export type PhoneInput = { n: string };\nexport function PhoneInput() { return null; }\n"),
+        ("ui/Search.tsx", "export default interface SearchInput { q: string }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+    let (v, code) = run_in(&dir, &["ui/Input.tsx:Input", "--lookalikes"]);
+    assert_eq!(code, 0, "{v}");
+    let mut ids: Vec<&str> =
+        v["lookalikes"][0]["candidates"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+    ids.sort();
+    assert_eq!(ids, ["ui/More.tsx:EmailInput", "ui/Phone.tsx:PhoneInput"], "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

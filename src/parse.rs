@@ -67,6 +67,9 @@ pub struct Decl {
     pub keys: Vec<String>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
+    /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
+    /// runs or draws. A name that is also a value (`const Size` and `type Size`) is not.
+    pub ty: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -123,15 +126,20 @@ impl Builder<'_> {
         self.line_starts.partition_point(|&s| s <= pos) as u32
     }
 
-    fn decl(&mut self, name: &str, lines: Span) -> usize {
+    /// The declaration of `name`, made on first use. `ty`: this declaration of it is a type alias or an interface.
+    fn decl(&mut self, name: &str, lines: Span, ty: bool) -> usize {
         let (a, b) = (self.line(lines.start), self.line(lines.end));
         let idx = match self.m.decl_index.get(name) {
-            Some(&i) => i,
+            Some(&i) => {
+                self.m.decls[i].ty &= ty;
+                i
+            }
             None => {
                 let i = self.m.decls.len();
                 self.m.decls.push(Decl {
                     name: name.to_string(),
                     start_line: u32::MAX,
+                    ty,
                     ..Default::default()
                 });
                 self.m.decl_index.insert(name.to_string(), i);
@@ -168,7 +176,7 @@ impl Builder<'_> {
                             || matches!(c.callee.without_parentheses(), Expression::StaticMemberExpression(m) if m.property.name == "createContext")));
                     for id in dec.id.get_binding_identifiers() {
                         let n = id.name.as_str();
-                        let i = self.decl(n, lines);
+                        let i = self.decl(n, lines, false);
                         self.m.decls[i].context |= context;
                         idxs.push(i);
                         if exported {
@@ -197,16 +205,17 @@ impl Builder<'_> {
             Declaration::TSGlobalDeclaration(t) => ("global".into(), t.span),
             Declaration::TSImportEqualsDeclaration(_) => return,
         };
-        let idx = self.decl(&name, lines);
+        let ty = matches!(d, Declaration::TSTypeAliasDeclaration(_) | Declaration::TSInterfaceDeclaration(_));
+        let idx = self.decl(&name, lines, ty);
         self.region(span, vec![idx]);
         if exported {
             self.export(&name, &name);
         }
     }
 
-    fn default_export(&mut self, name: Option<&str>, span: Span, lines: Span) {
+    fn default_export(&mut self, name: Option<&str>, span: Span, lines: Span, ty: bool) {
         let name = name.unwrap_or("default");
-        let idx = self.decl(name, lines);
+        let idx = self.decl(name, lines, ty);
         self.region(span, vec![idx]);
         self.export("default", name);
     }
@@ -289,13 +298,13 @@ impl Builder<'_> {
             }
             Statement::ExportDefaultDeclaration(d) => match &d.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
-                    self.default_export(f.id.as_ref().map(|i| i.name.as_str()), f.span, d.span)
+                    self.default_export(f.id.as_ref().map(|i| i.name.as_str()), f.span, d.span, false)
                 }
                 ExportDefaultDeclarationKind::ClassDeclaration(c) => {
-                    self.default_export(c.id.as_ref().map(|i| i.name.as_str()), c.span, d.span)
+                    self.default_export(c.id.as_ref().map(|i| i.name.as_str()), c.span, d.span, false)
                 }
                 ExportDefaultDeclarationKind::TSInterfaceDeclaration(t) => {
-                    self.default_export(Some(t.id.name.as_str()), t.span, d.span)
+                    self.default_export(Some(t.id.name.as_str()), t.span, d.span, true)
                 }
                 ExportDefaultDeclarationKind::Identifier(i) => {
                     let lines = self.lines_of(d.span);
@@ -304,7 +313,7 @@ impl Builder<'_> {
                 }
                 other => {
                     let span = other.span();
-                    self.default_export(None, span, d.span)
+                    self.default_export(None, span, d.span, false)
                 }
             },
             Statement::TSExportAssignment(d) => match &d.expression {
@@ -313,14 +322,14 @@ impl Builder<'_> {
                     self.m.export_lines.insert("default".into(), lines);
                     self.export("default", i.name.as_str())
                 }
-                e => self.default_export(None, e.span(), d.span),
+                e => self.default_export(None, e.span(), d.span, false),
             },
             Statement::TSImportEqualsDeclaration(_) => {}
             st => {
                 if let Some(decl) = st.as_declaration() {
                     self.declaration(decl, false, st.span());
                 } else {
-                    let idx = self.decl(INIT, st.span());
+                    let idx = self.decl(INIT, st.span(), false);
                     self.region(st.span(), vec![idx]);
                 }
             }
