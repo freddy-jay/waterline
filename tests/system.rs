@@ -193,6 +193,22 @@ fn rpc_argument_names_pick_the_overload() {
 }
 
 #[test]
+fn what_a_store_reaches_is_not_what_its_user_depends_on() {
+    // Role reads one field of the session store, whose delete-account action calls strava_forget: only through shared
+    // state. The store also reads profiles, but Role reads it directly too: the direct way counts, confirmed.
+    let v = run("system", &["--impact", "lib/role.tsx:Role"]);
+    let d = depends(&v);
+    assert!(d.contains(&"table profiles confirmed".to_string()), "{d:?}");
+    assert!(!d.iter().any(|x| x.contains("strava_forget") || x.contains("strava_connections")), "{d:?}");
+    let shared: Vec<&str> = v["depends_through_shared_state"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert!(shared.contains(&"strava_forget()") && shared.contains(&"table strava_connections"), "{shared:?}");
+    assert!(!shared.contains(&"table profiles"), "{shared:?}");
+    // A change to the store itself does depend on what its actions call.
+    let v = run("system", &["--impact", "lib/session.ts:useSession"]);
+    assert!(depends(&v).contains(&"strava_forget() confirmed".to_string()), "{:?}", depends(&v));
+}
+
+#[test]
 fn a_test_that_mocks_the_change_away_is_not_evidence() {
     // Row renders Field. row.test.ts mocks the field module, so it never runs Field: it is listed apart and left out of
     // the run. form.test.ts mocks only the row, and still runs Field through the form: a real way, confirmed.

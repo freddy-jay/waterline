@@ -1,6 +1,6 @@
 sources = ["app", "lib", "test", "core", "supabase/functions"]
 routes = "app"
-hubs = ["lib/store.ts"]
+hubs = ["lib/store.ts", "lib/session.ts"]
 
 [system]
 migrations = ["supabase/migrations"]

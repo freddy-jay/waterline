@@ -217,7 +217,8 @@ Every answer says how sure it is:
 - **inferred**: some link was found by name only: a column named in a `select('id, name')` string or a function body,
   a name in dynamic SQL, an edge function URL in a string, a trigger on a table the code may only read, an index.
 - **through shared state**: the entry point reaches it only through a `hubs` file, such as a store. Counted, and listed
-  with `--all`.
+  with `--all`. The same holds for what the change depends on: using one value of a store is not depending on all the
+  store reaches. A change to the store itself depends on what it reaches.
 - **types only**: only type imports reach it, the generated database types for one. A type check covers it.
 - **unknown**: a call the readers could not follow: `.rpc(name)` with a name built at runtime, a function no migration
   defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns near the change are listed as
