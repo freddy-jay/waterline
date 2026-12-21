@@ -216,6 +216,18 @@ Every answer says how sure it is:
   defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns near the change are listed as
   missing evidence. They never count as a break.
 
+Tests are judged the same way. A code test is walked from its own code without the modules it mocks (`vi.mock`,
+`jest.mock`, as `--tests` sorts them): a test that reaches the change only through a mock never runs it, so it is
+listed apart (`mocked`) and left out of the run, while a test that mocks something else and still reaches the change
+keeps that way as evidence. A dynamic `import()` (a mock factory's `await import('pkg')`) loads a whole module for
+other code to use, so a test that reaches the change only over one is inferred and ranked after the tests that import
+it.
+
+A `.rpc('f', { p_id, p_day })` call runs the overload whose parameter names fit its argument names (parameters with a
+default may be left out), the way PostgREST picks one. When one overload fits, the link is confirmed. When several
+fit, none does, or the arguments are a variable or a spread, every candidate is linked as inferred and the call is
+listed under unknown.
+
 Who would notice: people on a screen (with the roles of the row-level security policies on the way, when there are
 some), an endpoint's callers in the code, a webhook's `who`, and for a job, that no one sees it run.
 

@@ -191,3 +191,24 @@ fn rpc_argument_names_pick_the_overload() {
     assert!(d.contains(&"save_item(3 args) confirmed".to_string()), "{d:?}");
     assert!(!d.iter().any(|x| x.starts_with("save_item(2 args)") || x.starts_with("save_item(4 args)")), "{d:?}");
 }
+
+#[test]
+fn a_test_that_mocks_the_change_away_is_not_evidence() {
+    // Row renders Field. row.test.ts mocks the field module, so it never runs Field: it is listed apart and left out of
+    // the run. form.test.ts mocks only the row, and still runs Field through the form: a real way, confirmed.
+    let v = run("system", &["--impact", "lib/field.ts:Field"]);
+    assert_eq!(tests(&v), vec!["test/field.test.ts confirmed", "test/form.test.ts confirmed"]);
+    let m = &v["verify"]["mocked"];
+    assert_eq!(m.as_array().unwrap().len(), 1, "{m}");
+    assert_eq!(m[0]["file"], "test/row.test.ts");
+    assert_eq!(m[0]["mock"], "lib/field.ts:Field");
+    assert_eq!(v["verify"]["run"][0]["command"], "npx vitest run field.test.ts form.test.ts");
+}
+
+#[test]
+fn a_dynamic_import_of_a_barrel_is_weak_test_evidence() {
+    // health.test.ts loads the whole core barrel with `await import()` in a mock factory and uses only its date
+    // helper: inferred, ranked after limit.test.ts, which imports LIMIT and checks it.
+    let v = run("system", &["--impact", "core/limits.ts:LIMIT"]);
+    assert_eq!(tests(&v), vec!["test/limit.test.ts confirmed", "test/health.test.ts inferred"]);
+}

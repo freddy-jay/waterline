@@ -56,8 +56,10 @@ pub struct Dep {
 pub struct TestHit {
     pub node: u32,
     pub sure: Sure,
-    /// Test first, change last.
+    /// Test first, change last. For a mocked test: the way it would take without its mocks.
     pub chain: Vec<u32>,
+    /// For a mocked test: the first node on `chain` that it mocks.
+    pub mock: Option<u32>,
 }
 
 pub struct Impact {
@@ -65,6 +67,8 @@ pub struct Impact {
     pub depends: Vec<Dep>,
     pub unknown: Vec<(u32, String)>,
     pub tests: Vec<TestHit>,
+    /// Code tests that reach the change only through a module they mock: they never run it.
+    pub mocked: Vec<TestHit>,
     /// The test files in the graph (code and SQL), for "N of M".
     pub test_total: usize,
 }
@@ -159,6 +163,41 @@ impl<'a> Graph<'a> {
     }
 }
 
+impl Graph<'_> {
+    /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked`; with `lazy`, not over
+    /// those edges (dynamic imports) or inferred ones; with `hubs`, not into shared state that is not the goal.
+    fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&HashSet<(u32, u32)>>, hubs: bool) -> Option<Vec<u32>> {
+        let mut w = Walk { parent: HashMap::new(), order: Vec::new() };
+        let mut q: VecDeque<u32> = VecDeque::new();
+        for &s in from {
+            if !blocked.contains(&s) && w.parent.insert(s, u32::MAX).is_none() {
+                q.push_back(s);
+            }
+        }
+        while let Some(cur) = q.pop_front() {
+            if goal.contains(&cur) {
+                let mut c = w.chain(cur);
+                c.reverse();
+                return Some(c);
+            }
+            for (n, flags) in self.rep.engine.deps(cur) {
+                if flags & TYPE_ONLY != 0 || w.parent.contains_key(&n) || blocked.contains(&n) {
+                    continue;
+                }
+                if lazy.is_some_and(|l| l.contains(&(cur, n)) || self.inferred.contains(&(cur, n))) {
+                    continue;
+                }
+                if hubs && !goal.contains(&n) && self.rep.engine.is_hub(n) {
+                    continue;
+                }
+                w.parent.insert(n, cur);
+                q.push_back(n);
+            }
+        }
+        None
+    }
+}
+
 /// The nodes of an entry point.
 fn nodes_of(rep: &Report, at: At) -> Vec<u32> {
     match at {
@@ -234,23 +273,49 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     unknown.sort();
     unknown.dedup();
 
-    // Tests: code tests (in the graph with --tests) and SQL tests that reach the change, as entry points do.
-    let mut test_nodes: Vec<u32> = rep.built.tests.iter().flat_map(|&f| rep.engine.file_nodes[f as usize].iter().copied()).collect();
-    test_nodes.extend(rep.built.system.iter().flat_map(|s| s.sql_tests.iter().copied()));
+    // Tests. SQL tests reach the change as entry points do. A code test is walked forward from its own code, without
+    // the modules it mocks (`vi.mock`, as `--tests` classifies them): a test that reaches the change only through a
+    // mock never runs it, so it is listed apart and left out of the run. A dynamic `import()` (a mock factory's
+    // `await import('pkg')`) loads a whole module for other code to use: a way over one is inferred, never confirmed.
     let mut by_file: BTreeMap<u32, TestHit> = BTreeMap::new();
-    for n in test_nodes {
+    for n in rep.built.system.iter().flat_map(|s| s.sql_tests.iter().copied()) {
         if let Some((sure, chain)) = sure_of(&[n], [(&strict, Sure::Confirmed), (&any, Sure::Inferred), (&shared, Sure::Shared), (&any, Sure::Inferred)]) {
             let f = rep.built.graph.node_file[n as usize];
             let better = by_file.get(&f).is_none_or(|h| (sure, chain.len()) < (h.sure, h.chain.len()));
             if better {
-                by_file.insert(f, TestHit { node: n, sure, chain });
+                by_file.insert(f, TestHit { node: n, sure, chain, mock: None });
+            }
+        }
+    }
+    let goal: HashSet<u32> = starts.iter().copied().collect();
+    let lazy: HashSet<(u32, u32)> = rep.built.graph.lazy.iter().copied().collect();
+    let mut mocked = Vec::new();
+    for &t in &rep.built.tests {
+        let own = &rep.engine.file_nodes[t as usize];
+        if !own.iter().any(|n| shared.parent.contains_key(n)) {
+            continue;
+        }
+        let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
+        let none = HashSet::new();
+        let tiers = [(Sure::Confirmed, &blocked, true, true), (Sure::Inferred, &blocked, false, true), (Sure::Shared, &blocked, false, false)];
+        let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| g.forward(own, &goal, blocked, strict.then_some(&lazy), hubs).map(|c| (sure, c)));
+        match found {
+            Some((sure, chain)) => {
+                by_file.insert(t, TestHit { node: chain[0], sure, chain, mock: None });
+            }
+            None => {
+                if let Some(chain) = g.forward(own, &goal, &none, None, false) {
+                    let mock = chain.iter().copied().find(|n| blocked.contains(n));
+                    mocked.push(TestHit { node: chain[0], sure: Sure::Inferred, chain, mock });
+                }
             }
         }
     }
     let mut tests: Vec<TestHit> = by_file.into_values().collect();
     tests.sort_by_key(|t| (t.sure, t.chain.len(), t.node));
+    mocked.sort_by_key(|t| (t.chain.len(), t.node));
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
-    Impact { hits, depends, unknown, tests, test_total }
+    Impact { hits, depends, unknown, tests, mocked, test_total }
 }
 
 fn kind_rank(rep: &Report, at: At) -> u8 {
@@ -414,21 +479,6 @@ fn relative_to(file: &str, dir: &str) -> String {
     parts.join("/")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_lists_relative_to_a_package() {
-        let f = vec!["apps/app/src/a.test.ts".to_string(), "apps/app/b.test.tsx".to_string()];
-        assert_eq!(fill_files("vitest run {files}", &f), "vitest run apps/app/src/a.test.ts apps/app/b.test.tsx");
-        assert_eq!(fill_files("pnpm --filter app exec vitest run {files:apps/app}", &f), "pnpm --filter app exec vitest run src/a.test.ts b.test.tsx");
-        assert_eq!(fill_files("x {files:apps/app/}", &f), "x src/a.test.ts b.test.tsx");
-        assert_eq!(fill_files("x {files:packages/core}", &f[..1]), "x ../../apps/app/src/a.test.ts");
-        assert_eq!(fill_files("run all", &f), "run all");
-        assert_eq!(fill_files("x {other} {files:.}", &f[..1]), "x {other} apps/app/src/a.test.ts");
-    }
-}
 
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     let none = HashSet::new();
@@ -550,6 +600,16 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     if listed > limit {
         println!("    {}", rep.d(&format!("+{} more (--all lists them)", listed - limit)));
     }
+    if !imp.mocked.is_empty() {
+        println!("    {}", rep.d(&format!("{} more mock it away, so they never run it (left out of the run):", imp.mocked.len())));
+        for t in imp.mocked.iter().take(if all { usize::MAX } else { 4 }) {
+            let f = rep.file(rep.built.graph.node_file[t.node as usize]);
+            println!("      {f}{}", rep.d(&t.mock.map_or(String::new(), |m| format!("  mocks {}", rep.decl_id(m)))));
+        }
+        if !all && imp.mocked.len() > 4 {
+            println!("      {}", rep.d(&format!("+{} more (--all lists them)", imp.mocked.len() - 4)));
+        }
+    }
     let files: Vec<String> = imp.tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
     for (cmd, _) in commands(rep, &files) {
         println!("    {} {cmd}", rep.d("run:"));
@@ -640,6 +700,11 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
                 "sure": t.sure.word(),
                 "chain": rep.hops_json(&t.chain),
             })).collect::<Vec<_>>(),
+            "mocked": imp.mocked.iter().map(|t| json!({
+                "file": rep.file(rep.built.graph.node_file[t.node as usize]),
+                "mock": t.mock.map(|m| rep.decl_id(m)),
+                "chain": rep.hops_json(&t.chain),
+            })).collect::<Vec<_>>(),
             "run": commands(rep, &files).into_iter().map(|(c, f)| json!({ "command": c, "files": f })).collect::<Vec<_>>(),
         },
         "depends_on": imp.depends.iter().map(|d| {
@@ -690,4 +755,20 @@ pub fn target(rep: &Report, raw: &str) -> Option<Result<Vec<u32>, String>> {
         .collect();
     nodes.sort();
     Some(if nodes.is_empty() { Err(format!("no database object {name} in the migrations")) } else { Ok(nodes) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_lists_relative_to_a_package() {
+        let f = vec!["apps/app/src/a.test.ts".to_string(), "apps/app/b.test.tsx".to_string()];
+        assert_eq!(fill_files("vitest run {files}", &f), "vitest run apps/app/src/a.test.ts apps/app/b.test.tsx");
+        assert_eq!(fill_files("pnpm --filter app exec vitest run {files:apps/app}", &f), "pnpm --filter app exec vitest run src/a.test.ts b.test.tsx");
+        assert_eq!(fill_files("x {files:apps/app/}", &f), "x src/a.test.ts b.test.tsx");
+        assert_eq!(fill_files("x {files:packages/core}", &f[..1]), "x ../../apps/app/src/a.test.ts");
+        assert_eq!(fill_files("run all", &f), "run all");
+        assert_eq!(fill_files("x {other} {files:.}", &f[..1]), "x {other} apps/app/src/a.test.ts");
+    }
 }

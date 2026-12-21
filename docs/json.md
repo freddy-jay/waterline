@@ -120,7 +120,9 @@ With `--compact` the rows have no `chain`.
 - `through_shared_state[]`, `types_only[]`: the same rows, for entry points reached only through a `hubs` file or
   only through types
 - `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
-  `run[]` (`command`, `files`, from `[system.run]`)
+  `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
+  change only through a module they mock, left out of `run`), `run[]` (`command` with `{files}` or `{files:DIR}`
+  filled in, `files` repo-relative, from `[system.run]`)
 - `depends_on[]`: database objects and entry points the change uses: `id`, `name`, `kind` (`function`, `table`,
   `column`, `policy`, `trigger`, `view`, `job`, or `entry`), `sure`, `chain` (change first)
 - `unknown[]`: `at` (a declaration id), `why`: calls near the change that the readers could not follow
