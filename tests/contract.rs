@@ -91,7 +91,9 @@ fn every_key_is_documented() {
     }
     let map = std::env::temp_dir().join(format!("waterline-contract-{}.toml", std::process::id()));
     std::fs::write(&map, "[features]\nshared = [\"src/components/ui/\"]\nabout = [\"src/screens/\"]\ntools = [\"src/lib/track.ts\"]\n").unwrap();
-    let runs: [&[&str]; 13] = [
+    let refresh = std::env::temp_dir().join(format!("waterline-contract-refresh-{}.toml", std::process::id()));
+    std::fs::write(&refresh, "[[refresh]]\nname = \"Guide\"\nparts = [\"site/guide.html\"]\nmade_by = \"e2e/guide.spec.ts\"\nuses = [\"src/components/ui/Header.tsx\", \"src/gone.ts\"]\n").unwrap();
+    let runs: [&[&str]; 14] = [
         &["--conflicts", "--diff", "HEAD", "--set", "a=src/components/ui/Button.tsx:Button", "--set", "b=src/components/ui/Button.tsx:Button", "--set", "c=src/screens/About.tsx:About"],
         &["--conflicts"],
         &["--config", map.to_str().unwrap(), "--architecture", "--all"],
@@ -105,6 +107,7 @@ fn every_key_is_documented() {
         &["--doctor"],
         &["src/nope.ts"],
         &["--review", "src/lib/format.ts:format", "--compact"],
+        &["--config", refresh.to_str().unwrap(), "--review", "src/components/ui/Header.tsx"],
     ];
     let mut missing = std::collections::BTreeSet::new();
     for args in runs {

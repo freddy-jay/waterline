@@ -124,6 +124,20 @@ With `--lookalikes`, the impact and review answers get a `lookalikes` key: one e
   parity. `id`, `file`, `line`, `platform` (`ios`, `android`, `web`, `native`, or `null` for the plain file),
   `screens`, `url_count`, `urls`
 
+## Refresh after release: `[[refresh]]`
+
+When `waterline.toml` declares `[[refresh]]` entries, the impact and review answers get a `refresh` key. The entries
+are report-only: they are not screens, edges or tests, and no other key changes.
+
+- `declared`: how many entries the config declares
+- `entries[]`: the entries the change reaches, in config order: `name`, `parts` (the files or pages to refresh, as
+  written), `made_by` (as written, or `null`), `reached[]`: one per declared use the change reaches: `uses` (as
+  written), `changed` (the id of the changed declaration it reaches) and `chain` (the declared declaration first, the
+  changed one last; one step when the declared declaration itself changed)
+- `unresolved[]`: declared uses that name nothing in the graph: `name` (the entry), `uses`, `reason`
+
+With `--compact` the `reached` rows have no `chain`.
+
 ## Screen: `waterline --screen <url>`
 
 - `graph`

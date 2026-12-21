@@ -31,6 +31,7 @@ Use `--doctor` to troubleshoot.
 | What should I open to check those changes? | `waterline --review [--diff BASE]` |
 | Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
+| Which guides or pages outside the app need refreshing? | `waterline --review` with [`[[refresh]]`](#refresh-after-release) entries |
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
@@ -184,6 +185,39 @@ first, then those with only the name; in each, the most screens first. Text list
 
 This is a heuristic. A copy with another name is missed, and a candidate can be a different thing with a similar
 name (a tab, a share image). Read each one before you move it.
+
+## Refresh after release
+
+Some things outside the app are made from it: a website guide built from screenshots, a help page that embeds the
+markup a browser journey saved, store screenshots. Nothing in the code links them to the components they show, so
+declare them in `waterline.toml`, and `--review` (and the impact answer) lists the ones a change reaches under
+"Refresh after release".
+
+```toml
+[[refresh]]
+name = "Picker guide"
+parts = ["website/guide/en/picker.html", "website/guide/it/picker.html"]
+made_by = "e2e/guide/picker.spec.ts"
+uses = ["ui/Picker.tsx:Picker"]
+```
+
+```text
+Refresh after release: 1 of 3 declared
+  Picker guide  made by e2e/guide/picker.spec.ts
+    website/guide/en/picker.html, website/guide/it/picker.html
+    ui/Picker.tsx:Picker  uses ui/Icon.tsx:Icon
+```
+
+- `name` and `parts` (the files or pages to refresh) are required. `made_by` says what makes it, so the reader knows
+  what to run again. Paths in `parts` and `made_by` are only shown, never read.
+- `uses` lists what it shows: declaration ids (`file:Name`) or files (every declaration in the file). An entry is
+  listed when the change reaches one of them: the declaration changed, or it uses a changed declaration at runtime
+  (type-only imports do not count). Text shows five uses per entry; `--all` shows every one with its chain.
+- A use that names nothing in the graph is listed as one to fix, so a stale entry does not go quiet.
+
+Only declared entries are listed: nothing is guessed. The entries are report-only. They are not screens, edges or
+tests, so no screen count, chain or test changes, and waterline never runs `made_by`, writes `parts` or publishes
+anything.
 
 ## Popups and cards
 
@@ -442,6 +476,8 @@ platforms = ["web", "ios", "android", "native"]
 - `[aliases]` adds to or overrides `tsconfig.json` paths. `[packages]` replaces package detection from
   `pnpm-workspace.yaml` or `package.json` workspaces. Map a package name to the directory containing
   the imported source files.
+- `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
+  [Refresh after release](#refresh-after-release).
 
 ## Architecture
 
