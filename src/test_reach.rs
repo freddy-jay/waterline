@@ -31,6 +31,8 @@ pub struct Hit {
 
 pub struct Tests {
     pub hits: Vec<Hit>,
+    /// Tests that read a changed file as text: no import edge, kept apart from `hits`.
+    pub reads: Vec<crate::reads_source::Read>,
     pub total: usize,
 }
 
@@ -124,7 +126,13 @@ pub fn find(rep: &Report, starts: &[u32]) -> Tests {
         }
     }
     hits.sort_by(|a, b| (a.kind, a.chain.len(), rep.file(a.file)).cmp(&(b.kind, b.chain.len(), rep.file(b.file))));
-    Tests { hits, total: rep.built.tests.len() }
+    let changed: HashSet<String> = starts
+        .iter()
+        .map(|&n| rep.file(g.node_file[n as usize]).to_string())
+        .filter(|f| !crate::config::is_test_file(f))
+        .collect();
+    let reads = crate::reads_source::find(rep, &changed);
+    Tests { hits, reads, total: rep.built.tests.len() }
 }
 
 /// The test runner of the package that holds `file`: the nearest package.json up to the repo root that depends on
@@ -160,12 +168,14 @@ impl Tests {
         self.hits.iter().filter(move |h| h.kind == k)
     }
 
-    /// One command per package: the tests that run the change (not the mocked ones), paths relative to the package.
-    /// Files under no package with a known runner are listed with `runner: null`.
+    /// One command per package: the tests that run the change (not the mocked ones) and the tests that read it,
+    /// paths relative to the package. Files under no package with a known runner are listed with `runner: null`.
     pub fn commands(&self, rep: &Report) -> Vec<(String, Option<&'static str>, Vec<String>)> {
         let mut by: BTreeMap<(String, Option<&'static str>), Vec<String>> = BTreeMap::new();
-        for h in self.hits.iter().filter(|h| h.kind != Kind::Mocked) {
-            let f = rep.file(h.file);
+        let runs = self.hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
+        let mut seen = HashSet::new();
+        for t in runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)) {
+            let f = rep.file(t);
             let (dir, cmd) = runner(&rep.cfg.root, f).map_or((String::new(), None), |(d, c)| (d, Some(c)));
             let rel = if dir.is_empty() { f.to_string() } else { f.strip_prefix(&format!("{dir}/")).unwrap_or(f).to_string() };
             by.entry((dir, cmd)).or_default().push(rel);
@@ -220,7 +230,15 @@ impl Tests {
             }
             more(count.min(limit), count);
         }
-        if runs > 0 {
+        if !self.reads.is_empty() {
+            println!("  {} {}", rep.b("Reads source: the test reads the file as text, with no import:"), self.reads.len());
+            for r in self.reads.iter().take(limit) {
+                let guess = if r.certain { "" } else { "possible guard, " };
+                println!("    {}{}", rep.file(r.file), rep.d(&format!("  {guess}reads {} at line {}", r.reads, r.line)));
+            }
+            more(self.reads.len().min(limit), self.reads.len());
+        }
+        if runs > 0 || !self.reads.is_empty() {
             println!("  {}", rep.b("Run them:"));
             for (d, c, files) in self.commands(rep) {
                 if c.is_none() {
@@ -231,7 +249,7 @@ impl Tests {
         }
         println!(
             "  {}",
-            rep.d("Not seen: tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime.")
+            rep.d("Not seen: tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime, source reads of paths built at runtime.")
         );
     }
 
@@ -253,6 +271,13 @@ impl Tests {
             "direct": list(Kind::Direct),
             "integration": list(Kind::Integration),
             "mocked": list(Kind::Mocked),
+            "reads_source": self.reads.iter().map(|r| json!({
+                "file": rep.file(r.file),
+                "reads": r.reads,
+                "line": r.line,
+                "path": r.path,
+                "certain": r.certain,
+            })).collect::<Vec<_>>(),
             "run": self.commands(rep).into_iter().map(|(d, c, files)| json!({
                 "dir": d,
                 "runner": c,

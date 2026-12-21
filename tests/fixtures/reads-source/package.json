@@ -1,0 +1,1 @@
+{ "name": "fixture-reads-source", "private": true, "dependencies": { "expo-router": "*", "react": "*" }, "devDependencies": { "vitest": "*" } }

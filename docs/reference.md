@@ -131,6 +131,8 @@ Tests that run this change: 6 of 8 test files
     test/Card.test.tsx  via src/components/ui/Card.tsx:Card
   Mocked: the test replaces it, so it cannot check it: 1
     test/CardMocked.test.tsx  mocks src/components/ui/Button.tsx:Button
+  Reads source: the test reads the file as text, with no import: 1
+    test/keys.test.ts  possible guard, reads src/components/ui/Button.tsx at line 2
   Run them:
     cd apps/app && npx vitest run test/Button.test.tsx test/Card.test.tsx ...
 ```
@@ -140,6 +142,12 @@ Tests that run this change: 6 of 8 test files
 - **Mocked**: every way from the test to the change passes through a module the test replaces with `vi.mock` or
   `jest.mock`. A mock whose factory spreads the real exports (`...(await importOriginal())`) replaces only the
   keys it lists. A mock with no factory, or a factory waterline cannot read, replaces the whole module.
+- **Reads source**: the test reads the changed file as text (`readFileSync`, `readFile`, `createReadStream`,
+  `Bun.file`) and writes its exact path: from the repo root, from the test's package, or relative to the test file. A
+  source guard that checks a file still holds some pattern fails when it changes, though it imports nothing. The path
+  and its line are the evidence. When the path is not an argument of the reader call on that line, as with a list of
+  paths read in a loop, the test is a **possible guard**. A bare file name never matches. These tests are in the run
+  command too.
 
 A test file is `*.test.*`, `*.spec.*` or a file under `__tests__/`. With `--tests` the `ignore` globs that name tests or
 specs are dropped, so test helpers are in the graph too; test files are never screens. Type-only imports do not run
@@ -147,8 +155,8 @@ code, so they do not count. The command runs the direct and integration tests, o
 or `npx jest`, from the nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
 lists every one.
 
-Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, and imports built at
-runtime.
+Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at
+runtime, and source reads of paths built at runtime (`join("src", name)`).
 
 ## Own versions of a component
 

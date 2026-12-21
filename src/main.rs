@@ -12,6 +12,7 @@ mod html;
 mod init;
 mod lookalikes;
 mod parse;
+mod reads_source;
 mod report;
 mod resolve;
 mod review;
