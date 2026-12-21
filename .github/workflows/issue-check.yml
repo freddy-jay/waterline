@@ -1,0 +1,43 @@
+name: Issue check
+
+# Issues filed without a form (the owner can still open blank issues, and agents file through the owner's account)
+# get the `needs-form` label and one comment naming the sections to add. The body is read as data, never run.
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const forms = {
+              'Bug': ['Version', 'Command', 'Output', 'Expected'],
+              'Wrong result': ['Version', 'Kind', 'Command', 'What it said', 'Evidence'],
+              'Feature request': ['Problem'],
+            };
+            const body = context.payload.issue.body || '';
+            const esc = (h) => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const has = (h) => new RegExp(`^###[ \\t]+${esc(h)}[ \\t]*$`, 'mi').test(body);
+            const ok = Object.values(forms).some((hs) => hs.every(has));
+            const issue = { ...context.repo, issue_number: context.payload.issue.number };
+            const labels = context.payload.issue.labels.map((l) => l.name);
+            if (ok) {
+              if (labels.includes('needs-form')) {
+                await github.rest.issues.removeLabel({ ...issue, name: 'needs-form' }).catch((e) => { if (e.status !== 404) throw e; });
+              }
+              return;
+            }
+            if (labels.includes('needs-form')) return;
+            await github.rest.issues.addLabels({ ...issue, labels: ['needs-form'] });
+            const list = Object.entries(forms).map(([f, hs]) => `- ${f}: ${hs.map((h) => '`### ' + h + '`').join(', ')}`).join('\n');
+            await github.rest.issues.createComment({ ...issue, body:
+              'This issue does not follow one of the issue forms. Please edit it to have these sections, as `### Heading` lines:\n\n' +
+              list + '\n\nThis repository is public: file paths, symbol names and renamed examples only, no private source code.' });
