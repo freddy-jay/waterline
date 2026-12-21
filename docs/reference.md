@@ -347,6 +347,10 @@ The code of the entry points must be in `sources` (`sources = ["apps/app", "pack
 `run` maps globs to the command that runs those test files: `{files}` is the list from the repo root, and
 `{files:DIR}` the list relative to DIR. The JSON keeps the files repo-relative. `--doctor` shows what was read.
 
+The SQL is read only when an answer depends on it: `--impact`, `--doctor` and the other whole-graph reports, a change to
+SQL or to code an entry point runs, and a screen whose own code calls the database or an entry point. Other `--screen`,
+`--review` and file queries and the hooks skip it, with the same answer, so leaving `[system]` on costs them nothing.
+
 Not seen: SQL run from outside the migrations (the dashboard, scripts), an HTTP call whose URL is read at runtime
 (listed as unknown), calls between edge functions by URL variable, and a column whose name the code builds at runtime.
 
@@ -480,6 +484,9 @@ Opens: 4
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
+- A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
+  `track/new.tsx` and not `track/[id].tsx`. A link built from a template (`/track/${id}`) may open any route it
+  matches. "Opened from" counts the same way.
 - A move comes from the screens that draw its declaration, from the popup it is part of (a sheet's button), and from
   the notice whose card draws it.
 
@@ -597,7 +604,8 @@ Waterline prunes entries after three days, caches commit comparisons and coordin
 Other processes can take over an abandoned lock after 30 seconds. An unwritable cache only affects speed.
 
 Waterline reads up to eight worktrees at once and builds up to four graphs concurrently. Set `WATERLINE_JOBS=N`
-to adjust graph concurrency or `WATERLINE_STATS=1` to print Git process, graph build and cache hit counts to stderr.
+to adjust graph concurrency or `WATERLINE_STATS=1` to print Git process, graph build and cache hit counts to stderr, with
+the time spent reading and linking the SQL of `[system]`.
 
 ## The agent hook
 

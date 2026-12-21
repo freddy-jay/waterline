@@ -10,6 +10,7 @@
 
 pub mod calls;
 pub mod impact;
+pub mod need;
 pub mod sql;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -113,6 +114,13 @@ impl System {
     pub fn dirs(&self) -> Vec<String> {
         self.migrations.iter().chain(&self.sql_tests).cloned().collect()
     }
+
+    /// Whether `file` is SQL that `link` reads.
+    pub fn reads(&self, file: &str) -> bool {
+        self.migrations.iter().chain(&self.sql_tests).any(|d| {
+            file == d || (file.ends_with(".sql") && (d == "." || file.strip_prefix(d.as_str()).is_some_and(|r| r.starts_with('/'))))
+        })
+    }
 }
 
 /// An entry point that is not a screen.
@@ -165,17 +173,33 @@ pub struct SystemBuilt {
 pub struct Linker<'a> {
     pub node: &'a mut dyn FnMut(&str, &str) -> u32,
     pub edge: &'a mut dyn FnMut(u32, u32, u32),
-    /// Nodes of a parsed code file (declarations, `(module)` if it has top-level code).
-    pub file_nodes: &'a dyn Fn(&str) -> Vec<u32>,
     pub ranges: &'a mut HashMap<String, Vec<(String, u32, u32)>>,
 }
 
 /// One code declaration's calls into other systems.
-pub struct Crossing<'a> {
+pub struct Crossing {
     pub node: u32,
-    pub file: &'a str,
-    pub calls: &'a [calls::Call],
-    pub strings: &'a [String],
+    pub calls: Vec<calls::Call>,
+    pub strings: Vec<String>,
+}
+
+/// What `link` needs from the code, kept until a query asks for the links.
+pub struct Unlinked {
+    pub crossings: Vec<Crossing>,
+    /// The declarations of the generated types files.
+    pub types: Vec<u32>,
+}
+
+/// The entry points among the code files: the last rule that matches a file wins. `node` makes the node of a file's
+/// top-level code.
+pub fn entries(sys: &System, code_files: &[String], mut node: impl FnMut(&str) -> u32) -> Vec<Entry> {
+    code_files
+        .iter()
+        .filter_map(|f| {
+            let rule = sys.entries.iter().rev().find(|r| r.globs.is_match(f))?;
+            Some(Entry { kind: rule.kind.clone(), name: entry_name(f), node: node(f), who: rule.who.clone(), schedule: None, command: None })
+        })
+        .collect()
 }
 
 fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
@@ -240,9 +264,10 @@ fn label(kind: Kind, key: &str, multi: &HashSet<String>) -> String {
     }
 }
 
-pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Crossing], l: Linker) -> SystemBuilt {
-    let Linker { node, edge, file_nodes, ranges } = l;
-    let mut out = SystemBuilt::default();
+/// Reads the SQL and links it with the code. `entries`: the entry points among the code files.
+pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> SystemBuilt {
+    let Linker { node, edge, ranges } = l;
+    let mut out = SystemBuilt { entries, ..Default::default() };
     let migrations = read_dir_sql(cfg, &sys.migrations);
     out.sql_files = migrations.len();
     let schema = Schema::read(&migrations);
@@ -291,27 +316,7 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
         ranges.entry(f.clone()).or_default();
     }
 
-    // Entry points among the code files: the last rule that matches a file wins.
-    let mut entry_of_name: HashMap<String, u32> = HashMap::new();
-    for f in code_files {
-        let Some(rule) = sys.entries.iter().rev().find(|r| r.globs.is_match(f)) else { continue };
-        let init = node(f, crate::parse::INIT);
-        // The entry runs its file: every top-level declaration of it.
-        for n in file_nodes(f) {
-            edge(init, n, 0);
-        }
-        let name = entry_name(f);
-        let fid_node = init;
-        out.entries.push(Entry {
-            kind: rule.kind.clone(),
-            name: name.clone(),
-            node: fid_node,
-            who: rule.who.clone(),
-            schedule: None,
-            command: None,
-        });
-        entry_of_name.insert(name, fid_node);
-    }
+    let entry_of_name: HashMap<String, u32> = out.entries.iter().map(|e| (e.name.clone(), e.node)).collect();
 
     // What a use points at: (node, inferred).
     let tables_of = |uses: &[(Use, bool)], own: Option<&String>| -> Vec<String> {
@@ -441,9 +446,9 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
     }
 
     // Code that crosses into the database or an endpoint.
-    for x in crossings {
+    for x in &code.crossings {
         let mut tables: Vec<String> = Vec::new();
-        for c in x.calls {
+        for c in &x.calls {
             let Some(name) = &c.name else {
                 let what = match c.target {
                     Target::Rpc => "calls a database function named at runtime (.rpc)",
@@ -525,7 +530,6 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
                 }
             }
         }
-        let _ = x.file;
     }
 
     // Generated types: every declaration of the file is typed by the whole schema.
@@ -534,11 +538,9 @@ pub fn link(cfg: &Config, sys: &System, code_files: &[String], crossings: &[Cros
         .filter(|((k, _), _)| matches!(k, Kind::Table | Kind::View | Kind::Column | Kind::Function))
         .map(|(_, &id)| id)
         .collect();
-    for f in &sys.types {
-        for n in file_nodes(f) {
-            for &t in &schema_nodes {
-                edge(n, t, waterline_core::TYPE_ONLY);
-            }
+    for &n in &code.types {
+        for &t in &schema_nodes {
+            edge(n, t, waterline_core::TYPE_ONLY);
         }
     }
 

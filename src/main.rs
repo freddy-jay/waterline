@@ -376,18 +376,40 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let adapter = routes::adapter(&cfg)?;
     let t0 = Instant::now();
-    let built = graph::build(&cfg, adapter.as_ref())?;
-    let ms = t0.elapsed().as_millis();
-    let engine = Engine::new(&built.graph);
+    let mut built = graph::build_app(&cfg, adapter.as_ref())?;
+    let mut ms = t0.elapsed().as_millis();
+    let mut engine = Engine::new(&built.graph);
     let commit = diff::git(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let rep = Report {
-        cfg: &cfg,
-        built: &built,
-        engine: &engine,
-        ms,
-        commit,
-        color: std::io::stdout().is_terminal(),
+    let color = std::io::stdout().is_terminal();
+    let mut rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: commit.clone(), color };
+
+    // What the branch changed, read once: for the hooks against the worktree's base, else against --diff BASE.
+    // `--brief` or `--review` alone checks the branch, as the hook does.
+    let mut diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios) && cli.targets.is_empty()) {
+        (None, true) => Some(String::new()),
+        (d, _) => d.clone(),
     };
+    let mut diff_dirs = cfg.sources.clone();
+    if hook.is_some() {
+        diff_arg = edit_files.is_none().then(String::new);
+    } else if asks_no_change(&cli) || built.graph.screens.is_empty() {
+        diff_arg = None;
+    } else if let Some(sys) = &cfg.system {
+        diff_dirs.extend(sys.dirs());
+    }
+    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
+    let touched = match &diff_arg {
+        Some(base) => diff::touched(&root, &diff::merge_base(&root, base), &diff_dirs)?,
+        None => Default::default(),
+    };
+
+    // The SQL of `[system]` is read only when the answer depends on it.
+    if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched) {
+        built.link_system(&cfg);
+        ms = t0.elapsed().as_millis();
+        engine = Engine::new(&built.graph);
+        rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit, color };
+    }
 
     if let Some(files) = edit_files {
         for file in &files {
@@ -399,8 +421,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(action) = hook {
-        let base = base::resolve(&root)?.0;
-        let (starts, changed, skipped) = from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?;
+        let base = diff_arg.unwrap_or_default();
+        let (starts, changed, skipped) = from_diff(&touched, &built, &engine);
         let impact = engine.impact(&starts);
         let mut event = None;
         if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact, &base)? {
@@ -507,15 +529,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    // `--brief` or `--review` alone checks the branch, as the hook does.
-    let diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios) && cli.targets.is_empty()) {
-        (None, true) => Some(String::new()),
-        (d, _) => d.clone(),
-    };
-    let mut diff_dirs = cfg.sources.clone();
-    if let Some(sys) = &cfg.system {
-        diff_dirs.extend(sys.dirs());
-    }
     if cli.impact && cli.diff.is_none() && cli.targets.is_empty() {
         bail!("--impact needs something to check: files, file:symbol, db:NAME, entry:NAME or --diff");
     }
@@ -533,10 +546,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             None => targets.push(t.clone()),
         }
     }
-    // The base the branch is checked against: --diff BASE, else this worktree's (`waterline base`).
-    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
     let (starts, changed, skipped) = match &diff_arg {
-        Some(base) => from_diff(&root, &diff::merge_base(&root, base), &built, &engine, &diff_dirs)?,
+        Some(_) => from_diff(&touched, &built, &engine),
         None if targets.is_empty() && !sys_starts.is_empty() => (Vec::new(), Vec::new(), Vec::new()),
         None => {
             if cli.targets.is_empty() {
@@ -657,6 +668,60 @@ fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The queries that check no change: their answer is about the app as it is.
+fn asks_no_change(cli: &Cli) -> bool {
+    cli.architecture
+        || cli.doctor
+        || cli.html.is_some()
+        || cli.top.is_some()
+        || cli.journeys.is_some()
+        || cli.surfaces
+        || cli.surface.is_some()
+        || cli.screen.is_some()
+        || cli.compare
+}
+
+/// Whether the answer needs the database linked in (`system::need`). `rep` holds the graph without it.
+fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Option<&[String]>, touched: &diff::Touched) -> bool {
+    use system::need;
+    if let Some(files) = edit_files {
+        return files.iter().filter_map(|f| rep.screen_of_file(f)).any(|si| need::screen(rep, si));
+    }
+    let sql_touched = || rep.cfg.system.as_ref().is_some_and(|sys| touched.keys().any(|f| sys.reads(f)));
+    if let Some(action) = hook {
+        // With a feature map, the commit hook reads the whole graph through it.
+        return (action == HookAction::Commit && !rep.cfg.features.is_empty())
+            || sql_touched()
+            || need::impact(rep, &from_diff(touched, rep.built, rep.engine).0);
+    }
+    // These read the whole graph.
+    if cli.impact || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
+        return true;
+    }
+    if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() {
+        return need::surfaces(rep);
+    }
+    if let Some(url) = &cli.screen {
+        return cli.all || need::surfaces(rep) || rep.screens_at(url).into_iter().any(|si| need::screen(rep, si));
+    }
+    if cli.targets.iter().any(|t| need::by_name(t)) || sql_touched() {
+        return true;
+    }
+    // Entries of `[[refresh]]` may name journeys, which go through popups.
+    if rep.cfg.refresh.iter().any(|e| !e.journeys.is_empty()) && need::surfaces(rep) {
+        return true;
+    }
+    let mut starts = from_diff(touched, rep.built, rep.engine).0;
+    if !cli.targets.is_empty() && cli.diff.is_none() {
+        // A target that names nothing is reported where the answer is made.
+        match from_targets(&rep.cfg.root, &cli.targets, rep.built, rep.engine) {
+            Ok((s, _)) => starts.extend(s),
+            Err(_) => return false,
+        }
+    }
+    need::impact(rep, &starts)
+}
+
 /// Mark what `arch` adds against `rev`: the base is the merge base, read with the same config, so both sides use one
 /// feature map.
 fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arch, rev: String) -> Result<()> {
@@ -758,14 +823,8 @@ fn from_targets(
     Ok((starts, changed))
 }
 
-/// The declarations changed since `merge_base` (see `diff::merge_base`).
-fn from_diff(
-    root: &Path,
-    merge_base: &str,
-    built: &graph::Built,
-    engine: &Engine,
-    sources: &[String],
-) -> Result<(Vec<u32>, Vec<Changed>, Vec<Skipped>)> {
+/// The declarations in the lines `diff::touched` gives.
+fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
     let g = &built.graph;
     let screen_nodes: std::collections::HashSet<u32> = g
         .screens
@@ -775,7 +834,8 @@ fn from_diff(
     let mut starts = Vec::new();
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
-    for (f, lines) in diff::touched(root, merge_base, sources)? {
+    for (f, lines) in touched {
+        let (f, lines) = (f.clone(), lines.as_ref());
         let Some(&fi) = built.file_index.get(&f) else {
             skipped.push(Skipped::of(f));
             continue;
@@ -824,5 +884,5 @@ fn from_diff(
             note,
         });
     }
-    Ok((starts, changed, skipped))
+    (starts, changed, skipped)
 }

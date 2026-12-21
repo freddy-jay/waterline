@@ -21,12 +21,15 @@ pub const STALE: Duration = Duration::from_secs(30);
 /// Entries not written for this long are removed.
 const KEEP: Duration = Duration::from_secs(3 * 24 * 3600);
 
-/// Counts for `WATERLINE_STATS=1`: git processes started, graphs built, entries read, entries made, waits on a lock.
+/// Counts for `WATERLINE_STATS=1`: git processes started, graphs built, `[system]` links made, entries read, entries made, waits on a lock.
 pub static GIT: AtomicUsize = AtomicUsize::new(0);
 pub static BUILDS: AtomicUsize = AtomicUsize::new(0);
 pub static HITS: AtomicUsize = AtomicUsize::new(0);
 pub static MISSES: AtomicUsize = AtomicUsize::new(0);
 pub static WAITS: AtomicUsize = AtomicUsize::new(0);
+/// Graphs whose `[system]` SQL was read and linked in, and the microseconds it took.
+pub static LINKS: AtomicUsize = AtomicUsize::new(0);
+pub static LINK_US: AtomicUsize = AtomicUsize::new(0);
 /// Microseconds spent waiting on git processes, and reading entries, summed over threads.
 pub static GIT_US: AtomicUsize = AtomicUsize::new(0);
 pub static READ_US: AtomicUsize = AtomicUsize::new(0);
@@ -44,10 +47,12 @@ pub fn report_stats() {
     if std::env::var_os("WATERLINE_STATS").is_some() {
         let n = |c: &AtomicUsize| c.load(Ordering::Relaxed);
         eprintln!(
-            "waterline stats: git {} ({} ms) | graph builds {} | cache hits {} ({} ms reading) | cache misses {} | lock waits {}",
+            "waterline stats: git {} ({} ms) | graph builds {} | system links {} ({} ms) | cache hits {} ({} ms reading) | cache misses {} | lock waits {}",
             n(&GIT),
             n(&GIT_US) / 1000,
             n(&BUILDS),
+            n(&LINKS),
+            n(&LINK_US) / 1000,
             n(&HITS),
             n(&READ_US) / 1000,
             n(&MISSES),
