@@ -31,18 +31,27 @@ pub fn say(event: &str, text: &str) {
     );
 }
 
-/// The file an Edit or Write tool call (Claude Code), or the first file of an `apply_patch` (Codex), is about to
-/// change, repo-relative.
-pub fn edited_file(root: &Path, input: &Value) -> Option<String> {
-    let patched = input["tool_input"]["command"].as_str().and_then(|p| {
-        p.lines().find_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")))
-    });
-    let path = input["tool_input"]["file_path"].as_str().or(patched)?.trim();
+/// The files an Edit or Write tool call (Claude Code), or an `apply_patch` (Codex), is about to change, repo-relative:
+/// every file a patch adds or updates, each once, in the order the patch names them.
+pub fn edited_files(root: &Path, input: &Value) -> Vec<String> {
+    let paths: Vec<&str> = match input["tool_input"]["file_path"].as_str() {
+        Some(p) => vec![p],
+        None => input["tool_input"]["command"].as_str().map_or_else(Vec::new, |p| {
+            p.lines().filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: "))).collect()
+        }),
+    };
     let cwd = input["cwd"].as_str().map_or_else(|| root.to_path_buf(), PathBuf::from);
-    let path = cwd.join(path);
-    // A file about to be created does not exist yet: resolve its directory instead.
-    let path = path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))).unwrap_or(path);
-    Some(path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+    let mut files: Vec<String> = Vec::new();
+    for path in paths {
+        let path = cwd.join(path.trim());
+        // A file about to be created does not exist yet: resolve its directory instead.
+        let path = path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))).unwrap_or(path);
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if !files.contains(&rel) {
+            files.push(rel);
+        }
+    }
+    files
 }
 
 /// The file of what was said in this session (the session id from the hook's input): one line each. One file per
@@ -173,20 +182,33 @@ pub fn warm(root: &Path, config: Option<&Path>) -> Result<()> {
 /// said once per session. At most three lines. Reads the kept summaries only; when they are old or the read did not
 /// finish, starts a fresh read. A finding the kept list does not hold yet (the read is still going, or the other
 /// worktree changed since) is not marked as said: it goes out on a later edit of the file.
-pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, rel: &str) -> Result<Option<String>> {
+pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, files: &[String]) -> Result<Vec<String>> {
     let path = state_dir(root)?.join(OTHERS);
     let kept: Option<Kept> = std::fs::read(&path).ok().and_then(|t| serde_json::from_slice(&t).ok());
     if age(&path).is_none_or(|a| a > FRESH) || kept.as_ref().is_some_and(|k| !k.complete) {
         spawn_warm(root, config)?;
     }
-    let Some(Kept { others, .. }) = kept else { return Ok(None) };
+    let Some(Kept { others, .. }) = kept else { return Ok(Vec::new()) };
+    let said = said_file(root, input)?;
+    let mut out = Vec::new();
+    for rel in files {
+        if let Some(text) = others_on(&others, &said, rel, files.len() > 1)? {
+            out.push(text);
+        }
+    }
+    Ok(out)
+}
+
+/// What the other worktrees in `others` do to `rel`, not yet said in this session. `named`: say which file, when
+/// one edit changes several.
+fn others_on(others: &[crate::conflicts::Other], said: &Path, rel: &str, named: bool) -> Result<Option<String>> {
     let prefix = format!("{rel}:");
     let short = |ids: Vec<&String>| {
         let names: Vec<&str> = ids.iter().map(|i| i.rsplit(':').next().unwrap_or(i)).collect();
         if names.len() > 3 { format!("{} and {} more", names[..3].join(", "), names.len() - 3) } else { names.join(", ") }
     };
     let mut lines = Vec::new();
-    for o in &others {
+    for o in others {
         let same: Vec<&String> = o.changed.iter().filter(|i| i.starts_with(&prefix)).collect();
         let used: Vec<&String> = o.uses.iter().filter(|i| i.starts_with(&prefix)).collect();
         let line = if !same.is_empty() {
@@ -200,20 +222,33 @@ pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, rel: &str)
         };
         lines.push(line);
     }
-    let said = said_file(root, input)?;
-    lines.retain(|l| !was_said(&said, &format!("{rel}\t{l}")));
+    lines.retain(|l| !was_said(said, &format!("{rel}\t{l}")));
     if lines.is_empty() {
         return Ok(None);
     }
     let more = lines.len().saturating_sub(3);
     lines.truncate(3);
     for l in &lines {
-        mark_said(&said, &format!("{rel}\t{l}"))?;
+        mark_said(said, &format!("{rel}\t{l}"))?;
     }
     if more > 0 {
         lines.push(format!("(+{more} more worktrees; `waterline --conflicts` for detail)"));
     }
-    Ok(Some(format!("Waterline: other active worktrees touch this file.\n  {}", lines.join("\n  "))))
+    let what = if named { rel } else { "this file" };
+    Ok(Some(format!("Waterline: other active worktrees touch {what}.\n  {}", lines.join("\n  "))))
+}
+
+/// The most parts one edit hook says: a patch that changes many files gets the first few and a line for the rest.
+pub const MOST_SAID: usize = 4;
+
+/// The parts said before one edit, joined, at most [`MOST_SAID`] of them.
+pub fn batch(mut said: Vec<String>) -> String {
+    let more = said.len().saturating_sub(MOST_SAID);
+    said.truncate(MOST_SAID);
+    if more > 0 {
+        said.push(format!("(+{more} more not shown: this patch changes many files; `waterline FILE...` for its full impact)"));
+    }
+    said.join("\n")
 }
 
 /// Run by the hook at commit or stop: the event and the message to give the agent, if any.

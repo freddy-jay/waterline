@@ -285,17 +285,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // The edit hook runs before every edit: other worktrees first, from the kept summaries; the graph only when the
     // file is under the routes.
     let mut said: Vec<String> = Vec::new();
-    let edit_file = if hook == Some(HookAction::Edit) {
-        let Some(f) = hook::edited_file(&root, &input) else { return Ok(ExitCode::SUCCESS) };
-        said.extend(hook::others_text(&root, cli.config.as_deref(), &input, &f).unwrap_or(None));
-        let routed = cfg.adapter == "glob" || routes_dir(&cfg).is_empty() || f.starts_with(&format!("{}/", routes_dir(&cfg)));
-        if !routed {
+    let edit_files = if hook == Some(HookAction::Edit) {
+        let files = hook::edited_files(&root, &input);
+        if files.is_empty() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        said.extend(hook::others_text(&root, cli.config.as_deref(), &input, &files).unwrap_or_default());
+        let routed: Vec<String> = files
+            .into_iter()
+            .filter(|f| cfg.adapter == "glob" || routes_dir(&cfg).is_empty() || f.starts_with(&format!("{}/", routes_dir(&cfg))))
+            .collect();
+        if routed.is_empty() {
             if !said.is_empty() {
-                hook::say("PreToolUse", &said.join("\n"));
+                hook::say("PreToolUse", &hook::batch(said));
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Some(f)
+        Some(routed)
     } else {
         None
     };
@@ -314,10 +320,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         color: std::io::stdout().is_terminal(),
     };
 
-    if let Some(file) = edit_file {
-        said.extend(hook::before_edit(&root, &rep, &input, &file)?);
+    if let Some(files) = edit_files {
+        for file in &files {
+            said.extend(hook::before_edit(&root, &rep, &input, file)?);
+        }
         if !said.is_empty() {
-            hook::say("PreToolUse", &said.join("\n"));
+            hook::say("PreToolUse", &hook::batch(said));
         }
         return Ok(ExitCode::SUCCESS);
     }
