@@ -269,6 +269,11 @@ fn code(f: &str) -> bool {
     f.rsplit_once('.').is_some_and(|(_, x)| crate::resolve::CODE_EXT.contains(&x))
 }
 
+/// A SQL migration or test, in the graph with `[system]`.
+fn sql(f: &str) -> bool {
+    f.ends_with(".sql")
+}
+
 /// The feature that owns each file: a rule ending in `/` owns the directory, any other rule the one file.
 fn owners(rep: &Report, strict: bool) -> Result<Vec<Option<usize>>> {
     let g = &rep.built.graph;
@@ -356,10 +361,13 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
     let mut runtime: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut eager: HashMap<u32, Vec<u32>> = HashMap::new();
     for ((ff, tf), e) in file_edges {
-        if !e.types {
+        // With [system] the graph also holds SQL files. A migration that names another's function, or code that calls
+        // one, does not import it: both stay out of the cycles and fan counts, and in the feature pairs.
+        let import = !sql(&g.files[ff as usize]) && !sql(&g.files[tf as usize]);
+        if import && !e.types {
             runtime.entry(ff).or_default().push(tf);
         }
-        if eager_pairs.contains(&(ff, tf)) {
+        if import && eager_pairs.contains(&(ff, tf)) {
             eager.entry(ff).or_default().push(tf);
         }
         if let (Some(a), Some(b)) = (own[ff as usize], own[tf as usize]) {
@@ -765,8 +773,8 @@ impl Arch {
     }
 }
 
-/// The files under `root` a graph needs at `rev` (source, JSON, YAML and TOML files; no images), written under a new
-/// temporary directory through one `git cat-file --batch`. The directory is removed when the value drops. It is not
+/// The files under `root` a graph needs at `rev` (source, SQL, JSON, YAML and TOML files; no images), written under a
+/// new temporary directory through one `git cat-file --batch`. The directory is removed when the value drops. It is not
 /// a git worktree, so other tools listing worktrees never see it.
 pub struct Snapshot(pub std::path::PathBuf);
 
@@ -793,7 +801,7 @@ pub fn snapshot(root: &std::path::Path, rev: &str) -> Result<Snapshot> {
         let file = p.rsplit('/').next().unwrap_or(p);
         let ext = file.rsplit_once('.').map_or("", |(_, x)| x);
         crate::resolve::CODE_EXT.contains(&ext)
-            || ["json", "yaml", "toml"].contains(&ext)
+            || ["json", "yaml", "toml", "sql"].contains(&ext)
     };
     let mut want: Vec<(String, String)> = Vec::new();
     for entry in list.split('\0').filter(|e| !e.is_empty()) {

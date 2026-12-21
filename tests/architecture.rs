@@ -157,3 +157,57 @@ fn unused_files_and_declarations() {
     assert!(!decls.iter().any(|d| d.starts_with("src/app/")), "{decls:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two migrations whose objects use each other are not an import cycle, and what the base has of SQL is not new.
+#[test]
+fn sql_references_are_not_import_cycles_and_unchanged_ones_are_not_new() {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-sql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |f: &str, t: &str| {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    };
+    w("package.json", r#"{"name":"example","dependencies":{"expo-router":"*"}}"#);
+    w("app/index.tsx", "import { a } from '../one/a';\nexport default function Home() { a(); return null }\n");
+    // A real import cycle beside the SQL one: still found, and not new.
+    w("one/a.ts", "import { b } from '../two/b';\nexport const a = () => b();\n");
+    w("two/b.ts", "import { a } from '../one/a';\nexport const b = () => a();\n");
+    w(
+        "one/001.sql",
+        "create table public.tasks (id integer primary key);\n\
+         create function public.lookup_task() returns int language plpgsql as $$ begin return public.total_tasks(); end $$;\n",
+    );
+    w(
+        "two/002.sql",
+        "create function public.total_tasks() returns int language sql as $$ select count(*)::int from public.tasks $$;\n",
+    );
+    w(
+        "waterline.toml",
+        "[system]\nmigrations = [\"one\", \"two\"]\n[features]\nui = [\"app/\"]\none = [\"one/\"]\ntwo = [\"two/\"]\n",
+    );
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+
+    let paths = |v: &serde_json::Value| -> Vec<String> {
+        v["cycles"].as_array().unwrap().iter().map(|c| c["path"].to_string()).collect()
+    };
+    let (v, code) = run_in(&dir, &["--architecture", "--all"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(paths(&v), [r#"["one/a.ts","two/b.ts","one/a.ts"]"#]);
+    // The SQL references are still dependencies between features.
+    let sql_edges = |v: &serde_json::Value| {
+        let pairs = v["pairs"].as_array().unwrap();
+        let edges = pairs.iter().flat_map(|p| p["edges"].as_array().unwrap().clone());
+        edges.filter(|e| e["from"].as_str().unwrap().contains(".sql:")).collect::<Vec<_>>()
+    };
+    assert_eq!(sql_edges(&v).len(), 2, "{v}");
+
+    // A clean tree: nothing is new, SQL edges included.
+    let (v, code) = run_in(&dir, &["--architecture", "--diff", "HEAD"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["cycle_count"], 1);
+    assert_eq!(paths(&v), Vec::<String>::new());
+    assert!(v["pairs"].as_array().unwrap().iter().all(|p| p["new"] == 0), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
