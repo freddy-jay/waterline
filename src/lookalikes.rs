@@ -32,6 +32,11 @@ fn is_component(name: &str) -> bool {
     name != INIT && name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().any(|c| c.is_ascii_lowercase())
 }
 
+/// `useTheme`: `use` and a capital.
+fn is_hook(name: &str) -> bool {
+    name.strip_prefix("use").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 fn component_file(f: &str) -> bool {
     f.ends_with(".tsx") || f.ends_with(".jsx") || f.ends_with(".js")
 }
@@ -66,7 +71,7 @@ fn parts(rep: &Report, n: u32) -> BTreeSet<String> {
         }
         if rep.built.reexports.contains(&t) {
             stack.extend(rep.engine.deps(t).map(|(x, _)| x));
-        } else if is_component(&g.node_name[t as usize]) || g.node_name[t as usize].starts_with("use") {
+        } else if is_component(&g.node_name[t as usize]) || is_hook(&g.node_name[t as usize]) {
             out.insert(g.node_name[t as usize].clone());
         }
     }
@@ -91,7 +96,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
         if !is_component(name) || rep.built.reexports.contains(&s) || !component_file(file_of(s)) {
             continue;
         }
-        if !done.insert(name.clone()) {
+        if !done.insert(s) {
             continue;
         }
         let users = reach(rep, &[s], Some(&rev));
@@ -110,7 +115,8 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
                     && !used.contains(&n)
             })
             .collect();
-        // A wrapper of another candidate (`VariantChip` around a local `Chip`) is not a version of its own.
+        // One that uses another candidate (`VariantChip` around a local `Chip`) builds on that one: only the inner one
+        // is listed.
         let set: HashSet<u32> = names.iter().copied().collect();
         let mut candidates: Vec<Candidate> = names
             .iter()

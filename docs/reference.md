@@ -154,7 +154,7 @@ Lookalikes of Button: 2 (a name ending in Button, and no use of it: candidates, 
 
 A changed component is a capitalised declaration in a `.tsx`, `.jsx` or `.js` file. A candidate is a component in
 another file whose name ends in its name (`StepButton`, or `Button` itself), that does not use it and is not used by
-it, and does not only wrap another candidate. Candidates that use the same components or hooks as the changed one come
+it, and does not use another candidate (then only the inner one is listed). Candidates that use the same components or hooks as the changed one come
 first, then those with only the name; in each, the most screens first. Text lists 20; `--all` lists every one.
 
 This is a heuristic. A copy with another name is missed, and a candidate can be a different thing with a similar
