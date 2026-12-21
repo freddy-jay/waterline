@@ -84,6 +84,15 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `skipped`: a count
 
+## Compare: `waterline --review --compare A B`
+
+- `a`, `b`: `target` (as given), `ids` (the declaration IDs it names; a whole file is its path), `screens` (how
+  many screens draw it)
+- `groups[]`, always three, in this order: `group` (`both`, `a_only`, `b_only`), `screens`, `urls` (unique
+  URLs), `example` (the first of `list`, or `null`), `list[]` (every screen: `id`, `url`, `platform`). A
+  screen's `platform` in a group is the platforms that group holds it on: a screen can be in `a_only` for
+  `ios` and in `b_only` for `web`. A group with no screen has `screens: 0` and an empty `list`.
+
 ## Tests: `--tests`
 
 With `--tests`, the impact and review answers get a `tests` key:
