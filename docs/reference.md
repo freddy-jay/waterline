@@ -199,6 +199,12 @@ name = "Picker guide"
 parts = ["website/guide/en/picker.html", "website/guide/it/picker.html"]
 made_by = "e2e/guide/picker.spec.ts"
 uses = ["ui/Picker.tsx:Picker"]
+
+[[refresh]]
+name = "Workout guide"
+parts = ["website/guide/workout.html"]
+made_by = "e2e/guide/workout.spec.ts"
+journeys = ["lifter/Finish a workout"]
 ```
 
 ```text
@@ -213,7 +219,11 @@ Refresh after release: 1 of 3 declared
 - `uses` lists what it shows: declaration ids (`file:Name`) or files (every declaration in the file). An entry is
   listed when the change reaches one of them: the declaration changed, or it uses a changed declaration at runtime
   (type-only imports do not count). Text shows five uses per entry; `--all` shows every one with its chain.
-- A use that names nothing in the graph is listed as one to fix, so a stale entry does not go quiet.
+- `journeys` lists the [journeys](#journeys) it walks, by name or `persona/name`, from `waterline.journeys.json`. A
+  journey is reached when the change reaches one of its steps: the step's screen or popup, or the declaration whose
+  control leads to it from the step before. The step nearest the change is named. An entry needs `uses`, `journeys`
+  or both.
+- A use or journey that names nothing is listed as one to fix, so a stale entry does not go quiet.
 
 Only declared entries are listed: nothing is guessed. The entries are report-only. They are not screens, edges or
 tests, so no screen count, chain or test changes, and waterline never runs `made_by`, writes `parts` or publishes

@@ -101,3 +101,74 @@ fn a_bad_entry_is_a_config_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("parts is empty"), "{}", String::from_utf8_lossy(&out.stderr));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_journey_is_reached_through_its_steps() {
+    let dir = std::env::temp_dir().join(format!("waterline-refresh-journeys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = r#"
+[[refresh]]
+name = "Workout guide"
+parts = ["website/guide/workout.html"]
+made_by = "e2e/guide/workout.spec.ts"
+journeys = ["lifter/Finish a workout"]
+
+[[refresh]]
+name = "Stale guide"
+parts = ["website/old.html"]
+journeys = ["Nope", "Start"]
+"#;
+    let journeys = r#"{
+        "lifter": [ { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout"] }, { "name": "Start", "steps": ["screen:/"] } ],
+        "coach": [ { "name": "Start", "steps": ["screen:/"] } ]
+    }"#;
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("waterline.toml", config),
+        ("waterline.journeys.json", journeys),
+        ("app/index.tsx", "import { Link } from 'expo-router';\nexport default function Home() { return <Link href=\"/workout\">Start</Link>; }\n"),
+        ("app/workout.tsx", "import { FinishButton } from '../ui/FinishButton';\nexport default function Workout() { return <FinishButton />; }\n"),
+        ("app/settings.tsx", "import { Toggle } from '../ui/Toggle';\nexport default function Settings() { return <Toggle />; }\n"),
+        ("ui/FinishButton.tsx", "export function FinishButton() { return null; }\n"),
+        ("ui/Toggle.tsx", "export function Toggle() { return null; }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    // A component drawn on a step's screen: the journey's guide is listed, with the step.
+    let (v, code) = run_in(&dir, &["--review", "ui/FinishButton.tsx:FinishButton"]);
+    assert_eq!(code, 0, "{v}");
+    let r = &v["refresh"];
+    assert_eq!(r["entries"].as_array().unwrap().len(), 1, "{r}");
+    let hit = &r["entries"][0]["reached"][0];
+    assert_eq!(hit["journey"], "lifter/Finish a workout", "{hit}");
+    assert_eq!(hit["uses"], serde_json::Value::Null);
+    assert_eq!(hit["step"], "screen:/workout");
+    assert_eq!(hit["changed"], "ui/FinishButton.tsx:FinishButton");
+    // An unknown name and a name two personas share are listed to fix.
+    let bad: Vec<(&str, &str)> = r["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| (u["journey"].as_str().unwrap(), u["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(bad, [("Nope", "not a journey in the journeys file"), ("Start", "the name of several journeys: write persona/name")], "{r}");
+
+    // A component on no step's screen: not listed.
+    let (v, _) = run_in(&dir, &["--review", "ui/Toggle.tsx:Toggle"]);
+    assert!(v["refresh"]["entries"].as_array().unwrap().is_empty(), "{v}");
+
+    let t = text_in(&dir, &["--review", "ui/FinishButton.tsx:FinishButton"]);
+    assert!(t.contains("journey lifter/Finish a workout, step screen:/workout  uses ui/FinishButton.tsx:FinishButton"), "{t}");
+
+    // No journeys file: the journeys are listed to fix, not an error.
+    std::fs::remove_file(dir.join("waterline.journeys.json")).unwrap();
+    let (v, code) = run_in(&dir, &["--review", "ui/FinishButton.tsx:FinishButton"]);
+    assert_eq!(code, 0);
+    assert!(v["refresh"]["unresolved"][0]["reason"].as_str().unwrap().contains("waterline.journeys.json"), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

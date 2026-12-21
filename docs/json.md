@@ -131,10 +131,12 @@ are report-only: they are not screens, edges or tests, and no other key changes.
 
 - `declared`: how many entries the config declares
 - `entries[]`: the entries the change reaches, in config order: `name`, `parts` (the files or pages to refresh, as
-  written), `made_by` (as written, or `null`), `reached[]`: one per declared use the change reaches: `uses` (as
-  written), `changed` (the id of the changed declaration it reaches) and `chain` (the declared declaration first, the
-  changed one last; one step when the declared declaration itself changed)
-- `unresolved[]`: declared uses that name nothing in the graph: `name` (the entry), `uses`, `reason`
+  written), `made_by` (as written, or `null`), `reached[]`: one per declared use or journey the change reaches: `uses`
+  (as written, or `null` for a journey), `journey` (as written, or `null` for a use), `step` (for a journey: the id of
+  the step nearest the change; else `null`), `changed` (the id of the changed declaration it reaches) and `chain` (the
+  declared declaration, or the step's, first, the changed one last; one step when it itself changed)
+- `unresolved[]`: declared uses and journeys that name nothing: `name` (the entry), `uses`, `journey` (one of them is
+  `null`), `reason`
 
 With `--compact` the `reached` rows have no `chain`.
 
