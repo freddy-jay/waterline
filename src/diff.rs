@@ -10,7 +10,10 @@ use anyhow::{Context, Result, bail};
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
     crate::cache::count(&crate::cache::GIT);
     let t0 = std::time::Instant::now();
+    // Git's parallel index preload costs more than it saves on these small reads (30 ms to under 10 for a status of
+    // a 9,000-file checkout on macOS), above all with several worktrees read at once.
     let out = Command::new("git")
+        .args(["-c", "core.preloadIndex=false"])
         .args(args)
         .current_dir(root)
         .output()
@@ -65,14 +68,19 @@ pub fn default_base(root: &Path) -> Result<String> {
     bail!("no default branch found; pass one: --diff <base>")
 }
 
-/// Changed files and their touched lines (`None`: the whole file, as for a new untracked file). Untracked files count
-/// only under `sources` and only code or asset files: a checkout can hold thousands of untracked files that are not
-/// the app.
-pub fn touched(root: &Path, base: &str, sources: &[String]) -> Result<BTreeMap<String, Option<Vec<u32>>>> {
-    let merge_base = git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string());
+/// The commit HEAD forked from `base` at: what a branch's changes are read against (`base` itself when git cannot
+/// tell).
+pub fn merge_base(root: &Path, base: &str) -> String {
+    git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string())
+}
+
+/// Changed files since `merge_base` and their touched lines (`None`: the whole file, as for a new untracked file).
+/// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
+/// untracked files that are not the app.
+pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<BTreeMap<String, Option<Vec<u32>>>> {
     let text = git(
         root,
-        &["diff", "-U0", "--no-color", "--no-ext-diff", &merge_base],
+        &["diff", "-U0", "--no-color", "--no-ext-diff", merge_base],
     )?;
     let mut out = parse_diff(&text);
     if sources.is_empty() {

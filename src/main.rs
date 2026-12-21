@@ -323,7 +323,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff::default_base(&root)?;
-        let (starts, changed, skipped) = from_diff(&root, &base, &built, &engine, &cfg.sources)?;
+        let (starts, changed, skipped) = from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?;
         let impact = engine.impact(&starts);
         let mut event = None;
         if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact)? {
@@ -392,7 +392,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 base.clone()
             };
-            from_diff(&root, &base, &built, &engine, &cfg.sources)?
+            from_diff(&root, &diff::merge_base(&root, &base), &built, &engine, &cfg.sources)?
         }
         None => {
             if cli.targets.is_empty() {
@@ -534,9 +534,10 @@ fn from_targets(
     Ok((starts, changed))
 }
 
+/// The declarations changed since `merge_base` (see `diff::merge_base`).
 fn from_diff(
     root: &Path,
-    base: &str,
+    merge_base: &str,
     built: &graph::Built,
     engine: &Engine,
     sources: &[String],
@@ -550,7 +551,7 @@ fn from_diff(
     let mut starts = Vec::new();
     let mut changed = Vec::new();
     let mut skipped = Vec::new();
-    for (f, lines) in diff::touched(root, base, sources)? {
+    for (f, lines) in diff::touched(root, merge_base, sources)? {
         let Some(&fi) = built.file_index.get(&f) else {
             skipped.push(Skipped::of(f));
             continue;

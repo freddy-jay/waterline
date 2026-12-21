@@ -366,6 +366,7 @@ impl<'a> Repo<'a> {
             }
         }
         if !done(&got) {
+            use rayon::prelude::*;
             let cfg = Config::load(wroot, self.config)?;
             let put = |got: &mut Vec<Option<Part>>, i: usize, part: Part| -> Result<()> {
                 cache::count(&cache::MISSES);
@@ -374,35 +375,40 @@ impl<'a> Repo<'a> {
                 Ok(())
             };
             // First without a graph: the parts whose changed files cannot be in it.
-            let mut need = Vec::new();
             let missing: Vec<usize> = (0..froms.len()).filter(|&i| got[i].is_none()).collect();
-            for i in missing {
-                match outside_only(wroot, &froms[i], &cfg, &untracked)? {
-                    Some(n) => {
-                        put(&mut got, i, Part { outside: Some(n), ..Part::default() })?;
-                        if i == 0 {
-                            break;
-                        }
-                    }
+            let pre: Vec<Option<usize>> =
+                missing.par_iter().map(|&i| outside_only(wroot, &froms[i], &cfg, &untracked)).collect::<Result<_>>()?;
+            let mut need = Vec::new();
+            for (i, outside) in missing.into_iter().zip(pre) {
+                match outside {
+                    Some(n) => put(&mut got, i, Part { outside: Some(n), ..Part::default() })?,
                     None => need.push(i),
                 }
             }
+            // When the first part has nothing in the graph, the rest are not needed.
             if !need.is_empty() && got[0].as_ref().is_none_or(|p| p.outside.is_none()) {
+                let _slot = BuildSlot::take();
                 let (built, ms) = build(&cfg)?;
                 let engine = Engine::new(&built.graph);
-                for i in need {
-                    let (starts, _, _) = crate::from_diff(wroot, &froms[i], &built, &engine, &cfg.sources)?;
-                    let gone = removed(wroot, &froms[i], &cfg, &built)?;
-                    let part = if starts.is_empty() && gone.is_empty() {
-                        Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() }
-                    } else {
-                        summarize(&built, ms, &engine, &starts, gone)
-                    };
-                    let stop = i == 0 && part.outside.is_some();
+                let made: Vec<Part> = need
+                    .par_iter()
+                    .map(|&i| -> Result<Part> {
+                        // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
+                        // changed is read against it as it is.
+                        let (diffed, gone) = rayon::join(
+                            || crate::from_diff(wroot, &froms[i], &built, &engine, &cfg.sources),
+                            || removed(wroot, &froms[i], &cfg, &built),
+                        );
+                        let ((starts, _, _), gone) = (diffed?, gone?);
+                        Ok(if starts.is_empty() && gone.is_empty() {
+                            Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() }
+                        } else {
+                            summarize(&built, ms, &engine, &starts, gone)
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                for (i, part) in need.into_iter().zip(made) {
                     put(&mut got, i, part)?;
-                    if stop {
-                        break;
-                    }
                 }
             }
         }
@@ -496,18 +502,46 @@ fn changed_files(wroot: &Path, from: &str) -> usize {
     diff::git(wroot, &["--no-optional-locks", "diff", "--name-only", from]).map(|o| o.lines().count()).unwrap_or(0)
 }
 
-/// How many worktrees are read at once: `WATERLINE_JOBS`, else 4. Each holds one graph while it builds.
-fn jobs() -> usize {
+/// How many worktrees are read at once. Reading a kept summary costs one `git status`; building one is bounded by
+/// `BuildSlot`.
+const READS: usize = 8;
+
+/// How many graphs are built at once: `WATERLINE_JOBS`, else 4. Each holds a whole graph in memory while it builds.
+fn builds() -> usize {
     std::env::var("WATERLINE_JOBS").ok().and_then(|j| j.parse().ok()).filter(|&j| j > 0).unwrap_or(4)
 }
 
-/// `f` on each item, at most `jobs()` at once; the results in item order. `each` sees the results so far after each
+static BUILDING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One of the `builds()` graphs that may be built at once, held while it is.
+struct BuildSlot;
+
+impl BuildSlot {
+    fn take() -> BuildSlot {
+        let mut n = BUILDING.lock().unwrap();
+        while *n >= builds() {
+            n = FREED.wait(n).unwrap();
+        }
+        *n += 1;
+        BuildSlot
+    }
+}
+
+impl Drop for BuildSlot {
+    fn drop(&mut self) {
+        *BUILDING.lock().unwrap() -= 1;
+        FREED.notify_one();
+    }
+}
+
+/// `f` on each item, at most `READS` at once; the results in item order. `each` sees the results so far after each
 /// one finishes.
 fn pool<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> R + Sync, each: impl Fn(&[Option<R>]) + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: std::sync::Mutex<Vec<Option<R>>> = std::sync::Mutex::new(items.iter().map(|_| None).collect());
     std::thread::scope(|s| {
-        for _ in 0..jobs().min(items.len()) {
+        for _ in 0..READS.min(items.len()) {
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -639,9 +673,8 @@ fn build(cfg: &Config) -> Result<(Built, u128)> {
 
 /// Declarations the worktree's changes remove: in a changed, deleted or renamed file's base version and not in its
 /// current graph. Read with git's rename detection, from the base version of each such file.
-fn removed(root: &Path, base: &str, cfg: &Config, built: &Built) -> Result<BTreeSet<String>> {
-    let merge_base = diff::git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string());
-    let status = diff::git(root, &["diff", "--name-status", "-M", "--no-color", &merge_base])?;
+fn removed(root: &Path, merge_base: &str, cfg: &Config, built: &Built) -> Result<BTreeSet<String>> {
+    let status = diff::git(root, &["diff", "--name-status", "-M", "--no-color", merge_base])?;
     let in_sources = in_sources(cfg)?;
     let mut olds: Vec<&str> = Vec::new();
     for ln in status.lines() {
@@ -659,7 +692,7 @@ fn removed(root: &Path, base: &str, cfg: &Config, built: &Built) -> Result<BTree
         olds.push(old);
     }
     let mut out = BTreeSet::new();
-    for (old, text) in olds.iter().zip(blobs(root, &merge_base, &olds)?) {
+    for (old, text) in olds.iter().zip(blobs(root, merge_base, &olds)?) {
         let Some(text) = text else { continue };
         let m = crate::parse::parse(Path::new(old), &text);
         let now: HashSet<&str> = built.ranges.get(*old).map(|r| r.iter().map(|(n, _, _)| n.as_str()).collect()).unwrap_or_default();
