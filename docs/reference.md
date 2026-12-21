@@ -99,6 +99,12 @@ If a change reaches only a layout, a selected screen under that layout can cover
 Review the remaining layout changes under “Not covered by these screens”. The checklist can omit other routes
 that use the same declaration. It can't tell you whether the UI actually worked.
 
+When a screen draws two of the changes in branches that never render together (`if (wide) return <Table/>` before
+`return <Compact/>`, `wide ? <A/> : <B/>`, `{wide && <A/>}` beside `{!wide && <B/>}`), the screen is listed with
+`2 states:` and the test and line of each side: open it in both states. Tests are read from the code where the two
+chains part; which value a hook or a width gives on each platform is not inferred. Literal `Platform.OS` checks
+already split the lists by platform.
+
 ### Output for agents
 
 - `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch

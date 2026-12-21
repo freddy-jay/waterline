@@ -24,6 +24,8 @@ struct Pick {
     screen: u32,
     platform: Option<String>,
     covers: Vec<usize>,
+    /// Tests that split the items it covers into states that never draw together (see `states`).
+    splits: Vec<crate::states::Split>,
 }
 
 impl Report<'_> {
@@ -50,7 +52,7 @@ impl Report<'_> {
 
     /// Rows of one file whose impact is the same become one row. The key is what the row reports: the screens drawn
     /// and when, the drawing layouts, the data screens, and (only when nothing else is reached) the types screens.
-    fn merge(&self, items: Vec<Item>) -> Vec<Item> {
+    fn merge(&self, seen: &crate::states::Seen, items: Vec<Item>) -> Vec<Item> {
         type Key = (u32, Vec<(u32, u8)>, Vec<u32>, Vec<u32>, Vec<u32>);
         let ids = |v: Vec<u32>| v.into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let key = |it: &Item| -> Key {
@@ -65,21 +67,43 @@ impl Report<'_> {
             (self.built.graph.node_file[it.node as usize], draws, layouts, data, types)
         };
         let mut out: Vec<Item> = Vec::new();
+        // Per row, the screen hits of each declaration merged into it: the row keeps only the first one's.
+        let mut parts: Vec<Vec<Vec<waterline_core::Hit>>> = Vec::new();
         let mut at: BTreeMap<Key, usize> = BTreeMap::new();
         for it in items {
             if it.whole_file {
                 out.push(it);
+                parts.push(Vec::new());
                 continue;
             }
             match at.entry(key(&it)) {
-                std::collections::btree_map::Entry::Occupied(e) => out[*e.get()].members.extend(it.members),
+                // Two declarations a screen draws in different states stay two rows, so the review can name each.
+                std::collections::btree_map::Entry::Occupied(e) if !self.split_apart(seen, &parts[*e.get()], &it.impact.draws) => {
+                    let k = *e.get();
+                    parts[k].push(it.impact.draws.clone());
+                    out[k].members.extend(it.members);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    parts.push(vec![it.impact.draws.clone()]);
+                    out.push(it);
+                }
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(out.len());
+                    parts.push(vec![it.impact.draws.clone()]);
                     out.push(it);
                 }
             }
         }
         out
+    }
+
+    /// True when a screen (of the first few both reach) draws `draws` in another state than one of `row`.
+    fn split_apart(&self, seen: &crate::states::Seen, row: &[Vec<waterline_core::Hit>], draws: &[waterline_core::Hit]) -> bool {
+        draws.iter().take(4).any(|h| {
+            row.iter().any(|other| {
+                other.iter().find(|o| o.screen == h.screen).is_some_and(|o| !self.splits(seen, &[(0, &o.chain), (1, &h.chain)]).is_empty())
+            })
+        })
     }
 
     /// `a, b, c` for the first eight members, then `+N`.
@@ -118,7 +142,7 @@ impl Report<'_> {
     /// draw every changed declaration that reaches a screen on it. A hit counts only when its platform label includes
     /// the platform, so a screen reached by one of two twin files never stands in for the other. Each entry: screen,
     /// the platform of its hit for the first item it covers, the items it covers.
-    fn to_verify(&self, items: &[Item]) -> Vec<(&'static str, Vec<Pick>)> {
+    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item]) -> Vec<(&'static str, Vec<Pick>)> {
         let broad: Vec<bool> = items.iter().map(|it| self.is_broad(it)).collect();
         ["ios", "android", "web"]
             .into_iter()
@@ -148,7 +172,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got });
+                    out.push(Pick { screen: s, platform, covers: got, splits: Vec::new() });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -174,7 +198,7 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got });
+                    out.push(Pick { screen: s, platform, covers: got, splits: Vec::new() });
                 }
                 // A change that reaches only layouts is covered by a picked screen one of its layouts wraps.
                 let g = &self.built.graph;
@@ -192,6 +216,23 @@ impl Report<'_> {
                         p.covers.sort_unstable();
                     }
                 }
+                // Changes one screen covers may sit in branches that never draw together.
+                for p in out.iter_mut().filter(|p| p.covers.len() > 1) {
+                    let chains: Vec<(usize, &[u32])> = p
+                        .covers
+                        .iter()
+                        .filter_map(|&i| {
+                            items[i]
+                                .impact
+                                .draws
+                                .iter()
+                                .filter(|h| h.screen == p.screen && label_has(h.platform.as_deref(), plat))
+                                .min_by_key(|h| h.chain.len())
+                                .map(|h| (i, h.chain.as_slice()))
+                        })
+                        .collect();
+                    p.splits = self.splits(seen, &chains);
+                }
                 (plat, out)
             })
             .collect()
@@ -204,6 +245,37 @@ impl Report<'_> {
             .filter(|&i| items[i].impact.draws.is_empty() && !items[i].impact.layouts.is_empty() && !covered(i))
             .map(|i| &items[i])
             .collect()
+    }
+
+    /// A pick's splits as JSON: the test, where it is, and the rows drawn on each side.
+    fn splits_json(&self, items: &[Item], p: &Pick, compact: bool) -> Value {
+        let side = |v: &[(usize, u32)]| -> Value {
+            if compact {
+                json!(v.iter().map(|&(i, _)| self.row_id(&items[i])).collect::<Vec<_>>())
+            } else {
+                json!(v.iter().map(|&(i, l)| json!({ "id": self.row_id(&items[i]), "line": l })).collect::<Vec<_>>())
+            }
+        };
+        Value::Array(
+            p.splits
+                .iter()
+                .map(|s| {
+                    let mut v = json!({ "test": s.test, "line": s.line, "when_true": side(&s.yes), "otherwise": side(&s.no) });
+                    if !compact {
+                        v["site"] = json!({ "id": self.decl_id(s.site), "file": self.file(self.built.graph.node_file[s.site as usize]) });
+                    }
+                    v
+                })
+                .collect(),
+        )
+    }
+
+    /// `TableField (src/app/index.tsx:12) when wide (src/app/index.tsx:8); CompactField (src/app/index.tsx:19) otherwise`.
+    fn split_text(&self, items: &[Item], s: &crate::states::Split) -> String {
+        let f = self.short(self.file(self.built.graph.node_file[s.site as usize]));
+        let side = |v: &[(usize, u32)]| v.iter().map(|&(i, l)| format!("{} ({f}:{l})", self.label(&items[i]))).collect::<Vec<_>>().join(", ");
+        let test = if s.test.chars().count() > 40 { format!("{}…", s.test.chars().take(39).collect::<String>()) } else { s.test.clone() };
+        format!("{} when {test} ({f}:{}); {} otherwise", side(&s.yes), s.line, side(&s.no))
     }
 
     fn layout_json(&self, l: &LayoutHit) -> Value {
@@ -257,8 +329,9 @@ impl Report<'_> {
             .collect();
         // Widest first.
         items.sort_by_key(|it| (std::cmp::Reverse(it.impact.draws.len()), it.node));
-        let items = self.merge(items);
-        let verify = self.to_verify(&items);
+        let seen = crate::states::Seen::new(self);
+        let items = self.merge(&seen, items);
+        let verify = self.to_verify(&seen, &items);
         // Why: the shortest chain on the screen picked to check it, so the report shows the path the reviewer opens.
         // The native set first, then web.
         let checked_on = |i: usize| verify.iter().flat_map(|(_, picks)| picks).find(|p| p.covers.contains(&i)).map(|p| p.screen);
@@ -305,10 +378,16 @@ impl Report<'_> {
                 "merge_base": base.map(|b| b.1),
                 "commit": self.commit,
                 "changed": items.iter().map(row_json).collect::<Vec<_>>(),
-                "verify": verify.iter().map(|(plat, picks)| (plat.to_string(), Value::Array(picks.iter().map(|p| json!({
-                    "url": g.screens[p.screen as usize].url,
-                    "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
-                })).collect()))).collect::<serde_json::Map<String, Value>>(),
+                "verify": verify.iter().map(|(plat, picks)| (plat.to_string(), Value::Array(picks.iter().map(|p| {
+                    let mut v = json!({
+                        "url": g.screens[p.screen as usize].url,
+                        "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
+                    });
+                    if !p.splits.is_empty() {
+                        v["states"] = self.splits_json(&items, p, true);
+                    }
+                    v
+                }).collect()))).collect::<serde_json::Map<String, Value>>(),
                 "verify_same": same_on_all(&verify),
                 "uncovered": self.uncovered(&items, &verify).iter().map(|it| json!({
                     "id": self.row_id(it),
@@ -369,11 +448,15 @@ impl Report<'_> {
                     let list: Vec<Value> = picks
                         .iter()
                         .map(|p| {
-                            json!({
+                            let mut v = json!({
                                 "screen": self.screen_json(p.screen),
                                 "platform": p.platform,
                                 "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
-                            })
+                            });
+                            if !p.splits.is_empty() {
+                                v["states"] = self.splits_json(&items, p, false);
+                            }
+                            v
                         })
                         .collect();
                     (plat.to_string(), Value::Array(list))
@@ -468,7 +551,9 @@ impl Report<'_> {
             }
             sets.retain(|(_, p)| !p.is_empty());
             let n = verify.iter().flat_map(|(_, picks)| picks.iter().map(|p| p.screen)).collect::<BTreeSet<_>>().len();
-            println!("\n{}", self.b(&format!("What to check: {} the changes that reach a screen", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
+            let states = verify.iter().any(|(_, picks)| picks.iter().any(|p| !p.splits.is_empty()));
+            let in_states = if states { ", some in more than one state" } else { "" };
+            println!("\n{}", self.b(&format!("What to check: {} the changes that reach a screen{in_states}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
             for (names, picks) in sets {
                 let label = if names.len() == verify.len() { "all platforms".to_string() } else { names.join(", ") };
                 let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
@@ -476,6 +561,12 @@ impl Report<'_> {
                 for p in picks {
                     let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", self.label(&items[i]), self.broad_tag(&items[i]))).collect();
                     println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                    for sp in &p.splits {
+                        println!("      2 states: {}", self.split_text(&items, sp));
+                    }
+                    if !p.splits.is_empty() {
+                        println!("      {}", self.d("one visit shows one state; which one a platform or width shows is not known"));
+                    }
                 }
             }
         }
