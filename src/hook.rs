@@ -279,6 +279,9 @@ pub const ENTRIES: [&str; 4] = [
 
 pub const CODEX: &str = ".codex/hooks.json";
 
+/// The names Codex shows for the session start, edit and commit hooks.
+pub const CODEX_NAMES: [&str; 3] = ["Waterline · Start session", "Waterline · Check edit impact", "Waterline · Check commit impact"];
+
 use crate::diff::common_dir;
 
 /// True when `root` is a worktree of the repo whose git common directory is `within`.
@@ -318,7 +321,16 @@ pub fn configure(root: &Path, install: bool, config: Option<&Path>, global: bool
         ("Stop", json!({ "hooks": [{ "type": "command", "command": cmd("stop"), "timeout": 60 }] })),
     ];
     // Codex's Stop can only answer by making the agent go on, so the summary stays a Claude Code hook.
-    let codex_entries = vec![("SessionStart", start), ("PreToolUse", edit("apply_patch|Edit|Write")), ("PreToolUse", commit.clone())];
+    // Codex's `/hooks` titles each handler with its `statusMessage`, "Unnamed hook" without one.
+    let named = |mut entry: Value, name: &str| {
+        entry["hooks"][0]["statusMessage"] = json!(name);
+        entry
+    };
+    let codex_entries = vec![
+        ("SessionStart", named(start, CODEX_NAMES[0])),
+        ("PreToolUse", named(edit("apply_patch|Edit|Write"), CODEX_NAMES[1])),
+        ("PreToolUse", named(commit, CODEX_NAMES[2])),
+    ];
     write_hooks(&claude, install, &claude_entries)?;
     write_hooks(&codex, install, &codex_entries)?;
     Ok(vec![claude, codex])

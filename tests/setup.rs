@@ -65,3 +65,41 @@ fn a_missing_screen_is_a_json_error() {
     assert!(v["error"].as_str().unwrap().starts_with("no screen /nope"), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn codex_hooks_have_names_and_upgrade_in_place() {
+    let dir = repo("names", &[("package.json", "{}"), ("src/home-page.ts", "export function mount() {}\n")]);
+    let home = dir.with_extension("home");
+    let _ = std::fs::remove_dir_all(&home);
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_waterline")).unwrap();
+    // An unlabeled install from before, next to someone else's hook.
+    let old = |a: &str| serde_json::json!({ "type": "command", "command": format!("\"{}\" hook {a}", exe.display()) });
+    let before = serde_json::json!({ "hooks": {
+        "SessionStart": [{ "hooks": [old("start")] }],
+        "PreToolUse": [
+            { "matcher": "Bash", "hooks": [{ "type": "command", "command": "other-tool check", "statusMessage": "Other" }] },
+            { "matcher": "apply_patch|Edit|Write", "hooks": [old("edit")] },
+            { "matcher": "Bash", "hooks": [old("commit")] },
+        ],
+    }});
+    for (codex, global) in [(dir.join(".codex/hooks.json"), false), (home.join(".codex/hooks.json"), true)] {
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        std::fs::write(&codex, before.to_string()).unwrap();
+        for _ in 0..2 {
+            let mut args = vec!["hook", "install"];
+            if global {
+                args.push("--global");
+            }
+            let out = Command::new(env!("CARGO_BIN_EXE_waterline")).args(&args).current_dir(&dir).env("HOME", &home).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&codex).unwrap()).unwrap();
+        let names = |event: &str| -> Vec<String> {
+            v["hooks"][event].as_array().unwrap().iter().flat_map(|e| e["hooks"].as_array().unwrap()).map(|h| h["statusMessage"].as_str().unwrap_or("").to_string()).collect()
+        };
+        assert_eq!(names("SessionStart"), ["Waterline · Start session"], "global: {global}");
+        assert_eq!(names("PreToolUse"), ["Other", "Waterline · Check edit impact", "Waterline · Check commit impact"], "global: {global}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+}

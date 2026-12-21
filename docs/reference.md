@@ -186,7 +186,9 @@ to adjust graph concurrency or `WATERLINE_STATS=1` to print Git process, graph b
 
 `waterline hook install` adds advisory hooks alongside existing settings in `.claude/settings.local.json` and
 `.codex/hooks.json`. With `--global` it edits `~/.claude/settings.json` and `~/.codex/hooks.json` and limits
-the hooks to worktrees of this repository. Open `/hooks` in Codex to trust a new hook.
+the hooks to worktrees of this repository. Open `/hooks` in Codex to trust a new hook. Each Waterline hook is
+listed by name there (Waterline · Start session, Check edit impact, Check commit impact); a reinstall that adds the
+names may ask you to review them again.
 
 | Event | What the agent sees |
 | --- | --- |
