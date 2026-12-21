@@ -50,8 +50,9 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
         serde_json::from_str::<Value>(&text).ok()
     });
     let by_id: HashMap<&str, usize> = surfaces.list.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
+    // A named popup's own declarations (not the callers of an alert or the object of a notice).
     let mut of_node: HashMap<u32, usize> = HashMap::new();
-    for (i, s) in surfaces.list.iter().enumerate() {
+    for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.is_named()) {
         for &n in &s.nodes {
             of_node.entry(n).or_insert(i);
         }
@@ -75,18 +76,15 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                     };
                     by_id.get(id.as_str()).map(|&i| To::Surface(i)).into_iter().collect()
                 }
-                // The component of that name the declaration uses, or one in its own file.
+                // The named popup of that name the declaration uses, or one in its own file. A primitive shown
+                // by a named popup's own state (`FilterMenu` showing its `ActionSheet`) opens that popup.
                 Target::Component(name) => {
                     let fi = g.node_file[n as usize];
                     let mut cands: Vec<u32> = rep.engine.deps(n).map(|(t, _)| t).collect();
                     cands.extend(rep.engine.file_nodes[fi as usize].iter().copied());
-                    cands
-                        .into_iter()
-                        .filter(|&t| g.node_name[t as usize] == *name)
-                        .find_map(|t| of_node.get(&t))
-                        .map(|&i| To::Surface(i))
-                        .into_iter()
-                        .collect()
+                    let named = cands.into_iter().filter(|&t| g.node_name[t as usize] == *name).find_map(|t| of_node.get(&t));
+                    let own = || rules.primitive_kind(name).and(of_node.get(&n));
+                    named.or_else(own).map(|&i| To::Surface(i)).into_iter().collect()
                 }
             };
             for to in tos {
@@ -164,9 +162,10 @@ impl<'b> Edges<'b> {
     }
 
     pub fn json(&self, rep: &Report, s: &Surfaces, e: &Edge, cache: &mut HashMap<u32, Vec<String>>) -> Value {
+        let to = Self::to_id(rep, s, e.to);
         json!({
-            "from": Self::from_ids(rep, s, e.owner, cache),
-            "to": Self::to_id(rep, s, e.to),
+            "from": Self::from_ids(rep, s, e.owner, cache).into_iter().filter(|f| *f != to).collect::<Vec<_>>(),
+            "to": to,
             "via": e.via,
             "trigger": self.trigger_json(e.trigger),
             "declaration": rep.decl_id(e.owner),

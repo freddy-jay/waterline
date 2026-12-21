@@ -233,7 +233,8 @@ Opens: 4
   is set, and shown as `t(key)` when not.
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
-  `setKind('delete')`).
+  `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
+  `ActionSheet` it opens), the control opens the popup, from the screens that draw it.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
 - A move comes from the screens that draw its declaration, and from the popup it is part of (a sheet's button).
 

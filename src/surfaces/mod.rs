@@ -443,7 +443,8 @@ impl Surfaces {
             println!("\n{}", rep.b(&format!("Opened by {}", by.len())));
             let mut cache = HashMap::new();
             for e in by {
-                let from = Edges::from_ids(rep, self, e.owner, &mut cache);
+                let to = Edges::to_id(rep, self, e.to);
+                let from: Vec<String> = Edges::from_ids(rep, self, e.owner, &mut cache).into_iter().filter(|f| *f != to).collect();
                 println!(
                     "  {}  {}",
                     edges.trigger_text(e.trigger),
@@ -481,7 +482,11 @@ impl Surfaces {
             out += &format!("\n{}\n", rep.b(&format!("Opens: {}", opens.len())));
             let mut cache = HashMap::new();
             for e in opens {
-                let inside = Edges::from_ids(rep, self, e.owner, &mut cache).into_iter().filter(|f| !f.starts_with("screen:")).collect::<Vec<_>>();
+                let to = Edges::to_id(rep, self, e.to);
+                let inside = Edges::from_ids(rep, self, e.owner, &mut cache)
+                    .into_iter()
+                    .filter(|f| !f.starts_with("screen:") && *f != to)
+                    .collect::<Vec<_>>();
                 let inside = if inside.is_empty() { String::new() } else { format!("  in {}", inside.join(", ")) };
                 out += &format!(
                     "  {}  {} {}  {}\n",
