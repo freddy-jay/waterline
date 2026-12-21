@@ -474,6 +474,9 @@ Opens: 4
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
+- A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
+  `track/new.tsx` and not `track/[id].tsx`. A link built from a template (`/track/${id}`) may open any route it
+  matches. "Opened from" counts the same way.
 - A move comes from the screens that draw its declaration, and from the popup it is part of (a sheet's button).
 
 Only navigation in calls and `href` attributes makes an edge. A path in a data table is not one; "Opened from"

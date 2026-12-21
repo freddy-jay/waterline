@@ -861,12 +861,15 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             wraps: routes.wraps(l).into_iter().map(|i| i as u32).collect(),
         })
         .collect();
+    // The screens a link opens: the router's pick among the routes it matches (see `routes::most_specific`).
+    let opened = |l: &str| -> Vec<u32> {
+        let all: Vec<u32> = (0..screens.len()).filter(|&si| adapter.opens(l, &screens[si].url)).map(|si| si as u32).collect();
+        crate::routes::most_specific(l, all, |si| screens[si as usize].url.as_str())
+    };
     let mut node_links: Vec<(u32, Vec<u32>)> = Vec::new();
     for (nd, ls) in links {
-        let mut out: Vec<u32> = (0..screens.len())
-            .filter(|&si| ls.iter().any(|l| adapter.opens(l, &screens[si].url)))
-            .map(|si| si as u32)
-            .collect();
+        let mut out: Vec<u32> = ls.iter().flat_map(|l| opened(l)).collect();
+        out.sort_unstable();
         out.dedup();
         if !out.is_empty() {
             node_links.push((nd, out));
@@ -879,10 +882,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 .into_iter()
                 .map(|(line, mv)| {
                     let screens = match &mv.to {
-                        crate::surfaces::triggers::Target::Link(l) => (0..screens.len())
-                            .filter(|&si| adapter.opens(l, &screens[si].url))
-                            .map(|si| si as u32)
-                            .collect(),
+                        crate::surfaces::triggers::Target::Link(l) => opened(l),
                         _ => Vec::new(),
                     };
                     crate::surfaces::triggers::Edge { line, mv, screens }
