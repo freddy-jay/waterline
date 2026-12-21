@@ -1,0 +1,356 @@
+# Waterline CLI reference
+
+[Quickstart](../README.md#quickstart) · [Review](#review) · [Conflicts](#conflicts-between-agents) · [Hooks](#the-agent-hook) · [Config](#config) · [Architecture](#architecture) · [JSON](json.md)
+
+## Setup
+
+Run Waterline inside the app's Git repository. It finds the repository root and detects an app from its
+`package.json`. Use `--repo DIR` to set the root explicitly and `--config FILE` to select a config other than
+`waterline.toml`. In a workspace with several apps, [select each consumer separately](../README.md#downstream-apps).
+
+| Command | Effect |
+| --- | --- |
+| `waterline --doctor` | Print the effective config, screen URLs, unresolved imports, parse errors and suggested hubs. |
+| `waterline init` | Write a missing config, validate the setup and add local agent hooks. |
+| `waterline init --no-hook` | Write and validate the config without installing hooks. |
+| `waterline hook install` | Add the [agent hooks](#the-agent-hook) to existing settings. |
+| `waterline hook uninstall` | Remove the hooks and delete the settings file if nothing else remains in it. |
+
+`init` is noninteractive and preserves an existing config. A new file includes detected settings as comments,
+directories named `store`, `stores`, `state` or `atoms` as shared state (`hubs`), and other candidates as comments.
+An explicit `--config FILE` carries over to the hooks. Use `--json` to see what changed.
+If Waterline finds no screens, initialization stops before adding hooks, and impact analysis returns an error.
+Use `--doctor` to troubleshoot.
+
+## Inspect a change
+
+| Question | Command |
+| --- | --- |
+| Where does a file or export end up? | `waterline FILE[:SYMBOL] ...` |
+| Which declarations did the branch change? | `waterline --diff [BASE]` |
+| What should I open to check those changes? | `waterline --review [--diff BASE]` |
+| What does a route use, and what links to it? | `waterline --screen URL` |
+| Which files reach the most screens? | `waterline --top [N]` (default 25) |
+| Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
+| Can I explore the graph offline? | `waterline --html map.html` |
+
+`--diff` uses the merge base of `HEAD` and the selected ref, including uncommitted changes and untracked
+code or assets under the sources. The default ref comes from `origin/HEAD`, then `origin/main`, `origin/master`,
+`main` or `master`. In CI, fetch the base ref and enough history to find the merge base.
+
+`--screen` lists direct components, logic, state, context, shared UI and layouts with file and line numbers.
+It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.
+Add `--all` for the full list of files. JSON includes incoming URLs in `opened_from` and, with `--all`, files in `built_from`.
+
+### How to read a chain
+
+Waterline builds a graph of top-level declarations such as functions, components, constants and types.
+It follows renamed and default exports, re-exports, `tsconfig.json` aliases, workspace packages and platform files.
+A chain starts at a screen and ends at the requested declaration. For example, the [Expo fixture](../tests/fixtures/expo)
+has this path through a re-export in `index.ts`.
+
+```text
+src/app/about.tsx:1 default
+  → src/screens/About.tsx:17 About
+  → src/components/ui/index.ts:1 Button
+  → src/components/ui/Button.tsx:1 Button
+```
+
+You can query the re-export directly with `waterline src/components/ui/index.ts:Button`.
+A diff that changes a re-export line also selects that name. The text summary shows up to three declaration
+names per file and twelve files, with counts for the rest.
+
+| Result | Meaning |
+| --- | --- |
+| `draws` | A screen renders or calls the changed code. Check the timing below. |
+| `layouts_draw` | A layout draws the change around the screens it wraps. |
+| `layouts_run` | A layout runs the change through shared state or a side-effect import. |
+| `data` | The screen reaches the change only through a hub or side-effect import. |
+| `types` | The screen depends only on types. |
+| `opened_from` | When a screen changes, these screens link to it through literal URLs. |
+
+Use `--all` to expand the data and type counts in text output. Each drawing hit has a `timing`.
+
+- **`render`** means a path reaches the change without passing through a known handler or effect.
+- **`later`** means every path passes through an event handler or effect. Exercise the interaction.
+- **`unknown`** means Waterline can't establish when a callback runs. Inspect its callers.
+
+The displayed chain gives one example. The platform label accounts for *all* paths from the screen to the change.
+A screen with no label has a path on all three platforms.
+
+## Review
+
+`waterline --review` reviews the branch by default. Pass files, declaration IDs or an explicit `--diff BASE`
+to change the scope. Each row gives the affected screen and URL counts and a chain explaining one hit.
+Waterline groups declarations from the same file when they reach the same screens with the same timing.
+
+The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
+that reaches at least half the screens and at least eight screens is marked `broad`. Waterline picks screens
+for narrower changes first, then adds a screen for a broad change only if necessary.
+
+If a change reaches only a layout, a selected screen under that layout can cover it on the applicable platforms.
+Review the remaining layout changes under “Not covered by these screens”. The checklist can omit other routes
+that use the same declaration. It can't tell you whether the UI actually worked.
+
+### Output for agents
+
+- `--brief` summarizes counts, screens and shared layouts. On its own it checks the branch. It can stay silent
+  when nothing reaches a screen.
+- `--review --json` includes `changed`, `verify`, `verify_same`, `uncovered` and `skipped`. Add `--all` for
+  full screen lists. A row includes up to ten URLs and the count of additional URLs in `urls_more`.
+- `--review --json --compact` produces one minified line without chains. `verify` maps each platform to
+  entries with `url` and `covers`. `skipped` is a count. Run `waterline FILE:NAME` using a returned ID
+  for the full chain. A whole-file ID is the file path. Compact mode also works with `--diff` or explicit targets.
+- [JSON reference](json.md) covers the schema, version policy and keys for each command.
+
+## CI and exit codes
+
+```sh
+waterline --diff origin/main --fail-over 10
+waterline --conflicts --all-worktrees --fail-on builds-on
+```
+
+Use `--fail-over N` with the standard impact report. The first example exits with code 2 when **more than ten**
+screens draw the change. Review and brief modes return before the threshold check. Compact mode rejects
+`--fail-over` and `--all`.
+
+For conflicts, `--fail-on same` catches changes to the same declaration. `--fail-on builds-on` also catches
+dependencies that imply an order. Both fail on an unreadable worktree.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Command completed successfully. |
+| `1` | Analysis or setup error. With `--json`, look for `error`. |
+| `2` | A configured gate failed or the CLI rejected the arguments. |
+
+## The HTML map
+
+Run `waterline --html map.html` and open the file in a browser. Search for a file or function, or paste
+the output of `git diff --name-only main...HEAD` to highlight affected screens. Select a screen to inspect
+its dependencies. The file embeds the graph and the WebAssembly build of the CLI's engine. It works offline.
+
+## Conflicts between agents
+
+Use `--conflicts` to compare proposed changes or active work. With no selection it lists worktrees with
+recent Git activity using the timestamps of `HEAD` and the index. The default window is 24 hours.
+Choose worktrees by branch or path, name planned changes with `--set`, or combine both.
+
+```sh
+waterline --conflicts --since 7d
+waterline --conflicts --worktree feature/menu --worktree ../app-b
+waterline --conflicts --set 'ui=src/components/ui/Button.tsx:Button' \
+                      --set 'home=src/components/ui/Card.tsx:Card'
+waterline --conflicts --all-worktrees
+waterline --conflicts --mine --since 24h
+```
+
+- **`--worktree`** compares changes against the base (`--diff BASE` or the default branch) in that worktree's graph.
+  Detached worktrees use the directory name. Deleted, moved and renamed declarations count as `removed` using
+  the base version of the file. A worktree with only changes outside the graph is listed as skipped.
+- **`--set NAME=FILE[:SYMBOL]`** uses the current checkout. Repeat a name to add another target to that set.
+  Only the first `=` separates the name from the target, so paths with commas work.
+- **`--all-worktrees`** compares worktrees with changes. Add `--since` to restrict the activity window.
+- **`--mine`** compares the current worktree with each other recently active worktree and omits pairs between
+  the others. This option is available on `main` after v0.1.1.
+
+Waterline matches declarations by `file:name` regardless of line number. For branches that share commits past
+the base, it compares changes after their fork point.
+
+| Finding | What to do |
+| --- | --- |
+| Stacked | One branch contains every commit of the other, whose worktree is clean. Land the lower one first. This ends the comparison for the pair. |
+| Same declaration | Coordinate edits to that declaration or assign a single owner. |
+| Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
+| Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
+
+The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
+Sets without findings are independent in the graph. Parse errors and unresolved imports make results uncertain.
+
+`--brief` prints shared declarations, dependencies that set an order and worktrees that couldn't be read.
+See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
+
+Only checked-out branches participate. Removed declarations count in comparisons but don't contribute screens.
+A rename Git misses appears as a removal and new code.
+
+### Worktree cache
+
+On current `main`, worktrees share results in the Git common directory under `waterline/cache`. The key accounts for
+the commit, changed and untracked code, base, config and Waterline build. Unchanged worktrees reuse results.
+Waterline prunes entries after three days, caches commit comparisons and coordinates concurrent builds with locks.
+Other processes can take over an abandoned lock after 30 seconds. An unwritable cache only affects speed.
+
+Waterline reads up to eight worktrees at once and builds up to four graphs concurrently. Set `WATERLINE_JOBS=N`
+to adjust graph concurrency or `WATERLINE_STATS=1` to print Git process, graph build and cache hit counts to stderr.
+
+## The agent hook
+
+`waterline hook install` adds advisory hooks alongside existing settings in `.claude/settings.local.json` and
+`.codex/hooks.json`. With `--global` it edits `~/.claude/settings.json` and `~/.codex/hooks.json` and limits
+the hooks to worktrees of this repository. Open `/hooks` in Codex to trust a new hook.
+
+| Event | What the agent sees |
+| --- | --- |
+| Session start | A short guide. Waterline reads recently active worktrees in the background, newest first. |
+| Before editing | Up to three lines on declarations another worktree changes or uses directly, including direct dependencies of the edited file. Codex `apply_patch` edits count. |
+| First edit of a route | The route's `--screen` view. |
+| Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
+| Before finishing | Claude Code receives a short summary. Codex skips this event. |
+
+The hooks never block the agent. On current `main`, Waterline saves each worktree summary as it arrives in
+`.git/waterline/others.json` and refreshes after a minute through the shared cache. Later edits can surface
+findings that weren't ready for the first edit. Each finding appears once per session.
+The latest full report lives in `.git/waterline/report.json`.
+
+Hooks use the absolute path of the Waterline binary. Remove them with `waterline hook uninstall`.
+Include `--global` if you installed them globally.
+
+### Cloud sessions
+
+For Claude Code cloud sessions, copy [scripts/agent.sh](../scripts/agent.sh) to `.claude/waterline.sh` in
+your app repository. Run `sh .claude/waterline.sh --review`. The wrapper installs the pinned release on first
+use after checking its SHA-256. Outside cloud sessions it uses `waterline` on `PATH`.
+
+For cloud hooks, configure `.claude/settings.json` to call
+`sh "$CLAUDE_PROJECT_DIR/.claude/waterline.sh" hook start` and the matching `edit`, `commit` and `stop` commands.
+These wrapper hooks run only in cloud sessions. Where repository hooks aren't supported, put the
+[verification rule](../README.md#give-the-agent-a-verification-rule) in your agent instructions.
+
+## Adapters
+
+Waterline detects the framework from the app's `package.json`. Set `adapter` to override it.
+
+| Adapter | Screens | Layouts |
+| --- | --- | --- |
+| `expo-router` | Files under `app/` or `src/app/`, including `+not-found`. Other `+` files are skipped. Groups such as `(a)` disappear from URLs. A group like `(a,b)` places a route in several tab stacks. | `_layout` files |
+| `next` | App Router `page` files and Pages Router files outside `api/`. Group and `@slot` folders disappear from URLs. Waterline skips `_private` folders and intercepting routes. | `layout`, `template`, `loading`, `error`, `_app` and `_document` |
+| `react-router` | Routes from `app/routes.ts` using `route`, `index`, `layout`, `prefix` or `flatRoutes`, plus flat file routes. | `layout()` routes, dot-prefix parents and `root.tsx` |
+| `glob` | Files matching `screens`. The entry points are exports unused inside the file itself. | None |
+
+The default glob patterns cover `**/screens/**/*`, `**/*Screen.*`, `**/pages/**/*` and `**/*-page.*`
+with `.tsx`, `.jsx`, `.ts` and `.js` extensions.
+
+## Config
+
+All keys in `waterline.toml` are optional. Paths are relative to the repository root.
+An unknown key causes an error. Start with `waterline --doctor` to see which defaults need an override.
+
+```toml
+adapter = "expo-router"
+app = "apps/mobile"
+sources = ["apps/mobile", "packages/ui/src"]
+routes = "apps/mobile/src/app"
+hubs = ["apps/mobile/src/store/"]
+ignore = ["**/__tests__/**", "**/*.test.*", "**/*.stories.*"]
+platforms = ["web", "ios", "android", "native"]
+
+[aliases]
+"@/" = "apps/mobile/src/"
+
+[packages]
+"@acme/ui" = "packages/ui/src"
+```
+
+- `app` points to the package directory. The default is the first package with a recognized framework,
+  starting at the root and then checking workspace packages in path order.
+- `sources` defaults to the app and source directories of its direct workspace dependencies.
+  Include any additional shared directories you need to trace.
+- `routes` selects the routes directory or React Router's `routes.ts`. With `adapter = "glob"` use a
+  top-level `screens` setting such as `screens = ["src/screens/**/*.tsx"]`.
+- `hubs` identifies shared state. Without this setting an imported store can make a change appear to
+  draw on every screen. Check the suggestions from `--doctor`.
+- `ignore` normally excludes tests, mocks and stories. `platforms` lists supported file suffixes.
+- `[aliases]` adds to or overrides `tsconfig.json` paths. `[packages]` replaces package detection from
+  `pnpm-workspace.yaml` or `package.json` workspaces. Map a package name to the directory containing
+  the imported source files.
+
+## Architecture
+
+Run `waterline --architecture` to inspect dependencies without editing the app. Add a feature map to
+`waterline.toml` to define ownership and allowed imports.
+
+```toml
+[features]
+# A trailing slash selects a directory. Other rules select one file.
+shared = ["apps/mobile/src/components/ui/", "apps/mobile/src/theme/"]
+workout = ["apps/mobile/src/components/workout/", "apps/mobile/src/app/workout/"]
+programs = ["apps/mobile/src/components/program/"]
+
+[features.allow]
+workout = ["programs"]
+```
+
+- **Feature pairs.** Waterline counts runtime and type-only dependencies separately. A feature can use
+  itself, `shared` and the features in its allow list. `shared` can't depend on a feature. Disallowed
+  edges show both declarations.
+- **Unowned files.** Files outside the map are grouped by directory. Waterline leaves them unassigned.
+- **Fan-in and fan-out.** Find the files with the most runtime importers and those with the most imports.
+- **Unused code.** Waterline starts at route files, screens and layouts. For unreachable files and
+  declarations it reports possible reasons, including test-only references, unreachable callers, tooling
+  and shared packages with external consumers. Review the findings before deleting anything.
+- **Runtime import cycles.** Each group includes a shortest cycle through its first file by path.
+  Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports are excluded.
+
+Use `--architecture --diff [BASE]` to see only new forbidden edges and new cycles, with counts for existing
+issues. Waterline reads the merge base into a temporary directory, applies the same feature map and removes
+the directory afterwards. Overlapping owners and rules with no match fail validation on the current checkout.
+The base tolerates unmatched rules and uses the first owner alphabetically for overlaps.
+
+`--all` expands all edges, cycles and directories. Add `--json` for individual unowned files.
+See the [JSON reference](json.md) for all fields.
+
+## Limits
+
+### Dynamic links and imports
+
+Waterline recognizes literal route strings such as `router.push('/post/[id]')`. Paths assembled at runtime
+can escape detection. Dynamic `import()` requires a literal path. Waterline follows names extracted through
+destructuring, `.then((m) => m.f())`, `await import(...)` and `lazy(() => import(...))`.
+When the symbol is ambiguous, it counts the entire module.
+
+### Timing
+
+A handler without JSX can qualify as `later` when passed to an `on*` prop or object key, `useEffect`,
+`useLayoutEffect`, `useFocusEffect`, a timer or `addEventListener`. This also covers conditional expressions,
+`&&`, `||`, `??` and local helpers called only from those contexts. Dynamic imports inside handlers still
+count as drawing.
+
+A callback returned from a hook or passed as a plain prop can have `unknown` timing. For a known child
+component, Waterline follows the prop one hop through imports and re-exports. A call during rendering
+counts as `render`. Handler-only use counts as `later`. Forwarding the prop again or wrapping the child in
+a wrapper other than `memo` or `forwardRef` can leave the timing unknown.
+
+### Platform resolution
+
+A suffix-free import such as `./x` follows the platform-specific file where one exists. A plain file
+handles the remaining platforms.
+
+| Files beside `index.tsx` | Where the plain file runs |
+| --- | --- |
+| `index.web.tsx` | iOS and Android (`native`) |
+| `index.ios.tsx` | Android and web (`not ios`) |
+| `index.ios.tsx` and `index.android.tsx` | Web |
+| `index.native.tsx` and `index.web.tsx` | Types only |
+
+An explicit import like `./x.web` runs wherever the importer runs. Route suffixes restrict the route itself.
+Waterline recognizes `Platform.select` and simple `Platform.OS` comparisons (including constants) inside
+`if`, ternaries and `&&`. It doesn't infer platform limits from early returns or screen widths.
+
+## How it is built
+
+The [CLI](../src/) parses JavaScript and TypeScript with [Oxc](https://oxc.rs), resolves imports and builds
+a declaration graph from each adapter's routes. [waterline-core](../core/) walks that graph in native Rust for
+the CLI and in WebAssembly for the [offline map](../assets/map.html).
+
+From the Waterline checkout, run the workspace tests and the same Clippy checks used in CI.
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
+```
+
+Each adapter has a [fixture app](../tests/fixtures/). Set `WATERLINE_ACCEPTANCE` to a private JSON file
+outside this repository to run the [optional acceptance test](../tests/acceptance.rs).
+After changing `core/`, run [scripts/build-wasm.sh](../scripts/build-wasm.sh) and commit the regenerated
+`assets/waterline_core.wasm` alongside the change.
+
+[Design overview](design/2026-12-20/architecture.md) · [Verification against TypeScript](verification.md)

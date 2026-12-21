@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="name">
+  <title id="name">Waterline</title>
+  <rect width="128" height="128" rx="28" fill="#020b20"/>
+  <g fill="#36f5d0">
+    <path d="M20 56 C29 56 31 79 41 79 S54 54 64 54 S77 79 87 79 S101 51 108 51"
+          fill="none" stroke="#36f5d0" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="20" cy="56" r="8"/>
+    <circle cx="108" cy="51" r="8"/>
+  </g>
+</svg>
