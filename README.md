@@ -194,8 +194,8 @@ the commit it is read against, the config file and the waterline build. Any chan
 entry is never stale; entries not written for three days are removed. Commit-to-commit answers (`merge-base`,
 `rev-list`) are kept too. While one process builds an entry, others wait for it instead of building it again; a lock
 left by a killed process is taken over after 30 seconds. A run then costs one `git status` per worktree. Worktrees are
-read four at a time (`WATERLINE_JOBS=N` to change it); each holds one graph while it builds. `WATERLINE_STATS=1`
-prints git processes, graph builds and cache hits on stderr.
+read eight at a time, and at most four graphs are built at once (`WATERLINE_JOBS=N` to change it), since each holds a
+whole graph in memory. `WATERLINE_STATS=1` prints git processes, graph builds and cache hits on stderr.
 
 For each pair of sets it reports, strongest first:
 
