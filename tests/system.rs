@@ -67,6 +67,9 @@ fn the_app_reaches_the_database_through_rpc_and_from() {
     assert_eq!(names(&v, "could_break"), vec!["screen /settings confirmed"]);
     assert_eq!(v["could_break"][0]["who"], "people who open /settings");
     assert_eq!(tests(&v), vec!["test/strava.test.ts confirmed"]);
+    // `{files:test}`: the command runs inside test/, so the path is relative to it; the JSON keeps it repo-relative.
+    assert_eq!(v["verify"]["run"][0]["command"], "npx vitest run strava.test.ts");
+    assert_eq!(v["verify"]["run"][0]["files"][0], "test/strava.test.ts");
     // A table: the screen that reads it, the screens whose functions write it, and the SQL test that names it.
     let v = run("system", &["--impact", "db:table profiles"]);
     assert_eq!(names(&v, "could_break"), vec!["screen /profile confirmed", "screen /items confirmed", "screen /quick inferred"]);

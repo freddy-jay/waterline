@@ -32,7 +32,8 @@ pub struct SystemFile {
     /// Directories (or files) of SQL tests: each is a test that runs the functions and tables it names.
     pub sql_tests: Option<Vec<String>>,
     /// How to run tests, by glob: `"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"`. `{files}` is the list
-    /// of matching test files; a command without it runs once as written. Where globs overlap, the first in sorted order wins.
+    /// of matching test files from the repo root; `{files:DIR}` lists them relative to DIR, for a command that runs inside
+    /// a package. A command without either runs once as written. Where globs overlap, the first in sorted order wins.
     pub run: Option<BTreeMap<String, String>>,
     /// Files generated from the database schema (`database.types.ts`): their declarations depend, as types, on every
     /// table, view, column and function.

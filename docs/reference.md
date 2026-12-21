@@ -250,6 +250,8 @@ generated = { "supabase/functions/_shared/core.js" = "packages/core/src/index.ts
 
 [system.run]
 "supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"
+# A command that runs inside a package takes the paths relative to it.
+"apps/app/**/*.test.ts*" = "pnpm --filter app exec vitest run {files:apps/app}"
 
 [[system.entry]]
 kind = "endpoint"                  # endpoint, webhook, worker or job
@@ -264,7 +266,8 @@ who = "Strava, when an athlete removes the app on their side"
 The code of the entry points must be in `sources` (`sources = ["apps/app", "packages/core/src",
 "supabase/functions"]`). An entry's name is its directory for an `index` file, else its file name; it is the name that
 `.functions.invoke('name')` and `/functions/v1/name` match. When rules overlap, the last one that matches a file wins.
-`run` maps globs to the command that runs those test files; `{files}` is the list. `--doctor` shows what was read.
+`run` maps globs to the command that runs those test files: `{files}` is the list from the repo root, and
+`{files:DIR}` the list relative to DIR. The JSON keeps the files repo-relative. `--doctor` shows what was read.
 
 Not seen: SQL run from outside the migrations (the dashboard, scripts), an HTTP call whose URL is read at runtime
 (listed as unknown), calls between edge functions by URL variable, and a column whose name the code builds at runtime.

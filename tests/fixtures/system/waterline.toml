@@ -10,6 +10,7 @@ generated = { "supabase/functions/_shared/core.js" = "core/index.ts" }
 
 [system.run]
 "supabase/tests/*.sql" = "sh scripts/db_test.sh {files}"
+"test/**/*.test.ts" = "npx vitest run {files:test}"
 
 [[system.entry]]
 kind = "endpoint"

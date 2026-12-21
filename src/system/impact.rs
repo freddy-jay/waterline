@@ -377,10 +377,57 @@ fn commands(rep: &Report, files: &[String]) -> Vec<(String, Vec<String>)> {
     }
     by.into_iter()
         .map(|(c, files)| {
-            let line = if c.contains("{files}") { c.replace("{files}", &files.join(" ")) } else { c };
+            let line = fill_files(&c, &files);
             (line, files)
         })
         .collect()
+}
+
+/// A run command with its file lists filled in: `{files}` is the repo-relative paths, `{files:DIR}` the paths relative
+/// to DIR, for a command that runs inside a package (`pnpm --filter app exec vitest run {files:apps/app}`).
+fn fill_files(command: &str, files: &[String]) -> String {
+    let mut out = String::new();
+    let mut rest = command;
+    while let Some(at) = rest.find("{files") {
+        let Some(len) = rest[at..].find('}') else { break };
+        let inner = &rest[at + 1..at + len];
+        let list = match inner.strip_prefix("files:") {
+            Some(dir) => files.iter().map(|f| relative_to(f, dir)).collect::<Vec<_>>().join(" "),
+            None if inner == "files" => files.join(" "),
+            None => rest[at..=at + len].to_string(),
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(&list);
+        rest = &rest[at + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `apps/app/x.test.ts` relative to `apps/app` is `x.test.ts`; `lib/y.ts` relative to `apps/app` is `../../lib/y.ts`.
+fn relative_to(file: &str, dir: &str) -> String {
+    let dir: Vec<&str> = dir.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let file: Vec<&str> = file.split('/').collect();
+    let same = dir.iter().zip(&file).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; dir.len() - same];
+    parts.extend(&file[same..]);
+    parts.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_lists_relative_to_a_package() {
+        let f = vec!["apps/app/src/a.test.ts".to_string(), "apps/app/b.test.tsx".to_string()];
+        assert_eq!(fill_files("vitest run {files}", &f), "vitest run apps/app/src/a.test.ts apps/app/b.test.tsx");
+        assert_eq!(fill_files("pnpm --filter app exec vitest run {files:apps/app}", &f), "pnpm --filter app exec vitest run src/a.test.ts b.test.tsx");
+        assert_eq!(fill_files("x {files:apps/app/}", &f), "x src/a.test.ts b.test.tsx");
+        assert_eq!(fill_files("x {files:packages/core}", &f[..1]), "x ../../apps/app/src/a.test.ts");
+        assert_eq!(fill_files("run all", &f), "run all");
+        assert_eq!(fill_files("x {other} {files:.}", &f[..1]), "x {other} apps/app/src/a.test.ts");
+    }
 }
 
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
