@@ -35,8 +35,9 @@ pub struct SystemFile {
     pub sql_tests: Option<Vec<String>>,
     /// How to run tests, by glob: `"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"`. `{files}` is the list
     /// of matching test files from the repo root; `{files:DIR}` lists them relative to DIR, for a command that runs inside
-    /// a package. A command without either runs once as written. Where globs overlap, the first in sorted order wins.
-    pub run: Option<BTreeMap<String, String>>,
+    /// a package. A command without either runs once as written. Where globs overlap, the last one in the file that matches wins,
+    /// so each key keeps its place in the file.
+    pub run: Option<BTreeMap<toml::Spanned<String>, String>>,
     /// Files generated from the database schema (`database.types.ts`): their declarations depend, as types, on every
     /// table, view, column and function.
     pub types: Option<Vec<String>>,
@@ -75,7 +76,7 @@ pub struct EntryRule {
 pub struct System {
     pub migrations: Vec<String>,
     pub sql_tests: Vec<String>,
-    /// (glob, the glob as written, command), in sorted order.
+    /// (glob, the glob as written, command), in the order of the file: the last match wins.
     pub run: Vec<(GlobSet, String, String)>,
     pub types: Vec<String>,
     pub generated: Vec<(String, String)>,
@@ -100,14 +101,17 @@ impl System {
             }
             entries.push(EntryRule { kind: e.kind, globs: b.build()?, name: None, who: e.who });
         }
+        let mut run: Vec<(toml::Spanned<String>, String)> = f.run.unwrap_or_default().into_iter().collect();
+        run.sort_by_key(|(g, _)| g.span().start);
         Ok(System {
             migrations: trim(f.migrations),
             sql_tests: trim(f.sql_tests),
-            run: f
-                .run
-                .unwrap_or_default()
+            run: run
                 .into_iter()
-                .map(|(g, c)| -> Result<_> { Ok((GlobSetBuilder::new().add(Glob::new(&g)?).build()?, g, c)) })
+                .map(|(g, c)| -> Result<_> {
+                    let g = g.into_inner();
+                    Ok((GlobSetBuilder::new().add(Glob::new(&g)?).build()?, g, c))
+                })
                 .collect::<Result<Vec<_>>>()?,
             types: f.types.unwrap_or_default(),
             generated: f.generated.unwrap_or_default().into_iter().collect(),

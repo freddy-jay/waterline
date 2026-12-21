@@ -441,12 +441,12 @@ fn via_hub(rep: &Report, chain: &[u32]) -> String {
     format!("via {}", chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))
 }
 
-/// Test commands from `[system] run`, by glob: (command, files).
+/// Test commands from `[system] run`, by glob, the last that matches a file: (command, files).
 fn commands(rep: &Report, files: &[String]) -> Vec<(String, Vec<String>)> {
     let Some(sys) = &rep.cfg.system else { return Vec::new() };
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for f in files {
-        if let Some((_, _, c)) = sys.run.iter().find(|(g, _, _)| g.is_match(f)) {
+        if let Some((_, _, c)) = sys.run.iter().rev().find(|(g, _, _)| g.is_match(f)) {
             by.entry(c.clone()).or_default().push(f.clone());
         }
     }

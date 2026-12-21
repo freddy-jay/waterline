@@ -413,7 +413,8 @@ The code of the entry points must be in `sources` (`sources = ["apps/app", "pack
 "supabase/functions"]`). An entry's name is its directory for an `index` file, else its file name; it is the name that
 `.functions.invoke('name')` and `/functions/v1/name` match. When rules overlap, the last one that matches a file wins.
 `run` maps globs to the command that runs those test files: `{files}` is the list from the repo root, and
-`{files:DIR}` the list relative to DIR. The JSON keeps the files repo-relative. `--doctor` shows what was read.
+`{files:DIR}` the list relative to DIR. When globs overlap, the last one in the table that matches a file wins, so
+write the general one first. The JSON keeps the files repo-relative. `--doctor` shows what was read.
 
 The SQL is read only when an answer depends on it: `--impact`, `--doctor` and the other whole-graph reports, a change to
 SQL or to code an entry point runs, and a screen whose own code calls the database or an entry point. Other `--screen`,

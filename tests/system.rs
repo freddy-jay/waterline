@@ -277,3 +277,33 @@ fn the_sql_is_read_only_when_the_answer_depends_on_it() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_last_run_pattern_that_matches_a_test_wins() {
+    let dir = std::env::temp_dir().join(format!("waterline-run-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("app/index.tsx", "import { a } from '../src/a';\nexport default function Home() { return a; }\n"),
+        ("src/a.ts", "export const a = 1;\n"),
+        ("src/a.test.ts", "import { a } from './a';\ntest('a', () => a);\n"),
+        ("src/contract/a.test.ts", "import { a } from '../a';\ntest('a', () => a);\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let general = "\"src/**/*.test.ts\" = \"unit {files}\"\n";
+    let narrow = "\"src/contract/*.test.ts\" = \"contract {files}\"\n";
+    for (rules, want) in [
+        ([general, narrow], vec!["contract src/contract/a.test.ts", "unit src/a.test.ts"]),
+        ([narrow, general], vec!["unit src/a.test.ts src/contract/a.test.ts"]),
+    ] {
+        std::fs::write(dir.join("waterline.toml"), format!("[system]\n[system.run]\n{}", rules.concat())).unwrap();
+        let (v, code) = run_in(&dir, &["--impact", "src/a.ts"]);
+        assert_eq!(code, 0, "{v}");
+        let got: Vec<&str> = v["verify"]["run"].as_array().unwrap().iter().map(|r| r["command"].as_str().unwrap()).collect();
+        assert_eq!(got, want, "{rules:?}: {v}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
