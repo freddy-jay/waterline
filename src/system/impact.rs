@@ -15,7 +15,7 @@ use crate::system::sql::Kind;
 pub enum Sure {
     Confirmed,
     Inferred,
-    /// Reached only through shared state (a `hubs` file, such as a store): the entry point may use another part of it.
+    /// Reached only through shared state (a `hubs` file, such as a store): whoever uses it may use another part of it.
     Shared,
     /// Reached through type imports only: a type check covers it, nothing runs differently.
     Types,
@@ -64,6 +64,7 @@ pub struct TestHit {
 
 pub struct Impact {
     pub hits: Vec<Hit>,
+    /// The ones reached only through shared state (`Sure::Shared`) come last.
     pub depends: Vec<Dep>,
     pub unknown: Vec<(u32, String)>,
     pub tests: Vec<TestHit>,
@@ -241,19 +242,23 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
             i.role != crate::system::Role::Def || matches!(i.kind, Kind::View | Kind::Column | Kind::Policy | Kind::Trigger)
         })
     };
-    let fwd_strict = g.walk_until(starts, false, false, true, &leaf);
-    let fwd = g.walk_until(starts, false, false, false, &leaf);
+    // Not on through shared state either: a user of one value in a store does not depend on all the store reaches.
+    let stop = |n: u32| leaf(n) || rep.engine.is_hub(n);
+    let fwd_strict = g.walk_until(starts, false, false, true, &stop);
+    let fwd = g.walk_until(starts, false, false, false, &stop);
+    let fwd_shared = g.walk_until(starts, false, false, false, &leaf);
     let start_set: HashSet<u32> = starts.iter().copied().collect();
     let entry_nodes: HashSet<u32> = rep.built.system.iter().flat_map(|s| s.entries.iter().map(|e| e.node)).collect();
-    let mut depends: Vec<Dep> = fwd
+    let mut depends: Vec<Dep> = fwd_shared
         .order
         .iter()
         .copied()
         .filter(|n| !start_set.contains(n))
         .filter(|n| rep.built.system.as_ref().is_some_and(|s| s.info.contains_key(n)) || entry_nodes.contains(n))
         .map(|n| {
-            let (sure, chain) = if fwd_strict.parent.contains_key(&n) { (Sure::Confirmed, fwd_strict.chain(n)) } else { (Sure::Inferred, fwd.chain(n)) };
-            let mut chain = chain;
+            let tiers = [(Sure::Confirmed, &fwd_strict), (Sure::Inferred, &fwd), (Sure::Shared, &fwd_shared)];
+            let (sure, w) = tiers.into_iter().find(|(_, w)| w.parent.contains_key(&n)).unwrap();
+            let mut chain = w.chain(n);
             chain.reverse();
             Dep { node: n, sure, chain }
         })
@@ -431,6 +436,11 @@ fn node_text(rep: &Report, n: u32) -> String {
     }
 }
 
+/// The shared state a chain goes through: `via lib/store.ts:useStore`.
+fn via_hub(rep: &Report, chain: &[u32]) -> String {
+    format!("via {}", chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))
+}
+
 /// Test commands from `[system] run`, by glob: (command, files).
 fn commands(rep: &Report, files: &[String]) -> Vec<(String, Vec<String>)> {
     let Some(sys) = &rep.cfg.system else { return Vec::new() };
@@ -529,7 +539,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
         println!("  {} {}", rep.b("only through shared state:"), shared.len());
         if all {
             for h in &shared {
-                println!("    {} {}  {}", kind_of(rep, h.at), label_of(rep, h.at), rep.d(&format!("via {}", h.chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))));
+                println!("    {} {}  {}", kind_of(rep, h.at), label_of(rep, h.at), rep.d(&via_hub(rep, &h.chain)));
             }
         } else {
             println!("    {}", rep.d("they use a store or other shared module that also reaches it; --all lists them"));
@@ -635,11 +645,12 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     }
 
     println!("\n{}", rep.b("What it depends on"));
-    if imp.depends.is_empty() {
+    let (direct, shared): (Vec<&Dep>, Vec<&Dep>) = imp.depends.iter().partition(|d| d.sure != Sure::Shared);
+    if direct.is_empty() {
         println!("  {}", rep.d("no database object or entry point"));
     }
     let is_change = |n: u32| rep.built.system.as_ref().and_then(|s| s.info.get(&n)).is_some_and(|i| i.role == crate::system::Role::Change);
-    let defs: Vec<&Dep> = imp.depends.iter().filter(|d| !is_change(d.node)).collect();
+    let defs: Vec<&Dep> = direct.iter().copied().filter(|d| !is_change(d.node)).collect();
     for d in defs.iter().take(limit) {
         println!("  {}  {}", node_text(rep, d.node), rep.d(d.sure.word()));
     }
@@ -647,7 +658,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
         println!("  {}", rep.d(&format!("+{} more (--all lists them)", defs.len() - limit)));
     }
     let mut verbs: BTreeMap<String, usize> = BTreeMap::new();
-    for d in imp.depends.iter().filter(|d| is_change(d.node)) {
+    for d in direct.iter().filter(|d| is_change(d.node)) {
         let name = &rep.built.graph.node_name[d.node as usize];
         let verb = ["grant", "revoke", "alter table", "alter column", "alter function", "create index", "insert into", "update", "delete from", "drop", "rename", "add column", "alter policy", "alter view"]
             .into_iter()
@@ -658,6 +669,16 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     if !verbs.is_empty() {
         let list: Vec<String> = verbs.iter().map(|(v, n)| format!("{n} {v}")).collect();
         println!("  {}", rep.d(&format!("and later statements that change them: {} (--json lists them)", list.join(", "))));
+    }
+    if !shared.is_empty() {
+        println!("  {} {}", rep.b("only through shared state:"), shared.len());
+        if all {
+            for d in &shared {
+                println!("    {}  {}", node_text(rep, d.node), rep.d(&via_hub(rep, &d.chain)));
+            }
+        } else {
+            println!("    {}", rep.d("a store or other shared module it uses also reaches them; --all lists them"));
+        }
     }
 
     if !imp.unknown.is_empty() {
@@ -688,6 +709,16 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
             "chain": rep.hops_json(&h.chain),
         })
     };
+    let dep = |d: &Dep| {
+        let info = rep.built.system.as_ref().and_then(|s| s.info.get(&d.node));
+        json!({
+            "id": rep.decl_id(d.node),
+            "name": rep.built.graph.node_name[d.node as usize],
+            "kind": info.map_or("entry", |i| i.kind.word()),
+            "sure": d.sure.word(),
+            "chain": rep.hops_json(&d.chain),
+        })
+    };
     let files: Vec<String> = imp.tests.iter().map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
     json!({
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(hit).collect::<Vec<_>>(),
@@ -707,16 +738,8 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
             })).collect::<Vec<_>>(),
             "run": commands(rep, &files).into_iter().map(|(c, f)| json!({ "command": c, "files": f })).collect::<Vec<_>>(),
         },
-        "depends_on": imp.depends.iter().map(|d| {
-            let info = rep.built.system.as_ref().and_then(|s| s.info.get(&d.node));
-            json!({
-                "id": rep.decl_id(d.node),
-                "name": rep.built.graph.node_name[d.node as usize],
-                "kind": info.map_or("entry", |i| i.kind.word()),
-                "sure": d.sure.word(),
-                "chain": rep.hops_json(&d.chain),
-            })
-        }).collect::<Vec<_>>(),
+        "depends_on": imp.depends.iter().filter(|d| d.sure != Sure::Shared).map(dep).collect::<Vec<_>>(),
+        "depends_through_shared_state": imp.depends.iter().filter(|d| d.sure == Sure::Shared).map(dep).collect::<Vec<_>>(),
         "unknown": imp.unknown.iter().map(|(n, why)| json!({ "at": rep.decl_id(*n), "why": why })).collect::<Vec<_>>(),
     })
 }
