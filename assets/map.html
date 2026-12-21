@@ -364,7 +364,7 @@ function drawScreen(side, si) {
 }
 
 // Files that are not screens, most screens first: the same list as `waterline --top`.
-const top = X.counts.map((c, f) => [c, f]).filter(([c, f]) => c > 0 && !screenFiles.has(f)).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, 40);
+const top = X.counts.map((c, f) => [Number(c), f]).filter(([c, f]) => c > 0 && !screenFiles.has(f)).sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, 40);
 function drawTop(side) {
   side.innerHTML = `<h2>Widest-reaching files</h2><p class="lead">How many of the ${S.length} screens draw each one. Pick any to see where it shows up.</p><div class="top">` +
     top.map(([c, f]) => `<button type="button" data-f="${f}"><span style="flex:1"><span class="path">${esc(short(G.files[f]))}</span><div class="bar" style="width:${(c / S.length) * 100}%"></div></span><span class="num" style="font-size:22px">${c}</span></button>`).join('') + '</div>';
