@@ -22,7 +22,9 @@ waterline prints is named here, so this list cannot fall behind the code.
 - **chain**: a list of steps from the screen to the change. Each step has `file` and `declarations` (a list of `id`,
   `name`, `line`). A step through top-level code has one declaration: the file id, name `(top-level code)`, line
   `null`.
-- **platform**: `null` (all platforms), `web`, `ios`, `android`, `native`, `not ios`, `not android` or `mixed`.
+- **platform**: `null` (all platforms), `web`, `ios`, `android`, `native`, `not ios` or `not android`: the platforms
+  on which a whole chain runs, from the route file through each import. A screen that no platform reaches is not
+  listed. Earlier versions said `mixed` for that case.
 - **timing**: `render` (drawn when the screen draws), `later` (only on an event or an effect), `unknown` (passed on
   in a way waterline cannot follow, such as a hook's return value).
 - **graph**: `files`, `declarations`, `screens`, `layouts`, `adapter`, `commit` (the commit the graph was built at),

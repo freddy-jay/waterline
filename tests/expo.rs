@@ -1060,3 +1060,57 @@ fn session_start_promises_only_what_runs() {
     assert!(text.contains("in Codex, run `waterline --review --diff` before reporting done"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_platform_file_reached_only_through_another_platform_route_is_no_hit() {
+    // Row uses `./Menu`: Menu.ios.tsx on ios, Menu.tsx elsewhere. `both`: whether the native route also renders Row.
+    let repo = |both: bool| {
+        let dir = std::env::temp_dir().join(format!("waterline-platform-chain-{both}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let row = "import { Row } from '../Row';\nexport default function Detail() { return <Row />; }\n";
+        for (f, text) in [
+            ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+            ("Menu.tsx", "export function Menu() { return null; }\n"),
+            ("Menu.ios.tsx", "export function Menu() { return null; }\n"),
+            ("Row.tsx", "import { Menu } from './Menu';\nexport function Row() { return <Menu />; }\n"),
+            ("app/detail.tsx", if both { row } else { "export default function Detail() { return null; }\n" }),
+            ("app/detail.web.tsx", row),
+        ] {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+        dir
+    };
+    let verify = |v: &Value| -> Vec<String> {
+        ["ios", "android", "web"]
+            .into_iter()
+            .filter(|p| v["verify"][*p].as_array().is_some_and(|a| !a.is_empty()))
+            .map(String::from)
+            .collect()
+    };
+
+    // Only the web route renders Row, and on web `./Menu` is Menu.tsx: nothing draws Menu.ios.tsx.
+    let dir = repo(false);
+    let (v, _) = run_in(&dir, &["Menu.ios.tsx:Menu"]);
+    assert_eq!(v["draws"].as_array().unwrap().len(), 0, "{v}");
+    let (v, _) = run_in(&dir, &["--review", "--compact", "Menu.ios.tsx:Menu"]);
+    assert!(verify(&v).is_empty(), "{v}");
+    let (v, _) = run_in(&dir, &["Menu.tsx:Menu"]);
+    assert_eq!(v["draws"][0]["platform"], "web", "{v}");
+    assert_eq!(chain(&v["draws"][0])[0], "app/detail.web.tsx:Detail");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Both routes render Row: only ios covers Menu.ios.tsx, through the native route.
+    let dir = repo(true);
+    let (v, _) = run_in(&dir, &["Menu.ios.tsx:Menu"]);
+    assert_eq!(v["draws"][0]["platform"], "ios", "{v}");
+    assert_eq!(chain(&v["draws"][0])[0], "app/detail.tsx:Detail");
+    let (v, _) = run_in(&dir, &["--review", "--compact", "Menu.ios.tsx:Menu"]);
+    assert_eq!(verify(&v), ["ios"], "{v}");
+    let (v, _) = run_in(&dir, &["--review", "--compact", "Menu.tsx:Menu"]);
+    assert_eq!(verify(&v), ["android", "web"], "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
