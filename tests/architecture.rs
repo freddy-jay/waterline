@@ -116,6 +116,49 @@ fn diff_lists_only_new_violations() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `import("x").Item` takes only `Item` through a barrel, as `import type { Item }` does; without a member the type
+/// takes the whole module.
+#[test]
+fn an_import_type_takes_only_the_member_it_names() {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-import-type-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let w = |f: &str, t: &str| {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    };
+    w("package.json", r#"{"name":"example","dependencies":{"expo-router":"*"}}"#);
+    w("calc/index.ts", "export * from './a';\nexport * from './b';\nexport * as shapes from './a';\n");
+    w("calc/a.ts", "export type Item = { a: string };\n");
+    w("calc/b.ts", "export const unrelated = 42;\n");
+    let cfg = config(
+        "import-type",
+        "[features]\nui = [\"app/\"]\napi = [\"calc/index.ts\"]\nitems = [\"calc/a.ts\"]\nother = [\"calc/b.ts\"]\n",
+    );
+    let targets = |arg: &str| {
+        w("app/index.tsx", &format!("{arg}\nexport default function Home(props: Arg) {{ return null }}\n"));
+        let (v, code) = run_in(&dir, &["--config", cfg.to_str().unwrap(), "--architecture"]);
+        assert_eq!(code, 0, "{v}");
+        let mut to: Vec<String> = v["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["from"] == "ui")
+            .map(|p| p["to"].as_str().unwrap().to_string())
+            .collect();
+        to.sort();
+        to
+    };
+    let named = targets("import type { Item as Arg } from '../calc';");
+    assert!(!named.contains(&"other".to_string()), "{named:?}");
+    assert_eq!(targets("type Arg = import('../calc').Item;"), named);
+    // The first name of a longer path is the module's export.
+    let nested = targets("type Arg = import('../calc').shapes.Item;");
+    assert!(!nested.is_empty() && !nested.contains(&"other".to_string()), "{nested:?}");
+    let whole = targets("type Arg = typeof import('../calc');");
+    assert!(whole.contains(&"other".to_string()), "{whole:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Unused code, each with its reason: nothing references it, only unused code does, or a test names it.
 #[test]
 fn unused_files_and_declarations() {
