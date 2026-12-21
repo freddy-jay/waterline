@@ -1,0 +1,459 @@
+//! The surface layer: what a user meets that is not a route. Bottom sheets, menus, modals and dialogs, alerts,
+//! toasts and notice cards become nodes of their own, so "what does this screen open?" and "where can this sheet be
+//! opened from?" have an answer.
+//!
+//! How a surface is found, every rule configurable under `[surfaces]` in waterline.toml:
+//! - A named surface: a component whose name ends in a surface suffix (`FinishSheet`, `RowMenu`, `DeleteDialog`)
+//!   and that renders a primitive of a kind (`Sheet`, `Modal`, `Menu`, from a package or the app's own) or another
+//!   named surface. `XContent` is part of `X`, and a platform file (`X.ios.tsx`) is the same surface.
+//! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDestructive('Delete set?')`), is
+//!   `alert:<Owner>/<title>`, where the owner is the declaration that makes the call.
+//! - A notice: each key of a configured object of cards (`src/notices.ts:CARDS`) is `notice:<key>`.
+//!
+//! A surface is on the screens that draw one of its nodes, as any declaration is. Which control opens it comes later.
+
+pub mod scan;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use anyhow::{Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use waterline_core::{INIT, TYPE_ONLY};
+
+use crate::report::Report;
+
+/// The kinds of surface, in the order they are listed.
+pub const KINDS: [&str; 6] = ["sheet", "menu", "modal", "alert", "toast", "notice"];
+
+/// `[surfaces]` as written in waterline.toml. Every key is optional; a given list replaces the default.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesFile {
+    /// Kind to the component names that are that kind of primitive: `sheet = ["Sheet", "ActionSheet"]`.
+    pub primitives: Option<BTreeMap<String, Vec<String>>>,
+    /// Kind to the calls that show one: `alert = ["Alert.alert", "confirmDestructive"]`.
+    pub calls: Option<BTreeMap<String, Vec<String>>>,
+    /// Name endings that make a component a named surface.
+    pub suffixes: Option<Vec<String>>,
+    /// Objects of notice cards, as `file:Export`: each key is a notice.
+    pub notices: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Rules {
+    pub primitives: Vec<(String, Vec<String>)>,
+    pub calls: Vec<(String, Vec<String>)>,
+    pub suffixes: Vec<String>,
+    pub notices: Vec<String>,
+}
+
+const DEFAULT_PRIMITIVES: [(&str, &[&str]); 4] = [
+    ("sheet", &["Sheet", "BottomSheet", "BottomSheetModal", "ActionSheet"]),
+    ("menu", &["Menu", "ContextMenu", "DropdownMenu"]),
+    ("modal", &["Modal", "Dialog"]),
+    ("toast", &["Toast"]),
+];
+const DEFAULT_CALLS: [(&str, &[&str]); 2] = [("alert", &["Alert.alert", "Alert.prompt"]), ("toast", &["Toast.show"])];
+const DEFAULT_SUFFIXES: [&str; 9] = ["Sheet", "Menu", "Dialog", "Modal", "Toast", "Popover", "Picker", "Prompt", "Viewer"];
+
+/// The kind a suffix stands for when the primitive it renders does not say.
+fn suffix_kind(suffix: &str) -> &'static str {
+    match suffix {
+        "Sheet" | "Picker" => "sheet",
+        "Menu" | "Popover" => "menu",
+        "Toast" => "toast",
+        "Prompt" => "alert",
+        _ => "modal",
+    }
+}
+
+impl Rules {
+    pub fn from_file(f: Option<RulesFile>) -> Result<Rules> {
+        let f = f.unwrap_or_default();
+        let table = |given: Option<BTreeMap<String, Vec<String>>>, default: &[(&str, &[&str])], what: &str| -> Result<Vec<(String, Vec<String>)>> {
+            let t: Vec<(String, Vec<String>)> = match given {
+                Some(t) => t.into_iter().collect(),
+                None => default.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect(),
+            };
+            for (k, _) in &t {
+                if !KINDS.contains(&k.as_str()) {
+                    bail!("surfaces.{what}.{k}: not a surface kind (one of {})", KINDS.join(", "));
+                }
+            }
+            Ok(t)
+        };
+        Ok(Rules {
+            primitives: table(f.primitives, &DEFAULT_PRIMITIVES, "primitives")?,
+            calls: table(f.calls, &DEFAULT_CALLS, "calls")?,
+            suffixes: f.suffixes.unwrap_or_else(|| DEFAULT_SUFFIXES.iter().map(|s| s.to_string()).collect()),
+            notices: f.notices.unwrap_or_default(),
+        })
+    }
+
+    fn primitive_kind(&self, name: &str) -> Option<&str> {
+        self.primitives.iter().find(|(_, names)| names.iter().any(|n| n == name)).map(|(k, _)| k.as_str())
+    }
+
+    fn call_kind(&self, callee: &str) -> Option<&str> {
+        self.calls.iter().find(|(_, names)| names.iter().any(|n| n == callee)).map(|(k, _)| k.as_str())
+    }
+
+    /// The surface name a component stands for (`FinishSheetContent` is `FinishSheet`) and its suffix, when its
+    /// name ends in one.
+    fn named<'n>(&self, name: &'n str) -> Option<(&'n str, &str)> {
+        let base = name.strip_suffix("Content").unwrap_or(name);
+        self.suffixes.iter().find(|s| base.len() > s.len() && base.ends_with(s.as_str())).map(|s| (base, s.as_str()))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Surface {
+    pub id: String,
+    pub kind: &'static str,
+    /// `FinishSheet`, `Delete set?`, or the notice key.
+    pub name: String,
+    /// The declarations that are this surface (its platform files and `XContent` parts), or that show it.
+    pub nodes: Vec<u32>,
+    /// What found it: `renders Sheet`, `calls Alert.alert`, `key of CARDS`.
+    pub how: String,
+}
+
+pub struct Surfaces {
+    pub list: Vec<Surface>,
+}
+
+fn kind_static(k: &str) -> &'static str {
+    KINDS.iter().find(|x| **x == k).copied().unwrap_or("modal")
+}
+
+fn is_component(name: &str) -> bool {
+    name != INIT && name.starts_with(|c: char| c.is_ascii_uppercase()) && name.chars().any(|c| c.is_ascii_lowercase())
+}
+
+fn dir_of(f: &str) -> &str {
+    f.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+pub fn find(rep: &Report) -> Surfaces {
+    let g = &rep.built.graph;
+    let rules = &rep.cfg.surfaces;
+    let file_of = |n: u32| rep.file(g.node_file[n as usize]);
+    let runtime = |n: u32| rep.engine.deps(n).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(t, _)| t);
+    // The primitive kinds a node renders directly: a package component or an app declaration of that name.
+    let renders = |n: u32| -> Vec<(&str, String)> {
+        let mut out: Vec<(&str, String)> = Vec::new();
+        for (_, imported) in rep.built.packages.get(&n).into_iter().flatten() {
+            if let Some(k) = rules.primitive_kind(imported) {
+                out.push((k, imported.clone()));
+            }
+        }
+        for t in runtime(n) {
+            let name = &g.node_name[t as usize];
+            if let Some(k) = rules.primitive_kind(name) {
+                out.push((k, name.clone()));
+            }
+        }
+        out
+    };
+
+    // Named surfaces: components ending in a suffix that render a primitive, or another named surface (repeat until
+    // nothing is added, so `FinishSheet` around `ConfirmSheet` around `Sheet` is found).
+    let candidates: Vec<u32> = (0..g.node_name.len() as u32)
+        .filter(|&n| {
+            let name = &g.node_name[n as usize];
+            let f = file_of(n);
+            is_component(name)
+                && rules.named(name).is_some()
+                && rules.primitive_kind(name).is_none()
+                && !rep.built.reexports.contains(&n)
+                && !crate::config::is_test_file(f)
+        })
+        .collect();
+    let mut kind_of: HashMap<u32, (&str, String)> = HashMap::new();
+    loop {
+        let mut added = false;
+        for &n in &candidates {
+            if kind_of.contains_key(&n) {
+                continue;
+            }
+            let found = renders(n).into_iter().next().or_else(|| {
+                runtime(n).find_map(|t| kind_of.get(&t).map(|(k, _)| (*k, g.node_name[t as usize].clone())))
+            });
+            if let Some((k, via)) = found {
+                // A suffix that names a kind wins over a generic primitive (`DeletePrompt` rendering `Modal`).
+                let (_, suffix) = rules.named(&g.node_name[n as usize]).unwrap();
+                let k = if suffix == "Prompt" { "alert" } else { k };
+                kind_of.insert(n, (k, format!("renders {via}")));
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    // A suffix whose primitive kind is unknown falls back to the suffix's kind; `XContent` and platform files of one
+    // surface share a key: (directory, surface name).
+    let mut by_key: BTreeMap<(String, String), Surface> = BTreeMap::new();
+    let mut named: Vec<u32> = kind_of.keys().copied().collect();
+    named.sort_unstable();
+    for n in named {
+        let (k, how) = &kind_of[&n];
+        let (base, suffix) = rules.named(&g.node_name[n as usize]).unwrap();
+        let k = if rules.primitives.iter().any(|(pk, _)| pk == k) { *k } else { suffix_kind(suffix) };
+        let key = (dir_of(file_of(n)).to_string(), base.to_string());
+        let s = by_key.entry(key).or_insert_with(|| Surface {
+            id: String::new(),
+            kind: kind_static(k),
+            name: base.to_string(),
+            nodes: Vec::new(),
+            how: how.clone(),
+        });
+        s.nodes.push(n);
+    }
+    // A part that renders no primitive itself joins its surface: `FinishSheetContent`, or a `FinishSheet.web.tsx`
+    // that draws plain elements.
+    for &n in &candidates {
+        if kind_of.contains_key(&n) {
+            continue;
+        }
+        let (base, _) = rules.named(&g.node_name[n as usize]).unwrap();
+        if let Some(s) = by_key.get_mut(&(dir_of(file_of(n)).to_string(), base.to_string())) {
+            s.nodes.push(n);
+        }
+    }
+    // The plain file's declaration leads (it is where the surface is listed), then platform files, then parts.
+    for s in by_key.values_mut() {
+        s.nodes.sort_by_key(|&n| (waterline_core::platform_of(file_of(n)).is_some(), n));
+        if let Some((_, how)) = kind_of.get(&s.nodes[0]) {
+            s.how = how.clone();
+        }
+    }
+    // The id is `kind:Name`, with the directory when two surfaces share it.
+    let mut list: Vec<Surface> = Vec::new();
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for s in by_key.values() {
+        *count.entry(format!("{}:{}", s.kind, s.name)).or_default() += 1;
+    }
+    for ((dir, _), mut s) in by_key {
+        let short = format!("{}:{}", s.kind, s.name);
+        s.id = if count[&short] > 1 { format!("{}:{dir}/{}", s.kind, s.name) } else { short };
+        list.push(s);
+    }
+
+    // Calls: one surface per (kind, owner, title).
+    let mut calls: BTreeMap<String, Surface> = BTreeMap::new();
+    for (&n, cs) in &rep.built.calls {
+        for (callee, title) in cs {
+            let Some(k) = rules.call_kind(callee) else { continue };
+            let owner = match g.node_name[n as usize].as_str() {
+                INIT => file_of(n).rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string(),
+                name => name.to_string(),
+            };
+            let id = match title {
+                Some(t) => format!("{k}:{owner}/{t}"),
+                None => format!("{k}:{owner}"),
+            };
+            let s = calls.entry(id.clone()).or_insert_with(|| Surface {
+                id,
+                kind: kind_static(k),
+                name: title.clone().unwrap_or_else(|| owner.clone()),
+                nodes: Vec::new(),
+                how: format!("calls {callee}"),
+            });
+            if !s.nodes.contains(&n) {
+                s.nodes.push(n);
+            }
+        }
+    }
+    list.extend(calls.into_values());
+
+    // Notices: the keys of each configured object of cards.
+    for spec in &rules.notices {
+        let Some((file, export)) = spec.rsplit_once(':') else { continue };
+        let Some(&fi) = rep.built.file_index.get(file) else { continue };
+        for &n in &rep.engine.file_nodes[fi as usize] {
+            if g.node_name[n as usize] != export {
+                continue;
+            }
+            for key in rep.built.keys.get(&n).into_iter().flatten() {
+                list.push(Surface {
+                    id: format!("notice:{key}"),
+                    kind: "notice",
+                    name: key.clone(),
+                    nodes: vec![n],
+                    how: format!("key of {export}"),
+                });
+            }
+        }
+    }
+    list.sort_by(|a, b| (KINDS.iter().position(|k| *k == a.kind), &a.id).cmp(&(KINDS.iter().position(|k| *k == b.kind), &b.id)));
+    Surfaces { list }
+}
+
+/// A surface's place in the app: the screens that draw one of its nodes.
+struct Placed {
+    /// (screen, platform label, timing, chain).
+    screens: Vec<(u32, Option<String>, waterline_core::Timing, Vec<u32>)>,
+}
+
+impl Surfaces {
+    pub fn get(&self, id: &str) -> Option<&Surface> {
+        self.list.iter().find(|s| s.id == id)
+    }
+
+    fn place(&self, rep: &Report, s: &Surface) -> Placed {
+        let impact = rep.engine.impact(&s.nodes);
+        let mut seen = HashSet::new();
+        let screens = impact
+            .draws
+            .iter()
+            .filter(|h| seen.insert(h.screen))
+            .map(|h| (h.screen, h.platform.clone(), h.timing, h.chain.clone()))
+            .collect();
+        Placed { screens }
+    }
+
+    fn at(rep: &Report, n: u32) -> String {
+        format!("{}:{}", rep.short(rep.file(rep.built.graph.node_file[n as usize])), rep.line_of(n).unwrap_or(1))
+    }
+
+    fn urls(rep: &Report, p: &Placed) -> Vec<String> {
+        let set: BTreeSet<&str> = p.screens.iter().map(|(s, ..)| rep.built.graph.screens[*s as usize].url.as_str()).collect();
+        set.into_iter().map(String::from).collect()
+    }
+
+    /// `--surfaces`: every surface by kind, with where it is defined and the screens that show it.
+    pub fn text(&self, rep: &Report, all: bool) {
+        println!("{}", rep.b(&format!("Surfaces: {} (popups and cards that are not routes)", self.list.len())));
+        for kind in KINDS {
+            let of: Vec<&Surface> = self.list.iter().filter(|s| s.kind == kind).collect();
+            if of.is_empty() {
+                continue;
+            }
+            println!("\n{}", rep.b(&format!("{kind}: {}", of.len())));
+            for s in of {
+                let p = self.place(rep, s);
+                let urls = Self::urls(rep, &p);
+                let shown = if all { urls.len() } else { urls.len().min(3) };
+                let more = if urls.len() > shown { format!(" and {} more", urls.len() - shown) } else { String::new() };
+                let on = match urls.len() {
+                    0 => "on no screen".to_string(),
+                    1 => format!("on 1 screen: {}", urls[0]),
+                    n => format!("on {n} screens: {}{more}", urls[..shown].join(", ")),
+                };
+                println!("  {}  {}  {}", s.id, rep.d(&Self::at(rep, s.nodes[0])), rep.d(&format!("{}; {on}", s.how)));
+            }
+        }
+        if self.list.is_empty() {
+            println!("{}", rep.d("None found. [surfaces] in waterline.toml names the primitives, calls and notice cards."));
+        }
+    }
+
+    fn entry(&self, rep: &Report, s: &Surface, chains: bool) -> Value {
+        let p = self.place(rep, s);
+        let urls = Self::urls(rep, &p);
+        let mut v = json!({
+            "id": s.id,
+            "kind": s.kind,
+            "name": s.name,
+            "how": s.how,
+            "declarations": s.nodes.iter().map(|&n| json!({ "id": rep.decl_id(n), "line": rep.line_of(n) })).collect::<Vec<_>>(),
+            "screens": p.screens.len(),
+            "url_count": urls.len(),
+            "urls": urls,
+        });
+        if chains {
+            v["shown_on"] = p
+                .screens
+                .iter()
+                .map(|(si, plat, timing, chain)| {
+                    let sc = &rep.built.graph.screens[*si as usize];
+                    json!({ "url": sc.url, "id": sc.id, "platform": plat, "timing": timing, "chain": rep.hops_json(chain) })
+                })
+                .collect();
+        }
+        v
+    }
+
+    pub fn json(&self, rep: &Report) -> Value {
+        json!({
+            "schema": crate::report::SCHEMA,
+            "waterline": crate::report::VERSION,
+            "surfaces": self.list.iter().map(|s| self.entry(rep, s, false)).collect::<Vec<_>>(),
+        })
+    }
+
+    /// `--surface ID`: one surface, with each screen that shows it and the chain why.
+    pub fn one_text(&self, rep: &Report, s: &Surface) {
+        println!("{}", rep.b(&format!("{}  ({})", s.id, s.how)));
+        for &n in &s.nodes {
+            println!("  {}", rep.d(&format!("{}  {}", rep.built.graph.node_name[n as usize], Self::at(rep, n))));
+        }
+        let p = self.place(rep, s);
+        let n = p.screens.len();
+        println!("\n{}", rep.b(&format!("Shown on {n} screen{}", if n == 1 { "" } else { "s" })));
+        for (si, plat, timing, chain) in &p.screens {
+            let sc = &rep.built.graph.screens[*si as usize];
+            let on = plat.as_ref().map_or(String::new(), |pl| rep.d(&format!(" [{pl} only]")));
+            println!("  {}{on}{}", sc.url, rep.timing_tag(*timing));
+            println!("    {}", rep.d(&rep.hops_text(chain)));
+        }
+    }
+
+    pub fn one_json(&self, rep: &Report, s: &Surface) -> Value {
+        json!({ "schema": crate::report::SCHEMA, "waterline": crate::report::VERSION, "surface": self.entry(rep, s, true) })
+    }
+
+    /// The surfaces a screen can show: those with a node the screen's code reaches at runtime.
+    pub fn on_screen(&self, rep: &Report, si: u32) -> Vec<&Surface> {
+        let mut seen: HashSet<u32> = rep.built.graph.screens[si as usize].nodes.iter().copied().collect();
+        let mut stack: Vec<u32> = seen.iter().copied().collect();
+        while let Some(n) = stack.pop() {
+            for (t, f) in rep.engine.deps(n) {
+                if f & TYPE_ONLY == 0 && seen.insert(t) {
+                    stack.push(t);
+                }
+            }
+        }
+        self.list.iter().filter(|s| s.nodes.iter().any(|n| seen.contains(n))).collect()
+    }
+
+    pub fn screen_text(&self, rep: &Report, si: u32) -> String {
+        let on = self.on_screen(rep, si);
+        if on.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("\n{}\n", rep.b(&format!("Popups and cards: {}", on.len())));
+        for s in on {
+            out += &format!("  {}  {}\n", s.id, rep.d(&Self::at(rep, s.nodes[0])));
+        }
+        out
+    }
+
+    pub fn screen_json(&self, rep: &Report, si: u32) -> Value {
+        self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name })).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_surfaces_merge_content_and_need_a_longer_name() {
+        let r = Rules::from_file(None).unwrap();
+        assert_eq!(r.named("FinishSheet"), Some(("FinishSheet", "Sheet")));
+        assert_eq!(r.named("FinishSheetContent"), Some(("FinishSheet", "Sheet")));
+        assert_eq!(r.named("Sheet"), None);
+        assert_eq!(r.named("Header"), None);
+        assert_eq!(r.primitive_kind("BottomSheet"), Some("sheet"));
+        assert_eq!(r.call_kind("Alert.alert"), Some("alert"));
+    }
+
+    #[test]
+    fn an_unknown_kind_is_an_error() {
+        let f = RulesFile { primitives: Some([("popup".to_string(), vec![])].into_iter().collect()), ..Default::default() };
+        assert!(Rules::from_file(Some(f)).is_err());
+    }
+}

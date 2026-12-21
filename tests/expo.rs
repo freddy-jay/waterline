@@ -1270,3 +1270,72 @@ fn compare_splits_screens_by_both_and_each_only() {
     assert_eq!(group(&v, "b_only"), [("/detail".to_string(), Some("not ios".to_string()))]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn surfaces_are_nodes_with_the_screens_that_show_them() {
+    let dir = std::env::temp_dir().join(format!("waterline-surfaces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        ("waterline.toml", "[surfaces]\nnotices = [\"src/notices.ts:CARDS\"]\n"),
+        // The app's own primitive, a named surface on it with its Content part, and an ios file on a package one.
+        ("ui/Sheet.tsx", "export function Sheet({ children }) { return children; }\n"),
+        (
+            "components/FinishSheet.tsx",
+            "import { Sheet } from '../ui/Sheet';\nexport function FinishSheet() { return <Sheet><FinishSheetContent /></Sheet>; }\nexport function FinishSheetContent() { return null; }\n",
+        ),
+        ("components/FinishSheet.ios.tsx", "import BottomSheet from '@gorhom/bottom-sheet';\nexport function FinishSheet() { return <BottomSheet />; }\n"),
+        // A surface around a surface, and a name with a suffix that renders no primitive.
+        ("components/EndSheet.tsx", "import { FinishSheet } from './FinishSheet';\nexport function EndSheet() { return <FinishSheet />; }\n"),
+        ("components/ColorPicker.tsx", "export function ColorPicker() { return null; }\n"),
+        ("src/notices.ts", "export const CARDS = { streak: { title: 'Streak' }, backup: { title: 'Back up' } } as const;\n"),
+        (
+            "app/workout.tsx",
+            "import { Alert } from 'react-native';\nimport { EndSheet } from '../components/EndSheet';\nimport { ColorPicker } from '../components/ColorPicker';\nexport default function Workout() {\n  const end = () => Alert.alert('Finish this workout?');\n  return <><EndSheet /><ColorPicker /></>;\n}\n",
+        ),
+        ("app/home.tsx", "import { CARDS } from '../src/notices';\nexport default function Home() { return CARDS.streak.title; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--surfaces"]);
+    assert_eq!(code, 0, "{v}");
+    let list = v["surfaces"].as_array().unwrap();
+    let ids: Vec<&str> = list.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        ["sheet:EndSheet", "sheet:FinishSheet", "alert:Workout/Finish this workout?", "notice:backup", "notice:streak"],
+        "{v}"
+    );
+    let get = |id: &str| list.iter().find(|s| s["id"] == id).unwrap();
+    // FinishSheet, FinishSheetContent and the ios FinishSheet are one surface.
+    assert_eq!(get("sheet:FinishSheet")["declarations"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(get("sheet:EndSheet")["how"], "renders FinishSheet");
+    for id in ["sheet:FinishSheet", "alert:Workout/Finish this workout?"] {
+        assert_eq!(get(id)["urls"], serde_json::json!(["/workout"]), "{id}: {v}");
+    }
+    assert_eq!(get("notice:streak")["urls"], serde_json::json!(["/home"]), "{v}");
+
+    // One surface, with the chain to each screen.
+    let (v, _) = run_in(&dir, &["--surface", "sheet:FinishSheet"]);
+    let on = v["surface"]["shown_on"].as_array().unwrap();
+    assert_eq!(on.len(), 1, "{v}");
+    assert_eq!(on[0]["url"], "/workout");
+    let (_, code) = run_in(&dir, &["--surface", "sheet:Nope"]);
+    assert_ne!(code, 0);
+
+    // The screen lists what it can open.
+    let (v, _) = run_in(&dir, &["--screen", "/workout"]);
+    let popups: Vec<&str> = v["screens"][0]["popups"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(popups, ["sheet:EndSheet", "sheet:FinishSheet", "alert:Workout/Finish this workout?"], "{v}");
+    let t = text_in(&dir, &["--screen", "/workout"]);
+    assert!(t.contains("Popups and cards: 3"), "{t}");
+    let t = text_in(&dir, &["--surfaces"]);
+    assert!(t.contains("sheet: 2") && t.contains("notice:streak"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -32,6 +32,7 @@ Use `--doctor` to troubleshoot.
 | Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | What does a route use, and what links to it? | `waterline --screen URL` |
+| Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
 | Can I explore the graph offline? | `waterline --html map.html` |
@@ -43,6 +44,7 @@ code or assets under the sources. The default ref comes from `origin/HEAD`, then
 `--screen` lists direct components, logic, state, context, shared UI and layouts with file and line numbers.
 It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.
 Add `--all` for the full list of files. JSON includes incoming URLs in `opened_from` and, with `--all`, files in `built_from`.
+It also lists the popups and cards the screen can show (see [Popups and cards](#popups-and-cards)).
 
 ### How to read a chain
 
@@ -169,6 +171,45 @@ first, then those with only the name; in each, the most screens first. Text list
 
 This is a heuristic. A copy with another name is missed, and a candidate can be a different thing with a similar
 name (a tab, a share image). Read each one before you move it.
+
+## Popups and cards
+
+Bottom sheets, menus, modals, alerts, toasts and notice cards are not routes, so a screen list misses them.
+`--surfaces` lists them by kind, each with where it is defined and the screens that show it. `--surface ID` shows one,
+with the chain from each screen to it, and `--screen` lists the ones a screen can show.
+
+```text
+sheet: 2
+  sheet:EndSheet  components/EndSheet.tsx:2  renders FinishSheet; on 1 screen: /workout
+  sheet:FinishSheet  components/FinishSheet.tsx:2  renders Sheet; on 1 screen: /workout
+
+alert: 1
+  alert:Workout/Finish this workout?  app/workout.tsx:4  calls Alert.alert; on 1 screen: /workout
+```
+
+What counts as one:
+
+- A named surface: a component whose name ends in a surface suffix (`FinishSheet`, `RowMenu`, `DeleteDialog`) and
+  that renders a primitive (`Sheet`, `BottomSheet`, `Menu`, `Modal`, from a package or the app's own) or another
+  named surface. `FinishSheetContent` and platform files (`FinishSheet.ios.tsx`) in the same directory are the same
+  surface. The id is `kind:Name`, with the directory added when two directories have one of that name.
+- A call: `Alert.alert('Finish this workout?')` is `alert:<Owner>/<title>`, where the owner is the declaration that
+  makes the call. A title is kept when the first argument is a plain string.
+- A notice: each key of a configured object of cards is `notice:<key>`.
+
+A surface is on the screens that draw one of its declarations. Which control opens it is not traced yet.
+The rules are set under `[surfaces]` in [Config](#config); a list given there replaces the default.
+
+```toml
+[surfaces]
+primitives = { sheet = ["Sheet", "BottomSheet"], menu = ["DropdownMenu"], modal = ["Modal"] }
+calls = { alert = ["Alert.alert", "confirmDestructive"], toast = ["Toast.show", "showToast"] }
+suffixes = ["Sheet", "Menu", "Dialog", "Modal", "Toast", "Popover", "Picker", "Prompt", "Viewer"]
+notices = ["src/notices.ts:CARDS"]
+```
+
+The kinds are `sheet`, `menu`, `modal`, `alert`, `toast` and `notice`. A name that is itself a primitive (`Sheet`)
+is not a surface.
 
 ## CI and exit codes
 
