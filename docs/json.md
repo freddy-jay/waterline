@@ -28,7 +28,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 - **timing**: `render` (drawn when the screen draws), `later` (only on an event or an effect), `unknown` (passed on
   in a way waterline cannot follow, such as a hook's return value).
 - **graph**: `files`, `declarations`, `screens`, `layouts`, `adapter`, `commit` (the commit the graph was built at),
-  `ms` (build time).
+  `ms` (build time). `files` and `declarations` count the SQL of `[system]` only when the answer needed it.
 - **layout hit**: `file`, `tier` (`draw` when the layout draws the change, `run` when it only runs it, such as through
   a side-effect import), `wraps` (how many screens it wraps), `platform`, `timing`. Impact output adds `chain`.
 

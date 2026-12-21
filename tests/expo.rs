@@ -1597,6 +1597,53 @@ fn brief_says_screen_for_one_and_screens_for_more() {
 }
 
 #[test]
+fn a_static_route_link_does_not_open_its_dynamic_sibling() {
+    // #83: Expo Router resolves `/track/picker` to `track/picker.tsx`, never `track/[id].tsx`.
+    let dir = std::env::temp_dir().join(format!("waterline-static-wins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "app/player.tsx",
+            "import { router } from 'expo-router';\nexport default function Player({ id }) {\n  return <>\n    <Button title=\"Pick\" onPress={() => router.push('/track/picker')} />\n    <Button title=\"Edit\" onPress={() => router.push({ pathname: '/track/new', params: { id } })} />\n    <Button title=\"Open\" onPress={() => router.push(`/track/${id}`)} />\n  </>;\n}\n",
+        ),
+        ("app/track/picker.tsx", "export default function Picker() { return null; }\n"),
+        ("app/track/new.tsx", "export default function New() { return null; }\n"),
+        ("app/(tabs)/track/[id].tsx", "export default function Track() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--screen", "/player"]);
+    assert_eq!(code, 0, "{v}");
+    let mut opens: Vec<String> = v["screens"][0]["opens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| format!("{} {}", e["trigger"]["label"].as_str().unwrap(), e["to"].as_str().unwrap()))
+        .collect();
+    opens.sort();
+    // The template link may open any of them; the literal ones open only their own route.
+    assert_eq!(
+        opens,
+        [
+            "Edit screen:/track/new",
+            "Open screen:/track/[id]",
+            "Open screen:/track/new",
+            "Open screen:/track/picker",
+            "Pick screen:/track/picker",
+        ],
+        "{v}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_notice_card_held_in_a_local_connects_its_screen_to_where_the_card_goes() {
     let dir = std::env::temp_dir().join(format!("waterline-notice-local-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -112,6 +112,29 @@ pub fn is_group(seg: &str) -> bool {
     seg.len() >= 2 && seg.starts_with('(') && seg.ends_with(')')
 }
 
+/// How specific a route segment is: static 2, dynamic (`[id]`, `:id`) 1, catch-all 0.
+fn rank(seg: &str) -> u8 {
+    if seg == "*" || seg.starts_with("[...") || seg.starts_with("[[...") {
+        0
+    } else if (seg.starts_with('[') && seg.ends_with(']')) || seg.starts_with(':') {
+        1
+    } else {
+        2
+    }
+}
+
+/// The routes a link opens, of those it matches: the router takes the most specific, segment by segment (a static
+/// segment before a dynamic one, a dynamic one before a catch-all), so `/track/new` opens `track/new` and not its
+/// sibling `track/[id]`. A link that is not literal (a template hole `*`, or a bracket) may open any of them.
+pub fn most_specific<T: Copy, S: AsRef<str>>(link: &str, matched: Vec<T>, url: impl Fn(T) -> S) -> Vec<T> {
+    if matched.len() < 2 || link.contains('*') || link.contains('[') || link.contains(':') {
+        return matched;
+    }
+    let score = |t: T| -> Vec<u8> { segments(url(t).as_ref()).iter().map(|s| rank(s)).collect() };
+    let best = matched.iter().map(|&t| score(t)).max().unwrap_or_default();
+    matched.into_iter().filter(|&t| score(t) == best).collect()
+}
+
 /// Bracket-style matching shared by expo-router and Next.js: `[id]` matches one segment, `[...rest]` and
 /// `[[...rest]]` match the rest; a `*` in the link (a template hole) matches any one segment.
 pub fn bracket_match(link: &str, url: &str) -> bool {
@@ -132,4 +155,23 @@ pub fn bracket_match(link: &str, url: &str) -> bool {
         }
     }
     a.len() == b.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_literal_link_opens_the_most_specific_route() {
+        let urls = ["/track/[id]", "/track/new", "/track/[...rest]", "/(tabs)/track/[id]"];
+        let pick = |link: &str| {
+            let all: Vec<usize> = (0..urls.len()).filter(|&i| bracket_match(link, urls[i])).collect();
+            most_specific(link, all, |i| urls[i]).into_iter().map(|i| urls[i]).collect::<Vec<_>>()
+        };
+        assert_eq!(pick("/track/new"), ["/track/new"]);
+        assert_eq!(pick("/track/42"), ["/track/[id]", "/(tabs)/track/[id]"]);
+        assert_eq!(pick("/track/a/b"), ["/track/[...rest]"]);
+        // Not literal: it may open any of them.
+        assert_eq!(pick("/track/*").len(), 4);
+    }
 }
