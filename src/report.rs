@@ -430,11 +430,12 @@ impl Report<'_> {
         let broad = wraps_all || r.draws.len() * 4 >= g.screens.len().max(4);
         let files = changed.len();
         let mut head = format!(
-            "Waterline{}{} · {files} {} changed · {} screens draw it",
+            "Waterline{}{} · {files} {} changed · {} {} it",
             if broad { " ⚠" } else { "" },
             base.map(|b| format!(" · vs {b}")).unwrap_or_default(),
             if files == 1 { "file" } else { "files" },
-            r.draws.len()
+            r.draws.len(),
+            if r.draws.len() == 1 { "screen draws" } else { "screens draw" }
         );
         if urls.len() != r.draws.len() {
             head += &format!(" ({} URLs)", urls.len());

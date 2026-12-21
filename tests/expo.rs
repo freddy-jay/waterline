@@ -1582,3 +1582,16 @@ fn a_popup_opened_by_its_own_button_is_reached_from_the_screen() {
     assert_eq!(v["surface"]["opened_by"], serde_json::json!([]), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn brief_says_screen_for_one_and_screens_for_more() {
+    // #63
+    let brief = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(fixture("expo")).arg("--brief").args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string()
+    };
+    let one = brief(&["src/app/about.tsx"]);
+    assert!(one.ends_with("1 file changed · 1 screen draws it"), "{one}");
+    let none = brief(&["src/components/TabBar.tsx"]);
+    assert!(none.ends_with("1 file changed · 0 screens draw it"), "{none}");
+}

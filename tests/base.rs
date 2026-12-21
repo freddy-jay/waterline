@@ -92,7 +92,7 @@ fn a_worktree_checks_against_the_base_it_set() {
     let s = dir.join("src/screens/Screen01.tsx");
     std::fs::write(&s, std::fs::read_to_string(&s).unwrap().replace("<div>", "<div data-x>")).unwrap();
     let brief = out(&dir, &["--brief"], "");
-    assert!(brief.starts_with("Waterline · vs feature · 1 file changed · 1 screens draw it"), "{brief}");
+    assert!(brief.starts_with("Waterline · vs feature · 1 file changed · 1 screen draws it"), "{brief}");
     // The whole branch is still one --diff away.
     assert!(out(&dir, &["--brief", "--diff", "main"], "").starts_with("Waterline ⚠ · vs main · 2 files changed"));
     // Another worktree of the repo keeps the default.
