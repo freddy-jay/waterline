@@ -797,8 +797,8 @@ fn broad_declarations_do_not_drive_the_cover_pick() {
     assert_eq!(c["changed"][0]["broad"], true);
     assert!(c["changed"][1].get("broad").is_none());
     let t = text_in(&fixture("broad"), &args);
-    assert!(t.contains("EN  src/i18n/en.ts:1 [broad: any screen shows it]"), "{t}");
-    assert!(t.contains("covers EN [broad: any screen shows it]"), "{t}");
+    assert!(t.contains("EN  src/i18n/en.ts:1 [broad: 9/11 screens]"), "{t}");
+    assert!(t.contains("covers EN [broad: 9/11 screens]"), "{t}");
     assert!(t.contains("all platforms: src/screens/Screen10, src/screens/Screen01"), "{t}");
     // Alone, a broad change still gets one screen.
     let v = run("broad", &["--review", "src/i18n/en.ts:EN"]);
@@ -1058,7 +1058,9 @@ fn session_start_promises_only_what_runs() {
     // Boundary checks need a feature map; Codex gets no Stop hook, so it is told what to run instead.
     assert!(text.contains("when a feature map is configured"), "{text}");
     assert!(text.contains("in Codex, run `waterline --review --diff` before reporting done"), "{text}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    // The start hook reads the other worktrees in the background (`hook warm`), which may still be writing its state
+    // under .git: the cleanup must not fail the test.
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1158,4 +1160,48 @@ fn timing_and_chain_come_from_paths_that_run_on_the_platform() {
     assert_eq!((layout["platform"].as_str(), layout["timing"].as_str()), (Some("web"), Some("later")), "{v}");
     assert_eq!(files(layout), ["app/_layout.web.tsx", "Callback.tsx", "Shared.tsx"]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn broad_tag_counts_the_screens_that_show_it() {
+    // `drawn` of the a-routes render Tile; the rest of `screens` render nothing.
+    let repo = |drawn: usize, screens: usize| {
+        let dir = std::env::temp_dir().join(format!("waterline-broad-{drawn}-{screens}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"dependencies":{"expo-router":"*"}}"#).unwrap();
+        std::fs::write(dir.join("ui/Tile.tsx"), "export function Tile() { return null; }\n").unwrap();
+        for i in 0..screens {
+            let text = if i < drawn {
+                "import { Tile } from '../ui/Tile';\nexport default function Page() { return <Tile />; }\n"
+            } else {
+                "export default function Page() { return null; }\n"
+            };
+            let name = if i < drawn { format!("a{i}") } else { format!("b{i}") };
+            std::fs::write(dir.join(format!("app/{name}.tsx")), text).unwrap();
+        }
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+        dir
+    };
+    // At the boundary (8 screens, half of 16): broad, with the count, and the screen to check is one that shows it.
+    let dir = repo(8, 16);
+    let t = text_in(&dir, &["--review", "ui/Tile.tsx:Tile"]);
+    assert!(t.contains("[broad: 8/16 screens]"), "{t}");
+    assert!(!t.contains("any screen"), "{t}");
+    let (v, _) = run_in(&dir, &["--review", "ui/Tile.tsx:Tile"]);
+    assert_eq!(v["changed"][0]["broad"], true, "{v}");
+    for k in ["ios", "android", "web"] {
+        let url = v["verify"][k][0]["screen"]["url"].as_str().unwrap();
+        assert!(url.starts_with("/a"), "{k}: {url}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    // Under half, or under 8: not broad.
+    for (drawn, screens) in [(8, 17), (7, 14)] {
+        let dir = repo(drawn, screens);
+        let (v, _) = run_in(&dir, &["--review", "ui/Tile.tsx:Tile"]);
+        assert!(v["changed"][0].get("broad").is_none(), "{drawn}/{screens}: {v}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

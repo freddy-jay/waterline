@@ -27,8 +27,14 @@ struct Pick {
 }
 
 impl Report<'_> {
+    /// `[broad: 8/16 screens]`: how many screens draw it, of all of them. Broad is not every screen: only the screens
+    /// counted show it.
     fn broad_tag(&self, it: &Item) -> String {
-        if self.is_broad(it) { self.d(" [broad: any screen shows it]") } else { String::new() }
+        if self.is_broad(it) {
+            self.d(&format!(" [broad: {}/{} screens]", self.drawn_on(it), self.built.graph.screens.len()))
+        } else {
+            String::new()
+        }
     }
 
     fn label(&self, it: &Item) -> String {
@@ -96,9 +102,15 @@ impl Report<'_> {
         self.line_of(nd).map_or(f.to_string(), |l| format!("{f}:{l}"))
     }
 
-    /// A declaration drawn on at least half of all screens, and on at least 8: opening any screen shows it.
+    /// The screens that draw it.
+    fn drawn_on(&self, it: &Item) -> usize {
+        it.impact.draws.iter().map(|h| h.screen).collect::<BTreeSet<_>>().len()
+    }
+
+    /// A declaration drawn on at least half of all screens, and on at least 8: many screens show it, so it does not
+    /// drive which screens to check.
     fn is_broad(&self, it: &Item) -> bool {
-        let n = it.impact.draws.iter().map(|h| h.screen).collect::<BTreeSet<_>>().len();
+        let n = self.drawn_on(it);
         n >= 8 && n * 2 >= self.built.graph.screens.len()
     }
 
@@ -119,7 +131,7 @@ impl Report<'_> {
                         hit_platform.insert((h.screen, i), h.platform.clone());
                     }
                 }
-                // Broad items (any screen shows them) do not drive the pick: cover the others first.
+                // Broad items (many screens show them) do not drive the pick: cover the others first.
                 let mut left: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| !broad[i]).collect();
                 let mut out = Vec::new();
                 while !left.is_empty() {
