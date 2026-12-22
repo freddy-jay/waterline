@@ -133,3 +133,55 @@ fn a_diff_leaves_unchanged_paths_and_test_helpers_out() {
     assert_eq!(list(&all["plan"][0]["paths"], "kind"), ["if", "loop"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A report of one run of `moveTrack([], 0, 0)`: the range check returned, on its second operand.
+fn report(dir: &Path, key: &str) -> PathBuf {
+    let at = |l: u32, c: u32, e: u32| json!({ "start": { "line": l, "column": c }, "end": { "line": e, "column": null } });
+    let v = json!({
+        "/elsewhere/other.ts": { "not": "read" },
+        key: {
+            "path": key,
+            "statementMap": { "0": at(5, 2, 5), "1": at(7, 2, 7), "2": at(7, 26, 7), "3": at(12, 58, 12) },
+            "s": { "0": 1, "1": 0, "2": 0, "3": 0 },
+            "branchMap": {
+                "0": { "type": "if", "loc": at(5, 2, 5), "locations": [] },
+                "1": { "type": "binary-expr", "loc": at(5, 6, 5), "locations": [] },
+                "2": { "type": "default-arg", "loc": at(12, 42, 12), "locations": [] },
+            },
+            "b": { "0": [1, 0], "1": [1, 1], "2": [0] },
+        },
+    });
+    let f = dir.join("coverage-final.json");
+    std::fs::write(&f, v.to_string()).unwrap();
+    f
+}
+
+#[test]
+fn a_coverage_report_says_which_outcomes_ran() {
+    let dir = app("coverage");
+    // Made on another machine.
+    let f = report(&dir, "/ci/work/lib/playlist.ts");
+    let v = plan(&dir, &["lib/playlist.ts", "components/Row.tsx", "--coverage", f.to_str().unwrap()]);
+    let of = |id: &str| v["plan"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["paths"].clone();
+    let p = of("lib/playlist.ts:moveTrack");
+    assert_eq!(p[0]["coverage"], json!({ "state": "partly", "missing": ["does not hold"] }));
+    assert_eq!(p[1]["coverage"], json!({ "state": "not run", "missing": ["an item"] }));
+    let p = of("lib/playlist.ts:shuffle");
+    assert_eq!(p[0]["coverage"], json!({ "state": "not run", "missing": ["left out"] }));
+    // The report has no branch for the ternary: nothing is claimed.
+    assert_eq!(p[1]["coverage"], Value::Null);
+    assert_eq!(v["coverage"], json!({ "files": ["lib/playlist.ts"], "missing": ["components/Row.tsx"], "stale": [] }));
+
+    // A file changed after the report is not marked.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(dir.join("lib/playlist.ts")).unwrap().set_modified(later).unwrap();
+    let v = plan(&dir, &["lib/playlist.ts:moveTrack", "--coverage", f.to_str().unwrap()]);
+    assert_eq!(v["plan"][0]["paths"][0]["coverage"], Value::Null);
+    assert_eq!(v["coverage"]["stale"], json!(["lib/playlist.ts"]));
+
+    std::fs::write(&f, "TN:\nSF:a.ts\n").unwrap();
+    let (v, code) = run_in(&dir, &["--test-plan", "lib/playlist.ts", "--coverage", f.to_str().unwrap()]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("coverage-final.json"), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

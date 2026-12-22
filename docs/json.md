@@ -241,7 +241,11 @@ With `--compact` the rows have no `chain`.
     `catch`, `default` for a default value, `compare` for an order comparison outside a condition), `text` and `line` as
     written, `parts` (the operands when a condition joins several), `cases` and `has_default` (of a `switch`; else empty
     and `null`), `bounds[]` (order comparisons: `left`, `op`, `right`), `ends` (for an `if`: `returns`, `throws`,
-    `continues`, `breaks` or `null`), `changed` (`null` without a diff)
+    `continues`, `breaks` or `null`), `changed` (`null` without a diff), `coverage`
+  - `paths[].coverage`: with `--coverage`: `state` (`run`: every outcome the report tells apart ran, `partly`,
+    `not run`) and `missing[]` (the outcomes that never ran: `holds`, `does not hold`, an operand or case as written,
+    `default`, `left out`, `an item`, `it fails`). `null` when the report does not know the path. A report does not
+    tell a default that was given, or a loop over nothing
   - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
   - `tests[]`: `file`, `reach` (`direct`, `integration`, `mocked`: the test replaces the declaration), `via` (for
     `integration`: the first declaration the test itself uses), `mock` (for `mocked`: what it replaces), `needs[]` (as
@@ -257,9 +261,11 @@ With `--compact` the rows have no `chain`.
 - `screens[]`: `url`, `later` (`true`: only an event or effect runs the change), nearest first; `layouts`: how many shared
   layouts draw it
 - `playwright`, `guards`: as in [`--tests`](#tests---tests)
+- `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
+  after it was written, so not marked
 - `guide`: how to read the plan
 
-Nothing here is an expected result, and no test is known to take a given path.
+Nothing here is an expected result. Without `--coverage`, no test is known to take a given path.
 
 ## Impact across the system: `waterline --impact`
 
