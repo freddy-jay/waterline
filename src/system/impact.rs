@@ -1,7 +1,8 @@
 //! `--impact`: for a change anywhere (a component, an endpoint, a webhook, a job, a database function, a table or a
 //! column), what could break, who would notice, how to verify it, and what it depends on. Each answer says how sure
 //! it is: confirmed (every link on the way is an import, a call by exact name or a statement that names it), inferred
-//! (some link was found by name only), or unknown (the reader met a call it could not follow).
+//! (some link was found by name only), or unknown (the reader met a call it could not follow). A test is conditional when
+//! every sure way sits behind a branch (`flag ? <Badge/> : null`): it runs the change only if it makes the branch hold.
 
 pub mod compact;
 mod layouts;
@@ -11,13 +12,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use serde_json::{Value, json};
 use waterline_core::{ALL, PLATFORM_BITS, TYPE_ONLY, label_platforms};
 
+use crate::branches::{Branches, Edges, Parents};
 use crate::report::Report;
 use crate::system::run;
+use crate::scenarios::Need;
 use crate::system::sql::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sure {
     Confirmed,
+    /// Tests only: every link is sure, but a branch on the way decides whether the test runs the change.
+    Conditional,
     Inferred,
     /// Reached only through shared state (a value in a `hubs` file, such as a store): whoever uses it may use another
     /// part of it.
@@ -30,6 +35,7 @@ impl Sure {
     pub fn word(self) -> &'static str {
         match self {
             Sure::Confirmed => "confirmed",
+            Sure::Conditional => "conditional",
             Sure::Inferred => "inferred",
             Sure::Shared => "through shared state",
             Sure::Types => "types only",
@@ -65,6 +71,8 @@ pub struct TestHit {
     pub chain: Vec<u32>,
     /// For a mocked test: the first node on `chain` that it mocks.
     pub mock: Option<u32>,
+    /// What must hold on `chain` for the test to run the change. Not empty when `sure` is `Conditional`.
+    pub needs: Vec<Need>,
 }
 
 pub struct Impact {
@@ -245,33 +253,33 @@ impl<'a> Graph<'a> {
 }
 
 impl Graph<'_> {
-    /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked`; with `lazy`, not over
-    /// those edges (dynamic imports) or inferred ones; with `hubs`, not on through shared state (see `open`).
-    fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&HashSet<(u32, u32)>>, hubs: bool) -> Option<Vec<u32>> {
-        let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
+    /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked` or over `cut`; with
+    /// `lazy`, not over those edges (dynamic imports) or inferred ones; with `hubs`, not on through shared state
+    /// (see `open`).
+    fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&Edges>, hubs: bool, cut: &Edges) -> Option<Vec<u32>> {
+        let mut parent = Parents::new(self.rep.built.graph.node_file.len());
         let mut q: VecDeque<u32> = VecDeque::new();
         for &s in from {
-            if !blocked.contains(&s) && w.parent.insert(s, u32::MAX).is_none() {
+            if !blocked.contains(&s) && !parent.has(s) {
+                parent.start(s);
                 q.push_back(s);
             }
         }
         while let Some(cur) = q.pop_front() {
             if goal.contains(&cur) {
-                let mut c = w.chain(cur);
-                c.reverse();
-                return Some(c);
+                return Some(parent.chain(cur));
             }
             for (n, flags) in self.rep.engine.deps(cur) {
-                if flags & TYPE_ONLY != 0 || w.parent.contains_key(&n) || blocked.contains(&n) {
+                if flags & TYPE_ONLY != 0 || parent.has(n) || blocked.contains(&n) || cut.contains(&(cur, n)) {
                     continue;
                 }
                 if lazy.is_some_and(|l| l.contains(&(cur, n)) || self.inferred.contains(&(cur, n))) {
                     continue;
                 }
-                if hubs && w.parent[&cur] != u32::MAX && !open(self.rep, cur, n) {
+                if hubs && !parent.is_start(cur) && !open(self.rep, cur, n) {
                     continue;
                 }
-                w.parent.insert(n, cur);
+                parent.set(n, cur);
                 q.push_back(n);
             }
         }
@@ -368,12 +376,14 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
             let f = rep.built.graph.node_file[n as usize];
             let better = by_file.get(&f).is_none_or(|h| (sure, chain.len()) < (h.sure, h.chain.len()));
             if better {
-                by_file.insert(f, TestHit { node: n, sure, chain, mock: None });
+                by_file.insert(f, TestHit { node: n, sure, chain, mock: None, needs: Vec::new() });
             }
         }
     }
     let goal: HashSet<u32> = starts.iter().copied().collect();
     let lazy: HashSet<(u32, u32)> = rep.built.graph.lazy.iter().copied().collect();
+    let leads: HashSet<u32> = shared.all.parent.keys().copied().collect();
+    let branches = Branches::new(rep, &leads, &goal);
     let mut mocked = Vec::new();
     for &t in &rep.built.tests {
         let own = &rep.engine.file_nodes[t as usize];
@@ -383,15 +393,16 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
         let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
         let none = HashSet::new();
         let tiers = [(Sure::Confirmed, &blocked, true, true), (Sure::Inferred, &blocked, false, true), (Sure::Shared, &blocked, false, false)];
-        let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| g.forward(own, &goal, blocked, strict.then_some(&lazy), hubs).map(|c| (sure, c)));
+        let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| branches.way(|cut| g.forward(own, &goal, blocked, strict.then_some(&lazy), hubs, cut)).map(|w| (sure, w)));
         match found {
-            Some((sure, chain)) => {
-                by_file.insert(t, TestHit { node: chain[0], sure, chain, mock: None });
+            Some((sure, w)) => {
+                let sure = if sure == Sure::Confirmed && !w.needs.is_empty() { Sure::Conditional } else { sure };
+                by_file.insert(t, TestHit { node: w.chain[0], sure, chain: w.chain, mock: None, needs: w.needs });
             }
             None => {
-                if let Some(chain) = g.forward(own, &goal, &none, None, false) {
+                if let Some(chain) = g.forward(own, &goal, &none, None, false, &Edges::new()) {
                     let mock = chain.iter().copied().find(|n| blocked.contains(n));
-                    mocked.push(TestHit { node: chain[0], sure: Sure::Inferred, chain, mock });
+                    mocked.push(TestHit { node: chain[0], sure: Sure::Inferred, chain, mock, needs: Vec::new() });
                 }
             }
         }
@@ -671,6 +682,9 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
         let f = rep.file(rep.built.graph.node_file[t.node as usize]);
         let via = if t.chain.len() > 2 { rep.d(&format!("  via {}", rep.built.graph.node_name[t.chain[1] as usize])) } else { String::new() };
         println!("    {f}  {}{via}", rep.d(t.sure.word()));
+        for l in t.needs.iter().flat_map(|n| n.lines(rep, "only")) {
+            println!("      {l}");
+        }
     }
     let listed = if all { imp.tests.len() } else { n_tests };
     if listed > limit {
@@ -716,6 +730,13 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             let shown: Vec<String> = screen_checks.iter().take(6).cloned().collect();
             let more = if screen_checks.len() > 6 { format!(" +{} more", screen_checks.len() - 6) } else { String::new() };
             println!("    open {}{more}", shown.join(", "));
+            // What a screen must have on for the change to draw there.
+            let seen = crate::states::Seen::new(rep);
+            for h in screens.iter().take(6) {
+                for l in rep.needs(&seen, &h.chain).iter().flat_map(|n| n.lines(rep, "first:")) {
+                    println!("      {}{l}", if screens.len() > 1 { format!("{} ", name_of(rep, h.at)) } else { String::new() });
+                }
+            }
         }
         for c in layout_checks.iter().take(limit) {
             println!("    {c}");
@@ -811,6 +832,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
             "tests": imp.tests.iter().map(|t| json!({
                 "file": rep.file(rep.built.graph.node_file[t.node as usize]),
                 "sure": t.sure.word(),
+                "needs": t.needs.iter().map(Need::json).collect::<Vec<_>>(),
                 "chain": rep.hops_json(&t.chain),
             })).collect::<Vec<_>>(),
             "mocked": imp.mocked.iter().map(|t| json!({

@@ -77,7 +77,10 @@ fn flow(s: &Scenario, device: &str, id: &str, scheme: Option<&str>, missing: &[S
     let mut t = String::from("# Written by `waterline --scenarios --maestro`. Do not edit: the next run writes it again.\n");
     t += &format!("# Shows {}: {}.\n", s.covers_text(), s.why);
     for n in &s.needs {
-        t += &format!("# Draws the change {} {}  ({}:{})\n", if n.holds { "when" } else { "unless" }, n.test.replace('\n', " "), n.file, n.line);
+        t += &format!("# Draws the change {}  ({}:{})\n", n.text().replace('\n', " "), n.file, n.line);
+        for f in &n.flags {
+            t += &format!("#   build flag: {} = {}  ({}:{})\n", f.name, f.value, n.file, f.line);
+        }
     }
     for m in missing {
         t += &format!("# Cannot open its screen yet: set {m}\n");

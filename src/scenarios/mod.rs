@@ -59,6 +59,39 @@ pub struct Need {
     pub line: u32,
     /// The declaration that holds the test.
     pub site: u32,
+    /// The build flags the test reads through a constant, which its text does not show.
+    pub flags: Vec<Flag>,
+}
+
+/// A constant set from the build's environment: `const showBadge = process.env.EXPO_PUBLIC_BADGE === '1'`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Flag {
+    pub name: String,
+    /// What it is set to, as written.
+    pub value: String,
+    pub line: u32,
+}
+
+impl Need {
+    /// `when showBadge`, `unless loading`.
+    pub fn text(&self) -> String {
+        format!("{} {}", if self.holds { "when" } else { "unless" }, self.test)
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "test": self.test, "holds": self.holds, "file": self.file, "line": self.line,
+            "flags": self.flags.iter().map(|f| json!({ "name": f.name, "value": f.value, "line": f.line })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The lines that say what must hold, after `lead`: the test, then where each build flag in it comes from.
+    pub fn lines(&self, rep: &Report, lead: &str) -> Vec<String> {
+        let file = rep.short(&self.file);
+        let mut out = vec![format!("{lead} {}  {}", self.text(), rep.d(&format!("{file}:{}", self.line)))];
+        out.extend(self.flags.iter().map(|f| format!("  build flag: {} = {}  {}", f.name, f.value, rep.d(&format!("{file}:{}", f.line)))));
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -439,7 +472,7 @@ impl Plan {
                 "locale": s.locale,
                 "role": s.role,
                 "state": s.state,
-                "needs": s.needs.iter().map(|n| json!({ "test": n.test, "holds": n.holds, "file": n.file, "line": n.line })).collect::<Vec<_>>(),
+                "needs": s.needs.iter().map(Need::json).collect::<Vec<_>>(),
                 "fields": s.fields.iter().map(|(f, v)| json!({
                     "element": f.element, "name": f.name, "numeric": f.numeric, "max_length": f.max_length,
                     "value": v, "file": f.file, "line": f.line,
@@ -489,7 +522,9 @@ impl Plan {
                 println!("  {window}{}  {}", more.iter().map(|m| format!(" · {m}")).collect::<String>(), rep.d(&format!("{}{at}", s.why)));
             }
             for n in &first.needs {
-                println!("  first: {} {}  {}", if n.holds { "when" } else { "unless" }, n.test, rep.d(&format!("{}:{}", rep.short(&n.file), n.line)));
+                for l in n.lines(rep, "first:") {
+                    println!("  {l}");
+                }
             }
             for (f, v) in &first.fields {
                 println!("  type {v:?} in {}  {}", f.name.as_ref().map_or(f.element.clone(), |n| format!("{} {n}", f.element)), rep.d(&format!("{}:{}", rep.short(&f.file), f.line)));
