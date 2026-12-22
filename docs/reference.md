@@ -143,6 +143,43 @@ Changed store actions: a visit checks that the action runs, not what it changes 
 - Not covered: an action removed from the store, a helper that an action calls (it is reviewed as any declaration), and
   other state libraries.
 
+### Changed translations
+
+Every screen that loads a JSON dictionary counts as reached when one text in it changes. To have the review pick a
+screen that shows the changed text, name the dictionaries and the functions that take a key:
+
+```toml
+[translations]
+dictionaries = ["locales/*.json"]        # globs of JSON files; `*` stays in one directory, `**` does not
+functions = ["t", "i18n.t"]              # as the code calls them, the key first
+```
+
+```text
+What to check: 1 screen covers the changes that reach a screen
+  all platforms: /contacts
+    /contacts  covers locales/en.json
+      asks for changed key contacts [en]: t("contacts")  app/contacts.tsx:4
+```
+
+With `--diff` (or `--review` alone), the keys that were added, removed or got another value are matched to the calls:
+
+- **`asks for changed key`**: a call names the key (`t('cart.title')`, or `t('cart:title')` for `cart.json`).
+- **`may ask for changed key`**: it could be this key, and the line says why it is not certain. The key is made at run
+  time and part of it is known (`` t(`status.${x}`) ``), a plural or context form (`t('item', { count })` for
+  `item_one`), one of several (`t(ok ? 'a' : 'b')`, a list of fallbacks), a group that holds it, a key under a prefix
+  (`useTranslations('Cart')`), or a key that another dictionary of the language has too. A dotted key written as a
+  value (`{ label: 'cart.title' }`) comes next.
+- **`checks only that … loads`**: the screen loads the file, and nothing ties a changed key to it.
+- **Changed copy to verify by hand** lists the keys no call on a screen may ask for. It is not proof that a key is
+  unused: `t(key)` may ask for any key, so the list also counts those calls and names the first.
+
+The file's reach under “What could change” stays as wide as before. A dictionary that nothing imports by name
+(``import(`./messages/${locale}.json`)``) is matched too. A call inside your own wrapper takes a key known only at run
+time: add the wrapper to `functions`. Components such as `<Trans i18nKey>` and dictionaries in code files are not
+read. When more than 50 keys of a file changed, they are not matched one by one. Without `[translations]`, or for
+files named on the command line, a review of a locale file says that it checks the file only. `--scenarios` uses the
+same screens, in the changed dictionary's language.
+
 ### Output for agents
 
 - `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch
@@ -893,6 +930,8 @@ platforms = ["web", "ios", "android", "native"]
 - `[aliases]` adds to or overrides `tsconfig.json` paths. `[packages]` replaces package detection from
   `pnpm-workspace.yaml` or `package.json` workspaces. Map a package name to the directory containing
   the imported source files.
+- `[translations]` names the JSON dictionaries and the functions that read them. See
+  [Changed translations](#changed-translations).
 - `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
 - `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See
   [Playwright specs](#playwright-specs).

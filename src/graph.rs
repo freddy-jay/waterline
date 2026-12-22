@@ -58,6 +58,8 @@ pub struct Built {
     /// With `[system]`: the entry points beside the screens and, once linked (`link_system`), the database and how sure
     /// each crossing is.
     pub system: Option<crate::system::SystemBuilt>,
+    /// Changed dictionaries that nothing imports (`add_loose`).
+    pub loose: HashSet<u32>,
     /// With `[system]`, until `link_system`: the edges so far and what the code hands the linker.
     unlinked: Option<(Deps, crate::system::Unlinked)>,
 }
@@ -71,6 +73,18 @@ impl Built {
     /// Not linked yet, and the links would add edges out of this declaration.
     pub fn crosses(&self, nd: u32) -> bool {
         self.unlinked.as_ref().is_some_and(|(_, u)| u.types.contains(&nd) || u.crossings.iter().any(|c| c.node == nd))
+    }
+
+    /// Add a file nothing imports, as one node with no edges, so a review can hold it.
+    pub fn add_loose(&mut self, file: &str) {
+        let g = &mut self.graph;
+        let fi = g.files.len() as u32;
+        g.files.push(file.to_string());
+        g.node_file.push(fi);
+        g.node_name.push(WHOLE.to_string());
+        g.edge_start.push(g.edges.len() as u32);
+        self.file_index.insert(file.to_string(), fi);
+        self.loose.insert(fi);
     }
 
     /// Read the SQL of `[system]` and add its nodes and links, once. Nodes made before keep their numbers.
@@ -1044,6 +1058,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         wraps,
         moves: move_edges,
         system,
+        loose: HashSet::new(),
         unlinked: unlinked.map(|u| (deps, u)),
     })
 }

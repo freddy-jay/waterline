@@ -27,6 +27,7 @@ mod states;
 mod surfaces;
 mod system;
 mod test_reach;
+mod translations;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -422,6 +423,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => Default::default(),
     };
 
+    // A changed dictionary that nothing imports is loaded at run time: the review still matches its keys.
+    let loose = if cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
+    if !loose.is_empty() {
+        for f in loose {
+            built.add_loose(f);
+        }
+        engine = Engine::new(&built.graph);
+        rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: commit.clone(), color };
+    }
+
     // The SQL of `[system]` is read only when the answer depends on it.
     if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched) {
         built.link_system(&cfg);
@@ -624,8 +635,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
+    // Which changed keys of a dictionary the screens ask for.
+    let copy = if cli.review || cli.compact || cli.scenarios {
+        let old = diff_arg.as_ref().map(|b| diff::merge_base(&root, b));
+        translations::find(&rep, &touched, &changed, old.as_deref())
+    } else {
+        Default::default()
+    };
     if cli.scenarios {
-        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref(), &actions);
+        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref(), &actions, &copy);
         if let Some(url) = &cli.on {
             opens = scenarios::only(&rep, url, opens)?;
         }
@@ -641,9 +659,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             eprintln!("Wrote {n} Maestro {} to {}{yours}", if n == 1 { "flow" } else { "flows" }, dir.display());
         }
         if cli.json {
-            println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered)).unwrap());
+            println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered, &copy)).unwrap());
         } else {
-            plan.text(&rep, &uncovered);
+            plan.text(&rep, &uncovered, &copy);
             rep.text_skipped(&skipped);
         }
         return Ok(ExitCode::SUCCESS);
@@ -674,7 +692,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             None => None,
         };
-        rep.review(&starts, &changed, &skipped, left, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &extra);
+        rep.review(&starts, &changed, &skipped, left, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &copy, &extra);
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
@@ -897,7 +915,7 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> 
             changed.push(Changed {
                 file: f,
                 names: None,
-                note: Some("imported asset".into()),
+                note: Some(if built.loose.contains(&fi) { "dictionary that nothing imports" } else { "imported asset" }.into()),
             });
             continue;
         }

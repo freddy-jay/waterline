@@ -39,6 +39,8 @@ pub struct FileConfig {
     pub playwright: Option<Vec<crate::playwright::Mapping>>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,
+    /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
+    pub translations: Option<crate::translations::RulesFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,8 @@ pub struct Config {
     pub playwright: Vec<crate::playwright::Mapping>,
     /// `[verify]`, or its defaults.
     pub verify: crate::scenarios::config::Verify,
+    /// `[translations]`. None when the file has none.
+    pub translations: Option<crate::translations::Rules>,
 }
 
 /// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
@@ -226,6 +230,7 @@ impl Config {
         let refresh = crate::refresh::from_file(fc.refresh)?;
         let playwright = crate::playwright::from_file(fc.playwright)?;
         let verify = fc.verify.unwrap_or_default().check()?;
+        let translations = fc.translations.map(crate::translations::Rules::from_file).transpose()?;
         Ok(Config {
             root: root.to_path_buf(),
             adapter,
@@ -251,6 +256,7 @@ impl Config {
             refresh,
             playwright,
             verify,
+            translations,
         })
     }
 
