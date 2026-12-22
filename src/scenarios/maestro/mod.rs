@@ -38,7 +38,7 @@ fn q(s: &str) -> String {
 
 fn flow(s: &Scenario, device: &str, id: &str, scheme: Option<&str>) -> String {
     let mut t = String::from("# Written by `waterline --scenarios --maestro`. Do not edit: the next run writes it again.\n");
-    t += &format!("# Shows {}: {}.\n", s.covers.join(", "), s.why);
+    t += &format!("# Shows {}: {}.\n", s.covers_text(), s.why);
     for n in &s.needs {
         t += &format!("# Draws the change {} {}  ({}:{})\n", if n.holds { "when" } else { "unless" }, n.test.replace('\n', " "), n.file, n.line);
     }

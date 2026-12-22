@@ -88,7 +88,7 @@ A screen with no label has a path on all three platforms.
 
 `waterline --review` reviews the branch by default. Pass files, declaration IDs or an explicit `--diff BASE`
 to change the scope. Each row gives the affected screen and URL counts and a chain explaining one hit.
-Waterline groups declarations from the same file when they reach the same screens with the same timing.
+Waterline groups declarations from the same file when they reach the same screens on the same platforms with the same timing.
 
 When some changed files were not reviewed, the first line says so and the counts add up:
 `Review · 4 files changed since main (1a2b3c4) · 2 reviewed · 1 outside the graph · 1 deleted`. `without a text diff`
