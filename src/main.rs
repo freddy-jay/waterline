@@ -26,6 +26,7 @@ mod review;
 mod routes;
 mod scenarios;
 mod scope;
+mod shared;
 mod states;
 mod stored;
 mod surfaces;

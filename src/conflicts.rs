@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::graph::{self, Built};
+use crate::shared::{Files, Side};
 use crate::{diff, report, routes};
 
 mod focus;
@@ -89,6 +90,8 @@ mod note {
 
 enum Conflict {
     Same { a: usize, b: usize, ids: Vec<String> },
+    /// Both change these too, in files that are byte-identical in both worktrees: nothing to coordinate.
+    Shared { a: usize, b: usize, ids: Vec<String> },
     /// `set` changes code that uses what `on` changes.
     BuildsOn { set: usize, on: usize, id: String, chain: Vec<String>, note: Option<&'static str>, more: usize },
     /// Both draw on these screens. With `layout`: set `.0` draws layout `.1` (on platform `.2`), which wraps them;
@@ -1047,6 +1050,7 @@ fn compare(
 ) -> Vec<Conflict> {
     let mut out = Vec::new();
     let mut screens = Vec::new();
+    let mut files = Files::default();
     // A commit past the base is in `y`'s history when `y`'s list holds it; one that is not past the base is asked of git.
     let holds = |x: &String, y: &String| {
         x != y
@@ -1087,10 +1091,24 @@ fn compare(
                     None => sets[x].changed.iter().chain(&sets[x].removed).collect(),
                 }
             };
-            let ids: Vec<String> = touched(a).intersection(&touched(b)).map(|s| (*s).clone()).collect();
-            let mut linked = !ids.is_empty();
-            if linked {
+            let (ta, tb) = (touched(a), touched(b));
+            let ids: Vec<String> = ta.intersection(&tb).map(|s| (*s).clone()).collect();
+            // A planned set has no content of its own to compare.
+            let (ids, shared) = match (&sets[a].path, &sets[b].path) {
+                (Some(pa), Some(pb)) if !ids.is_empty() => {
+                    let sa = Side { set: a, root: Path::new(pa), touched: &ta, kept: &sets[a].changed };
+                    let sb = Side { set: b, root: Path::new(pb), touched: &tb, kept: &sets[b].changed };
+                    files.split(&sa, &sb, ids)
+                }
+                _ => (ids, Vec::new()),
+            };
+            // When all that one set changes is shared, the screens it draws on say nothing more.
+            let mut linked = !ids.is_empty() || (!shared.is_empty() && shared.len() == ta.len().min(tb.len()));
+            if !ids.is_empty() {
                 out.push(Conflict::Same { a, b, ids });
+            }
+            if !shared.is_empty() {
+                out.push(Conflict::Shared { a, b, ids: shared });
             }
             for (set, on) in [(a, b), (b, a)] {
                 let mine = touched(set);
@@ -1175,7 +1193,7 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
             Conflict::Stacked { upper, lower } => {
                 before[*upper].insert(*lower);
             }
-            Conflict::Screen { .. } => {}
+            Conflict::Screen { .. } | Conflict::Shared { .. } => {}
         }
     }
     // Layers of sets whose waits are all done; `done` starts with what may be taken as landed.
@@ -1224,7 +1242,7 @@ impl Run {
         !self.skipped.is_empty() || self.conflicts.iter().any(|c| match c {
             Conflict::Same { .. } => true,
             Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && note.is_none(),
-            Conflict::Screen { .. } | Conflict::Stacked { .. } => false,
+            Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => false,
         })
     }
 
@@ -1264,12 +1282,15 @@ impl Run {
         out
     }
 
-    /// Sets with no stacked, same or builds-on finding: they can go ahead in parallel.
+    /// Sets with no stacked, same, shared or builds-on finding: they can go ahead in parallel.
     fn independent(&self) -> Vec<usize> {
         let mut linked = BTreeSet::new();
         for c in &self.conflicts {
             match c {
-                Conflict::Same { a, b, .. } | Conflict::Stacked { upper: a, lower: b } | Conflict::BuildsOn { set: a, on: b, .. } => {
+                Conflict::Same { a, b, .. }
+                | Conflict::Shared { a, b, .. }
+                | Conflict::Stacked { upper: a, lower: b }
+                | Conflict::BuildsOn { set: a, on: b, .. } => {
                     linked.insert(*a);
                     linked.insert(*b);
                 }
@@ -1384,6 +1405,16 @@ impl Run {
                 }
             }
         }
+        let shared: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Shared { .. })).collect();
+        if !shared.is_empty() {
+            println!("\nAlready in both (same change, files identical; nothing to coordinate): {}", shared.len());
+            for c in shared {
+                if let Conflict::Shared { a, b, ids } = c {
+                    let shown: Vec<String> = ids.iter().map(|i| self.at(*a, i)).collect();
+                    println!("  {} and {}   {}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
+                }
+            }
+        }
         println!("\nSame declaration: {}", same.len());
         for c in same {
             if let Conflict::Same { a, b, ids } = c {
@@ -1446,7 +1477,7 @@ impl Run {
                 Conflict::BuildsOn { set, on, id, note: None, .. } => {
                     println!("waterline: {} builds on {}'s change to {id}", self.sets[*set].name, self.sets[*on].name);
                 }
-                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Stacked { .. } => continue,
+                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => continue,
             }
             any = true;
         }
@@ -1475,12 +1506,13 @@ impl Run {
             .conflicts
             .iter()
             .map(|c| match c {
-                Conflict::Same { a, b, ids } => {
+                Conflict::Same { a, b, ids } | Conflict::Shared { a, b, ids } => {
                     let decls: Vec<Value> = ids
                         .iter()
                         .map(|i| json!({ "id": i, "lines": { name(a): self.sets[*a].lines.get(i), name(b): self.sets[*b].lines.get(i) } }))
                         .collect();
-                    json!({ "kind": "same", "sets": [name(a), name(b)], "declarations": decls })
+                    let kind = if matches!(c, Conflict::Shared { .. }) { "shared" } else { "same" };
+                    json!({ "kind": kind, "sets": [name(a), name(b)], "declarations": decls })
                 }
                 Conflict::BuildsOn { set, on, id, chain, note, more } => json!({
                     "kind": "builds_on", "set": name(set), "on": name(on), "declaration": self.hop(*on, id),

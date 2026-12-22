@@ -33,7 +33,7 @@ impl Around {
                 Conflict::Stacked { upper, .. } => {
                     out.after.insert(upper);
                 }
-                Conflict::BuildsOn { .. } | Conflict::Screen { .. } => {}
+                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Shared { .. } => {}
             }
         }
         // Each builds on the other: neither lands first.
@@ -84,7 +84,7 @@ impl Run {
         let mut out = BTreeSet::from([focus]);
         for c in &self.conflicts {
             let (a, b) = match *c {
-                Conflict::Same { a, b, .. } | Conflict::Screen { a, b, .. } => (a, b),
+                Conflict::Same { a, b, .. } | Conflict::Shared { a, b, .. } | Conflict::Screen { a, b, .. } => (a, b),
                 Conflict::BuildsOn { set, on, .. } => (set, on),
                 Conflict::Stacked { upper, lower } => (upper, lower),
             };

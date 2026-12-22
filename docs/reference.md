@@ -881,13 +881,14 @@ the base, it compares changes after their fork point.
 | --- | --- |
 | Stacked | One branch contains every commit of the other, whose worktree is clean. Land the lower one first. This ends the comparison for the pair. |
 | Same declaration | Coordinate edits to that declaration or assign a single owner. |
+| Already in both | Both worktrees change the declaration and its file is byte-identical in both, uncommitted edits included (a commit cherry-picked into a QA branch, say). Nothing to coordinate: `--brief` leaves it out and `--fail-on` ignores it. If the files differ anywhere, it is reported as the same declaration. |
 | Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
 | Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
 Sets without findings are independent in the graph. Parse errors and unresolved imports make results uncertain.
 
-`--brief` prints shared declarations, dependencies that set an order and worktrees that couldn't be read. With
+`--brief` prints declarations to coordinate, dependencies that set an order and worktrees that couldn't be read. With
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
 See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
 

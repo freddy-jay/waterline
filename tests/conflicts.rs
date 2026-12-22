@@ -398,7 +398,7 @@ fn clean_and_outside_worktrees_build_no_graph() {
     assert_eq!(v["clean"], 2, "main and clean");
     assert_eq!(v["outside"][0]["name"], "docs");
     assert_eq!(v["outside"][0]["files"], 1);
-    assert_eq!(v["conflicts"][0]["kind"], "same");
+    assert_eq!(v["conflicts"][0]["kind"], "shared");
     for d in [&docs, &_clean, &x, &y] {
         git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
     }
@@ -502,7 +502,7 @@ fn a_read_only_cache_still_gives_the_result() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let v: serde_json::Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!(v["conflicts"][0]["kind"], "same");
+    assert_eq!(v["conflicts"][0]["kind"], "shared");
     std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
     for d in [&a, &b] {
         git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
@@ -583,6 +583,69 @@ fn focus_compares_only_pairs_with_the_plan() {
     std::fs::remove_dir_all(&main).unwrap();
 }
 
+/// A commit cherry-picked into another worktree is work both already hold: kept in the report, no warning. Any
+/// difference in the file, committed or not, warns again.
+#[test]
+fn the_same_edit_in_both_worktrees_is_shared() {
+    const BUTTON: &str = "src/components/ui/Button.tsx";
+    const CARD: &str = "src/components/ui/Card.tsx";
+    let main = temp_repo("conflicts-shared");
+    let feature = worktree(&main, "feature", "feature");
+    let qa = worktree(&main, "qa", "qa");
+    edit(&feature, BUTTON, "<button />", "<button type='button' />");
+    git(&feature, &["commit", "-qam", "button"]);
+    std::fs::write(qa.join("NOTES.md"), "notes\n").unwrap();
+    git(&qa, &["add", "NOTES.md"]);
+    git(&qa, &["commit", "-qm", "notes"]);
+    git(&qa, &["cherry-pick", "feature"]);
+
+    let args = ["--conflicts", "--diff", "main", "--worktree", "feature", "--worktree", "qa", "--fail-on", "same"];
+    let kinds = |v: &serde_json::Value| -> Vec<String> {
+        v["conflicts"].as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap().to_string()).collect()
+    };
+    let brief = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(["--repo", main.to_str().unwrap(), "--brief"])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (v, code) = run_in(&main, &args);
+    assert_eq!((code, kinds(&v)), (0, vec!["shared".to_string()]), "{v}");
+    assert_eq!(v["conflicts"][0]["declarations"][0]["id"], format!("{BUTTON}:Button"));
+    assert_eq!(v["order"]["coordinate"], serde_json::json!([]));
+    assert_eq!(v["order"]["independent"], serde_json::json!([]));
+    assert_eq!(brief(), "");
+
+    // Other work in one of them is still compared: feature's Card draws the Button both changed, and qa has no Card
+    // change, so only the shared edit is left between them.
+    edit(&feature, CARD, "<div>", "<section>");
+    edit(&feature, CARD, "</div>", "</section>");
+    let (v, code) = run_in(&main, &args);
+    assert_eq!((code, kinds(&v)), (0, vec!["shared".to_string()]), "{v}");
+
+    // A different edit to Card beside the shared Button: both findings, and only Card is to coordinate.
+    edit(&qa, CARD, "<div>", "<main>");
+    edit(&qa, CARD, "</div>", "</main>");
+    let (v, code) = run_in(&main, &args);
+    assert_eq!((code, kinds(&v)), (2, vec!["same".to_string(), "shared".to_string()]), "{v}");
+    assert_eq!(v["conflicts"][0]["declarations"][0]["id"], format!("{CARD}:Card"));
+    git(&qa, &["checkout", "-q", "--", CARD]);
+
+    // An unstaged edit to the shared file, outside the declaration, is enough to warn.
+    let text = std::fs::read_to_string(qa.join(BUTTON)).unwrap();
+    std::fs::write(qa.join(BUTTON), format!("{text}// qa only\n")).unwrap();
+    let (v, code) = run_in(&main, &args);
+    assert_eq!((code, kinds(&v)), (2, vec!["same".to_string()]), "{v}");
+    assert!(brief().contains("change the same code: src/components/ui/Button.tsx:Button"));
+
+    for d in [&feature, &qa] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
 /// The plan starts from this checkout's commit: work it already has from another branch is no conflict with that
 /// branch, and new work there is.
 #[test]
@@ -609,6 +672,36 @@ fn focus_leaves_out_work_the_checkout_already_has() {
     assert_eq!(code, 2);
     assert_eq!(v["conflicts"][1]["sets"], json!(["sibling", "next"]));
     for d in [&parent, &me, &sibling] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// Both delete a file. That is shared while one worktree holds all the other did; when each also adds its own code,
+/// the deleted declaration may have moved to two places, so it warns.
+#[test]
+fn a_deletion_in_both_is_shared_only_when_nothing_else_differs() {
+    const CARD: &str = "src/components/ui/Card.tsx";
+    let main = temp_repo("conflicts-deleted");
+    let a = worktree(&main, "da", "da");
+    let b = worktree(&main, "db", "db");
+    for d in [&a, &b] {
+        std::fs::remove_file(d.join(CARD)).unwrap();
+    }
+    let args = ["--conflicts", "--diff", "main", "--worktree", "da", "--worktree", "db"];
+    let kind = |id: &str| -> String {
+        let (v, _) = run_in(&main, &args);
+        let has = |c: &&serde_json::Value| c["declarations"].as_array().is_some_and(|d| d.iter().any(|d| d["id"] == id));
+        v["conflicts"].as_array().unwrap().iter().find(has).unwrap_or_else(|| panic!("{v}"))["kind"].as_str().unwrap().into()
+    };
+    let id = format!("{CARD}:Card");
+    assert_eq!(kind(&id), "shared");
+    std::fs::write(a.join("src/components/ui/Tile.tsx"), "export function Card() { return <div />; }\n").unwrap();
+    assert_eq!(kind(&id), "shared");
+    std::fs::write(b.join("src/components/ui/Panel.tsx"), "export function Card() { return <div />; }\n").unwrap();
+    assert_eq!(kind(&id), "same");
+
+    for d in [&a, &b] {
         git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
     }
     std::fs::remove_dir_all(&main).unwrap();
