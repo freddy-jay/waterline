@@ -137,19 +137,29 @@ pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String], range
     Ok((out, left))
 }
 
-/// Changed files with their added or replaced lines, and the hunks that only remove lines.
+/// Changed files with their added or replaced lines, and the hunks that only remove lines. Hunk sizes are counted, so a
+/// changed line that itself starts with `--` or `++` (an SQL comment) is not read as a file header.
 pub fn parse_diff(text: &str) -> (Touched, BTreeMap<String, Deletions>) {
     let mut out = Touched::new();
     let mut deleted: BTreeMap<String, Deletions> = BTreeMap::new();
     let mut old = "";
     let mut cur: Option<String> = None;
     let mut new = false;
+    // Old and new lines still to come in the hunk.
+    let (mut old_left, mut new_left) = (0u32, 0u32);
     let range = |p: &str| -> (u32, u32) {
         let mut it = p[1..].split(',').map(|s| s.parse().ok());
         (it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(1))
     };
     for ln in text.lines() {
-        if ln == "--- /dev/null" {
+        if old_left > 0 && ln.starts_with('-') {
+            old_left -= 1;
+        } else if new_left > 0 && ln.starts_with('+') {
+            new_left -= 1;
+        } else if ln.starts_with(' ') {
+            // Context, which `diff.interHunkContext` can leave between joined hunks.
+            (old_left, new_left) = (old_left.saturating_sub(1), new_left.saturating_sub(1));
+        } else if ln == "--- /dev/null" {
             new = true;
         } else if let Some(rest) = ln.strip_prefix("--- a/") {
             old = rest;
@@ -161,12 +171,13 @@ pub fn parse_diff(text: &str) -> (Touched, BTreeMap<String, Deletions>) {
             new = false;
         } else if ln.starts_with("@@") {
             let mut parts = ln.split(' ').skip(1);
-            let (Some(c), Some(minus), Some(plus)) = (&cur, parts.next(), parts.next()) else {
+            let (Some(minus), Some(plus)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let (start, count) = range(plus);
+            let ((from, n), (start, count)) = (range(minus), range(plus));
+            (old_left, new_left) = (n, count);
+            let Some(c) = &cur else { continue };
             if count == 0 {
-                let (from, n) = range(minus);
                 let d = deleted.entry(c.clone()).or_insert_with(|| Deletions { old: old.to_string(), hunks: Vec::new() });
                 d.hunks.push(Deletion { after: start, removed: (from, from + n.max(1) - 1) });
             } else if let Some(Some(lines)) = out.get_mut(c) {
@@ -183,7 +194,7 @@ mod tests {
 
     #[test]
     fn hunk_lines() {
-        let d = "--- a/old.ts\n+++ b/a.ts\n@@ -3,0 +4,2 @@\n+x\n+y\n@@ -7 +6,0 @@\n-z\n@@ -9,3 +7,0 @@ f() {\n--- a/old.ts\n+++ /dev/null\n";
+        let d = "--- a/old.ts\n+++ b/a.ts\n@@ -3,0 +4,2 @@\n+x\n+y\n@@ -7 +6,0 @@\n-z\n@@ -9,3 +7,0 @@ f() {\n-a\n-b\n-c\n--- a/old.ts\n+++ /dev/null\n";
         let (t, gone) = parse_diff(d);
         assert_eq!(t["a.ts"], Some(vec![4, 5]));
         assert_eq!(t.len(), 1);
@@ -198,5 +209,31 @@ mod tests {
         let (t, _) = parse_diff(d);
         assert_eq!(t["new.ts"], None);
         assert_eq!(t["old.ts"], Some(vec![1]));
+    }
+
+    #[test]
+    fn changed_lines_are_not_file_headers() {
+        // `-- a/x` removed and `++ b/x` added print as `--- a/x` and `+++ b/x`.
+        let d = "--- a/db/shop.sql\n+++ b/db/shop.sql\n@@ -2 +2 @@\n--- a/other.sql\n+++ b/other.sql\n@@ -5 +4,0 @@\n-x\n@@ -9,0 +9 @@\n+y\n";
+        let (t, gone) = parse_diff(d);
+        assert_eq!(t, Touched::from([("db/shop.sql".to_string(), Some(vec![2, 9]))]));
+        let hunks = vec![Deletion { after: 4, removed: (5, 5) }];
+        assert_eq!(gone, BTreeMap::from([("db/shop.sql".to_string(), Deletions { old: "db/shop.sql".into(), hunks })]));
+    }
+
+    #[test]
+    fn a_removed_dev_null_comment_does_not_make_the_next_file_new() {
+        let d = "--- a/a.sql\n+++ b/a.sql\n@@ -1 +0,0 @@\n--- /dev/null\n--- a/b.sql\n+++ b/b.sql\n@@ -1 +1 @@\n-x\n+y\n";
+        let (t, _) = parse_diff(d);
+        assert_eq!(t["b.sql"], Some(vec![1]));
+    }
+
+    #[test]
+    fn context_lines_count_toward_the_hunk() {
+        // `diff.interHunkContext` joins hunks, with context between them, even under `-U0`.
+        let d = "--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,3 @@\n-x\n+y\n same\n-z\n\\ No newline at end of file\n+w\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-x\n+y\n";
+        let (t, _) = parse_diff(d);
+        assert_eq!(t["a.ts"], Some(vec![1, 2, 3]));
+        assert_eq!(t["b.ts"], Some(vec![1]));
     }
 }
