@@ -1,6 +1,7 @@
 //! The repo's default branch, as a ref to diff against. `base` in waterline.toml wins; then what the clone records
-//! (`origin/HEAD`), then `main` or `master`. A clone with none of these (a cloud session's, a single-branch one) asks
-//! the remote for its default branch, once: the answer is kept in the git common directory, for every worktree.
+//! (`origin/HEAD`). A clone that records none (a cloud session's, a single-branch one) asks the remote for its default
+//! branch, once: the answer is kept in the git common directory, for every worktree. `main` or `master` is a guess, for
+//! a repo with no remote or one that does not answer: a clone can hold a `main` that is not the default branch.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,7 +23,8 @@ pub enum From {
 /// Whether to ask a remote that did not answer a moment ago.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A command run by hand: the person may have just fixed the connection.
+    /// A command run by hand: the person may have just fixed the connection. Spaced too when there is a `main` or
+    /// `master` to use instead.
     Always,
     /// A hook: not again for `RETRY`, so an unreachable remote does not slow every event.
     Spaced,
@@ -45,20 +47,21 @@ pub fn find(root: &Path, config: Option<&Path>, ask: Ask) -> Result<(String, Fro
     if let Ok(r) = git(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
         return Ok((r, From::Repo));
     }
-    if let Some(r) = ["origin/main", "origin/master", "main", "master"].into_iter().find(|r| exists(root, r)) {
-        return Ok((r.to_string(), From::Repo));
-    }
     let state = common_dir(root)?.join("waterline");
-    // A kept name whose branch is gone from here may be out of date: ask again.
-    if let Some(r) = std::fs::read_to_string(state.join(KEPT)).ok().and_then(|n| local(root, n.trim())) {
+    let kept = std::fs::read_to_string(state.join(KEPT)).ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    if let Some(r) = kept.as_deref().and_then(|n| local(root, n)) {
         return Ok((r, From::Repo));
     }
-    match ask_once(root, &state, ask) {
-        Some(name) => match local(root, &name) {
+    let guess = ["origin/main", "origin/master", "main", "master"].into_iter().find(|r| exists(root, r));
+    // A kept name whose branch is not here may be out of date: ask again. Without an answer it still stands: the
+    // guess is then known to be another branch.
+    match (ask_once(root, &state, ask, guess.is_some()).or(kept), guess) {
+        (Some(name), _) => match local(root, &name) {
             Some(r) => Ok((r, From::Repo)),
             None => bail!("the default branch is {name}: {}", not_here(&name)),
         },
-        None => bail!("no default branch found; pass one: --diff <base>, or set base = \"<branch>\" in waterline.toml"),
+        (None, Some(r)) => Ok((r.to_string(), From::Repo)),
+        (None, None) => bail!("no default branch found; pass one: --diff <base>, or set base = \"<branch>\" in waterline.toml"),
     }
 }
 
@@ -80,14 +83,16 @@ fn local(root: &Path, name: &str) -> Option<String> {
 }
 
 /// The remote's default branch, kept in `state` once known. A state directory that cannot be written costs only the
-/// memory of it.
-fn ask_once(root: &Path, state: &Path, ask: Ask) -> Option<String> {
+/// memory of it. `guess`: there is a branch to use without an answer, so offline work does not wait on every command.
+fn ask_once(root: &Path, state: &Path, ask: Ask, guess: bool) -> Option<String> {
     let tried = state.join(TRIED);
-    let recent = || {
-        let at = std::fs::metadata(&tried).and_then(|m| m.modified()).ok()?;
-        at.elapsed().ok().map(|a| a < RETRY)
+    let age = std::fs::metadata(&tried).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+    let wait = match ask {
+        Ask::Spaced => age.is_some_and(|a| a < RETRY),
+        // A mark this new may be a hook still asking in the background: it is no failure yet.
+        Ask::Always => guess && age.is_some_and(|a| a > LIMIT + Duration::from_secs(1) && a < RETRY),
     };
-    if ask == Ask::Spaced && recent() == Some(true) {
+    if wait {
         return None;
     }
     // Nothing to ask: no remote.

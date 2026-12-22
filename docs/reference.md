@@ -44,7 +44,7 @@ Use `--doctor` to troubleshoot.
 
 `--diff` uses the merge base of `HEAD` and the selected ref, including uncommitted changes and untracked
 code or assets under the sources. The default ref comes from `base` in `waterline.toml`, then `origin/HEAD`,
-`origin/main`, `origin/master`, `main` or `master`, then [the remote](#the-default-branch).
+then [the remote](#the-default-branch), then `origin/main`, `origin/master`, `main` or `master`.
 In CI, fetch the base ref and enough history to find the merge base.
 A new source file counts as every declaration in it, whether or not it is staged; a changed test file counts whole.
 
@@ -56,12 +56,12 @@ It also lists the popups and cards the screen can show (see [Popups and cards](#
 ### The default branch
 
 Some clones don't record the repository's default branch, such as those of cloud agent sessions and single-branch clones.
-When it isn't `main` or `master` either, waterline asks the remote for its name with
-`git ls-remote --symref origin HEAD`. It sends no source code.
+Waterline then asks the remote for its name with `git ls-remote --symref origin HEAD`. It sends no source code.
+Offline, or with no remote, it uses `main` or `master` if the clone has one.
 
 - It asks once per clone and keeps the answer in `.git/waterline/default-branch`, for every worktree.
-- It waits up to 4 seconds and never prompts for a password. After a failure the agent hooks stay
-  silent and wait ten minutes before they ask again. A command you run yourself always asks.
+- It waits up to 4 seconds and never prompts for a password. After a failure it waits ten
+  minutes before it asks again. Only a command you run yourself, in a clone with no `main` or `master`, asks each time.
 - The branch itself must be in the clone. If it isn't, the error gives the `git fetch` command that gets it.
 
 To skip the lookup, name the branch in `waterline.toml`:
