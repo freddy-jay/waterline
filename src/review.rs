@@ -50,6 +50,25 @@ impl Report<'_> {
         self.item_name(it.node)
     }
 
+    /// The labels of the rows one screen covers. Rows of different files with the same label (a moved function and its
+    /// re-export) also get their file, by the shortest end of its path that tells them apart: `greeting.ts:greet`.
+    fn labels(&self, items: &[Item], covers: &[usize]) -> BTreeMap<usize, String> {
+        let file = |i: usize| self.short(self.file(self.built.graph.node_file[items[i].node as usize]));
+        let mut same: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for &i in covers {
+            same.entry(self.label(&items[i])).or_default().push(i);
+        }
+        let mut out = BTreeMap::new();
+        for (label, rows) in same {
+            for &i in &rows {
+                let others: Vec<&str> = rows.iter().map(|&o| file(o)).filter(|&f| f != file(i)).collect();
+                let name = if others.is_empty() { label.clone() } else { format!("{}:{label}", short_end(file(i), &others)) };
+                out.insert(i, name);
+            }
+        }
+        out
+    }
+
     /// Rows of one file whose impact is the same become one row. The key is what the row reports: the screens drawn
     /// and when, the drawing layouts, the data screens, and (only when nothing else is reached) the types screens.
     fn merge(&self, seen: &crate::states::Seen, items: Vec<Item>) -> Vec<Item> {
@@ -275,9 +294,9 @@ impl Report<'_> {
     }
 
     /// `TableField (src/app/index.tsx:12) when wide (src/app/index.tsx:8); CompactField (src/app/index.tsx:19) otherwise`.
-    fn split_text(&self, items: &[Item], s: &crate::states::Split) -> String {
+    fn split_text(&self, labels: &BTreeMap<usize, String>, s: &crate::states::Split) -> String {
         let f = self.short(self.file(self.built.graph.node_file[s.site as usize]));
-        let side = |v: &[(usize, u32)]| v.iter().map(|&(i, l)| format!("{} ({f}:{l})", self.label(&items[i]))).collect::<Vec<_>>().join(", ");
+        let side = |v: &[(usize, u32)]| v.iter().map(|&(i, l)| format!("{} ({f}:{l})", labels[&i])).collect::<Vec<_>>().join(", ");
         let test = if s.test.chars().count() > 40 { format!("{}…", s.test.chars().take(39).collect::<String>()) } else { s.test.clone() };
         format!("{} when {test} ({f}:{}); {} otherwise", side(&s.yes), s.line, side(&s.no))
     }
@@ -621,10 +640,11 @@ impl Report<'_> {
                 let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
                 println!("  {label}: {}", screens.join(", "));
                 for p in picks {
-                    let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", self.label(&items[i]), self.broad_tag(&items[i]))).collect();
+                    let labels = self.labels(&items, &p.covers);
+                    let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", labels[&i], self.broad_tag(&items[i]))).collect();
                     println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
                     for sp in &p.splits {
-                        println!("      2 states: {}", self.split_text(&items, sp));
+                        println!("      2 states: {}", self.split_text(&labels, sp));
                     }
                     if !p.splits.is_empty() {
                         println!("      {}", self.d("one visit shows one state; which one a platform or width shows is not known"));
@@ -687,6 +707,27 @@ fn row_timing(r: &Impact) -> Option<Timing> {
     }
 }
 
+/// The shortest end of `path`, in whole parts, that no other path ends with; all of it when each end is shared.
+fn short_end<'p>(path: &'p str, others: &[&str]) -> &'p str {
+    let ends = |o: &str, end: &str| o.strip_suffix(end).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'));
+    path.rmatch_indices('/').map(|(at, _)| &path[at + 1..]).find(|end| !others.iter().any(|o| ends(o, end))).unwrap_or(path)
+}
+
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_end_tells_paths_apart() {
+        assert_eq!(short_end("lib/greeting.ts", &["lib/words.ts"]), "greeting.ts");
+        assert_eq!(short_end("lib/a/index.ts", &["lib/b/index.ts"]), "a/index.ts");
+        // Whole parts only: `mywords.ts` does not end with `words.ts`.
+        assert_eq!(short_end("lib/words.ts", &["lib/mywords.ts"]), "words.ts");
+        assert_eq!(short_end("words.ts", &["lib/words.ts"]), "words.ts");
+        assert_eq!(short_end("lib/words.ts", &["words.ts"]), "lib/words.ts");
+    }
 }
