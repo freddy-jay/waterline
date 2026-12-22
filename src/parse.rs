@@ -14,6 +14,7 @@ use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SymbolId};
 use oxc_ast::AstKind;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_str::JSStr;
+use waterline_core::{ALL, PLATFORMS, mask_of_name};
 
 /// Top-level code that is not a declaration (it runs on import). In a route file it also stands for the screen.
 pub const INIT: &str = "(module)";
@@ -43,7 +44,7 @@ pub struct Decl {
     pub name: String,
     /// Top-level bindings this declaration's body references: (name, only in type positions, when it runs: see
     /// `Deferral`).
-    /// The fourth: the platform every reference is guarded by (`Platform.OS === 'web'`), when they agree.
+    /// The fourth: the platform the guards around the references leave (`Platform.OS === 'web'`), over all of them.
     /// The fifth: every reference sits in a top-level expression statement, so it runs on load and draws nothing.
     pub refs: Vec<(String, bool, When, Option<&'static str>, bool)>,
     /// String literals that look like an app path (`/workout/*`).
@@ -802,8 +803,9 @@ pub fn parse(path: &Path, text: &str) -> Module {
             b.m.decls[d].dynamic.push((s.clone(), t, used.clone()));
         }
     }
-    // One entry per name: type only when every reference to it is in a type position, and as late as the earliest
-    // reference.
+    // One entry per name: type only when every reference to it is in a type position, as late as the earliest
+    // reference, and on every platform one of them runs on.
+    let platforms = |p: Option<&str>| p.map_or(ALL, mask_of_name);
     for (d, mut r) in refs.into_iter().enumerate() {
         r.sort_unstable();
         r.dedup_by(|later, first| {
@@ -811,9 +813,7 @@ pub fn parse(path: &Path, text: &str) -> Module {
                 first.1 &= later.1;
                 first.2 = first.2.max(later.2);
                 first.4 &= later.4;
-                if first.3 != later.3 {
-                    first.3 = None;
-                }
+                first.3 = platform_name(platforms(first.3) | platforms(later.3));
                 true
             }
         });
@@ -1235,15 +1235,24 @@ impl Deferral<'_, '_> {
     }
 }
 
-/// `Platform.OS === 'web'` and the like: (platform, true for `===`, exact). `!x` flips; `a && b` holds `a` but is not
-/// exact: when it fails, the platform may still be `a`'s.
-fn platform_test(e: &Expression, aliases: &HashMap<String, (&'static str, bool, bool)>) -> Option<(&'static str, bool, bool)> {
+/// The platforms on which a test can hold, and on which it can fail (masks as in `waterline_core::mask_of_name`).
+/// `ALL` for both says nothing about the platform.
+#[derive(Clone, Copy)]
+struct PlatformTest {
+    holds: u8,
+    fails: u8,
+}
+
+/// `Platform.OS === 'web'` and the like, joined by `!`, `&&` and `||`. A part that is no platform test (`wide`) can go
+/// either way anywhere, so `Platform.OS !== 'web' && wide` holds on native only, but can fail on every platform.
+fn platform_test(e: &Expression, aliases: &HashMap<String, PlatformTest>) -> PlatformTest {
+    let unknown = PlatformTest { holds: ALL, fails: ALL };
     match e.without_parentheses() {
         Expression::BinaryExpression(b) => {
             let eq = match b.operator {
                 BinaryOperator::StrictEquality | BinaryOperator::Equality => true,
                 BinaryOperator::StrictInequality | BinaryOperator::Inequality => false,
-                _ => return None,
+                _ => return unknown,
             };
             let is_os = |x: &Expression| {
                 x.without_parentheses().is_specific_member_access("Platform", "OS")
@@ -1252,29 +1261,30 @@ fn platform_test(e: &Expression, aliases: &HashMap<String, (&'static str, bool, 
                 Expression::StringLiteral(s) => ["web", "ios", "android"].into_iter().find(|p| *p == js(s.value)),
                 _ => None,
             };
-            let p = if is_os(&b.left) { lit(&b.right) } else if is_os(&b.right) { lit(&b.left) } else { None }?;
-            Some((p, eq, true))
+            let p = if is_os(&b.left) { lit(&b.right) } else if is_os(&b.right) { lit(&b.left) } else { None };
+            let Some(on) = p.map(mask_of_name) else { return unknown };
+            if eq { PlatformTest { holds: on, fails: ALL & !on } } else { PlatformTest { holds: ALL & !on, fails: on } }
         }
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
-            platform_test(&u.argument, aliases).map(|(p, eq, exact)| (p, !eq, exact))
+            let t = platform_test(&u.argument, aliases);
+            PlatformTest { holds: t.fails, fails: t.holds }
         }
-        Expression::LogicalExpression(l) if l.operator == LogicalOperator::And => {
-            platform_test(&l.left, aliases)
-                .filter(|t| t.1)
-                .or_else(|| platform_test(&l.right, aliases).filter(|t| t.1))
-                .map(|(p, eq, _)| (p, eq, false))
+        Expression::LogicalExpression(l) if l.operator != LogicalOperator::Coalesce => {
+            let (a, b) = (platform_test(&l.left, aliases), platform_test(&l.right, aliases));
+            if l.operator == LogicalOperator::And {
+                PlatformTest { holds: a.holds & b.holds, fails: a.fails | b.fails }
+            } else {
+                PlatformTest { holds: a.holds | b.holds, fails: a.fails & b.fails }
+            }
         }
-        Expression::Identifier(id) => aliases.get(id.name.as_str()).copied(),
-        _ => None,
+        Expression::Identifier(id) => aliases.get(id.name.as_str()).copied().unwrap_or(unknown),
+        _ => unknown,
     }
 }
 
 /// Names bound to a platform test: `const WEB = Platform.OS === 'web'`. Only a `const` whose name no other binding in
 /// the file has, so a parameter or local of the same name is never read as the test.
-fn platform_aliases<'n>(
-    nodes: &AstNodes,
-    names: impl Iterator<Item = &'n str>,
-) -> HashMap<String, (&'static str, bool, bool)> {
+fn platform_aliases<'n>(nodes: &AstNodes, names: impl Iterator<Item = &'n str>) -> HashMap<String, PlatformTest> {
     let mut count: HashMap<&str, usize> = HashMap::new();
     for n in names {
         *count.entry(n).or_default() += 1;
@@ -1285,67 +1295,54 @@ fn platform_aliases<'n>(
             && matches!(nodes.parent_kind(n.id()), AstKind::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const)
             && let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
             && count.get(id.name.as_str()) == Some(&1)
-            && let Some(t) = platform_test(init, &HashMap::new())
         {
-            out.insert(id.name.to_string(), t);
+            let t = platform_test(init, &HashMap::new());
+            if t.holds & t.fails != ALL {
+                out.insert(id.name.to_string(), t);
+            }
         }
     }
     out
 }
 
-/// The platform a branch runs on: the tested one when the test holds, `native` when a web test fails.
-fn branch(t: (&'static str, bool, bool), taken: bool) -> Option<&'static str> {
-    match (t.1 == taken, t.0, t.2) {
-        (true, p, _) => Some(p),
-        (false, "web", true) => Some("native"),
-        _ => None,
-    }
+/// The name of a set of platforms. None when it is all of them, or a set with no name (`web` and `ios`).
+fn platform_name(mask: u8) -> Option<&'static str> {
+    PLATFORMS.into_iter().find(|p| mask_of_name(p) == mask)
 }
 
-/// The platform the innermost platform check around a reference guards: an `if`, `? :` or `&&` on
-/// `Platform.OS`, or a `Platform.select({ web: ... })` key.
-fn guard_of(nodes: &AstNodes, at: NodeId, aliases: &HashMap<String, (&'static str, bool, bool)>) -> Option<&'static str> {
+/// The platform the checks around a reference leave it: every `if`, `? :`, `&&` or `||` on `Platform.OS`, and every
+/// `Platform.select({ web: ... })` key. A check that contradicts the ones inside it is ignored.
+fn guard_of(nodes: &AstNodes, at: NodeId, aliases: &HashMap<String, PlatformTest>) -> Option<&'static str> {
+    let mut mask = ALL;
     let mut prev = nodes.get_node(at).span();
     for a in nodes.ancestor_ids(at) {
-        let found = match nodes.kind(a) {
-            AstKind::IfStatement(s) => platform_test(&s.test, aliases).and_then(|t| {
-                if s.consequent.span() == prev {
-                    branch(t, true)
-                } else if s.alternate.as_ref().is_some_and(|x| x.span() == prev) {
-                    branch(t, false)
-                } else {
-                    None
-                }
-            }),
-            AstKind::ConditionalExpression(c) => platform_test(&c.test, aliases).and_then(|t| {
-                if c.consequent.span() == prev {
-                    branch(t, true)
-                } else if c.alternate.span() == prev {
-                    branch(t, false)
-                } else {
-                    None
-                }
-            }),
+        let on = match nodes.kind(a) {
+            AstKind::IfStatement(s) if s.consequent.span() == prev => platform_test(&s.test, aliases).holds,
+            AstKind::IfStatement(s) if s.alternate.as_ref().is_some_and(|x| x.span() == prev) => {
+                platform_test(&s.test, aliases).fails
+            }
+            AstKind::ConditionalExpression(c) if c.consequent.span() == prev => platform_test(&c.test, aliases).holds,
+            AstKind::ConditionalExpression(c) if c.alternate.span() == prev => platform_test(&c.test, aliases).fails,
             AstKind::LogicalExpression(l) if l.right.span() == prev => match l.operator {
-                LogicalOperator::And => platform_test(&l.left, aliases).and_then(|t| branch(t, true)),
-                LogicalOperator::Or => platform_test(&l.left, aliases).and_then(|t| branch(t, false)),
-                _ => None,
+                LogicalOperator::And => platform_test(&l.left, aliases).holds,
+                LogicalOperator::Or => platform_test(&l.left, aliases).fails,
+                LogicalOperator::Coalesce => ALL,
             },
             AstKind::ObjectProperty(p) if p.value.span() == prev => {
                 let in_select = matches!(nodes.parent_kind(nodes.parent_id(a)), AstKind::CallExpression(c)
                     if c.callee.without_parentheses().is_specific_member_access("Platform", "select"));
                 let key = p.key.static_name().and_then(|k| k.as_str().map(String::from));
                 match key.as_deref() {
-                    Some(k) if in_select => waterline_core::PLATFORMS.into_iter().find(|p| *p == k),
-                    _ => None,
+                    Some(k) if in_select => mask_of_name(k),
+                    _ => ALL,
                 }
             }
-            _ => None,
+            _ => ALL,
         };
-        if found.is_some() {
-            return found;
+        if mask & on != 0 {
+            mask &= on;
         }
         prev = nodes.get_node(a).span();
     }
-    None
+    platform_name(mask)
 }

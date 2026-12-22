@@ -1203,6 +1203,63 @@ fn a_platform_file_reached_only_through_another_platform_route_is_no_hit() {
 }
 
 #[test]
+fn a_platform_check_joined_with_another_condition_still_limits_the_platform() {
+    let dir = std::env::temp_dir().join(format!("waterline-platform-joined-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*"}}"#),
+        ("waterline.toml", "[verify]\nplatforms = [\"ios\", \"android\", \"web\"]\napp_id = \"com.example.demo\"\nscheme = \"demo\"\n"),
+        ("Detail.tsx", "export function Detail() { return null; }\n"),
+        ("app/a.tsx", "import { Slot } from '../Slot';\nexport default function A() { return <Slot />; }\n"),
+        ("app/b.tsx", "import { Detail } from '../Detail';\nexport default function B() { return <Detail />; }\n"),
+    ] {
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    let slot = |body: &str| {
+        let text = format!(
+            "import {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ Detail }} from './Detail';\n\
+             export function Slot() {{\n  const wide = useWindowDimensions().width >= 600;\n  {body}\n}}\n"
+        );
+        std::fs::write(dir.join("Slot.tsx"), text).unwrap();
+    };
+    for (body, platform) in [
+        // The check holds on native only, whatever the width.
+        ("return Platform.OS !== 'web' && wide ? <Detail /> : null;", Some("native")),
+        ("return wide && Platform.OS !== 'web' ? <Detail /> : null;", Some("native")),
+        ("return Platform.OS !== 'web' && wide && <Detail />;", Some("native")),
+        ("if (Platform.OS !== 'web' && wide) { return <Detail />; } return null;", Some("native")),
+        ("const show = Platform.OS !== 'web' && wide; return show ? <Detail /> : null;", Some("native")),
+        ("return !(Platform.OS === 'web' || wide) ? <Detail /> : null;", Some("native")),
+        ("return Platform.OS === 'web' || wide ? null : <Detail />;", Some("native")),
+        ("return Platform.OS === 'web' && wide ? <Detail /> : null;", Some("web")),
+        ("return Platform.OS !== 'web' && Platform.OS !== 'ios' ? <Detail /> : null;", Some("android")),
+        ("return Platform.OS === 'ios' || Platform.OS === 'android' ? <Detail /> : null;", Some("native")),
+        // The outer check still counts, and so does each use.
+        ("return Platform.OS === 'ios' ? (Platform.OS !== 'web' && wide ? <Detail /> : null) : null;", Some("ios")),
+        ("return Platform.OS !== 'web' && wide ? <Detail /> : Platform.OS === 'ios' ? <Detail /> : null;", Some("native")),
+        // The other arm also runs on native, when it is narrow, and an `||` lets every platform in.
+        ("return Platform.OS !== 'web' && wide ? null : <Detail />;", None),
+        ("return Platform.OS === 'web' && wide ? null : <Detail />;", None),
+        ("return !(Platform.OS !== 'web' && wide) ? <Detail /> : null;", None),
+        ("return Platform.OS !== 'web' || wide ? <Detail /> : null;", None),
+    ] {
+        slot(body);
+        let (v, _) = run_in(&dir, &["Detail.tsx:Detail"]);
+        let hit = v["draws"].as_array().unwrap().iter().find(|h| h["url"] == "/a").unwrap_or_else(|| panic!("{body}: {v}"));
+        assert_eq!(hit["platform"].as_str(), platform, "{body}");
+    }
+
+    // So the review sends web to the screen that can show the change there.
+    slot("return Platform.OS !== 'web' && wide ? <Detail /> : null;");
+    let (v, _) = run_in(&dir, &["--review", "--compact", "Detail.tsx:Detail"]);
+    let web = v["verify"]["web"].as_array().unwrap();
+    assert_eq!(web.iter().map(|s| s["url"].as_str().unwrap()).collect::<Vec<_>>(), ["/b"], "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn timing_and_chain_come_from_paths_that_run_on_the_platform() {
     let dir = std::env::temp_dir().join(format!("waterline-platform-timing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
