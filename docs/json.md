@@ -145,7 +145,8 @@ When the changed lines of a store cannot be matched to an action, its entry has 
   - `screen`, `path` (what to open; `null` when the URL has a parameter and `[verify]` gives no path), `platforms`
   - `viewport` (`width`, `height`) for the web, else `null`; `device` (`phone`, `tablet`) for iOS and Android, else `null`
   - `locale`, `role`, `state`: `null` when not known or not set
-  - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`
+  - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`,
+    `flags[]` (build flags the test reads through a constant: `name`, `value` as the source writes it, `line`)
   - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
   - `covers`: ids of the changes this visit can show, one per changed declaration (a whole changed file is one), `why`
   - `switch`: the layout switch it starts at: `at`, `test`, `file`, `line`; `null` when there is none
@@ -167,7 +168,9 @@ With `--tests`, the impact and review answers get a `tests` key:
 - `types_only`: `true` when the change is to type aliases and interfaces alone. No test runs them: run the type check
 - `direct[]`, `integration[]`, `mocked[]`: `file`, `chain` (test first, change last). `integration` rows add
   `distance` (hops from the test to the change); `mocked` rows add `mock`, the id of the first mocked declaration on the
-  chain, and their `chain` is the way the test would take without its mocks.
+  chain, and their `chain` is the way the test would take without its mocks. `direct` and `integration` rows add
+  `needs[]` when every way to the change sits behind a branch: what must hold on `chain` for the test to run it, as in
+  a scenario's `needs[]`.
 - `reads_source[]`: tests that read a changed file as text (`readFileSync` and the like) with its exact path, and no
   import edge: `file` (the test), `reads` (the changed file), `line` (where the test writes the path), `path` (as the
   test writes it), `certain` (`true` when the path is an argument of the reader call on that line, `false` for a
@@ -210,7 +213,9 @@ With `--compact` the rows have no `chain`.
   `check` (one wrapped screen to open, or `null`), `chain` (layout first, change last)
 - `through_shared_state[]`, `types_only[]`: the same rows as `could_break`, for entry points reached only through a
   `hubs` file or only through types
-- `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
+- `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`: also
+  `conditional`, when a branch on every sure way decides whether the test runs the change, `needs[]`: what must hold on
+  `chain`, as in a scenario, `chain`: test first),
   `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
   change only through a module they mock, left out of `run`), `guards` (as in [`--tests`](#tests---tests)), `run[]` (`command` with `{files}` or `{files:DIR}`
   filled in, `files` repo-relative, from `[system.run]`, and Playwright's own command for a spec that imports the
@@ -232,7 +237,7 @@ that is left out is a number under the same key, so `0` always means none and a 
   `kind`, `name`, `sure`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
 - `layouts[]`: as in the full answer, without `screens` and `chain`
 - `through_shared_state`, `types_only`: counts of entry points
-- `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: confirmed and inferred only),
+- `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
   of the suggested specs), `run[]` (`command`), `tests_without_command` (how many of `tests` and the tests guards
   require no command runs). Unlike the full answer, `run` leaves out the

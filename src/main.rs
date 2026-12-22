@@ -3,6 +3,7 @@
 mod actions;
 mod architecture;
 mod base;
+mod branches;
 mod cache;
 mod compare;
 mod config;

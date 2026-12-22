@@ -24,11 +24,12 @@ use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
-use oxc_semantic::{AstNodes, NodeId, SemanticBuilder};
+use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 use waterline_core::{INIT, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, mask_of_name};
 
 use crate::report::Report;
+use crate::scenarios::{Flag, Need};
 use crate::stored::KeyPath;
 
 /// One test that splits the changes a screen covers into two states.
@@ -74,6 +75,8 @@ pub struct Seen {
     resolved: RefCell<HashMap<(String, String), Vec<String>>>,
     /// (screen node, change, change, platform bit) to whether one state draws both.
     together: RefCell<HashMap<(u32, u32, u32, u8), bool>>,
+    /// The build flags a test reads through constants, by its declaration, text and line.
+    flags: RefCell<HashMap<(u32, String, u32), Vec<Flag>>>,
 }
 
 impl Seen {
@@ -127,22 +130,34 @@ impl Report<'_> {
 
     /// What must hold for the last declaration of a chain to draw on its screen: the tests that every use of the next
     /// declaration sits behind, on one side, where no other way leads from the screen to the change.
-    pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<crate::scenarios::Need> {
+    pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<Need> {
         let mut out = Vec::new();
         for w in chain.windows(2) {
-            let Some(uses) = self.arms_of(seen, w[0], w[1], &along(chain)) else { continue };
-            let Some((first, rest)) = uses.split_first() else { continue };
-            if first.len() < 2 || self.reaches_without(chain[0], chain[chain.len() - 1], (w[0], w[1])) {
-                continue;
-            }
-            for (test, holds, line) in first.iter().filter(|a| !a.0.is_empty()) {
-                if rest.iter().all(|u| u.iter().any(|a| a.0 == *test && a.1 == *holds)) {
-                    let file = self.file(self.built.graph.node_file[w[0] as usize]).to_string();
-                    out.push(crate::scenarios::Need { test: test.clone(), holds: *holds, file, line: *line, site: w[0] });
-                }
+            let tests = self.behind(seen, w[0], w[1], &along(chain));
+            if !tests.is_empty() && !self.reaches_without(chain[0], chain[chain.len() - 1], (w[0], w[1])) {
+                out.extend(tests);
             }
         }
         out
+    }
+
+    /// The tests that every use of `next` in `site` sits behind, on one side. Empty when there is none, or when the
+    /// uses cannot be read. `on` as in `arms_of`.
+    pub(crate) fn behind(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>) -> Vec<Need> {
+        let Some(uses) = self.arms_of(seen, site, next, on) else { return Vec::new() };
+        let Some((first, rest)) = uses.split_first() else { return Vec::new() };
+        first
+            .iter()
+            .filter(|a| !a.0.is_empty() && rest.iter().all(|u| u.iter().any(|b| b.0 == a.0 && b.1 == a.1)))
+            .map(|(test, holds, line)| Need {
+                test: test.clone(),
+                holds: *holds,
+                file: self.file(self.built.graph.node_file[site as usize]).to_string(),
+                line: *line,
+                site,
+                flags: seen.flags.borrow().get(&(site, test.clone(), *line)).cloned().unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// True when `from` still draws `to` with the edge `cut` taken away.
@@ -166,7 +181,7 @@ impl Report<'_> {
     }
 
     fn refs_of(&self, seen: &Seen, site: u32, path: Option<&KeyPath>) -> Option<Rc<Refs>> {
-        seen.refs.borrow_mut().entry((site, path.cloned())).or_insert_with(|| self.refs_in(site, path).map(Rc::new)).clone()
+        seen.refs.borrow_mut().entry((site, path.cloned())).or_insert_with(|| self.refs_in(seen, site, path).map(Rc::new)).clone()
     }
 
     /// True when one state of the screen at `root` can draw both `a` and `b` on a platform (its bit): some declaration
@@ -312,7 +327,7 @@ impl Report<'_> {
 
     /// Parse the file of `site` and collect, per top-level name, its uses inside the declaration. `path` is where the
     /// functions it calls return an element.
-    fn refs_in(&self, site: u32, path: Option<&KeyPath>) -> Option<Refs> {
+    fn refs_in(&self, seen: &Seen, site: u32, path: Option<&KeyPath>) -> Option<Refs> {
         let g = &self.built.graph;
         let file = self.file(g.node_file[site as usize]);
         let text = std::fs::read_to_string(self.cfg.root.join(file)).ok()?;
@@ -343,6 +358,14 @@ impl Report<'_> {
                 }
             }
         }
+        let of_env = env_reads(scoping, nodes, &text, &line);
+        // A test's own text shows a flag it reads itself, not one behind a constant.
+        let saw = |e: &Expression, arm: &Arm| {
+            let read: BTreeSet<Flag> = of_env.iter().filter(|(pos, _)| (e.span().start..e.span().end).contains(pos)).map(|(_, f)| f.clone()).collect();
+            if !read.is_empty() {
+                seen.flags.borrow_mut().insert((site, arm.0.clone(), arm.2), read.into_iter().collect());
+            }
+        };
         let mut by_name: HashMap<String, Vec<Use>> = HashMap::new();
         for sym in scoping.iter_bindings_in(scoping.root_scope_id()) {
             for &rid in scoping.get_resolved_reference_ids(sym) {
@@ -354,7 +377,7 @@ impl Report<'_> {
                 }
                 let uses = by_name.entry(scoping.symbol_name(sym).to_string()).or_default();
                 for place in crate::stored::places(nodes, scoping, at, path) {
-                    let mut arms: Vec<Arm> = place.nodes.iter().flat_map(|&n| arms(nodes, n, &text, &line)).collect();
+                    let mut arms: Vec<Arm> = place.nodes.iter().flat_map(|&n| arms(nodes, n, &text, &line, &saw)).collect();
                     // The reference's own line, last: `splits` reads it from there.
                     arms.push((String::new(), true, l));
                     uses.push(Use { arms, called: crate::stored::is_called(nodes, at), returned: place.returned });
@@ -390,12 +413,41 @@ fn opposed(a: &[Vec<Arm>], b: &[Vec<Arm>]) -> Option<(String, bool, u32)> {
     ca.into_iter().find(|x| cb.iter().any(|y| y.0 == x.0 && y.1 != x.1))
 }
 
-/// The branches around a reference, innermost first.
-fn arms(nodes: &AstNodes, at: NodeId, text: &str, line: &dyn Fn(u32) -> u32) -> Vec<Arm> {
+/// Every use of a constant set from the build's environment (`process.env.X`, `import.meta.env.X`): its position, and
+/// the constant. Only what the source says; no environment is read.
+fn env_reads(scoping: &Scoping, nodes: &AstNodes, text: &str, line: &dyn Fn(u32) -> u32) -> Vec<(u32, Flag)> {
+    let mut out = Vec::new();
+    if !text.contains("process.env") && !text.contains("import.meta.env") {
+        return out;
+    }
+    for d in nodes.iter() {
+        let AstKind::VariableDeclarator(v) = d.kind() else { continue };
+        let (BindingPattern::BindingIdentifier(id), Some(init)) = (&v.id, &v.init) else { continue };
+        // A function or an object only holds the flag somewhere inside.
+        let whole = !matches!(
+            init.without_parentheses(),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) | Expression::ObjectExpression(_) | Expression::ArrayExpression(_)
+        );
+        let (value, flip) = test_text(init, text);
+        if !scoping.symbol_flags(id.symbol_id()).is_const_variable() || !whole || value.len() > 120 || !(value.contains("process.env") || value.contains("import.meta.env")) {
+            continue;
+        }
+        let flag = Flag { name: id.name.to_string(), value: if flip { format!("!({value})") } else { value }, line: line(d.span().start) };
+        for r in scoping.get_resolved_references(id.symbol_id()) {
+            out.push((nodes.get_node(r.node_id()).span().start, flag.clone()));
+        }
+    }
+    out
+}
+
+/// The branches around a reference, innermost first. `saw` is told each test.
+fn arms(nodes: &AstNodes, at: NodeId, text: &str, line: &dyn Fn(u32) -> u32, saw: &dyn Fn(&Expression, &Arm)) -> Vec<Arm> {
     let mut out = Vec::new();
     branches(nodes, at, &mut |e, side| {
         let (t, flip) = test_text(e, text);
-        out.push((t, side != flip, line(e.span().start)));
+        let arm = (t, side != flip, line(e.span().start));
+        saw(e, &arm);
+        out.push(arm);
     });
     out
 }

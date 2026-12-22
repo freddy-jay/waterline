@@ -1,0 +1,4 @@
+[verify]
+platforms = ["ios","android","web"]
+app_id="com.example.demo"
+scheme="demo"

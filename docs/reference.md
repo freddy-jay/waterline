@@ -259,7 +259,9 @@ Each part comes from the code between the screen and the change, and from what t
 - **Fields** get the longest value they take, from `maxLength` and the keyboard type, also those of the input inside a
   wrapper field. A visit types only in the fields of its platform: one in `Panel.web.tsx` is left out on a phone. iOS and
   Android get a visit each when their fields differ.
-- **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it.
+- **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it. When a test reads
+  a build flag through a constant in the same file (`const showBadge = process.env.EXPO_PUBLIC_BADGE === '1'`), the
+  constant and its line follow. Only the source is read, never your environment.
 - **Also drawn** lists loading, error, empty, disabled and offline branches of the change.
 - On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024; again only a device that
   can show the change.
@@ -372,6 +374,8 @@ Tests that run this change: 6 of 8 test files
 
 - **Direct**: the test file imports the change itself (through barrels at most), or the test file changed.
 - **Integration**: the test reaches it through other code: a component, a hook, a test helper. Nearest first.
+- **`only when showBadge`** after a test: every way to the change sits behind that branch, so the test runs the change
+  only if it makes the branch hold.
 - **Mocked**: every way from the test to the change passes through a module the test replaces with `vi.mock` or
   `jest.mock`. A mock whose factory spreads the real exports (`...(await importOriginal())`) replaces only the
   keys it lists. A mock with no factory, or a factory waterline cannot read, replaces the whole module.
@@ -541,6 +545,11 @@ listed apart (`mocked`) and left out of the run, while a test that mocks somethi
 keeps that way as evidence. A dynamic `import()` (a mock factory's `await import('pkg')`) loads a whole module for
 other code to use, so a test that reaches the change only over one is inferred and ranked after the tests that import
 it.
+
+A test is **conditional** when every sure way to the change sits behind a branch, such as
+`showBadge ? <Badge/> : null`: it runs the change only if it makes the branch hold, and the source does not say that it
+does. The branch and its line are listed under the test, which stays in the run. One way free of branches makes it
+confirmed.
 
 A `.rpc('f', { p_id, p_day })` call runs the overload whose parameter names fit its argument names (parameters with a
 default may be left out), the way PostgREST picks one. When one overload fits, the link is confirmed. When several

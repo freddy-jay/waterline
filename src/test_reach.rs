@@ -8,7 +8,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
+use crate::branches::{Branches, Edges, Parents};
 use crate::report::Report;
+use crate::scenarios::Need;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -27,6 +29,8 @@ pub struct Hit {
     pub chain: Vec<u32>,
     /// For `Mocked`: the first mocked node on `chain`.
     pub mock: Option<u32>,
+    /// What must hold on `chain` for the test to run the change, when no way is free of it.
+    pub needs: Vec<Need>,
 }
 
 pub struct Tests {
@@ -42,41 +46,37 @@ pub struct Tests {
     pub types_only: bool,
 }
 
-/// Where a walk may go: only through `useful` nodes, never into `blocked`, and over a dynamic `import()` edge only
-/// when `lazy` is None.
+/// Where a walk may go: only through `useful` nodes, never into `blocked`, never over `cut`, and over a dynamic
+/// `import()` edge only when `lazy` is None.
 struct Rules<'a> {
     useful: &'a HashSet<u32>,
     blocked: &'a HashSet<u32>,
-    lazy: Option<&'a HashSet<(u32, u32)>>,
+    lazy: Option<&'a Edges>,
+    cut: &'a Edges,
 }
 
 /// A breadth-first walk forward from `from`, over runtime edges, as `rules` allow: the shortest chain to a node in
 /// `goal`.
 fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, rules: &Rules) -> Option<Vec<u32>> {
-    let Rules { useful, blocked, lazy } = *rules;
-    let mut parent: std::collections::HashMap<u32, u32> = from.iter().map(|&n| (n, u32::MAX)).collect();
+    let Rules { useful, blocked, lazy, cut } = *rules;
+    let mut parent = Parents::new(rep.built.graph.node_file.len());
+    from.iter().for_each(|&n| parent.start(n));
     let mut queue: VecDeque<u32> = from.iter().copied().filter(|n| !blocked.contains(n)).collect();
     while let Some(cur) = queue.pop_front() {
         if goal.contains(&cur) {
-            let mut chain = vec![cur];
-            let mut at = cur;
-            while parent[&at] != u32::MAX {
-                at = parent[&at];
-                chain.push(at);
-            }
-            chain.reverse();
-            return Some(chain);
+            return Some(parent.chain(cur));
         }
         for (to, flags) in rep.engine.deps(cur) {
             if flags & TYPE_ONLY != 0
+                || parent.has(to)
                 || !useful.contains(&to)
                 || blocked.contains(&to)
-                || parent.contains_key(&to)
                 || lazy.is_some_and(|l| l.contains(&(cur, to)))
+                || cut.contains(&(cur, to))
             {
                 continue;
             }
-            parent.insert(to, cur);
+            parent.set(to, cur);
             queue.push_back(to);
         }
     }
@@ -106,6 +106,7 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Test
     }
     let none = HashSet::new();
     let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
+    let branches = Branches::new(rep, &useful, &goal);
     let mut hits = Vec::new();
     for &t in &rep.built.tests {
         let own = &rep.engine.file_nodes[t as usize];
@@ -120,15 +121,14 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Test
             .copied()
             .filter(|&n| g.node_file[n as usize] == t || rep.built.reexports.contains(&n) || goal.contains(&n))
             .collect();
-        let strict = |useful| Rules { useful, blocked: &blocked, lazy: Some(&lazy) };
-        let loose = Rules { useful: &useful, blocked: &blocked, lazy: None };
-        if let Some(chain) = walk(rep, own, &goal, &strict(&near)) {
-            hits.push(Hit { file: t, kind: Kind::Direct, chain, mock: None });
-        } else if let Some(chain) = walk(rep, own, &goal, &strict(&useful)).or_else(|| walk(rep, own, &goal, &loose)) {
-            hits.push(Hit { file: t, kind: Kind::Integration, chain, mock: None });
-        } else if let Some(chain) = walk(rep, own, &goal, &Rules { useful: &useful, blocked: &none, lazy: None }) {
+        let ways = |useful: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&Edges>| branches.way(|cut| walk(rep, own, &goal, &Rules { useful, blocked, lazy, cut }));
+        if let Some(w) = ways(&near, &blocked, Some(&lazy)) {
+            hits.push(Hit { file: t, kind: Kind::Direct, chain: w.chain, mock: None, needs: w.needs });
+        } else if let Some(w) = ways(&useful, &blocked, Some(&lazy)).or_else(|| ways(&useful, &blocked, None)) {
+            hits.push(Hit { file: t, kind: Kind::Integration, chain: w.chain, mock: None, needs: w.needs });
+        } else if let Some(chain) = walk(rep, own, &goal, &Rules { useful: &useful, blocked: &none, lazy: None, cut: &Edges::new() }) {
             let mock = chain.iter().copied().find(|n| blocked.contains(n));
-            hits.push(Hit { file: t, kind: Kind::Mocked, chain, mock });
+            hits.push(Hit { file: t, kind: Kind::Mocked, chain, mock, needs: Vec::new() });
         }
     }
     hits.sort_by(|a, b| (a.kind, a.chain.len(), rep.file(a.file)).cmp(&(b.kind, b.chain.len(), rep.file(b.file))));
@@ -240,7 +240,9 @@ impl Tests {
     pub fn text(&self, rep: &Report, all: bool) {
         let n = |k| self.of(k).count();
         let runs = n(Kind::Direct) + n(Kind::Integration);
-        println!("\n{}", rep.b(&format!("Tests that run this change: {runs} of {} test files", self.total)));
+        let only = self.hits.iter().filter(|h| !h.needs.is_empty()).count();
+        let only = if only > 0 { format!(" ({only} only under a condition)") } else { String::new() };
+        println!("\n{}", rep.b(&format!("Tests that run this change: {runs} of {} test files{only}", self.total)));
         if self.types_only {
             println!("  {}", rep.b("Only types changed, and types do not run: run the type check."));
         }
@@ -270,7 +272,9 @@ impl Tests {
                     },
                     Kind::Mocked => h.mock.map_or(String::new(), |m| rep.d(&format!("  mocks {}", rep.decl_id(m)))),
                 };
-                println!("    {f}{tail}");
+                let only = h.needs.iter().map(Need::text).collect::<Vec<_>>().join(", ");
+                let only = if only.is_empty() { only } else { rep.d(&format!("  only {only}")) };
+                println!("    {f}{tail}{only}");
             }
             more(count.min(limit), count);
         }
@@ -305,6 +309,9 @@ impl Tests {
             let mut v = if compact { json!({ "file": rep.file(h.file) }) } else { json!({ "file": rep.file(h.file), "chain": rep.hops_json(&h.chain) }) };
             if h.kind == Kind::Integration {
                 v["distance"] = json!(h.chain.len() - 1);
+            }
+            if !h.needs.is_empty() {
+                v["needs"] = json!(h.needs.iter().map(Need::json).collect::<Vec<_>>());
             }
             if let Some(m) = h.mock {
                 v["mock"] = json!(rep.decl_id(m));
