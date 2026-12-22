@@ -187,6 +187,11 @@ struct Cli {
     /// --json and --all.
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact", "scenarios", "surfaces", "surface", "journeys", "fail_over"])]
     test_plan: bool,
+    /// With --test-plan: say which paths the tests took, from a coverage report: `coverage-final.json`, which Jest
+    /// writes and Vitest with `--coverage.reporter=json`. Repeat it for several packages. A file changed after the
+    /// report is not marked.
+    #[arg(long, value_name = "FILE", requires = "test_plan")]
+    coverage: Vec<PathBuf>,
     /// With --scenarios: check the change on this screen, not on the smallest set that shows it.
     #[arg(long, value_name = "URL", requires = "scenarios")]
     on: Option<String>,
@@ -687,7 +692,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.test_plan {
-        let plan = test_plan::find(&rep, &starts, &actions, since.is_some().then_some(&touched), guards, cli.all);
+        let mut plan = test_plan::find(&rep, &starts, &actions, since.is_some().then_some(&touched), guards, cli.all);
+        if !cli.coverage.is_empty() {
+            plan.cover(&rep, &cli.coverage)?;
+        }
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, cli.all)).unwrap());
         } else {

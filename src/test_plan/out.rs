@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::coverage::State;
 use super::paths::{Form, Kind as Point, PathPoint};
 use super::{Item, Level, Meet, Plan, Seam, Test};
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
@@ -9,7 +10,9 @@ use crate::scenarios::Need;
 use crate::test_reach::Kind;
 
 const GUIDE: &str = "Evidence from the source, not a list of tests to write. Take each expected result from the requirement, not from the code. \
-A test that reaches a declaration may not take every path in it: which ones it takes is not known.";
+A test that reaches a declaration may not take every path in it";
+const NOT_KNOWN: &str = ": which ones it takes is not known without --coverage.";
+const COVERED: &str = ". Coverage says that a path ran in some test, not that a test checked its result.";
 
 impl Level {
     fn word(self) -> &'static str {
@@ -62,7 +65,7 @@ impl PathPoint {
         let t = &self.text;
         match self.kind {
             Point::If => format!("if {t}{}", self.ends.map_or(String::new(), |e| format!("  → {e}"))),
-            Point::Switch => format!("switch {t}: {}{}", self.cases.join(", "), if self.has_default { ", default" } else { "; no default" }),
+            Point::Switch => format!("switch {t}: {}{}", self.cases.join(", "), if self.default_at.is_some() { ", default" } else { "; no default" }),
             Point::Loop => format!("loop {t}: none, one, several"),
             Point::Catch => format!("catch, when this fails: {t}"),
             Point::Default => format!("default {t}: given, left out"),
@@ -79,10 +82,11 @@ impl PathPoint {
             "line": self.line,
             "parts": self.parts,
             "cases": self.cases,
-            "has_default": (self.kind == Point::Switch).then_some(self.has_default),
+            "has_default": (self.kind == Point::Switch).then_some(self.default_at.is_some()),
             "bounds": self.bounds.iter().map(|b| json!({ "left": b.left, "op": b.op, "right": b.right })).collect::<Vec<_>>(),
             "ends": self.ends,
             "changed": self.changed,
+            "coverage": self.taken.as_ref().map(|t| json!({ "state": t.state.word(), "missing": t.missing })),
         })
     }
 }
@@ -117,7 +121,19 @@ impl Item {
         // With a diff, the paths in unchanged code are only counted.
         let shown: Vec<&PathPoint> = self.paths.iter().filter(|p| all || p.changed != Some(false)).collect();
         for p in shown.iter().take(limit(20)) {
-            println!("    {}  {}", rep.d(&format!(":{}", p.line)), p.label());
+            let taken = match &p.taken {
+                None => String::new(),
+                // For these the report knows one side only.
+                Some(t) if t.state == State::Run => rep.d(match p.kind {
+                    Point::Loop => "  ✓ entered",
+                    Point::Catch => "  ✓ it failed",
+                    Point::Default => "  ✓ left out",
+                    _ => "  ✓ run",
+                }),
+                Some(t) if t.state == State::Not => rep.b("  ✗ not run"),
+                Some(t) => rep.b(&format!("  ✗ never: {}", t.missing.join(", "))),
+            };
+            println!("    {}  {}{taken}", rep.d(&format!(":{}", p.line)), p.label());
             // A comparison that is the whole condition says its own edge.
             if !p.bounds.is_empty() {
                 let edges: Vec<String> = p.bounds.iter().map(|b| format!("{} = {}", b.left, b.right)).collect();
@@ -248,6 +264,10 @@ impl Item {
 }
 
 impl Plan {
+    fn guide(&self) -> String {
+        format!("{GUIDE}{}", if self.covered.is_some() { COVERED } else { NOT_KNOWN })
+    }
+
     pub fn text(&self, rep: &Report, all: bool) {
         println!("{}", rep.b(&format!("Test plan · {}", count(self.items.len(), "declaration"))));
         let few = if all { usize::MAX } else { 5 };
@@ -283,7 +303,16 @@ impl Plan {
         }
         self.playwright.text(rep, all, "  ", few);
         self.guards.text(rep, all);
-        println!("\n{}", rep.d(GUIDE));
+        if let Some(c) = &self.covered {
+            println!("\n{}  {}", rep.b("Coverage"), rep.d(&format!("known for {} of {}", c.files.len(), count(c.files.len() + c.missing.len() + c.stale.len(), "file"))));
+            if !c.missing.is_empty() {
+                println!("  not in the report: {}", some(&c.missing, few));
+            }
+            if !c.stale.is_empty() {
+                println!("  changed after the report, so not used: {}. Run the tests with coverage again", some(&c.stale, few));
+            }
+        }
+        println!("\n{}", rep.d(&self.guide()));
     }
 
     pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], all: bool) -> Value {
@@ -299,7 +328,8 @@ impl Plan {
             "playwright": self.playwright.json(rep),
             "guards": self.guards.json(rep),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
-            "guide": GUIDE,
+            "coverage": self.covered.as_ref().map(|c| json!({ "files": c.files, "missing": c.missing, "stale": c.stale })),
+            "guide": self.guide(),
         })
     }
 }

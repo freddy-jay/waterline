@@ -573,9 +573,27 @@ Take each path at the lowest level that can, and a dependency one level up. A sc
 flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
-it should: take expected results from the requirement. It also can't tell which paths a test takes, only that a test
-reaches the declaration. A mocked package (`vi.mock('axios')`), a mock in a setup file and a symbol that does not exist
+it should: take expected results from the requirement. A mocked package (`vi.mock('axios')`), a mock in a setup file and a symbol that does not exist
 yet are not seen.
+
+### Which paths the tests take
+
+From the source alone, Waterline can say that a test reaches a declaration, not which paths it takes. A coverage report
+can. Pass `coverage-final.json`, which Jest writes by default:
+
+```sh
+npx vitest run --coverage --coverage.reporter=json      # or: npx jest --coverage
+waterline --test-plan --coverage coverage/coverage-final.json
+```
+
+```text
+    :5  if to < 0 || to >= tracks.length  → returns  ✗ never: holds
+    :7  loop tracks: none, one, several  ✓ entered
+```
+
+Every run kept `to` in range, so no test takes the early return. `✗ not run` means no test took the path at
+all. Repeat `--coverage` for several packages. A file you changed after the report is listed and not marked: run the
+tests again first. Coverage says that a path ran, not that a test checked the result.
 
 ## Across the system: `--impact`
 

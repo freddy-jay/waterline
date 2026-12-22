@@ -7,9 +7,10 @@
 //!
 //! It reports evidence only. Which cases matter and what their outcome should be comes from the requirement: a plan that
 //! took it from the code would repeat the code's mistakes. A test that reaches a declaration is not known to take any one
-//! of its paths: the graph says what a test loads, not which arguments it passes.
+//! of its paths: the graph says what a test loads, not which arguments it passes. A coverage report does (`coverage`).
 
 mod cases;
+mod coverage;
 mod out;
 mod paths;
 
@@ -120,6 +121,35 @@ pub struct Plan {
     pub layouts: usize,
     pub guards: crate::guards::Guards,
     pub playwright: crate::playwright::Suggestions,
+    pub covered: Option<Covered>,
+}
+
+/// Which files of the plan the coverage reports know.
+pub struct Covered {
+    pub files: Vec<String>,
+    pub missing: Vec<String>,
+    /// Changed after the report was written, so not used.
+    pub stale: Vec<String>,
+}
+
+impl Plan {
+    /// Mark the paths that the tests took, from coverage reports.
+    pub fn cover(&mut self, rep: &Report, reports: &[std::path::PathBuf]) -> anyhow::Result<()> {
+        let g = &rep.built.graph;
+        let file = |it: &Item| rep.file(g.node_file[it.node as usize]);
+        let wanted: BTreeSet<&str> = self.items.iter().map(file).collect();
+        let wanted: Vec<&str> = wanted.into_iter().collect();
+        let c = coverage::read(&rep.cfg.root, reports, &wanted)?;
+        for it in &mut self.items {
+            let f = file(it);
+            it.paths.iter_mut().for_each(|p| p.taken = c.of(f, p));
+        }
+        let (files, rest): (Vec<&str>, Vec<&str>) = wanted.iter().partition(|f| c.has(f));
+        let own = |l: Vec<&str>| l.into_iter().map(String::from).collect::<Vec<_>>();
+        let missing = own(rest).into_iter().filter(|f| !c.stale.contains(f)).collect();
+        self.covered = Some(Covered { files: own(files), missing, stale: c.stale });
+        Ok(())
+    }
 }
 
 /// Test code: a test file, or a helper in a test directory that nothing else uses. It needs no tests of its own.
@@ -210,7 +240,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     // A spec that imports the change is among the tests already.
     let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
     let playwright = crate::playwright::find(rep, &starts, &confirmed);
-    Plan { items, types, screens, layouts, guards, playwright }
+    Plan { items, types, screens, layouts, guards, playwright, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

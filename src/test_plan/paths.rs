@@ -14,6 +14,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 
 /// First and last line, 1-based.
 pub type Lines = (u32, u32);
+/// A line from 1 and a column from 0 in UTF-16 units, as coverage reports count.
+pub type Pos = (u32, u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -76,13 +78,20 @@ pub struct PathPoint {
     pub parts: Vec<String>,
     /// For a `switch`: its cases as written.
     pub cases: Vec<String>,
-    /// For a `switch`: it has a `default`.
-    pub has_default: bool,
     pub bounds: Vec<Bound>,
     /// For an `if`: how its block leaves, `returns`, `throws`, `continues` or `breaks`.
     pub ends: Option<&'static str>,
     /// A changed line is in it, or in the code it decides on and in no nearer path. None without a diff.
     pub changed: Option<bool>,
+    /// Where the statement or expression starts, where its condition does, and the first statement of a loop's or a
+    /// `catch`'s block: how a coverage report knows them.
+    pub at: Pos,
+    pub test_at: Pos,
+    pub inner: Option<Pos>,
+    /// For a `switch`: the place of `default` among the cases.
+    pub default_at: Option<usize>,
+    /// With a coverage report that knows it: what the tests took.
+    pub taken: Option<super::coverage::Taken>,
     /// The condition, then all it decides on.
     test: Span,
     whole: Span,
@@ -160,6 +169,10 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
     let sem = SemanticBuilder::new().with_build_nodes(true).build(&ret.program).semantic;
     let starts: Vec<u32> = std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let line = |pos: u32| starts.partition_point(|&s| s <= pos) as u32;
+    let pos = |at: u32| -> Pos {
+        let l = line(at);
+        (l, text[starts[l as usize - 1] as usize..at as usize].encode_utf16().count() as u32)
+    };
     let say = |s: Span| one_line(text, s);
     let mut out: Vec<(Shape, bool, bool, bool)> =
         wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new() }, false, false, false)).collect();
@@ -174,20 +187,34 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
             line: line(shown.start),
             parts: Vec::new(),
             cases: Vec::new(),
-            has_default: false,
             bounds: Vec::new(),
             ends: None,
             changed: None,
+            at: pos(whole.start),
+            test_at: pos(test.start),
+            inner: None,
+            default_at: None,
+            taken: None,
             test,
             whole,
         };
         let on = |kind, e: &Expression, whole| {
             let mut p = point(kind, e.span(), e.span(), whole);
+            p.test_at = pos(e.without_parentheses().span().start);
             if let Expression::LogicalExpression(l) = e.without_parentheses() {
                 let mut ops = Vec::new();
                 operands(e, l.operator, &mut ops);
                 p.parts = ops.iter().map(|o| say(o.span())).collect();
             }
+            p
+        };
+        let repeat = |test: Span, whole: Span, body: &Statement| {
+            let mut p = point(Kind::Loop, test, test, whole);
+            let first = match body {
+                Statement::BlockStatement(b) => b.body.first().map(|s| s.span()),
+                s => Some(s.span()),
+            };
+            p.inner = first.map(|s| pos(s.start));
             p
         };
         let filled = |shown: Span| Some(point(Kind::Default, shown, shown, shown));
@@ -219,19 +246,21 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
             AstKind::SwitchStatement(s) => {
                 let mut p = point(Kind::Switch, s.discriminant.span(), s.discriminant.span(), s.span);
                 p.cases = s.cases.iter().filter_map(|c| c.test.as_ref()).map(|t| say(t.span())).collect();
-                p.has_default = s.cases.iter().any(|c| c.test.is_none());
+                p.default_at = s.cases.iter().position(|c| c.test.is_none());
                 Some(p)
             }
-            AstKind::ForStatement(s) => s.test.as_ref().map(|t| point(Kind::Loop, t.span(), t.span(), s.span)),
-            AstKind::ForOfStatement(s) => Some(point(Kind::Loop, s.right.span(), s.right.span(), s.span)),
-            AstKind::ForInStatement(s) => Some(point(Kind::Loop, s.right.span(), s.right.span(), s.span)),
-            AstKind::WhileStatement(s) => Some(point(Kind::Loop, s.test.span(), s.test.span(), s.span)),
-            AstKind::DoWhileStatement(s) => Some(point(Kind::Loop, s.test.span(), s.test.span(), s.span)),
+            AstKind::ForStatement(s) => s.test.as_ref().map(|t| repeat(t.span(), s.span, &s.body)),
+            AstKind::ForOfStatement(s) => Some(repeat(s.right.span(), s.span, &s.body)),
+            AstKind::ForInStatement(s) => Some(repeat(s.right.span(), s.span, &s.body)),
+            AstKind::WhileStatement(s) => Some(repeat(s.test.span(), s.span, &s.body)),
+            AstKind::DoWhileStatement(s) => Some(repeat(s.test.span(), s.span, &s.body)),
             AstKind::TryStatement(s) => s.handler.as_ref().map(|h| {
                 // The first statement of the block says what may fail.
                 let first = s.block.body.first().map_or(s.block.span, |b| b.span());
                 let mut p = point(Kind::Catch, first, Span::new(s.span.start, s.span.start + 3), h.span);
                 p.line = line(h.span.start);
+                p.at = pos(s.span.start);
+                p.inner = h.body.body.first().map(|b| pos(b.span().start));
                 p
             }),
             AstKind::FormalParameter(f) => f.initializer.as_ref().and_then(|_| filled(Span::new(f.pattern.span().start, f.span.end))),
@@ -282,10 +311,14 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
                     line: line(span.start),
                     parts: Vec::new(),
                     cases: Vec::new(),
-                    has_default: false,
-                    bounds: vec![b],
+                            bounds: vec![b],
                     ends: None,
                     changed: None,
+                    at: pos(span.start),
+                    test_at: pos(span.start),
+                    inner: None,
+                    default_at: None,
+                    taken: None,
                     test: span,
                     whole: span,
                 }),
