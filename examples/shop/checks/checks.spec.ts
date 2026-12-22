@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { fillExtremes, layoutProblems } from '../e2e/waterline.checks';
+import { fillExtremes, layoutProblems, sectionProblems } from '../e2e/waterline.checks';
 
 const draw = (page: Page, html: string) => page.setContent(`<style>body { margin: 0; font: 16px/1.4 sans-serif } * { box-sizing: border-box }</style>${html}`);
 const values = (page: Page) => page.locator('input').evaluateAll((all) => all.map((el) => (el as HTMLInputElement).value));
@@ -105,4 +105,47 @@ test('a label that is whole, hidden, in an ellipsis or in reach by scrolling is 
     await draw(page, html);
     expect(await layoutProblems(page), what).toEqual([]);
   }
+});
+
+const long = (page: Page, bar = 'position: sticky; top: 0') => draw(page, `
+  <header style="height: 64px; background: #ddd; ${bar}">Shop</header>
+  <main id="app">
+    <section id="plain" style="height: 900px; padding-top: 100px"><div class="preview" style="height: 660px">One</div></section>
+    <section id="long" style="height: 1200px"><div class="preview" style="height: 1040px">Two</div></section>
+    <div style="height: 900px"><div class="preview" style="height: 660px; overflow-y: auto"><p style="height: 2000px">Three</p></div></div>
+    <div class="preview" style="display: none">Four</div>
+  </main>`);
+
+test('each section is scrolled to, and one too tall for the window below the bar is reported', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await long(page);
+  await page.evaluate(() => scrollTo(0, 30));
+  const found = await sectionProblems(page, { each: '.preview', below: 'header' });
+  expect(found.map((f) => f.problem)).toEqual(['.preview 2 of 4 (#long) is 1040 px tall, and 780 px show below header']);
+  expect(found[0]!.screenshot.length).toBeGreaterThan(0);
+  // The page is left where it was.
+  expect(await page.evaluate(() => [scrollY, document.querySelectorAll('[data-waterline-scrolled]').length])).toEqual([30, 0]);
+});
+
+test('sections are measured in a page whose own box scrolls, and without a bar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = (height: number, width = 300) => `<div class="card" style="height: ${height}px; width: ${width}px; margin-bottom: 500px">Card</div>`;
+  await draw(page, `<div style="height: 100vh; overflow-y: auto">${card(800)}${card(860)}${card(200, 500)}</div>`);
+  expect((await sectionProblems(page, { each: '.card', below: null })).map((f) => f.problem)).toEqual([
+    '.card 2 of 3 is 860 px tall, and 844 px show in the window',
+    '.card 3 of 3 runs off the window (0 to 500 of 390 px)',
+  ]);
+});
+
+test('a section that a bar always covers is reported', async ({ page }) => {
+  await draw(page, '<header style="position: fixed; top: 0; width: 100%; height: 64px; background: #ddd">Shop</header><div class="card" style="height: 200px">Card</div>');
+  expect((await sectionProblems(page, { each: '.card', below: 'header' })).map((f) => f.problem)).toEqual([expect.stringContaining('.card 1 of 1 cannot be scrolled into view: it is at 0 to 200')]);
+});
+
+test('a selector that finds nothing is reported', async ({ page }) => {
+  await long(page);
+  const problems = async (each: string, below: string | null) => (await sectionProblems(page, { each, below })).map((f) => f.problem);
+  expect(await problems('.previw', 'header')).toEqual(['nothing matches .previw']);
+  expect(await problems('main > .preview', null)).toEqual(['every main > .preview is hidden']);
+  expect(await problems('#plain', '.bar')).toContain('nothing matches .bar, the bar the sections go below');
 });

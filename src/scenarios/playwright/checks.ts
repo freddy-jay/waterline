@@ -14,6 +14,8 @@ export interface Scenario {
   /** What must hold for the change to draw. */
   needs: { test: string; holds: boolean; at: string }[];
   fields: { name: string | null; numeric: boolean; value: string }[];
+  /** `[verify]` asks that each of these fits in the window, below the bar at its top. */
+  sections: { each: string; below: string | null } | null;
   covers: string[];
   why: string;
 }
@@ -286,4 +288,92 @@ export async function layoutProblems(page: Page): Promise<string[]> {
     }
     return [...new Set(out)];
   }, TYPED);
+}
+
+/** Marks a box the section check scrolled, with where it was. */
+const SCROLLED = 'data-waterline-scrolled';
+/** Sections checked on one page. A feed that grows as it scrolls has no end. */
+const SECTIONS = 50;
+
+/**
+ * Scrolls to each element that `[verify]` says must fit in the window, and reports those that do not show whole, with a
+ * screenshot of each. A list that scrolls inside one counts with the height it has, not that of its content.
+ */
+export async function sectionProblems(page: Page, sections: NonNullable<Scenario['sections']>): Promise<{ problem: string; screenshot: Buffer }[]> {
+  const out: { problem: string; screenshot: Buffer }[] = [];
+  const report = async (problem: string) => void out.push({ problem, screenshot: await page.screenshot() });
+  const all = page.locator(`css=${sections.each}`);
+  let shown = 0;
+  let barSeen = false;
+  let i = 0;
+  // Counted again each time: a page can draw more as it scrolls.
+  for (; i < SECTIONS && i < (await all.count()); i++) {
+    const at = await all.evaluateAll(async (matches, { each, below, i, mark }) => {
+      const el = matches[i];
+      if (!el || !(el.checkVisibility?.({ visibilityProperty: true }) ?? true) || el.getBoundingClientRect().height === 0) return null;
+      const root = document.scrollingElement ?? document.documentElement;
+      const boxes: Element[] = [];
+      for (let e = el.parentElement; e && e !== root && e !== document.body; e = e.parentElement) {
+        if (['auto', 'scroll'].includes(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1) boxes.push(e);
+      }
+      boxes.push(root);
+      /** The part of the window left below the bar, and inside the boxes that scroll. */
+      const room = () => {
+        const bar = below === null ? undefined : Array.from(document.querySelectorAll(below)).find((b) => b.getBoundingClientRect().height > 0);
+        let top = Math.max(0, bar?.getBoundingClientRect().bottom ?? 0);
+        let bottom = root.clientHeight;
+        for (const b of boxes.slice(0, -1)) {
+          const r = b.getBoundingClientRect();
+          top = Math.max(top, r.top);
+          bottom = Math.min(bottom, r.bottom);
+        }
+        return { top, bottom, bar: bar !== undefined };
+      };
+      const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+      // Scrolls until nothing has moved for 150 ms: a bar can shrink, and a picture load, on the way.
+      const start = performance.now();
+      let still = start;
+      let last = '';
+      while (performance.now() - still < 150 && performance.now() - start < 3000) {
+        for (const b of boxes) {
+          const by = el.getBoundingClientRect().top - room().top;
+          if (Math.abs(by) < 1) break;
+          if (!b.hasAttribute(mark)) b.setAttribute(mark, String(b.scrollTop));
+          b.scrollBy({ top: by, behavior: 'instant' });
+        }
+        await frame();
+        const [r, v] = [el.getBoundingClientRect(), room()];
+        const now = [r.top, r.height, r.left, r.width, v.top, v.bottom].map(Math.round).join();
+        if (now !== last) still = performance.now();
+        last = now;
+      }
+      // The nearest id, unless it also holds other matches: that one tells nothing.
+      const id = el.closest('[id]');
+      const own = id && !matches.some((m) => m !== el && id.contains(m)) ? ` (#${id.id})` : '';
+      const r = el.getBoundingClientRect();
+      return { name: `${each} ${i + 1} of ${matches.length}${own}`, top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: document.documentElement.clientWidth, room: room() };
+    }, { each: sections.each, below: sections.below, i, mark: SCROLLED });
+    if (!at) continue;
+    shown++;
+    barSeen ||= at.room.bar;
+    const px = Math.round;
+    const [height, free] = [at.bottom - at.top, at.room.bottom - at.room.top];
+    const where = sections.below === null ? 'in the window' : `below ${sections.below}`;
+    const wrong: string[] = [];
+    if (height > free + 1) wrong.push(`is ${px(height)} px tall, and ${px(free)} px show ${where}`);
+    else if (at.top < at.room.top - 1 || at.bottom > at.room.bottom + 1) wrong.push(`cannot be scrolled into view: it is at ${px(at.top)} to ${px(at.bottom)}, and ${px(at.room.top)} to ${px(at.room.bottom)} shows ${where}`);
+    if (at.left < -1 || at.right > at.width + 1) wrong.push(`runs off the window (${px(at.left)} to ${px(at.right)} of ${at.width} px)`);
+    if (wrong.length > 0) await report(`${at.name} ${wrong.join(', and ')}`);
+  }
+  const left = (await all.count()) - i;
+  if (left > 0) await report(`${left} more ${sections.each} not checked, past the first ${SECTIONS}`);
+  if (shown === 0) await report(i === 0 ? `nothing matches ${sections.each}` : `every ${sections.each} is hidden`);
+  if (shown > 0 && sections.below !== null && !barSeen) await report(`nothing matches ${sections.below}, the bar the sections go below`);
+  await page.evaluate((mark) => {
+    for (const el of document.querySelectorAll(`[${mark}]`)) {
+      el.scrollTo({ top: Number(el.getAttribute(mark)), behavior: 'instant' });
+      el.removeAttribute(mark);
+    }
+  }, SCROLLED);
+  return out;
 }

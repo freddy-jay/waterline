@@ -170,6 +170,8 @@ When the changed lines of a store cannot be matched to an action, its entry has 
     Changes whose tests exclude each other, or may, are in visits of their own. When a change draws in more than one way,
     these are the tests of one of them
   - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
+  - `sections`: what `[verify]` says must fit in the window: `each`, `below` (`null` without a bar), CSS selectors; `null`
+    when not set, and for iOS and Android
   - `covers`: ids of the changes this visit can show, one per changed declaration (a whole changed file is one), `why`
   - `uncertain_with[]`: ids of visits in the same window whose changes this one might also show. The source does not
     tell whether their tests can hold at once, so they are apart
