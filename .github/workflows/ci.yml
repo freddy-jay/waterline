@@ -30,6 +30,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
+      # What crates.io would get builds on its own, without the rest of the repository.
+      - if: runner.os == 'Linux'
+        run: cargo package --workspace --locked
 
   # The written Playwright spec, run on a small app: it passes, and catches a layout broken on purpose.
   scenarios:
