@@ -811,8 +811,9 @@ Opens: 4
   or its own state for `visible`.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
 - A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
-  `track/new.tsx` and not `track/[id].tsx`. A link built from a template (`/track/${id}`) may open any route it
-  matches. "Opened from" counts the same way.
+  `track/new.tsx` and not `track/[id].tsx`. A link that names a route's own pattern (`pathname: '/track/[id]'`)
+  opens only that route. A link built from a template (`/track/${id}`) may open any route it matches. "Opened from"
+  counts the same way.
 - A move comes from the screens that draw its declaration, from the popup it is part of (a sheet's button), and from
   the notice whose card draws it.
 
