@@ -863,7 +863,9 @@ Opens: 4
   file, behind a condition or a spread, or come from `useMemo` or `map`.
 - An href can come from a branch (`router.push(done ? '/a' : '/b')`) or from a function of the repository that
   returns a path or an object with `pathname` (`router.push(playlistHref(id))`, one hop through imports). Each path
-  it can return is an edge, with the trigger a literal would get.
+  it can return is an edge, with the trigger a literal would get. The name of a `const` that holds one of these
+  (`router.push(BASKET)`, or `paths.BASKET` through `import * as paths`) is read the same way, in the same file or one
+  hop through imports.
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the

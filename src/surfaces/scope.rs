@@ -10,8 +10,8 @@ use oxc_span::GetSpan;
 pub struct Scope {
     /// Where each top-level statement starts, in order.
     starts: Vec<u32>,
-    /// The names of top-level variables, each with its statement.
-    top: HashMap<String, usize>,
+    /// The names of top-level variables, each with where it is declared.
+    top: HashMap<String, u32>,
 }
 
 /// Values by name, each under the top-level statement that declares it.
@@ -20,7 +20,7 @@ pub type Locals<T> = HashMap<(usize, String), T>;
 impl Scope {
     pub fn of(program: &Program) -> Scope {
         let mut s = Scope::default();
-        for (i, st) in program.body.iter().enumerate() {
+        for st in &program.body {
             s.starts.push(st.span().start);
             let v = match st {
                 Statement::VariableDeclaration(v) => v,
@@ -32,7 +32,7 @@ impl Scope {
             };
             for d in &v.declarations {
                 if let BindingPattern::BindingIdentifier(id) = &d.id {
-                    s.top.insert(id.name.to_string(), i);
+                    s.top.insert(id.name.to_string(), d.span.start);
                 }
             }
         }
@@ -46,6 +46,16 @@ impl Scope {
 
     /// What `name` means where it is used, at `pos`.
     pub fn find<'m, T>(&self, locals: &'m Locals<T>, pos: u32, name: &str) -> Option<&'m T> {
-        locals.get(&self.key(pos, name)).or_else(|| locals.get(&(self.top.get(name)? + 1, name.to_string())))
+        locals.get(&self.key(pos, name)).or_else(|| self.top(locals, name))
+    }
+
+    /// What a top-level variable of that name holds.
+    pub fn top<'m, T>(&self, locals: &'m Locals<T>, name: &str) -> Option<&'m T> {
+        locals.get(&self.key(*self.top.get(name)?, name))
+    }
+
+    /// Where the top-level variable of that name is declared.
+    pub fn pos(&self, name: &str) -> u32 {
+        self.top.get(name).copied().unwrap_or(0)
     }
 }
