@@ -22,6 +22,13 @@ pub struct LayoutHit {
     pub chain: Vec<u32>,
 }
 
+/// Whether a layout reaches the change by itself. One that imports the screens it wraps (`Graph::layouts_mount`) also
+/// has a chain to every change in a screen, through that screen's file: that one is the screen's.
+pub fn is_own(rep: &Report, chain: &[u32]) -> bool {
+    let g = &rep.built.graph;
+    !g.layouts_mount || !chain.iter().any(|&n| g.screens.iter().any(|s| s.files.contains(&g.node_file[n as usize])))
+}
+
 pub fn find(rep: &Report, starts: &[u32], walks: [(&Reach, Sure); 4]) -> Vec<LayoutHit> {
     let g = &rep.built.graph;
     let reached: Vec<(u32, Sure, Vec<u32>)> = (0..g.layouts.len() as u32)
@@ -32,12 +39,15 @@ pub fn find(rep: &Report, starts: &[u32], walks: [(&Reach, Sure); 4]) -> Vec<Lay
     let known = if runs { rep.engine.impact(starts).layouts } else { Vec::new() };
     let mut out: Vec<LayoutHit> = reached
         .into_iter()
-        .map(|(layout, sure, chain)| {
-            let platform = known.iter().find(|k| k.layout == layout).and_then(|k| k.platform.clone());
+        .filter_map(|(layout, sure, chain)| {
+            let known = known.iter().find(|k| k.layout == layout);
+            // The shortest chain may pass through a screen when another does not: the engine has looked for that one.
+            let chain = if is_own(rep, &chain) { chain } else { known?.chain.clone() };
+            let platform = known.and_then(|k| k.platform.clone());
             let on = label_platforms(platform.as_deref());
             let shows = |si: u32| g.screens[si as usize].files.iter().any(|&f| label_platforms(rep.engine.file_label(f).as_deref()) & on != 0);
             let screens = g.layouts[layout as usize].wraps.iter().copied().filter(|&si| shows(si)).collect();
-            LayoutHit { layout, sure, platform, screens, chain }
+            Some(LayoutHit { layout, sure, platform, screens, chain })
         })
         .collect();
     out.sort_by_key(|h| (h.sure, std::cmp::Reverse(h.screens.len()), h.layout));
