@@ -351,6 +351,8 @@ With sets picked:
 - `conflicts`: each has `kind`:
   - `stacked`: `set` holds every commit of `on`.
   - `same`: `sets` (two names) and `declarations`, each `id` and `lines` (the line in each set, keyed by set name).
+  - `shared`: the same keys as `same`, for declarations both worktrees change in files that are byte-identical in
+    both. It sets no order and never fails `--fail-on`.
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
     from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
     `side-effect import`, `timing unknown`); `more` counts the other declarations of `on` it also uses.
