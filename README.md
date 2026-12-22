@@ -1,6 +1,6 @@
 ![Waterline — one shared component reaches a web page and a mobile screen](docs/images/waterline.png)
 
-<h1 align="center">Built by agents, for&nbsp;agents.</h1>
+<h1 align="center">Built for&nbsp;agents.</h1>
 
 <p align="center">
   <strong>Change a component. Find the downstream screens. Know what to test.</strong><br>
