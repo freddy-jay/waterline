@@ -1,5 +1,5 @@
 //! `--conflicts`: where one change set (one agent's work) reaches another's. A set is a git worktree's diff or a
-//! declared list of files and declarations. Each set is walked in its own graph; sets meet on declaration ids
+//! declared list of files and declarations, or an open pull request (`--prs`). Each set is walked in its own graph; sets meet on declaration ids
 //! (`file:name`), which hold no line number, so they match across branches.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -12,10 +12,12 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::default_branch::{self, Ask};
 use crate::graph::{self, Built};
-use crate::shared::{Files, Side};
+use crate::shared::{Files, Place, Side};
 use crate::{diff, report, routes};
 
 mod focus;
+mod merge;
+mod prs;
 
 /// The levels a `--fail-on` can name, weakest last.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,12 +28,17 @@ pub enum Level {
 
 pub struct Set {
     name: String,
-    /// `worktree` or `declared`.
+    /// `worktree`, `pr` or `declared`.
     source: &'static str,
     branch: Option<String>,
     path: Option<String>,
-    /// The commit a worktree is on.
+    /// The commit a worktree or pull request is on.
     head: Option<String>,
+    pr: Option<PrInfo>,
+    /// With `--prs`: how many files it changes, when none is in the graph.
+    outside: Option<usize>,
+    /// With `--prs`: the files git cannot merge into the base.
+    base_clash: Vec<String>,
     /// Ids of the declarations it changes.
     changed: BTreeSet<String>,
     /// Ids of declarations it deletes, renames or moves away: gone from its branch, still used elsewhere.
@@ -52,6 +59,13 @@ pub struct Set {
     clean: bool,
     /// Its summary came from the cache: no graph was built for it in this run.
     cached: bool,
+}
+
+#[derive(Clone)]
+struct PrInfo {
+    number: u64,
+    url: Option<String>,
+    draft: Option<bool>,
 }
 
 /// What a set changes after a fork point, what that code uses, and the screens and layouts that draw it.
@@ -98,6 +112,8 @@ enum Conflict {
     /// Both draw on these screens. With `layout`: set `.0` draws layout `.1` (on platform `.2`), which wraps them;
     /// `.0` is `None` when both draw the layout, and `screens` is then empty (any screen under it shows both).
     Screen { a: usize, b: usize, screens: Vec<String>, layout: Option<(Option<usize>, String, Option<String>)> },
+    /// Git cannot merge these files of the two: written by hand, and generated.
+    Merge { a: usize, b: usize, files: Vec<String>, generated: Vec<String> },
     /// `upper`'s branch holds every commit of `lower`'s: it is stacked on it. Nothing else is compared for the pair.
     Stacked { upper: usize, lower: usize },
 }
@@ -204,13 +220,14 @@ fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> HashMap<String, Use> 
     out
 }
 
-/// Where a set comes from: its name, `worktree` or `declared`, branch, path and commit.
+/// Where a set comes from: its name, `worktree`, `pr` or `declared`, branch, path and commit.
 struct Origin {
     name: String,
     source: &'static str,
     branch: Option<String>,
     path: Option<String>,
     head: Option<String>,
+    pr: Option<PrInfo>,
 }
 
 /// What a change since one commit (`from`) reaches in one worktree's graph: the unit the cache keeps, the same for
@@ -288,6 +305,9 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached
         branch: o.branch,
         path: o.path,
         head: o.head,
+        pr: o.pr,
+        outside: p.outside,
+        base_clash: Vec::new(),
         changed: p.changed,
         removed: p.removed,
         lines: p.lines,
@@ -353,12 +373,16 @@ impl<'a> Repo<'a> {
         .unwrap_or_default()
     }
 
-    /// The parts of the worktree at `wroot` (on `head`) since each of `froms`, each with whether it came from the
+    /// The parts of the worktree at `disk` (on `head`), or of `head` itself when it is `None`, since each of `froms`, each with whether it came from the
     /// cache, and whether the worktree is clean. When the first part has no change in the graph, the rest are not
     /// made. A part another process is making is waited for, not made twice.
-    fn parts(&self, wroot: &Path, head: &str, froms: &[String]) -> Result<(Vec<(Part, bool)>, bool)> {
+    fn parts(&self, disk: Option<&Path>, head: &str, froms: &[String]) -> Result<(Vec<(Part, bool)>, bool)> {
         use crate::cache;
-        let (dirty, clean, untracked) = state(wroot)?;
+        // A commit has no uncommitted state: it shares its parts with a clean worktree on it.
+        let (dirty, clean, untracked) = match disk {
+            Some(d) => state(d)?,
+            None => (cache::Digest::new().hex(), true, Vec::new()),
+        };
         let keys: Vec<String> = froms
             .iter()
             .map(|f| cache::key(&[b"part", &self.config_text, head.as_bytes(), dirty.as_bytes(), f.as_bytes()]))
@@ -378,6 +402,13 @@ impl<'a> Repo<'a> {
         let hits: Vec<bool> = got.iter().map(Option::is_some).collect();
         if !done(&got) {
             use rayon::prelude::*;
+            // A commit is checked out only here, when its parts are not kept, and removed after.
+            let tree = match disk {
+                Some(_) => None,
+                None => Some(prs::Tree::checkout(&diff::common_dir(&self.root)?, head)?),
+            };
+            let made = tree.as_ref().map(prs::Tree::files);
+            let wroot = disk.or(made.as_deref()).expect("a directory to read");
             let cfg = Config::load(wroot, self.config)?;
             // A cache that cannot be written costs speed, not the result.
             let put = |got: &mut Vec<Option<Part>>, i: usize, part: Part| -> Result<()> {
@@ -570,12 +601,24 @@ fn pool<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> R + Sync, each: 
 }
 
 struct Worktree {
+    /// Empty for a pull request, which is not checked out.
     path: PathBuf,
     branch: Option<String>,
     head: Option<String>,
+    pr: Option<PrInfo>,
 }
 
 impl Worktree {
+    fn of_pr(p: prs::Pr) -> Worktree {
+        let pr = PrInfo { number: p.number, url: p.url, draft: p.draft };
+        Worktree { path: PathBuf::new(), branch: p.branch, head: Some(p.head), pr: Some(pr) }
+    }
+
+    /// How a message names it: its path, or a pull request's number.
+    fn shown(&self) -> String {
+        if self.pr.is_some() { self.name() } else { self.path.display().to_string() }
+    }
+
     /// Seconds since git last wrote this worktree's `HEAD` or `index`: a commit, checkout, add or status. Read from
     /// the files git keeps for it, so hundreds of worktrees cost no git command. Edits not yet seen by git do not
     /// count.
@@ -596,6 +639,9 @@ impl Worktree {
     }
 
     fn name(&self) -> String {
+        if let Some(p) = &self.pr {
+            return format!("#{}", p.number);
+        }
         self.branch.clone().unwrap_or_else(|| {
             self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
         })
@@ -627,7 +673,7 @@ fn worktrees(root: &Path) -> Result<Vec<Worktree>> {
             }
         }
         if let (Some(path), false) = (path, skip) {
-            out.push(Worktree { path, branch, head });
+            out.push(Worktree { path, branch, head, pr: None });
         }
     }
     Ok(out)
@@ -653,7 +699,7 @@ fn read_worktrees(common: &Path) -> Option<Vec<Worktree>> {
         Some((Some(r.trim_start_matches("refs/heads/").to_string()), sha))
     };
     let (branch, head) = head_of(&common.join("HEAD"))?;
-    let mut out = vec![Worktree { path: common.parent()?.to_path_buf(), branch, head }];
+    let mut out = vec![Worktree { path: common.parent()?.to_path_buf(), branch, head, pr: None }];
     let mut linked = Vec::new();
     for e in std::fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten() {
         let admin = e.path();
@@ -666,7 +712,7 @@ fn read_worktrees(common: &Path) -> Option<Vec<Worktree>> {
         // Written relative to the admin directory with `worktree.useRelativePaths`.
         let gd = if raw.is_absolute() { raw } else { admin.join(raw).canonicalize().ok()? };
         let path = gd.parent()?.to_path_buf();
-        linked.push(Worktree { path, branch, head });
+        linked.push(Worktree { path, branch, head, pr: None });
     }
     // By the bytes of the path, as git sorts them (not by component).
     linked.sort_by(|a, b| a.path.as_os_str().as_encoded_bytes().cmp(b.path.as_os_str().as_encoded_bytes()));
@@ -738,6 +784,8 @@ pub struct Run {
     coordinate: Vec<usize>,
     /// Sets that build on a set that coordinates: they land after those.
     after: Vec<Vec<usize>>,
+    /// With `--prs`: what was listed.
+    prs: Option<PrList>,
     /// With `--mine`: this worktree's set, when it has one. Only pairs with it are compared.
     mine: Option<Option<usize>>,
     /// With `--focus`: the planned set. Only pairs with it are compared.
@@ -746,6 +794,15 @@ pub struct Run {
     own: Option<String>,
     /// The names of the `--set`s, for the hint of an empty `--mine`.
     planned: Vec<String>,
+}
+
+/// The pull requests `--prs` found: the repo, how many are compared, how many `--since` left out, and those that a
+/// compared worktree (or, with `--focus`, this one) already holds.
+struct PrList {
+    repo: String,
+    count: usize,
+    older: usize,
+    held: Vec<(String, String)>,
 }
 
 /// What to compare: worktrees picked by path or branch (or all of them), and planned sets as `NAME=FILE[:SYMBOL]`,
@@ -760,11 +817,15 @@ pub struct Select<'a> {
     pub mine: bool,
     /// Compare only the pairs with this planned set (a name in `sets`).
     pub focus: Option<&'a str>,
+    /// Compare these pull requests, or every open one when it is empty. Uses the network.
+    pub prs: Option<&'a [u64]>,
+    /// With `prs`: only those updated in this many seconds.
+    pub prs_since: Option<u64>,
 }
 
 impl Select<'_> {
     pub fn is_empty(&self) -> bool {
-        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine && self.focus.is_none()
+        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine && self.focus.is_none() && self.prs.is_none()
     }
 }
 
@@ -853,10 +914,6 @@ fn planned(sets: &[String]) -> Result<Vec<(String, Vec<String>)>> {
 
 /// Builds the selected sets and compares them.
 pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select) -> Result<Run> {
-    let base = match base {
-        Some(b) if !b.is_empty() => b.to_string(),
-        _ => default_branch::find(root, config, Ask::Always)?.0,
-    };
     let planned = planned(pick.sets)?;
     if let Some(f) = pick.focus
         && !planned.iter().any(|(n, _)| n == f)
@@ -865,6 +922,20 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         let have = if names.is_empty() { String::new() } else { format!(" (planned: {})", names.join(", ")) };
         bail!("--focus {f}: name what it changes with --set {f}=FILE[:SYMBOL]{have}");
     }
+    let fetched = match pick.prs {
+        Some(named) => {
+            prs::prune(&diff::common_dir(root)?);
+            // `base` in waterline.toml wins over the remote's default branch, as in every other command.
+            let set = if base.is_some_and(|b| !b.is_empty()) { None } else { crate::config::base(root, config)? };
+            Some(prs::fetch(root, named, pick.prs_since, set.as_deref())?)
+        }
+        None => None,
+    };
+    let base = match (base, &fetched) {
+        (Some(b), _) if !b.is_empty() => b.to_string(),
+        (_, Some(f)) => f.base.clone(),
+        _ => default_branch::find(root, config, Ask::Always)?.0,
+    };
     let repo = Repo::new(root, config, base.clone())?;
     let mut sets: Vec<Set> = Vec::new();
     let mut skipped = Vec::new();
@@ -873,7 +944,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     let known = worktrees(root)?;
     let me = root.canonicalize()?;
     let is_me = |w: &Worktree| w.path.file_name() == me.file_name() && w.path.canonicalize().is_ok_and(|p| p == me);
-    let chosen: Vec<&Worktree> = if pick.all {
+    let mut chosen: Vec<&Worktree> = if pick.all {
         let active = |w: &Worktree| pick.since.is_none_or(|s| w.idle().is_some_and(|i| i <= s));
         // With `--mine`, this worktree is read even when it has been quiet.
         // With `--focus`, it is left out: the plan starts from it, so its own changes are no conflict.
@@ -896,6 +967,29 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
         out
     };
+    let mut pr_list = None;
+    let mut open: Vec<Worktree> = Vec::new();
+    if let Some(f) = fetched {
+        let mut list = PrList { repo: f.repo, count: 0, older: f.older, held: Vec::new() };
+        // Work compared as a worktree is not compared again as its own pull request. A plan starts from this worktree.
+        let here: Vec<&Worktree> =
+            chosen.iter().copied().chain(known.iter().filter(|w| pick.focus.is_some() && is_me(w))).collect();
+        for w in f.list.into_iter().map(Worktree::of_pr) {
+            let holds = |t: &&&Worktree| {
+                t.head == w.head
+                    || (t.branch.is_some()
+                        && t.branch == w.branch
+                        && matches!((&t.head, &w.head), (Some(t), Some(p)) if repo.past(t).contains(p)))
+            };
+            match here.iter().find(holds) {
+                Some(t) => list.held.push((w.name(), t.name())),
+                None => open.push(w),
+            }
+        }
+        list.count = open.len();
+        pr_list = Some(list);
+        chosen.extend(&open);
+    }
     let mine_wt = if pick.mine { chosen.iter().position(|w| is_me(w)) } else { None };
     let own = if pick.focus.is_some() && pick.all { known.iter().find(|w| is_me(w)).map(Worktree::name) } else { None };
     // The commit a focused plan starts from.
@@ -954,19 +1048,20 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
     }
     let read = |wi: usize, wt: &&Worktree| -> Result<Option<Left>> {
-        let shown = wt.path.display().to_string();
-        let wroot = wt.path.canonicalize()?;
+        let wroot = if wt.pr.is_some() { None } else { Some(wt.path.canonicalize()?) };
         // A worktree with no history in common with the base (another project checked out here) would show every
         // file as changed.
         let Some((head, from)) = wt.head.as_ref().and_then(|h| Some((h, repo.merge_base(h)?))) else {
             bail!("no history in common with {base}");
         };
         let froms: Vec<String> = std::iter::once(from).chain(forks[wi].iter().cloned()).collect();
-        let (parts, is_clean) = repo.parts(&wroot, head, &froms)?;
+        let (parts, is_clean) = repo.parts(wroot.as_deref(), head, &froms)?;
         let mut parts = parts.into_iter();
         let (first, mut cached) = parts.next().expect("the first part");
         match first.outside {
             Some(0) => return Ok(None),
+            // With `--prs` it stays in: its files can still conflict in a merge.
+            Some(_) if pick.prs.is_some() => {}
             Some(files) => return Ok(Some(Left::Outside(files))),
             None => {}
         }
@@ -978,7 +1073,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             let ids = p.changed.into_iter().chain(p.removed).collect();
             since.insert(mb.clone(), Since { ids, uses: p.uses, screens: p.screens, layouts: p.layouts });
         }
-        let o = Origin { name: wt.name(), source: "worktree", branch: wt.branch.clone(), path: Some(shown), head: wt.head.clone() };
+        let (source, path) = if wt.pr.is_some() { ("pr", None) } else { ("worktree", Some(wt.path.display().to_string())) };
+        let o = Origin { name: wt.name(), source, branch: wt.branch.clone(), path, head: wt.head.clone(), pr: wt.pr.clone() };
         let mut set = to_set(o, first, since, is_clean, cached);
         set.lines.extend(lines);
         Ok(Some(Left::Set(Box::new(set))))
@@ -986,7 +1082,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     let mut mine = None;
     let mut focus = None;
     for (wi, (wt, got)) in chosen.iter().zip(pool(&chosen, read, |_| {})).enumerate() {
-        let shown = wt.path.display().to_string();
+        let shown = wt.shown();
         match got {
             Ok(Some(Left::Set(s))) => {
                 if mine_wt == Some(wi) {
@@ -1010,7 +1106,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
                 focus = Some(sets.len());
             }
             let head = start.clone().filter(|_| focused);
-            let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head };
+            let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head, pr: None };
             sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new()), HashMap::new(), false, false));
         }
     }
@@ -1029,11 +1125,30 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         s.name = name;
     }
     // With `--mine` and no change of its own in the graph, there is nothing to compare.
-    let conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine.or(focus)) };
+    let mut conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine.or(focus)) };
+    // A plan has no text yet, and a stacked pair has one side's commits in the other.
+    if pr_list.is_some() && focus.is_none() && !(pick.mine && mine.is_none()) {
+        let stacked: HashSet<(usize, usize)> = conflicts
+            .iter()
+            .filter_map(|c| if let Conflict::Stacked { upper, lower } = c { Some((*upper.min(lower), *upper.max(lower))) } else { None })
+            .collect();
+        let sides: Vec<merge::Side> = sets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.source != "declared")
+            .filter_map(|(i, s)| Some(merge::Side { set: i, head: s.head.as_deref()?, pr: s.pr.is_some() }))
+            .collect();
+        let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
+        let found = merge::find(&repo, &sides, skip)?;
+        conflicts.extend(found.pairs);
+        for (i, files) in found.base {
+            sets[i].base_clash = files;
+        }
+    }
     let (order, coordinate, after) = order(sets.len(), &conflicts);
     let planned = planned.into_iter().map(|(n, _)| n).collect();
     let mine = pick.mine.then_some(mine);
-    let mut run = Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after, mine, focus, own, planned };
+    let mut run = Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after, prs: pr_list, mine, focus, own, planned };
     if let Some(f) = focus {
         run.focus_layers(f);
     }
@@ -1061,7 +1176,7 @@ fn compare(
             }
     };
     // A lower worktree with uncommitted work holds more than its commits: compare it as any other set.
-    let clean = |s: &Set| s.path.is_some() && s.clean;
+    let clean = |s: &Set| s.source != "declared" && s.clean;
     for a in 0..sets.len() {
         for b in a + 1..sets.len() {
             if only.is_some_and(|m| a != m && b != m) {
@@ -1095,10 +1210,15 @@ fn compare(
             let (ta, tb) = (touched(a), touched(b));
             let ids: Vec<String> = ta.intersection(&tb).map(|s| (*s).clone()).collect();
             // A planned set has no content of its own to compare.
-            let (ids, shared) = match (&sets[a].path, &sets[b].path) {
+            let place = |x: usize| match (sets[x].source, &sets[x].path, &sets[x].head) {
+                ("pr", _, Some(head)) => Some(Place::Commit(root, head)),
+                (_, Some(path), _) => Some(Place::Disk(Path::new(path))),
+                _ => None,
+            };
+            let (ids, shared) = match (place(a), place(b)) {
                 (Some(pa), Some(pb)) if !ids.is_empty() => {
-                    let sa = Side { set: a, root: Path::new(pa), touched: &ta, kept: &sets[a].changed };
-                    let sb = Side { set: b, root: Path::new(pb), touched: &tb, kept: &sets[b].changed };
+                    let sa = Side { set: a, place: pa, touched: &ta, kept: &sets[a].changed };
+                    let sb = Side { set: b, place: pb, touched: &tb, kept: &sets[b].changed };
                     files.split(&sa, &sb, ids)
                 }
                 _ => (ids, Vec::new()),
@@ -1194,7 +1314,8 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
             Conflict::Stacked { upper, lower } => {
                 before[*upper].insert(*lower);
             }
-            Conflict::Screen { .. } | Conflict::Shared { .. } => {}
+            // Lines that clash say nothing of which goes first: the second one is rebased, in any order.
+            Conflict::Screen { .. } | Conflict::Merge { .. } | Conflict::Shared { .. } => {}
         }
     }
     // Layers of sets whose waits are all done; `done` starts with what may be taken as landed.
@@ -1241,7 +1362,7 @@ impl Run {
     /// A worktree that could not be read also fails the gate: its conflicts are unknown.
     pub fn fails(&self, level: Level) -> bool {
         !self.skipped.is_empty() || self.conflicts.iter().any(|c| match c {
-            Conflict::Same { .. } => true,
+            Conflict::Same { .. } | Conflict::Merge { .. } => true,
             Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && note.is_none(),
             Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => false,
         })
@@ -1283,13 +1404,14 @@ impl Run {
         out
     }
 
-    /// Sets with no stacked, same, shared or builds-on finding: they can go ahead in parallel.
+    /// Sets with no stacked, same, shared, merge or builds-on finding: they can go ahead in parallel.
     fn independent(&self) -> Vec<usize> {
         let mut linked = BTreeSet::new();
         for c in &self.conflicts {
             match c {
                 Conflict::Same { a, b, .. }
                 | Conflict::Shared { a, b, .. }
+                | Conflict::Merge { a, b, .. }
                 | Conflict::Stacked { upper: a, lower: b }
                 | Conflict::BuildsOn { set: a, on: b, .. } => {
                     linked.insert(*a);
@@ -1331,6 +1453,9 @@ impl Run {
                 line.push_str(&format!("; after them: {}", waits.join(", then ")));
             }
         }
+        if self.conflicts.iter().any(|c| matches!(c, Conflict::Merge { .. })) {
+            line.push_str("; land a pair git cannot merge one at a time, and rebase the second");
+        }
         line.push_str(" (advisory: a chain proves use, not that landing first is safe)");
         Some(line)
     }
@@ -1353,9 +1478,34 @@ impl Run {
 
     fn set_line(&self, i: usize, w: usize) {
         let s = &self.sets[i];
-        let from = s.path.as_deref().unwrap_or("declared");
+        let from = match (&s.pr, &s.path) {
+            (Some(p), _) => {
+                let draft = if p.draft == Some(true) { " (draft)" } else { "" };
+                format!("{}{draft}", s.branch.as_deref().unwrap_or("pull request"))
+            }
+            (None, Some(path)) => path.clone(),
+            (None, None) => "declared".to_string(),
+        };
+        if let Some(files) = s.outside {
+            println!("  {:w$}  {from}  {files} changed files, none in the graph: checked only for merge conflicts", s.name);
+            return;
+        }
         let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
         println!("  {:w$}  {from}  {} declarations{gone}, draws on {} screens", s.name, s.changed.len(), s.screens.len());
+    }
+
+    /// The pull requests listed and left out, and the sets with no changes.
+    fn left_out(&self) {
+        if let Some(p) = &self.prs {
+            let older = if p.older > 0 { format!(", {} more not updated in the --since span", p.older) } else { String::new() };
+            println!("  ({} pull requests of {}{older})", p.count + p.held.len(), p.repo);
+            for (pr, by) in &p.held {
+                println!("  ({pr} left out: the worktree {by} holds it)");
+            }
+        }
+        if self.clean > 0 {
+            println!("  ({} {} with no changes left out)", self.clean, if self.prs.is_some() { "worktrees or pull requests" } else { "worktrees" });
+        }
     }
 
     fn head(&self) {
@@ -1364,9 +1514,7 @@ impl Run {
         for i in 0..self.sets.len() {
             self.set_line(i, w);
         }
-        if self.clean > 0 {
-            println!("  ({} worktrees with no changes left out)", self.clean);
-        }
+        self.left_out();
         for (n, p, files) in &self.outside {
             println!("  left out {n}  {p}: {files} changed files, none in the graph");
         }
@@ -1414,6 +1562,27 @@ impl Run {
                     let shown: Vec<String> = ids.iter().map(|i| self.at(*a, i)).collect();
                     println!("  {} and {}   {}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
                 }
+            }
+        }
+        let merges: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Merge { .. })).collect();
+        if self.prs.is_some() && self.focus.is_none() {
+            println!("\nGit cannot merge (committed files, in the graph or not): {}", merges.len());
+            for c in merges {
+                if let Conflict::Merge { a, b, files, generated } = c {
+                    println!("  {} and {}", self.sets[*a].name, self.sets[*b].name);
+                    for (what, list) in [("by hand", files), ("generated", generated)] {
+                        if !list.is_empty() {
+                            println!("      {what}: {}", cut(list, 5));
+                        }
+                    }
+                }
+            }
+        }
+        let old: Vec<&Set> = self.sets.iter().filter(|s| !s.base_clash.is_empty()).collect();
+        if !old.is_empty() {
+            println!("\nGit cannot merge into {} as it is now (rebase first: its other clashes can change): {}", self.base, old.len());
+            for s in old {
+                println!("  {}   {}", s.name, cut(&s.base_clash, 5));
             }
         }
         println!("\nSame declaration: {}", same.len());
@@ -1467,7 +1636,11 @@ impl Run {
             println!("waterline: {hint}");
         }
         for (p, why) in &self.skipped {
-            println!("waterline: could not read worktree {p}: {why}");
+            let what = if p.starts_with('#') { "" } else { "worktree " };
+            println!("waterline: could not read {what}{p}: {why}");
+        }
+        for s in self.sets.iter().filter(|s| !s.base_clash.is_empty()) {
+            println!("waterline: git cannot merge {} into {}: {}", s.name, self.base, cut(&s.base_clash, 3));
         }
         let mut any = false;
         for c in &self.conflicts {
@@ -1477,6 +1650,10 @@ impl Run {
                 }
                 Conflict::BuildsOn { set, on, id, note: None, .. } => {
                     println!("waterline: {} builds on {}'s change to {id}", self.sets[*set].name, self.sets[*on].name);
+                }
+                Conflict::Merge { a, b, files, generated } => {
+                    let all: Vec<String> = files.iter().cloned().chain(generated.iter().map(|f| format!("{f} (generated)"))).collect();
+                    println!("waterline: git cannot merge {} and {}: {}", self.sets[*a].name, self.sets[*b].name, cut(&all, 3));
                 }
                 Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => continue,
             }
@@ -1497,6 +1674,8 @@ impl Run {
             .map(|s| {
                 json!({
                     "name": s.name, "source": s.source, "branch": s.branch, "path": s.path, "head": s.head,
+                    "pr": s.pr.as_ref().map(|p| json!({ "number": p.number, "url": p.url, "draft": p.draft })),
+                    "outside_files": s.outside, "base_conflicts": s.base_clash,
                     "changed": s.changed, "removed": s.removed, "screens": s.screens.len(),
                     "graph": { "files": s.graph[0], "declarations": s.graph[1], "unresolved": s.graph[2],
                                "parse_errors": s.graph[3], "ms": s.graph[4], "cached": s.cached },
@@ -1523,6 +1702,9 @@ impl Run {
                     "kind": "screen", "sets": [name(a), name(b)], "screens": screens,
                     "layout": layout.as_ref().map(|(x, f, p)| json!({ "file": f, "platform": p, "set": x.as_ref().map(name) })),
                 }),
+                Conflict::Merge { a, b, files, generated } => json!({
+                    "kind": "merge", "sets": [name(a), name(b)], "files": files, "generated": generated,
+                }),
                 Conflict::Stacked { upper, lower } => json!({ "kind": "stacked", "set": name(upper), "on": name(lower) }),
             })
             .collect();
@@ -1531,6 +1713,10 @@ impl Run {
         let v = json!({
             "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD,
             "base": self.base, "sets": sets, "clean": self.clean, "skipped": skipped,
+            "prs": self.prs.as_ref().map(|p| json!({
+                "repo": p.repo, "count": p.count, "older": p.older,
+                "held": p.held.iter().map(|(n, by)| json!({ "name": n, "worktree": by })).collect::<Vec<_>>(),
+            })),
             "mine": self.mine.map(|m| m.map(|i| name(&i))),
             "focus": self.focus.map(|i| name(&i)), "own": self.own, "hint": self.mine_hint(),
             "outside": self.outside.iter().map(|(n, p, f)| json!({ "name": n, "path": p, "files": f })).collect::<Vec<_>>(),
@@ -1667,7 +1853,7 @@ pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&O
         let mb = repo.merge_base(head)?;
         // The newest commit past the base that this worktree also has: the fork point.
         let from = repo.past(head).into_iter().find(|c| mine.contains(c)).unwrap_or(mb);
-        let (parts, _) = repo.parts(&wroot, head, &[from]).ok()?;
+        let (parts, _) = repo.parts(Some(&wroot), head, &[from]).ok()?;
         let p = &parts[0].0;
         let changed: BTreeSet<String> = p.changed.iter().chain(&p.removed).cloned().collect();
         if changed.is_empty() {

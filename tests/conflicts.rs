@@ -731,3 +731,259 @@ fn a_plan_that_was_not_checked_says_so() {
     assert_eq!(text, "", "no plan was named: --brief stays silent");
     std::fs::remove_dir_all(&main).unwrap();
 }
+
+/// A clone of a repo with pull requests as GitHub serves them (`refs/pull/N/head`), and a `gh` that lists them.
+struct Hosted {
+    dir: std::path::PathBuf,
+    clone: std::path::PathBuf,
+}
+
+impl Hosted {
+    /// `prs`: a number, a branch, and its edits (file, from, to), each branched from `main`.
+    fn new(tag: &str, prs: &[(u64, &str, &[(&str, &str, &str)])]) -> Hosted {
+        let origin = temp_repo(tag);
+        std::fs::write(origin.join("sitemap.xml"), "<a/>\n").unwrap();
+        std::fs::write(origin.join("notes.md"), "one\n").unwrap();
+        std::fs::write(origin.join(".gitattributes"), "sitemap.xml linguist-generated\n").unwrap();
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-qm", "two"]);
+        for (n, branch, edits) in prs {
+            git(&origin, &["checkout", "-q", "-b", branch, "main"]);
+            for (file, from, to) in *edits {
+                edit(&origin, file, from, to);
+            }
+            git(&origin, &["commit", "-qam", branch]);
+            git(&origin, &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"]);
+        }
+        git(&origin, &["checkout", "-q", "main"]);
+        let dir = origin.with_extension("hosted");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        // A fresh machine: one commit of one branch.
+        let clone = dir.join("clone");
+        git(&dir, &["clone", "-q", "--depth", "1", &format!("file://{}", origin.display()), "clone"]);
+        git(&clone, &["config", "user.email", "t@t"]);
+        git(&clone, &["config", "user.name", "t"]);
+        let list: Vec<Value> = prs
+            .iter()
+            .map(|(n, b, _)| json!({ "number": n, "head": { "ref": b }, "draft": false, "updated_at": "2020-01-01T00:00:00Z", "html_url": format!("https://github.com/acme/app/pull/{n}") }))
+            .collect();
+        std::fs::write(dir.join("list.json"), json!(list).to_string()).unwrap();
+        let hosted = Hosted { dir, clone };
+        hosted.gh("cat \"$(dirname \"$0\")/../list.json\"");
+        // No other way to list: the tests never reach the network.
+        hosted.script("curl", "echo 'curl: offline' >&2; exit 6");
+        hosted
+    }
+
+    fn script(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let f = self.dir.join("bin").join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn gh(&self, body: &str) {
+        self.script("gh", body);
+    }
+
+    fn run(&self, args: &[&str]) -> (String, String, i32) {
+        let path = format!("{}:{}", self.dir.join("bin").display(), std::env::var("PATH").unwrap());
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(["--repo", self.clone.to_str().unwrap(), "--conflicts"])
+            .args(args)
+            .env("PATH", path)
+            .env("GH_REPO", "acme/app")
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (text(&out.stdout), text(&out.stderr), out.status.code().unwrap())
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let (out, err, _) = self.run(&[args, &["--json"]].concat());
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"))
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.dir.with_extension(""));
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn names(v: &Value) -> Vec<&str> {
+    v["sets"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect()
+}
+
+fn of_kind<'a>(v: &'a Value, kind: &str) -> Vec<&'a Value> {
+    v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == kind).collect()
+}
+
+const BUTTON_EDIT: (&str, &str, &str) = ("src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+const CARD_EDIT: (&str, &str, &str) = ("src/components/ui/Card.tsx", "<div>", "<div id='a'>");
+
+#[test]
+fn open_pull_requests_are_compared_on_a_fresh_clone() {
+    let h = Hosted::new(
+        "prs",
+        &[
+            (3, "button", &[BUTTON_EDIT, ("sitemap.xml", "<a/>", "<b/>")]),
+            (5, "card", &[CARD_EDIT]),
+            (8, "docs", &[("sitemap.xml", "<a/>", "<c/>"), ("notes.md", "one", "two")]),
+            (9, "notes", &[("notes.md", "one", "three")]),
+        ],
+    );
+    let v = h.json(&["--prs"]);
+    assert_eq!(names(&v), ["#3", "#5", "#8", "#9"]);
+    assert_eq!(v["base"], "origin/main");
+    assert_eq!(v["prs"], json!({ "repo": "acme/app", "count": 4, "older": 0, "held": [] }));
+    assert_eq!(v["sets"][0]["source"], "pr");
+    assert_eq!(v["sets"][0]["branch"], "button");
+    assert_eq!(v["sets"][0]["pr"]["url"], "https://github.com/acme/app/pull/3");
+    // The same finding and order as for two worktrees.
+    let builds = of_kind(&v, "builds_on");
+    assert_eq!(builds.len(), 1);
+    assert_eq!((&builds[0]["set"], &builds[0]["on"]), (&json!("#5"), &json!("#3")));
+    assert_eq!(v["order"]["layers"], json!([["#3", "#8", "#9"], ["#5"]]));
+    // Files outside the graph that git cannot merge, generated ones apart.
+    assert_eq!(v["sets"][2]["outside_files"], 2);
+    assert_eq!(
+        of_kind(&v, "merge"),
+        [
+            &json!({ "kind": "merge", "sets": ["#3", "#8"], "files": [], "generated": ["sitemap.xml"] }),
+            &json!({ "kind": "merge", "sets": ["#8", "#9"], "files": ["notes.md"], "generated": [] }),
+        ]
+    );
+    assert_eq!(v["order"]["independent"], json!([]));
+
+    // Nothing is left in the clone but its own branch, and no checkout.
+    let git_out = |args: &[&str]| {
+        String::from_utf8(Command::new("git").args(args).current_dir(&h.clone).output().unwrap().stdout).unwrap()
+    };
+    assert_eq!(git_out(&["for-each-ref", "--format=%(refname)"]), "refs/heads/main\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\n");
+    assert_eq!(git_out(&["worktree", "list"]).lines().count(), 1);
+    assert_eq!(git_out(&["status", "--porcelain"]), "");
+    assert_eq!(std::fs::read_dir(h.clone.join(".git/waterline/prs")).unwrap().count(), 0);
+
+    // Again: every graph comes from the cache.
+    let v = h.json(&["--prs"]);
+    assert_eq!(v["sets"][0]["graph"]["cached"], true);
+    assert_eq!(of_kind(&v, "merge").len(), 2);
+
+    // A merge conflict fails the gate, and --brief names it.
+    let (out, _, code) = h.run(&["--prs", "8,9", "--brief", "--fail-on", "same"]);
+    assert_eq!(code, 2);
+    assert!(out.contains("git cannot merge #8 and #9: notes.md"), "{out}");
+    // Listed, but none updated in the span.
+    let v = h.json(&["--prs", "--since", "24h"]);
+    assert_eq!((names(&v).len(), &v["prs"]["older"]), (0, &json!(4)));
+}
+
+#[test]
+fn pull_requests_that_cannot_be_read_are_an_error() {
+    let h = Hosted::new("prs-errors", &[(3, "button", &[BUTTON_EDIT]), (5, "card", &[CARD_EDIT])]);
+    h.gh("echo 'gh: Forbidden (HTTP 403)' >&2; exit 1");
+    for more in [&[][..], &["--brief"]] {
+        let (out, err, code) = h.run(&[&["--prs"], more].concat());
+        assert_eq!((out.as_str(), code), ("", 1));
+        for part in ["could not list the open pull requests of acme/app", "HTTP 403", "curl: offline", "--prs 12,15"] {
+            assert!(err.contains(part), "no {part:?} in {err}");
+        }
+    }
+    // Named, they need no listing.
+    assert_eq!(names(&h.json(&["--prs", "5,3"])), ["#3", "#5"]);
+    let (_, err, code) = h.run(&["--prs", "3,4"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no pull request #4"), "{err}");
+    // A remote that is gone.
+    git(&h.clone, &["remote", "set-url", "origin", "/nowhere/app.git"]);
+    let (_, err, code) = h.run(&["--prs", "3,5"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("could not read the pull requests from origin, so nothing was compared"), "{err}");
+}
+
+#[test]
+fn this_worktree_or_a_plan_against_pull_requests() {
+    let h = Hosted::new("prs-mine", &[(3, "button", &[BUTTON_EDIT]), (5, "card", &[CARD_EDIT]), (9, "notes", &[("notes.md", "one", "two")])]);
+    // A plan for Button, before its first edit.
+    let v = h.json(&["--prs", "--focus", "plan", "--set", "plan=src/components/ui/Button.tsx:Button"]);
+    assert_eq!(of_kind(&v, "same")[0]["sets"], json!(["#3", "plan"]));
+    assert_eq!(of_kind(&v, "builds_on").len(), 1);
+
+    // A branch here whose only change is outside the graph still meets #9, and only its own pairs are compared.
+    git(&h.clone, &["checkout", "-q", "-b", "mine"]);
+    edit(&h.clone, "notes.md", "one", "three");
+    git(&h.clone, &["commit", "-qam", "mine"]);
+    let v = h.json(&["--mine", "--prs"]);
+    assert_eq!(v["mine"], "mine");
+    assert_eq!(v["conflicts"], json!([{ "kind": "merge", "sets": ["mine", "#9"], "files": ["notes.md"], "generated": [] }]));
+
+    // The checkout of a pull request's own branch, with one more commit: not a conflict with itself.
+    git(&h.clone, &["fetch", "-q", "origin", "refs/heads/button:refs/heads/button"]);
+    git(&h.clone, &["checkout", "-q", "button"]);
+    edit(&h.clone, "notes.md", "one", "four");
+    git(&h.clone, &["commit", "-qam", "more"]);
+    let v = h.json(&["--mine", "--prs"]);
+    assert_eq!(v["prs"]["held"], json!([{ "name": "#3", "worktree": "button" }]));
+    assert_eq!(names(&v), ["button", "#5", "#9"]);
+    assert_eq!(of_kind(&v, "builds_on")[0]["set"], "#5");
+}
+
+/// A branch behind the base clashes with what the base gained, not with a newer branch that only carries it.
+#[test]
+fn a_clash_with_the_base_is_not_a_clash_with_a_newer_pull_request() {
+    let h = Hosted::new(
+        "prs-old",
+        &[(3, "old", &[("notes.md", "one", "old")]), (4, "clean", &[CARD_EDIT]), (5, "gone", &[("notes.md", "one", "new")])],
+    );
+    // #5 lands; #6 starts from there and changes another file.
+    let origin = h.dir.with_extension("");
+    git(&origin, &["merge", "-q", "--ff-only", "gone"]);
+    git(&origin, &["checkout", "-q", "-b", "newer"]);
+    edit(&origin, "sitemap.xml", "<a/>", "<b/>");
+    git(&origin, &["commit", "-qam", "newer"]);
+    git(&origin, &["update-ref", "refs/pull/6/head", "HEAD"]);
+    git(&origin, &["checkout", "-q", "main"]);
+    let v = h.json(&["--prs", "3,4,6"]);
+    assert_eq!(v["conflicts"], json!([]));
+    assert_eq!(v["sets"][0]["base_conflicts"], json!(["notes.md"]));
+    assert_eq!(v["sets"][2]["base_conflicts"], json!([]));
+    let (out, _, code) = h.run(&["--prs", "3,4,6", "--brief", "--fail-on", "same"]);
+    assert_eq!((out.as_str(), code), ("waterline: git cannot merge #3 into origin/main: notes.md\n", 0));
+}
+
+/// One commit cherry-picked into two pull requests is nothing to coordinate; nor is it with a worktree that has it.
+#[test]
+fn the_same_edit_in_two_pull_requests_is_shared() {
+    let other = ("src/components/ui/Button.tsx", "<button />", "<button type='submit' />");
+    let h = Hosted::new("prs-shared", &[(3, "a", &[BUTTON_EDIT]), (5, "b", &[BUTTON_EDIT, CARD_EDIT]), (7, "c", &[other])]);
+    let v = h.json(&["--prs"]);
+    let sets = |v: &Value, kind: &str| of_kind(v, kind).iter().map(|c| c["sets"].clone()).collect::<Vec<_>>();
+    assert_eq!(sets(&v, "shared"), [json!(["#3", "#5"])]);
+    assert_eq!(sets(&v, "same"), [json!(["#3", "#7"]), json!(["#5", "#7"])]);
+    assert_eq!(sets(&v, "merge"), [json!(["#3", "#7"]), json!(["#5", "#7"])]);
+
+    git(&h.clone, &["checkout", "-q", "-b", "mine"]);
+    edit(&h.clone, BUTTON_EDIT.0, BUTTON_EDIT.1, BUTTON_EDIT.2);
+    let v = h.json(&["--mine", "--prs"]);
+    assert_eq!(sets(&v, "shared"), [json!(["mine", "#3"]), json!(["mine", "#5"])]);
+    assert_eq!(sets(&v, "same"), [json!(["mine", "#7"])]);
+}
+
+/// `base` in waterline.toml, on a clone that has never seen that branch.
+#[test]
+fn pull_requests_follow_the_configured_base() {
+    let h = Hosted::new("prs-base", &[(3, "develop", &[BUTTON_EDIT]), (5, "card", &[CARD_EDIT])]);
+    std::fs::write(h.clone.join("waterline.toml"), "base = \"develop\"\n").unwrap();
+    let v = h.json(&["--prs"]);
+    assert_eq!(v["base"], "origin/develop");
+    // #3 is all in `develop`: nothing of it is left to compare.
+    assert_eq!((names(&v), &v["clean"]), (vec!["#5"], &json!(1)));
+    assert_eq!(h.json(&["--prs", "--diff", "origin/main"])["base"], "origin/main");
+    std::fs::write(h.clone.join("waterline.toml"), "base = \"gone\"\n").unwrap();
+    let (_, err, code) = h.run(&["--prs"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("origin has no branch gone"), "{err}");
+}

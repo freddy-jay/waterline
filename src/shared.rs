@@ -1,11 +1,18 @@
 //! Work two worktrees already share: a declaration both change, in a file that is byte-identical in both (a commit
 //! cherry-picked into a QA branch, say). There is nothing left to coordinate on it. Whole files are compared as they
-//! are on disk, uncommitted edits included; when they differ, or cannot be read, nothing is guessed.
+//! are on disk, uncommitted edits included, or in the commit of a pull request; when they differ, or cannot be read, nothing is guessed.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-/// A path in one worktree.
+/// Where a set's files are read from.
+pub enum Place<'a> {
+    Disk(&'a Path),
+    /// A repo and a commit in it that is not checked out.
+    Commit(&'a Path, &'a str),
+}
+
+/// A path in one of them.
 #[derive(PartialEq)]
 enum Held {
     File(Vec<u8>),
@@ -22,11 +29,36 @@ fn read(path: &Path) -> Held {
     }
 }
 
-/// One side of a pair: its number among the sets, its worktree, every id it touches, and those of them that are
+impl Place<'_> {
+    fn read(&self, file: &str) -> Held {
+        match self {
+            Place::Disk(root) => read(&root.join(file)),
+            Place::Commit(root, head) => read_commit(root, head, file),
+        }
+    }
+}
+
+fn read_commit(root: &Path, head: &str, file: &str) -> Held {
+    let Ok(entry) = crate::diff::git(root, &["ls-tree", "--full-tree", "-z", head, "--", file]) else { return Held::Unknown };
+    // `<mode> blob <id>\t<path>`; nothing when the commit has no such path.
+    let Some((meta, _)) = entry.split_once('\t') else { return Held::Gone };
+    let mut meta = meta.split(' ');
+    let (Some(mode), _, Some(blob)) = (meta.next(), meta.next(), meta.next()) else { return Held::Unknown };
+    if !mode.starts_with("100") {
+        return Held::Unknown;
+    }
+    crate::cache::count(&crate::cache::GIT);
+    match std::process::Command::new("git").args(["cat-file", "blob", blob]).current_dir(root).output() {
+        Ok(o) if o.status.success() => Held::File(o.stdout),
+        _ => Held::Unknown,
+    }
+}
+
+/// One side of a pair: its number among the sets, where its files are, every id it touches, and those of them that are
 /// declarations it still has (the others it deletes, renames or moves away).
 pub struct Side<'a> {
     pub set: usize,
-    pub root: &'a Path,
+    pub place: Place<'a>,
     pub touched: &'a BTreeSet<&'a String>,
     pub kept: &'a BTreeSet<String>,
 }
@@ -38,7 +70,7 @@ pub struct Files(HashMap<(usize, String), Held>);
 impl Files {
     fn load(&mut self, s: &Side, file: &str) {
         let k = (s.set, file.to_string());
-        self.0.entry(k).or_insert_with(|| read(&s.root.join(file)));
+        self.0.entry(k).or_insert_with(|| s.place.read(file));
     }
 
     /// Whether `file` is the same in both: `Some(true)` with the same content, `None` when neither has it.

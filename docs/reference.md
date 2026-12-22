@@ -916,7 +916,8 @@ screens draw the change. Review and brief modes return before the threshold chec
 `--fail-over` and `--all`.
 
 For conflicts, `--fail-on same` catches changes to the same declaration. `--fail-on builds-on` also catches
-dependencies that imply an order. Both fail on an unreadable worktree.
+dependencies that imply an order. Both fail on an unreadable worktree and,
+with `--prs`, on files Git cannot merge.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -944,6 +945,7 @@ waterline --conflicts --set 'ui=src/components/ui/Button.tsx:Button' \
 waterline --conflicts --all-worktrees
 waterline --conflicts --mine --since 24h
 waterline --conflicts --focus menu --set 'menu=src/components/ui/Button.tsx:Button'
+waterline --conflicts --prs
 ```
 
 - **`--worktree`** compares changes against the base (`--diff BASE` or the default branch) in that worktree's graph.
@@ -960,6 +962,7 @@ waterline --conflicts --focus menu --set 'menu=src/components/ui/Button.tsx:Butt
   `--all-worktrees` pick others) and with any other `--set`. Pairs without the plan are left out of the findings, the
   order and `--fail-on`. The plan starts from this checkout, clean or not: its own edits are left out, and so is work
   its branch already has from another one. `--worktree` with this checkout's branch compares its edits too.
+- **`--prs`** compares open pull requests, for branches on other machines. See [Open pull requests](#open-pull-requests).
 
 Waterline matches declarations by `file:name` regardless of line number. For branches that share commits past
 the base, it compares changes after their fork point.
@@ -970,6 +973,7 @@ the base, it compares changes after their fork point.
 | Same declaration | Coordinate edits to that declaration or assign a single owner. |
 | Already in both | Both worktrees change the declaration and its file is byte-identical in both, uncommitted edits included (a commit cherry-picked into a QA branch, say). Nothing to coordinate: `--brief` leaves it out and `--fail-on` ignores it. If the files differ anywhere, it is reported as the same declaration. |
 | Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
+| Git cannot merge | With `--prs` only. The commits clash in these files, in the graph or not. Land one, then rebase the other; build a generated file again instead of merging it. |
 | Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
@@ -979,8 +983,42 @@ Sets without findings are independent in the graph. Parse errors and unresolved 
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
 See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
 
-Only checked-out branches participate. Removed declarations count in comparisons but don't contribute screens.
+Only checked-out branches participate, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
 A rename Git misses appears as a removal and new code.
+
+### Open pull requests
+
+`waterline --conflicts --prs` compares the open pull requests of the GitHub repository this clone came from, drafts
+included. It works from a fresh clone and needs none of the branches checked out.
+
+```sh
+waterline --conflicts --prs                       # every open pull request with every other
+waterline --conflicts --prs --since 7d            # only those updated in the last 7 days
+waterline --conflicts --prs 12,15                 # only these, without listing
+waterline --conflicts --prs --mine                # this branch with each of them, and with active worktrees
+waterline --conflicts --prs --fail-on same        # a gate: also fails when Git cannot merge a pair
+```
+
+- **Network.** Only this option and the one-time lookup of the default branch use it. It lists pull requests through GitHub's REST API with `gh`, else
+  with `curl` and `GH_TOKEN` or `GITHUB_TOKEN` (no token is needed for a public repository). Then it runs `git fetch`.
+  Naming the numbers skips the API, for a machine that can fetch but not list.
+- **Which repository.** `GH_REPO`, the one `gh repo set-default` chose, the remote `upstream`, or `origin`.
+- **Errors.** If they cannot be listed or fetched, it says why and exits with code 1. It never reports that as no
+  conflicts. One that is fetched but cannot be read is listed as skipped, and fails `--fail-on`.
+- **Base.** `--diff BASE`, else `base` in `waterline.toml`, else the remote's default branch, just fetched.
+- **What it changes here.** It updates the base's remote branch (`origin/main`), and gives a shallow clone its full
+  history, once. It adds no branch or worktree.
+- **Merge conflicts.** For each pair, `git merge-tree` (Git 2.38 or later) finds the files Git cannot merge when one
+  lands on today's base and the other follows, also outside the graph: translations, sitemaps, committed builds.
+  Files marked `linguist-generated` in `.gitattributes` are listed apart. Only commits are checked, not a worktree's
+  uncommitted edits, and not a `--focus` plan.
+- **Behind the base.** A pull request that clashes with the base itself is listed apart, and that alone doesn't fail
+  `--fail-on`. Rebase it and run again: until then, its clashes with others can come from the base.
+- **The same edit in two pull requests** is listed as already in both when the file is identical in their commits.
+- **Your own pull request** is left out when a compared worktree already holds its commits.
+
+**A clean result does not replace tests on the merged code.** Two pull requests can merge cleanly and still break
+together: one adds a test over every page, the other adds a page that fails it. Run the tests on the merged result.
 
 ### Worktree cache
 
