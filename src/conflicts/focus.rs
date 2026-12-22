@@ -33,7 +33,8 @@ impl Around {
                 Conflict::Stacked { upper, .. } => {
                     out.after.insert(upper);
                 }
-                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Shared { .. } => {}
+                // The last two are never found around a plan: it has no text yet.
+                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Merge { .. } | Conflict::Shared { .. } => {}
             }
         }
         // Each builds on the other: neither lands first.
@@ -84,7 +85,9 @@ impl Run {
         let mut out = BTreeSet::from([focus]);
         for c in &self.conflicts {
             let (a, b) = match *c {
-                Conflict::Same { a, b, .. } | Conflict::Shared { a, b, .. } | Conflict::Screen { a, b, .. } => (a, b),
+                Conflict::Same { a, b, .. }
+                | Conflict::Shared { a, b, .. }
+                | Conflict::Screen { a, b, .. } | Conflict::Merge { a, b, .. } => (a, b),
                 Conflict::BuildsOn { set, on, .. } => (set, on),
                 Conflict::Stacked { upper, lower } => (upper, lower),
             };
@@ -106,9 +109,7 @@ impl Run {
         if rest > 0 {
             println!("  ({rest} others with no finding)");
         }
-        if self.clean > 0 {
-            println!("  ({} worktrees with no changes left out)", self.clean);
-        }
+        self.left_out();
         if !self.outside.is_empty() {
             println!("  ({} worktrees with changes only outside the graph left out)", self.outside.len());
         }

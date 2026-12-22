@@ -118,6 +118,7 @@ needs its own analysis with the relevant source available.
 | Before editing | `waterline --screen /checkout` | Direct dependencies, layouts and incoming links |
 | Planning parallel work | `waterline --conflicts` | Recently active worktrees to choose from |
 | Before merging | `waterline --conflicts --all-worktrees` | Overlapping changes, crossing dependencies and a suggested merge order |
+| Before merging | `waterline --conflicts --prs` | The same for open pull requests, plus files Git cannot merge ([uses the network](docs/reference.md#open-pull-requests)) |
 | Before handing off | `waterline --review --json --compact` | One line of JSON with changed IDs and screens to check per platform |
 | Before handing off | `waterline --review --tests` | The tests that run the change (direct, through other code, mocked) and a command to run them |
 | Checking a UI change | `waterline --scenarios` | Which screen to open at which width, language, role and state, and what to type ([how](docs/reference.md#scenarios)) |

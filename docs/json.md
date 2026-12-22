@@ -368,10 +368,16 @@ With nothing picked: `worktrees` (how many git knows), `since_seconds`, and `act
 With sets picked:
 
 - `base`: what each worktree is diffed against.
-- `sets`: each `name`, `source` (`worktree` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
+- `sets`: each `name`, `source` (`worktree`, `pr` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
   declarations the set changes, and declarations it deletes, renames or moves away), `screens` (how many draw the
   change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms` (build time when it was built),
-  `cached` (`true` when the summary came from the cache and no graph was built in this run).
+  `cached` (`true` when the summary came from the cache and no graph was built in this run). `pr`: for a pull request,
+  its `number`, `url` and `draft` (both `null` when it was named, not listed); else `null`. `outside_files`: with
+  `--prs`, how many files the set changes when none is in the graph; else `null`. `base_conflicts`:
+  with `--prs`, the files Git cannot merge into the base as it is now.
+- `prs`: with `--prs`, `repo` (`owner/repo`, or the remote when they were named), `count` (how many are compared),
+  `older` (left out by `--since`) and `held` (left out because a worktree holds them: each `name` and `worktree`).
+  `null` without it.
 - `mine`: with `--mine`, the name of this worktree's set (`null` when it has no change in the graph: nothing is
   compared); `null` without `--mine`.
 - `focus`: with `--focus`, the name of the planned set. Only pairs with it are compared: `conflicts` and `order` hold
@@ -386,6 +392,8 @@ With sets picked:
   - `same`: `sets` (two names) and `declarations`, each `id` and `lines` (the line in each set, keyed by set name).
   - `shared`: the same keys as `same`, for declarations both worktrees change in files that are byte-identical in
     both. It sets no order and never fails `--fail-on`.
+  - `merge`: with `--prs`, `sets` (two names) and what Git cannot merge when one lands after the other: `files` and
+    `generated` (paths marked `linguist-generated`).
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
     from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
     `side-effect import`, `timing unknown`); `more` counts the other declarations of `on` it also uses.

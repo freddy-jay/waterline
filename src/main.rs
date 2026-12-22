@@ -129,8 +129,13 @@ struct Cli {
     /// edit. Alone, against every other worktree active in --since (24h when not given); this worktree is left out.
     #[arg(long, value_name = "NAME", requires = "conflicts", conflicts_with = "mine")]
     focus: Option<String>,
+    /// With --conflicts: compare the open pull requests of this repo on GitHub, or only the ones named (--prs 12,15).
+    /// Uses the network: lists them with `gh` or `curl`, and fetches their commits with git. Adds to the worktrees and
+    /// sets picked; with --mine or --focus, only pairs with this worktree or plan are compared.
+    #[arg(long, value_name = "NUMBERS", num_args = 0..=1, value_delimiter = ',', requires = "conflicts")]
+    prs: Option<Vec<u64>>,
     /// With --conflicts: worktrees with git activity in this span (24h, 7d). Nothing picked: the list shown (24h when
-    /// not given). With --all-worktrees: only those.
+    /// not given). With --all-worktrees: only those. With --prs: only pull requests updated in it.
     #[arg(long, value_name = "SPAN", value_parser = conflicts::parse_since, requires = "conflicts")]
     since: Option<u64>,
     /// With --conflicts: exit with code 2 on a conflict: `same` fails on a shared declaration, `builds-on` also on a
@@ -353,6 +358,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             sets: &cli.sets,
             mine: cli.mine,
             focus: cli.focus.as_deref(),
+            prs: cli.prs.as_deref(),
+            prs_since: cli.since,
         };
         if pick.is_empty() {
             let d = conflicts::discover(&root, cli.since.unwrap_or(conflicts::DAY))?;
