@@ -533,6 +533,7 @@ impl Plan {
                     "value": v, "file": f.file, "line": f.line,
                 })).collect::<Vec<_>>(),
                 "sections": rep.cfg.verify.sections(&s.url, &s.platforms).map(|x| x.json()),
+                "readable": rep.cfg.verify.readable(&s.url, &s.platforms),
                 "covers": s.covers,
                 "uncertain_with": s.uncertain_with,
                 "uncertain_needs": s.uncertain_needs,
@@ -607,6 +608,9 @@ impl Plan {
             }
             if let Some(x) = same.iter().find_map(|s| rep.cfg.verify.sections(&s.url, &s.platforms)) {
                 println!("  every {} must fit{}", x.each, x.below.as_ref().map_or(" in the window".into(), |b| format!(" below {b}")));
+            }
+            if let Some(r) = same.iter().map(|s| rep.cfg.verify.readable(&s.url, &s.platforms)).find(|r| !r.is_empty()) {
+                println!("  readable in full: {}", r.join(", "));
             }
             for (f, v) in &first.fields {
                 println!("  type {v:?} in {}  {}", f.name.as_ref().map_or(f.element.clone(), |n| format!("{} {n}", f.element)), rep.d(&format!("{}:{}", rep.short(&f.file), f.line)));

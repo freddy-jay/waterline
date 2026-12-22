@@ -32,6 +32,7 @@ pub fn write(plan: &Plan, verify: &Verify, dir: &Path) -> Result<(Vec<&'static s
                 "needs": s.needs.iter().map(|n| json!({ "test": n.test, "holds": n.holds, "at": format!("{}:{}", n.file, n.line) })).collect::<Vec<_>>(),
                 "fields": s.fields.iter().map(|(f, v)| json!({ "name": f.name, "numeric": f.numeric, "value": v })).collect::<Vec<_>>(),
                 "sections": verify.sections(&s.url, &s.platforms).map(|x| x.json()),
+                "readable": verify.readable(&s.url, &s.platforms),
                 "covers": s.covers,
                 "why": s.why,
             }))

@@ -16,6 +16,8 @@ export interface Scenario {
   fields: { name: string | null; numeric: boolean; value: string }[];
   /** `[verify]` asks that each of these fits in the window, below the bar at its top. */
   sections: { each: string; below: string | null } | null;
+  /** `[verify]` asks that the text of these is never cut short. */
+  readable: string[];
   covers: string[];
   why: string;
 }
@@ -68,12 +70,15 @@ export async function fillExtremes(page: Page, fields: Scenario['fields']): Prom
   return typed;
 }
 
-/** What is wrong with the layout as drawn now, one line each. Empty when nothing is. */
-export async function layoutProblems(page: Page): Promise<string[]> {
+/**
+ * What is wrong with the layout as drawn now, one line each. Empty when nothing is. The text of the elements that match
+ * a selector in `readable` must also show in full: an ellipsis or a line clamp there is a problem.
+ */
+export async function layoutProblems(page: Page, readable: string[] = []): Promise<string[]> {
   await page.evaluate(() => document.fonts?.ready.then(() => undefined));
   // Two frames: a layout that measures itself has settled.
   await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-  return page.evaluate((mark) => {
+  return page.evaluate(({ mark, readable }) => {
     const out: string[] = [];
     const shown = (el: Element) => {
       const r = el.getBoundingClientRect();
@@ -160,15 +165,15 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       return most;
     };
     const controlsAre = 'input, textarea, select, button, [role=button], a[href]';
-    /** The control's own text, one box per block of it: a hidden label beside the visible one is a block of its own. */
-    const labels = (control: Element): Map<Element, Box> => {
+    /** The text in an element, one box per block of it: a hidden label beside the visible one is a block of its own. */
+    const labels = (root: Element, mine: (parent: Element) => boolean = () => true): Map<Element, Box> => {
       const boxes = new Map<Element, Box[]>();
-      const texts = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let n = texts.nextNode(); n; n = texts.nextNode()) {
         let e = n.parentElement!;
-        if (e.closest(controlsAre) !== control || !shown(e)) continue;
+        if (!mine(e) || !shown(e)) continue;
         const box = letters(n);
-        while (e !== control && ['inline', 'contents'].includes(getComputedStyle(e).display)) e = e.parentElement!;
+        while (e !== root && ['inline', 'contents'].includes(getComputedStyle(e).display)) e = e.parentElement!;
         if (box) boxes.set(e, [...(boxes.get(e) ?? []), box]);
       }
       return new Map(Array.from(boxes, ([e, all]) => [e, around(all)!]));
@@ -176,8 +181,9 @@ export async function layoutProblems(page: Page): Promise<string[]> {
     /**
      * Where a box that cannot scroll cuts through a label: the side that loses most. Null when all of the label is seen,
      * none of it is, or it ends in an ellipsis. Text loses a third of its size in height before its letters are cut.
+     * With `whole`, the element that must be readable, its own ellipsis counts, and so does a block of it that is gone.
      */
-    const cut = (el: Element, text: Box): { by: number; side: string; at: Element } | null => {
+    const cut = (el: Element, text: Box, whole?: Element): { by: number; side: string; at: Element } | null => {
       let left: Box = text;
       let most: { by: number; side: string; at: Element } | null = null;
       const slack = Math.max(2, parseFloat(getComputedStyle(el).fontSize) / 3);
@@ -197,7 +203,7 @@ export async function layoutProblems(page: Page): Promise<string[]> {
         const x = !free.x && s.overflowX !== 'visible';
         const y = !free.y && s.overflowY !== 'visible';
         if (!x && !y) continue;
-        if ((x && s.textOverflow !== 'clip') || (y && !['none', ''].includes(s.webkitLineClamp))) return null;
+        if (!whole && ((x && s.textOverflow !== 'clip') || (y && !['none', ''].includes(s.webkitLineClamp)))) return null;
         const r = e.getBoundingClientRect();
         // `overflow: clip` can let its content show a little past its edge.
         const past = (o: string) => (o === 'clip' ? parseFloat(/([\d.]+)px/.exec(s.overflowClipMargin)?.[1] ?? '0') : 0);
@@ -206,7 +212,7 @@ export async function layoutProblems(page: Page): Promise<string[]> {
         const sides = [
           ...(x ? [{ by: edge.left - text.left, side: 'left', at: e }, { by: text.right - edge.right, side: 'right', at: e }] : []),
           ...(y ? [{ by: edge.top - text.top, side: 'top', at: e }, { by: text.bottom - edge.bottom, side: 'bottom', at: e }] : []),
-        ].filter((c) => c.by > (c.side === 'left' || c.side === 'right' ? 2 : slack));
+        ].filter((c) => c.by > (c.side === 'top' || c.side === 'bottom' ? slack : whole && s.textOverflow !== 'clip' ? 0.5 : 2));
         for (const c of sides) if (!most || c.by > most.by) most = c;
         left = {
           left: x ? Math.max(left.left, edge.left) : left.left,
@@ -215,7 +221,10 @@ export async function layoutProblems(page: Page): Promise<string[]> {
           bottom: y ? Math.min(left.bottom, edge.bottom) : left.bottom,
         };
         // None of it is seen: a slide out of view, a closed panel, text for screen readers in a box of one pixel.
-        if (left.right - left.left <= 2 || left.bottom - left.top <= 2) return null;
+        if (left.right - left.left <= 2 || left.bottom - left.top <= 2) {
+          if (!whole?.contains(e) || edge.right - edge.left <= 2 || edge.bottom - edge.top <= 2) return null;
+          left = edge;
+        }
       }
       return most;
     };
@@ -246,8 +255,23 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       if (r && (r.right > width + 1 || r.left < -1) && !scrolls(el)) out.push(`${name(el)} runs off the window (${Math.round(r.left)} to ${Math.round(r.right)} of ${width} px)`);
     }
 
+    const chosen = new Set<Element>();
+    const seenIn = `${document.documentElement.lang || navigator.language}, ${innerWidth} x ${innerHeight}`;
+    for (const selector of readable) {
+      const all = Array.from(document.querySelectorAll(selector));
+      if (all.length === 0) out.push(`nothing matches ${selector}, which must be readable in full`);
+      for (const [i, el] of all.entries()) {
+        if (chosen.has(el)) continue;
+        chosen.add(el);
+        for (const [block, text] of labels(el)) {
+          const c = cut(block, text, el);
+          if (c) out.push(`${selector} ${i + 1} of ${all.length}, "${(block.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)}", has ${Math.max(1, Math.round(c.by))} px of its ${['left', 'right'].includes(c.side) ? 'width' : 'height'} cut off (${seenIn})`);
+        }
+      }
+    }
     for (const el of controls) {
-      for (const [block, text] of labels(el)) {
+      if (chosen.has(el)) continue;
+      for (const [block, text] of labels(el, (parent) => parent.closest(controlsAre) === el)) {
         const c = cut(block, text);
         if (c) out.push(`${name(el)} has ${Math.round(c.by)} px of its label cut off on the ${c.side} by ${place(c.at)}, which does not scroll`);
       }
@@ -287,7 +311,7 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       }
     }
     return [...new Set(out)];
-  }, TYPED);
+  }, { mark: TYPED, readable });
 }
 
 /** Marks a box the section check scrolled, with where it was. */

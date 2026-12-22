@@ -149,3 +149,36 @@ test('a selector that finds nothing is reported', async ({ page }) => {
   expect(await problems('main > .preview', null)).toEqual(['every main > .preview is hidden']);
   expect(await problems('#plain', '.bar')).toContain('nothing matches .bar, the bar the sections go below');
 });
+
+test('a chosen label must be readable in full, and the others may be cut short', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const choice = 'overflow: hidden; white-space: nowrap; text-overflow: ellipsis';
+  const status = 'display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden';
+  const card = (a: string, b: string) => `<div style="width: 140px; font: 16px/20px sans-serif">
+    <div class="choice" style="${a}">Suggested exercise for next week</div>
+    <div class="status" style="${b}">Weekly report available, two unanswered messages</div>
+    <div class="other" style="${choice}">Suggested exercise for next week</div></div>`;
+  const problems = (...readable: string[]) => layoutProblems(page, readable);
+  await draw(page, card(choice, status));
+  await page.evaluate(() => { document.documentElement.lang = 'de'; });
+  expect(await problems()).toEqual([]);
+  expect(await problems('.choice', '.status')).toEqual([
+    expect.stringMatching(/^\.choice 1 of 1, "Suggested exercise for next week", has \d+ px of its width cut off \(de, 320 x 844\)$/),
+    expect.stringMatching(/^\.status 1 of 1, "Weekly report available, two unanswered ", has (3\d|4\d) px of its height cut off \(de, 320 x 844\)$/),
+  ]);
+  // On a parent it is the same, and so is a paragraph that is gone altogether.
+  await draw(page, `<div class="card" style="width: 200px"><p style="${choice}; width: 90px">Suggested exercise</p></div><div class="card" style="height: 24px; overflow: hidden"><p style="margin: 0">One</p><p style="margin: 0">Two</p></div>`);
+  expect(await problems('.card')).toEqual([expect.stringContaining('.card 1 of 2, "Suggested exercise", has'), expect.stringContaining('.card 2 of 2, "Two", has')]);
+  // A button is reported once.
+  await draw(page, `<div style="width: 60px; overflow: hidden"><button style="all: unset; white-space: nowrap">Add Customer</button></div>`);
+  expect(await problems('button')).toEqual([expect.stringContaining('button 1 of 1, "Add Customer", has')]);
+
+  await draw(page, card('', ''));
+  expect(await problems('.choice', '.status')).toEqual([]);
+  await draw(page, `
+    <div class="choice" style="${choice}; width: 90px; display: none">Suggested exercise</div>
+    <div class="choice" style="width: 90px; white-space: nowrap; overflow: auto">Suggested exercise</div>
+    <div style="height: 0; overflow: hidden"><div class="choice" style="${choice}; width: 90px">Suggested exercise</div></div>`);
+  expect(await problems('.choice')).toEqual([]);
+  expect(await problems('.chioce')).toEqual(['nothing matches .chioce, which must be readable in full']);
+});
