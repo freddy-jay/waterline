@@ -424,6 +424,43 @@ fn diff_leaves_out_untracked_files_that_are_not_app_code() {
 }
 
 #[test]
+fn review_header_counts_the_files_it_did_not_review() {
+    let dir = temp_repo("review-header");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let head = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline")).args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(out.stdout).unwrap();
+        (text.lines().next().unwrap().to_string(), text)
+    };
+    let append = |f: &str, s: &str| {
+        let old = std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        std::fs::write(dir.join(f), old + s).unwrap();
+    };
+    let sha = git(&["rev-parse", "--short=7", "HEAD"]).trim().to_string();
+    append("src/lib/actions.ts", "export const extra = 1;\n");
+    let review = ["--review", "--diff", "HEAD"];
+    assert_eq!(head(&review).0, format!("Review · 1 file changed since HEAD ({sha})"), "all reviewed: no counts");
+
+    append("notes.md", "# Notes\n");
+    git(&["add", "notes.md"]);
+    let (first, text) = head(&review);
+    assert_eq!(first, format!("Review · 2 files changed since HEAD ({sha}) · 1 reviewed · 1 outside the graph"));
+    assert!(text.contains("Changed files outside the graph: 1"), "the detail stays at the bottom: {text}");
+
+    // A deleted file has no row and is not in `skipped`: the total still matches git.
+    git(&["rm", "-q", "src/components/ui/Button.tsx"]);
+    let first = head(&review).0;
+    assert_eq!(first, format!("Review · 3 files changed since HEAD ({sha}) · 1 reviewed · 1 outside the graph · 1 deleted"));
+    assert_eq!(git(&["diff", "--name-only", "HEAD"]).lines().count(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn review_merges_declarations_that_reach_the_same_screens() {
     let v = run("expo", &["--review", "src/lib/actions.ts:share", "src/lib/actions.ts:report", "src/lib/actions.ts:neverLoaded"]);
     let changed = v["changed"].as_array().unwrap();

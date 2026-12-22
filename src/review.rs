@@ -8,6 +8,7 @@ use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, WHOLE, label_has};
 use serde_json::{Value, json};
 
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
+use crate::scope::Left;
 
 /// One changed declaration, or one whole changed file, and what it reaches.
 struct Item {
@@ -389,7 +390,7 @@ impl Report<'_> {
         (out, none)
     }
 
-    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
         let items = self.items(&seen, starts, changed);
@@ -555,12 +556,7 @@ impl Report<'_> {
             return;
         }
 
-        let files = changed.len();
-        let mut head = format!("Review · {files} {} changed", if files == 1 { "file" } else { "files" });
-        if let Some((b, m)) = base {
-            head += &format!(" since {b} ({})", m.get(..7).unwrap_or(m));
-        }
-        println!("{}", self.b(&head));
+        println!("{}", self.b(&crate::scope::head(changed.len(), skipped.len(), left, base)));
         let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some("imports or comments only")).collect();
         let reaches = |it: &Item| !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
