@@ -284,8 +284,9 @@ Tests that run this change: 6 of 8 test files
 
 A test file is `*.test.*`, `*.spec.*` or a file under `__tests__/`. With `--tests` the `ignore` globs that name tests or
 specs are dropped, so test helpers are in the graph too; test files are never screens. Type-only imports do not run
-code, so they do not count. The command runs the direct and integration tests, one line per package: `npx vitest run`
-or `npx jest`, from the nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
+code, so they do not count. The command runs the direct and integration tests. A test that a `[system.run]` glob matches
+runs with that command, as in `--impact`; the others get one line per package: `npx vitest run` or `npx jest`, from the
+nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
 lists every one.
 
 Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at

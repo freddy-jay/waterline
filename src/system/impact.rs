@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
 use crate::report::Report;
+use crate::system::run;
 use crate::system::sql::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -441,54 +442,6 @@ fn via_hub(rep: &Report, chain: &[u32]) -> String {
     format!("via {}", chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))
 }
 
-/// Test commands from `[system] run`, by glob, the last that matches a file: (command, files).
-fn commands(rep: &Report, files: &[String]) -> Vec<(String, Vec<String>)> {
-    let Some(sys) = &rep.cfg.system else { return Vec::new() };
-    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for f in files {
-        if let Some((_, _, c)) = sys.run.iter().rev().find(|(g, _, _)| g.is_match(f)) {
-            by.entry(c.clone()).or_default().push(f.clone());
-        }
-    }
-    by.into_iter()
-        .map(|(c, files)| {
-            let line = fill_files(&c, &files);
-            (line, files)
-        })
-        .collect()
-}
-
-/// A run command with its file lists filled in: `{files}` is the repo-relative paths, `{files:DIR}` the paths relative
-/// to DIR, for a command that runs inside a package (`pnpm --filter app exec vitest run {files:apps/app}`).
-fn fill_files(command: &str, files: &[String]) -> String {
-    let mut out = String::new();
-    let mut rest = command;
-    while let Some(at) = rest.find("{files") {
-        let Some(len) = rest[at..].find('}') else { break };
-        let inner = &rest[at + 1..at + len];
-        let list = match inner.strip_prefix("files:") {
-            Some(dir) => files.iter().map(|f| relative_to(f, dir)).collect::<Vec<_>>().join(" "),
-            None if inner == "files" => files.join(" "),
-            None => rest[at..=at + len].to_string(),
-        };
-        out.push_str(&rest[..at]);
-        out.push_str(&list);
-        rest = &rest[at + len + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `apps/app/x.test.ts` relative to `apps/app` is `x.test.ts`; `lib/y.ts` relative to `apps/app` is `../../lib/y.ts`.
-fn relative_to(file: &str, dir: &str) -> String {
-    let dir: Vec<&str> = dir.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let file: Vec<&str> = file.split('/').collect();
-    let same = dir.iter().zip(&file).take_while(|(a, b)| a == b).count();
-    let mut parts: Vec<&str> = vec![".."; dir.len() - same];
-    parts.extend(&file[same..]);
-    parts.join("/")
-}
-
 
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     let none = HashSet::new();
@@ -621,8 +574,8 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
         }
     }
     let files: Vec<String> = imp.tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
-    for (cmd, _) in commands(rep, &files) {
-        println!("    {} {cmd}", rep.d("run:"));
+    for cmd in run::commands(rep.cfg, &files).0 {
+        println!("    {} {}", rep.d("run:"), cmd.line);
     }
     if imp.test_total == 0 {
         println!("    {}", rep.d("no test files in the graph: add --tests for code tests, [system] sql_tests for SQL tests"));
@@ -736,7 +689,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
                 "mock": t.mock.map(|m| rep.decl_id(m)),
                 "chain": rep.hops_json(&t.chain),
             })).collect::<Vec<_>>(),
-            "run": commands(rep, &files).into_iter().map(|(c, f)| json!({ "command": c, "files": f })).collect::<Vec<_>>(),
+            "run": run::commands(rep.cfg, &files).0.into_iter().map(|c| json!({ "command": c.line, "files": c.files })).collect::<Vec<_>>(),
         },
         "depends_on": imp.depends.iter().filter(|d| d.sure != Sure::Shared).map(dep).collect::<Vec<_>>(),
         "depends_through_shared_state": imp.depends.iter().filter(|d| d.sure == Sure::Shared).map(dep).collect::<Vec<_>>(),
@@ -778,20 +731,4 @@ pub fn target(rep: &Report, raw: &str) -> Option<Result<Vec<u32>, String>> {
         .collect();
     nodes.sort();
     Some(if nodes.is_empty() { Err(format!("no database object {name} in the migrations")) } else { Ok(nodes) })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_lists_relative_to_a_package() {
-        let f = vec!["apps/app/src/a.test.ts".to_string(), "apps/app/b.test.tsx".to_string()];
-        assert_eq!(fill_files("vitest run {files}", &f), "vitest run apps/app/src/a.test.ts apps/app/b.test.tsx");
-        assert_eq!(fill_files("pnpm --filter app exec vitest run {files:apps/app}", &f), "pnpm --filter app exec vitest run src/a.test.ts b.test.tsx");
-        assert_eq!(fill_files("x {files:apps/app/}", &f), "x src/a.test.ts b.test.tsx");
-        assert_eq!(fill_files("x {files:packages/core}", &f[..1]), "x ../../apps/app/src/a.test.ts");
-        assert_eq!(fill_files("run all", &f), "run all");
-        assert_eq!(fill_files("x {other} {files:.}", &f[..1]), "x {other} apps/app/src/a.test.ts");
-    }
 }

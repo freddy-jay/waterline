@@ -163,27 +163,49 @@ fn runner(root: &Path, file: &str) -> Option<(String, &'static str)> {
     None
 }
 
+/// One command to run some of the tests.
+pub struct Run {
+    /// The package it runs in: empty for the repo root, where a `[system.run]` command runs.
+    pub dir: String,
+    /// The `[system.run]` command as written, else the runner found. None when there is neither.
+    pub runner: Option<String>,
+    pub command: String,
+    /// Relative to `dir`.
+    pub files: Vec<String>,
+}
+
 impl Tests {
     fn of(&self, k: Kind) -> impl Iterator<Item = &Hit> {
         self.hits.iter().filter(move |h| h.kind == k)
     }
 
-    /// One command per package: the tests that run the change (not the mocked ones) and the tests that read it,
-    /// paths relative to the package. Files under no package with a known runner are listed with `runner: null`.
-    pub fn commands(&self, rep: &Report) -> Vec<(String, Option<&'static str>, Vec<String>)> {
-        let mut by: BTreeMap<(String, Option<&'static str>), Vec<String>> = BTreeMap::new();
+    /// The tests that run the change (not the mocked ones) and the tests that read it: one command per `[system.run]`
+    /// command that matches, then one per package for the rest, by its runner. Files under no package with a known
+    /// runner are listed with `runner: null`.
+    pub fn commands(&self, rep: &Report) -> Vec<Run> {
         let runs = self.hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
         let mut seen = HashSet::new();
-        for t in runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)) {
-            let f = rep.file(t);
-            let (dir, cmd) = runner(&rep.cfg.root, f).map_or((String::new(), None), |(d, c)| (d, Some(c)));
-            let rel = if dir.is_empty() { f.to_string() } else { f.strip_prefix(&format!("{dir}/")).unwrap_or(f).to_string() };
+        let mut files: Vec<String> =
+            runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)).map(|t| rep.file(t).to_string()).collect();
+        files.sort();
+        let (declared, rest) = crate::system::run::commands(rep.cfg, &files);
+        let mut out: Vec<Run> = declared
+            .into_iter()
+            .map(|c| Run { dir: String::new(), runner: Some(c.written), command: c.line, files: c.files })
+            .collect();
+        let mut by: BTreeMap<(String, Option<&'static str>), Vec<String>> = BTreeMap::new();
+        for f in rest {
+            let (dir, cmd) = runner(&rep.cfg.root, &f).map_or((String::new(), None), |(d, c)| (d, Some(c)));
+            let rel = if dir.is_empty() { f } else { f.strip_prefix(&format!("{dir}/")).unwrap_or(&f).to_string() };
             by.entry((dir, cmd)).or_default().push(rel);
         }
-        by.into_iter().map(|((d, c), mut files)| {
-            files.sort();
-            (d, c, files)
-        }).collect()
+        out.extend(by.into_iter().map(|((dir, cmd), files)| Run {
+            command: Self::command_line(&dir, cmd, &files),
+            runner: cmd.map(str::to_string),
+            dir,
+            files,
+        }));
+        out
     }
 
     fn command_line(dir: &str, cmd: Option<&str>, files: &[String]) -> String {
@@ -240,11 +262,11 @@ impl Tests {
         }
         if runs > 0 || !self.reads.is_empty() {
             println!("  {}", rep.b("Run them:"));
-            for (d, c, files) in self.commands(rep) {
-                if c.is_none() {
+            for run in self.commands(rep) {
+                if run.runner.is_none() {
                     println!("    {}", rep.d("(no vitest or jest found in a package.json: the files)"));
                 }
-                println!("    {}", Self::command_line(&d, c, &files));
+                println!("    {}", run.command);
             }
         }
         println!(
@@ -278,11 +300,11 @@ impl Tests {
                 "path": r.path,
                 "certain": r.certain,
             })).collect::<Vec<_>>(),
-            "run": self.commands(rep).into_iter().map(|(d, c, files)| json!({
-                "dir": d,
-                "runner": c,
-                "command": Self::command_line(&d, c, &files),
-                "files": files,
+            "run": self.commands(rep).into_iter().map(|r| json!({
+                "dir": r.dir,
+                "runner": r.runner,
+                "command": r.command,
+                "files": r.files,
             })).collect::<Vec<_>>(),
         })
     }
