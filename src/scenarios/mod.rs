@@ -532,6 +532,7 @@ impl Plan {
                     "element": f.element, "name": f.name, "numeric": f.numeric, "max_length": f.max_length,
                     "value": v, "file": f.file, "line": f.line,
                 })).collect::<Vec<_>>(),
+                "sections": rep.cfg.verify.sections(&s.url, &s.platforms).map(|x| x.json()),
                 "covers": s.covers,
                 "uncertain_with": s.uncertain_with,
                 "uncertain_needs": s.uncertain_needs,
@@ -603,6 +604,9 @@ impl Plan {
                 let names = others.iter().take(4).copied().collect::<Vec<_>>().join(", ");
                 let more = if more > 0 { format!(", +{more}") } else { String::new() };
                 println!("  not certain: one visit might also show {names}{more}; the source does not tell, so they are apart");
+            }
+            if let Some(x) = same.iter().find_map(|s| rep.cfg.verify.sections(&s.url, &s.platforms)) {
+                println!("  every {} must fit{}", x.each, x.below.as_ref().map_or(" in the window".into(), |b| format!(" below {b}")));
             }
             for (f, v) in &first.fields {
                 println!("  type {v:?} in {}  {}", f.name.as_ref().map_or(f.element.clone(), |n| format!("{} {n}", f.element)), rep.d(&format!("{}:{}", rep.short(&f.file), f.line)));

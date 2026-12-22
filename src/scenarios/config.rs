@@ -41,6 +41,24 @@ pub struct ScreenRule {
     /// Named app states to check it in, the usual one first: `["two-lines", "empty"]`.
     #[serde(default)]
     pub states: Vec<String>,
+    /// Parts of a long web page that must each fit in the window: `{ each = ".preview", below = "header" }`.
+    pub sections: Option<Sections>,
+}
+
+/// Checked by the Playwright spec, one matching element at a time. Off unless a screen asks for it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sections {
+    /// A CSS selector for the elements that must each be seen whole.
+    pub each: String,
+    /// A CSS selector for the bar that stays at the top and covers what is under it.
+    pub below: Option<String>,
+}
+
+impl Sections {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "each": self.each, "below": self.below })
+    }
 }
 
 impl Verify {
@@ -55,11 +73,19 @@ impl Verify {
             if self.screen[..i].iter().any(|o| o.url == s.url) {
                 bail!("verify.screen: two entries for {}", s.url);
             }
+            if s.sections.iter().any(|x| x.each.trim().is_empty() || x.below.as_ref().is_some_and(|b| b.trim().is_empty())) {
+                bail!("verify.screen: an empty selector in the sections of {}", s.url);
+            }
         }
         Ok(self)
     }
 
     pub fn rule(&self, url: &str) -> Option<&ScreenRule> {
         self.screen.iter().find(|s| s.url == url)
+    }
+
+    /// The sections to check on a screen, on the platforms of a visit: only a browser has selectors.
+    pub fn sections(&self, url: &str, platforms: &[&str]) -> Option<&Sections> {
+        self.rule(url).and_then(|r| r.sections.as_ref()).filter(|_| platforms.contains(&"web"))
     }
 }

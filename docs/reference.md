@@ -315,6 +315,7 @@ values = { quantity = "9999" }           # by a word in the field's name
 url = "/orders/[id]"
 path = "/orders/1"                       # a URL with a parameter needs a path to open
 states = ["paid", "refunded"]            # the usual one first; each other state adds one visit
+sections = { each = ".preview", below = "header" }   # off unless set; see "Every section of a long page"
 ```
 
 A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file is not seen: list it in `widths`.
@@ -362,6 +363,25 @@ export const test = base.extend<{ open: (s: Scenario) => Promise<Page> }>({
 ```
 
 [`examples/shop`](../examples/shop) is a complete example that CI runs.
+
+#### Every section of a long page
+
+The screenshots show the top of the page. When a page repeats a part that must be seen whole, such as a preview, name it:
+
+```toml
+[[verify.screen]]
+url = "/product"
+sections = { each = ".preview", below = "header" }   # CSS selectors; `below` is the bar that stays at the top, if any
+```
+
+Each visit to that screen then scrolls to every `.preview` and reports, with a screenshot of the place:
+
+- one taller than the window below the bar: `.preview 2 of 3 (#pricing) is 1040 px tall, and 780 px show below header`
+- one that runs off the side of the window, or that stays under the bar however far you scroll
+- a selector that matches nothing
+
+A list that scrolls inside a section counts with the height it has, not that of its content. The first 50 are checked, at
+about 0.2 s each.
 
 ### Run them with Maestro
 

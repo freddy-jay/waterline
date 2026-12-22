@@ -1,7 +1,7 @@
 // Written by `waterline --scenarios --playwright`. Do not edit: the next run writes it again.
 import { expect } from '@playwright/test';
 
-import { fillExtremes, layoutProblems, type Scenario } from './waterline.checks';
+import { fillExtremes, layoutProblems, sectionProblems, type Scenario } from './waterline.checks';
 import { test } from './waterline.open';
 
 const scenarios: Scenario[] = [];
@@ -9,13 +9,18 @@ const scenarios: Scenario[] = [];
 for (const s of scenarios) {
   test(`${s.id}: ${s.why}`, async ({ open }, info) => {
     const page = await open(s);
-    const before = await layoutProblems(page);
-    await info.attach('as opened', { body: await page.screenshot(), contentType: 'image/png' });
-    expect.soft(before, 'as opened').toEqual([]);
+    const check = async (when: string) => {
+      const problems = await layoutProblems(page);
+      await info.attach(when, { body: await page.screenshot(), contentType: 'image/png' });
+      expect.soft(problems, when).toEqual([]);
+      if (!s.sections) return;
+      const sections = await sectionProblems(page, s.sections);
+      for (const { problem, screenshot } of sections) await info.attach(`${when}: ${problem}`, { body: screenshot, contentType: 'image/png' });
+      expect.soft(sections.map((p) => p.problem), `sections, ${when}`).toEqual([]);
+    };
+    await check('as opened');
     if (s.fields.length === 0) return;
     expect(await fillExtremes(page, s.fields), 'inputs to type in').toBeGreaterThan(0);
-    const after = await layoutProblems(page);
-    await info.attach('with extreme values', { body: await page.screenshot(), contentType: 'image/png' });
-    expect.soft(after, 'with extreme values').toEqual([]);
+    await check('with extreme values');
   });
 }

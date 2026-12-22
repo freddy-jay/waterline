@@ -10,3 +10,5 @@ values = { quantity = "9999" }
 url = "src/screens/CheckoutScreen"
 path = "/checkout"
 states = ["two-lines"]
+# Each cart line must fit in the window.
+sections = { each = "li" }

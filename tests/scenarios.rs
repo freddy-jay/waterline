@@ -152,6 +152,31 @@ fn playwright_files_hold_the_web_visits_and_keep_the_apps_own_opener() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_screen_can_ask_that_each_section_fits_the_window() {
+    let dir = std::env::temp_dir().join(format!("waterline-sections-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = dir.join("sections.toml");
+    let out = dir.join("e2e");
+    let write = |sections: &str| std::fs::write(&cfg, format!("[[verify.screen]]\nurl = \"/checkout\"\nsections = {sections}\n")).unwrap();
+    let args = ["--config", cfg.to_str().unwrap(), LINE, "--playwright", out.to_str().unwrap()];
+    write(r#"{ each = ".preview", below = "header" }"#);
+    let v = plan(&args);
+    let asked = json!({ "each": ".preview", "below": "header" });
+    assert!(v["scenarios"].as_array().unwrap().iter().all(|s| s["sections"] == asked), "{v:#}");
+    let spec = std::fs::read_to_string(out.join("waterline.spec.ts")).unwrap();
+    assert_eq!(spec.matches(r#""each": ".preview""#).count(), widths(&v).len());
+    // Off unless asked for.
+    assert_eq!(plan(&[LINE])["scenarios"][0]["sections"], Value::Null);
+
+    write(r#"{ each = " " }"#);
+    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(fixture("shop")).arg("--scenarios").args(args).output().unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("an empty selector in the sections of /checkout"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 
 /// The input is five and more steps below the change, behind a re-export under another name and a second wrapper.
 #[test]

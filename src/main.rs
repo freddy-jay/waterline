@@ -715,7 +715,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         let plan = scenarios::plan(&rep, &opens);
         if let Some(dir) = &cli.playwright {
-            let (wrote, n) = scenarios::playwright::write(&plan, dir)?;
+            let (wrote, n) = scenarios::playwright::write(&plan, &rep.cfg.verify, dir)?;
             // stdout stays the plan, so --json still parses.
             eprintln!("Wrote {n} Playwright {} to {}: {}", if n == 1 { "test" } else { "tests" }, dir.display(), wrote.join(", "));
         }

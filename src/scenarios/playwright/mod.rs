@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use super::{Plan, Window};
+use super::{Plan, Window, config::Verify};
 
 const SPEC: &str = include_str!("spec.ts");
 const CHECKS: &str = include_str!("checks.ts");
@@ -14,7 +14,7 @@ const OPEN: &str = include_str!("open.ts");
 const SLOT: &str = "const scenarios: Scenario[] = [];";
 
 /// Writes the files and returns the names of those written, with the number of visits.
-pub fn write(plan: &Plan, dir: &Path) -> Result<(Vec<&'static str>, usize)> {
+pub fn write(plan: &Plan, verify: &Verify, dir: &Path) -> Result<(Vec<&'static str>, usize)> {
     let list: Vec<Value> = plan
         .scenarios
         .iter()
@@ -31,6 +31,7 @@ pub fn write(plan: &Plan, dir: &Path) -> Result<(Vec<&'static str>, usize)> {
                 "state": s.state,
                 "needs": s.needs.iter().map(|n| json!({ "test": n.test, "holds": n.holds, "at": format!("{}:{}", n.file, n.line) })).collect::<Vec<_>>(),
                 "fields": s.fields.iter().map(|(f, v)| json!({ "name": f.name, "numeric": f.numeric, "value": v })).collect::<Vec<_>>(),
+                "sections": verify.sections(&s.url, &s.platforms).map(|x| x.json()),
                 "covers": s.covers,
                 "why": s.why,
             }))
