@@ -514,6 +514,10 @@ Entry points are the app's screens plus what `[system]` adds: endpoints, webhook
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
 with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`.
 
+A shared layout has no URL, so it is not an entry point, but a break in it shows on every screen it wraps. The layouts a
+change reaches are listed under `layouts:`, apart from the screens that reach the change themselves, each with the
+screens it wraps and one of them to open.
+
 Every answer says how sure it is:
 
 - **confirmed**: every link on the way is an import, a call by its exact name (`.rpc('save_program')`,

@@ -203,8 +203,12 @@ With `--compact` the rows have no `chain`.
   `webhook`, `worker`, `job`), `name` (URL or entry name), `label` (the name with its tab stack, for a screen in
   several), `sure` (`confirmed`, `inferred`), `who` (who would notice), `roles` (of the row-level security policies on
   the chain), `check` (how to check it by hand), `chain` (entry point first, change last)
-- `through_shared_state[]`, `types_only[]`: the same rows, for entry points reached only through a `hubs` file or
-  only through types
+- `layouts[]`: layouts the change reaches. A layout has no URL, so it is not in `could_break`, but a break in it shows on
+  every screen it wraps: `file`, `sure` (`confirmed`, `inferred`, `through shared state`, `types only`), `platform` (as
+  on a screen hit), `screens` (URLs of the screens it wraps on that platform) and `wraps` (how many), `who`, `roles`,
+  `check` (one wrapped screen to open, or `null`), `chain` (layout first, change last)
+- `through_shared_state[]`, `types_only[]`: the same rows as `could_break`, for entry points reached only through a
+  `hubs` file or only through types
 - `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
   `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
   change only through a module they mock, left out of `run`), `guards` (as in [`--tests`](#tests---tests)), `run[]` (`command` with `{files}` or `{files:DIR}`
@@ -225,6 +229,7 @@ that is left out is a number under the same key, so `0` always means none and a 
 - `changed[]`: as above; `skipped`: a count
 - `could_break[]`: `target` (what `waterline --impact` takes to ask about it: a screen's route file, or `entry:NAME`),
   `kind`, `name`, `sure`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
+- `layouts[]`: as in the full answer, without `screens` and `chain`
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: confirmed and inferred only),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
