@@ -134,6 +134,18 @@ With `--tests`, the impact and review answers get a `tests` key:
 - `run[]`: one per `[system.run]` command that matches a test, then one per package for the other tests: `dir` (empty
   for the repo root, where a `[system.run]` command runs), `runner` (the `[system.run]` command as written, else
   `npx vitest run`, `npx jest`, or `null` when none is found), `command` (copyable), `files` (relative to `dir`). Mocked tests are left out; tests that read the source are in.
+- `playwright`: existing Playwright specs that may visit what the change reaches. Suggestions: they are in no other key
+  and no count.
+  - `suggested[]`: `file`, `coverage` (`inferred`: it opens the URL of an affected screen; `configured`: a
+    `[[playwright]]` entry maps it), `visits[]` (`line`, `url` as the spec writes it, `screens`: the affected screens it
+    opens), `routes[]` and `journeys[]` (`journey`, `step`): the mapped ones the change reaches, as written, with the first
+    step it reaches. A configured spec can have `visits` too.
+  - `run[]`: `dir`, `runner`, `command`, `files`, as in `run[]` above; empty when no Playwright setup is found
+  - `unresolved[]`: what a `[[playwright]]` entry names that is not there: `spec`, `kind` (`spec`, `route`, `journey`),
+    `name`, `reason`
+
+A spec that imports the change is confirmed: it is in `direct` or `integration`, and `run[]` has it under its own
+Playwright command.
 
 With `--compact` the rows have no `chain`.
 
@@ -149,7 +161,8 @@ With `--compact` the rows have no `chain`.
 - `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
   `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
   change only through a module they mock, left out of `run`), `run[]` (`command` with `{files}` or `{files:DIR}`
-  filled in, `files` repo-relative, from `[system.run]`)
+  filled in, `files` repo-relative, from `[system.run]`, and Playwright's own command for a spec that imports the
+  change), `playwright` (suggested specs, as in [`--tests`](#tests---tests))
 - `depends_on[]`: database objects and entry points the change uses: `id`, `name`, `kind` (`function`, `table`,
   `column`, `policy`, `trigger`, `view`, `job`, or `entry`), `sure`, `chain` (change first)
 - `depends_through_shared_state[]`: the same rows, for what the change reaches only through a `hubs` file

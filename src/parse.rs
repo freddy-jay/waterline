@@ -480,7 +480,7 @@ pub fn js_text(s: JSStr) -> String {
     js(s)
 }
 
-fn js(s: JSStr) -> String {
+pub fn js(s: JSStr) -> String {
     s.as_str()
         .map_or_else(|| s.display().to_string(), String::from)
 }

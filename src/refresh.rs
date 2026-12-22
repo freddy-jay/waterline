@@ -140,10 +140,10 @@ fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, useful: &HashSet<u32>) 
 
 /// A journey's persona, name and steps: each step's id and the nodes that make it: the screen's route files or the
 /// popup's declarations, and the declaration whose control leads to it from the step before.
-type JourneySteps = (String, String, Vec<(String, Vec<u32>)>);
+pub(crate) type JourneySteps = (String, String, Vec<(String, Vec<u32>)>);
 
 /// Every journey in the journeys file, with the nodes of its steps. A step that names nothing has none.
-fn journey_steps(rep: &Report) -> Result<Vec<JourneySteps>, String> {
+pub(crate) fn journey_steps(rep: &Report) -> Result<Vec<JourneySteps>, String> {
     use crate::surfaces::{self, journeys};
     let path = rep.cfg.root.join(journeys::DEFAULT_FILE);
     if !path.exists() {
@@ -174,7 +174,7 @@ fn journey_steps(rep: &Report) -> Result<Vec<JourneySteps>, String> {
 }
 
 /// The steps of the journey `name` or `persona/name`.
-fn named<'a>(all: &'a [JourneySteps], name: &str) -> Result<&'a [(String, Vec<u32>)], String> {
+pub(crate) fn named<'a>(all: &'a [JourneySteps], name: &str) -> Result<&'a [(String, Vec<u32>)], String> {
     let found: Vec<&JourneySteps> = all.iter().filter(|(p, n, _)| n == name || format!("{p}/{n}") == name).collect();
     match found[..] {
         [] => Err("not a journey in the journeys file".into()),

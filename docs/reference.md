@@ -297,8 +297,47 @@ runs with that command, as in `--impact`; the others get one line per package: `
 nearest `package.json` that depends on one of them. Text lists 20 tests per group; `--all`
 lists every one.
 
-Not seen: end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at
+Not seen: other end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at
 runtime, and source reads of paths built at runtime (`join("src", name)`).
+
+### Playwright specs
+
+A browser test opens a URL and imports none of the app, so it is in none of the groups above. When one may visit what a
+change reaches, `--tests` and `--impact` suggest it apart, and never count it with the tests that run the change:
+
+```text
+  Playwright: 2 existing specs may visit it, not confirmed
+    e2e/finish.spec.ts  configured: mapped to journey reader/Finish a book, step screen:/session
+    e2e/session.spec.ts  inferred: opens /session at line 3
+    a visit can stop at sign-in, or never show the changed part
+    run: npx playwright test e2e/finish.spec.ts e2e/session.spec.ts
+```
+
+- **inferred**: the spec holds a literal `goto("/session")`, and that URL opens a screen that draws the change on web. A
+  full URL counts only on this machine (`http://localhost:3000/session`). The URL and its line are the evidence.
+- **configured**: `waterline.toml` maps the spec to a route or journey the change reaches. Use it for a spec that arrives
+  by clicks, a helper, a login redirect or a URL built at runtime.
+- **confirmed** is a spec that imports the change. It is in the direct or integration group, and runs with Playwright, not
+  vitest or jest.
+
+```toml
+[[playwright]]
+spec = "e2e/finish.spec.ts"
+routes = ["/session"]                  # screen URLs, as --review prints them
+journeys = ["reader/Finish a book"]    # from waterline.journeys.json, by name or persona/name
+```
+
+An entry needs `spec` and at least one route or journey. A spec, route or journey that is not there is listed as one to
+fix. See [Journeys](#journeys) for the journeys file.
+
+A spec is a `*.spec.*` or `*.test.*` file whose `test` comes from `@playwright/test`, directly or through fixture files.
+Specs outside the `sources` are found by a `playwright.config.*` at the root, in a workspace package, or one directory
+below either, in its `testDir`. The command is the `[system.run]` one that matches the spec, else `npx playwright test`,
+run where the nearest `playwright.config.*` is, or the nearest `package.json` that depends on `@playwright/test`. With
+neither, the specs are listed with no command. Hooks and `--brief` never show them.
+
+Not seen: URLs built at runtime (`goto("/post/" + id)`), `goto` calls in helpers, and screens a spec reaches by clicks. Map
+those.
 
 ## Across the system: `--impact`
 
@@ -815,6 +854,8 @@ platforms = ["web", "ios", "android", "native"]
   `pnpm-workspace.yaml` or `package.json` workspaces. Map a package name to the directory containing
   the imported source files.
 - `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
+- `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See
+  [Playwright specs](#playwright-specs).
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
   [Refresh after release](#refresh-after-release).
 

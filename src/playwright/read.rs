@@ -1,0 +1,249 @@
+//! Playwright spec files: which files they are, and the URLs they open with a literal `goto`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+
+use ignore::WalkBuilder;
+use ignore::overrides::OverrideBuilder;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+
+use crate::config::{Config, workspace_packages};
+use crate::parse::{js, static_string};
+use crate::resolve::join;
+
+/// The packages whose `test` is Playwright's.
+const RUNNERS: [&str; 2] = ["@playwright/test", "playwright/test"];
+/// Imports that show a test runs elsewhere.
+const OTHERS: [&str; 6] = ["from 'vitest'", "from \"vitest\"", "from '@jest/globals'", "from \"@jest/globals\"", "from 'bun:test'", "from 'node:test'"];
+const CONFIGS: [&str; 6] = ["ts", "js", "mts", "mjs", "cts", "cjs"];
+const CODE: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "mts"];
+
+/// The path a `goto` opens in the app: a path from the root, or a full URL on this machine, without its query and
+/// hash. None for another site.
+pub fn app_path(url: &str) -> Option<&str> {
+    let path = match url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) {
+        Some(rest) => {
+            let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let host = &rest[..at];
+            let name = host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
+            if !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(&name) {
+                return None;
+            }
+            &rest[at..]
+        }
+        None if url.starts_with('/') && !url.starts_with("//") => url,
+        None => return None,
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    Some(if path.is_empty() { "/" } else { path })
+}
+
+#[derive(Default)]
+struct Reader {
+    /// `goto` calls with a literal URL: (offset, URL).
+    gotos: Vec<(u32, String)>,
+    /// Literal `testDir` values.
+    dirs: Vec<String>,
+    /// A `testDir` that is not literal.
+    dir_unknown: bool,
+}
+
+impl<'a> Visit<'a> for Reader {
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
+            && m.property.name == "goto"
+            && let Some(url) = it.arguments.first().and_then(|a| a.as_expression()).and_then(static_string)
+        {
+            self.gotos.push((it.span.start, url));
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if it.key.static_name().is_some_and(|n| n == "testDir") {
+            match static_string(&it.value) {
+                Some(d) => self.dirs.push(d),
+                None => self.dir_unknown = true,
+            }
+        }
+        walk::walk_object_property(self, it);
+    }
+}
+
+/// The modules a file takes `test` from, by import or re-export.
+fn test_sources(program: &Program) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in &program.body {
+        match s {
+            Statement::ImportDeclaration(d) if d.import_kind.is_value() => {
+                let takes = d.specifiers.iter().flatten().any(|s| match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => s.import_kind.is_value() && s.imported.name() == "test",
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => s.local.name == "test" || s.local.name == "base",
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => false,
+                });
+                if takes {
+                    out.push(js(d.source.value));
+                }
+            }
+            Statement::ExportFromDeclaration(d) if d.export_kind.is_value() && d.specifiers.iter().any(|s| s.local.name() == "test") => {
+                out.push(js(d.source.value));
+            }
+            Statement::ExportAllDeclaration(d) if d.export_kind.is_value() => out.push(js(d.source.value)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn with_program<T>(file: &str, text: &str, f: impl FnOnce(&Program) -> T) -> Option<T> {
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(file)).unwrap_or_default()).parse();
+    (!ret.fatal_error).then(|| f(&ret.program))
+}
+
+/// The literal URLs a file opens: (line, URL as written).
+pub fn gotos(file: &str, text: &str) -> Vec<(u32, String)> {
+    if !text.contains("goto") {
+        return Vec::new();
+    }
+    let mut r = Reader::default();
+    with_program(file, text, |p| r.visit_program(p));
+    let line = |at: u32| text.as_bytes()[..at as usize].iter().filter(|b| **b == b'\n').count() as u32 + 1;
+    r.gotos.into_iter().map(|(at, url)| (line(at), url)).collect()
+}
+
+/// Which files run under Playwright: their `test` comes from it, directly or through fixture files.
+pub struct Specs<'c> {
+    cfg: &'c Config,
+    seen: HashMap<String, bool>,
+}
+
+impl<'c> Specs<'c> {
+    pub fn new(cfg: &'c Config) -> Self {
+        Specs { cfg, seen: HashMap::new() }
+    }
+
+    pub fn is_spec(&mut self, file: &str) -> bool {
+        if let Some(&known) = self.seen.get(file) {
+            return known;
+        }
+        // `split` also gets SQL tests.
+        if !file.rsplit_once('.').is_some_and(|(_, e)| CODE.contains(&e)) {
+            return false;
+        }
+        // A cycle of fixture files that never names Playwright ends here.
+        self.seen.insert(file.to_string(), false);
+        let text = std::fs::read_to_string(self.cfg.root.join(file)).unwrap_or_default();
+        // Most tests name their own runner: no need to parse them.
+        if !text.contains("playwright") && OTHERS.iter().any(|o| text.contains(o)) {
+            return false;
+        }
+        let sources = with_program(file, &text, test_sources).unwrap_or_default();
+        let is = sources.iter().any(|s| RUNNERS.contains(&s.as_str()) || self.local(file, s).is_some_and(|f| self.is_spec(&f)));
+        self.seen.insert(file.to_string(), is);
+        is
+    }
+
+    /// The file a relative or aliased import names, on disk: fixtures are often outside the graph's sources.
+    fn local(&self, from: &str, spec: &str) -> Option<String> {
+        let base = if spec.starts_with('.') {
+            join(from.rsplit_once('/').map_or("", |(d, _)| d), spec)
+        } else {
+            self.cfg.aliases.iter().find_map(|(a, t)| spec.strip_prefix(a.as_str()).map(|rest| join(t, rest)))?
+        };
+        // `./fixtures.js` names `fixtures.ts` too.
+        let stem = base.rsplit_once('.').filter(|(_, e)| CODE.contains(e)).map_or(base.as_str(), |(s, _)| s);
+        std::iter::once(base.clone())
+            .chain(CODE.iter().map(|e| format!("{stem}.{e}")))
+            .chain(CODE.iter().map(|e| format!("{base}/index.{e}")))
+            .find(|f| self.cfg.root.join(f).is_file())
+    }
+}
+
+/// The Playwright config in a directory.
+pub fn config_in(dir: &Path) -> Option<String> {
+    CONFIGS.iter().map(|e| format!("playwright.config.{e}")).find(|f| dir.join(f).is_file())
+}
+
+/// The spec files (`*.spec.*`, `*.test.*`) under the `testDir` of each Playwright config at the root, in a workspace
+/// package, or one directory below either: end-to-end tests are often outside the app, so outside the graph.
+pub fn discover(cfg: &Config) -> Vec<String> {
+    let mut bases: BTreeSet<String> = workspace_packages(&cfg.root).into_iter().map(|(_, d)| d).collect();
+    bases.insert(String::new());
+    bases.insert(cfg.app.clone());
+    let mut dirs = BTreeSet::new();
+    for b in &bases {
+        for e in std::fs::read_dir(cfg.root.join(b)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with('.') && name != "node_modules" && e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.insert(join(b, &name));
+            }
+        }
+    }
+    dirs.extend(bases);
+    let mut tests: BTreeSet<String> = BTreeSet::new();
+    for d in dirs {
+        let Some(name) = config_in(&cfg.root.join(&d)) else { continue };
+        let mut r = Reader::default();
+        if let Ok(text) = std::fs::read_to_string(cfg.root.join(&d).join(&name)) {
+            with_program(&name, &text, |p| r.visit_program(p));
+        }
+        if r.dirs.is_empty() || r.dir_unknown {
+            tests.insert(d);
+        } else {
+            tests.extend(r.dirs.iter().filter(|t| !t.starts_with('/')).map(|t| join(&d, t)));
+        }
+    }
+    let mut out = BTreeSet::new();
+    let mut ignored = OverrideBuilder::new(&cfg.root);
+    for g in &cfg.ignore {
+        // A bad glob has already failed the graph.
+        let _ = ignored.add(&format!("!{g}"));
+    }
+    let Ok(ignored) = ignored.build() else { return Vec::new() };
+    for d in tests {
+        let walker = WalkBuilder::new(cfg.root.join(&d))
+            .overrides(ignored.clone())
+            .filter_entry(|e| e.file_name() != "node_modules")
+            .require_git(false)
+            .build();
+        for e in walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+            let name = e.file_name().to_string_lossy();
+            let code = name.rsplit_once('.').is_some_and(|(_, x)| CODE.contains(&x));
+            if code
+                && (name.contains(".spec.") || name.contains(".test."))
+                && let Ok(rel) = e.path().strip_prefix(&cfg.root)
+            {
+                out.insert(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_in_the_app_only() {
+        assert_eq!(app_path("/session?tab=1#top"), Some("/session"));
+        assert_eq!(app_path("http://localhost:3000/session"), Some("/session"));
+        assert_eq!(app_path("http://127.0.0.1:3000"), Some("/"));
+        assert_eq!(app_path("https://example.com/session"), None);
+        assert_eq!(app_path("https://localhost.example.com/session"), None);
+        assert_eq!(app_path("//example.com/session"), None);
+        assert_eq!(app_path("about:blank"), None);
+        assert_eq!(app_path("session"), None);
+    }
+
+    #[test]
+    fn literal_urls_with_their_lines() {
+        let src = "// page.goto('/no')\nawait page.goto('/a');\nawait (page).goto(`/b`, { timeout: 1 });\npage.goto(`/c/${id}`);\npage.goto('/d/' + id);\npage.goto(url);\nconst s = \"page.goto('/e')\";";
+        assert_eq!(gotos("x.spec.ts", src), [(2, "/a".to_string()), (3, "/b".to_string())]);
+    }
+}
