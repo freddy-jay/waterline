@@ -135,7 +135,7 @@ impl Adapter for Next {
         }
         let mut screens: Vec<RouteScreen> = screens.into_values().collect();
         screens.sort_by(|a, b| a.section.cmp(&b.section).then(a.url.cmp(&b.url)));
-        RouteTable { screens, layouts }
+        RouteTable { screens, layouts, ..Default::default() }
     }
 
     fn opens(&self, link: &str, url: &str) -> bool {

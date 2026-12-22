@@ -26,6 +26,8 @@ pub const MAYBE_LATER: u32 = 1 << 31;
 /// Builder only, like `MAYBE_LATER`: every way of the edge is a dynamic `import()`. The graph lists these edges in
 /// `Graph::lazy`.
 pub const LAZY: u32 = 1 << 30;
+/// Walk only, never stored in an edge: in `skip`, stop at the files of a screen (see `Graph::layouts_mount`).
+const PAGES: u32 = 1 << 29;
 const FLAGS: u32 = TYPE_ONLY | SIDE_EFFECT | LATER | PLATFORM_BITS;
 
 /// The edge flag for a platform guard (`web`, `ios`, `android` or `native`).
@@ -71,6 +73,10 @@ pub struct Graph {
     pub edges: Vec<u32>,
     pub screens: Vec<Screen>,
     pub layouts: Vec<Layout>,
+    /// The layouts import the screens they wrap (a hand-written router), so a change they reach only through a screen
+    /// is the screen's, not theirs.
+    #[serde(default)]
+    pub layouts_mount: bool,
     /// (node, screens a link literal in it opens).
     pub links: Vec<(u32, Vec<u32>)>,
     /// Files that are shared state: a screen reached only through one gets the change as data.
@@ -91,6 +97,8 @@ pub struct Engine<'g> {
     rev: Vec<u32>,
     pub file_nodes: Vec<Vec<u32>>,
     hub: Vec<bool>,
+    /// By file: a screen's own. Filled only with `Graph::layouts_mount`.
+    page: Vec<bool>,
     maybe: FxHashSet<(u32, u32)>,
     screen_of_node: FxHashMap<u32, u32>,
     layout_of_node: FxHashMap<u32, u32>,
@@ -270,6 +278,13 @@ impl<'g> Engine<'g> {
         for &f in &g.hub_files {
             hub[f as usize] = true;
         }
+        let mut page = Vec::new();
+        if g.layouts_mount {
+            page = vec![false; g.files.len()];
+            for &f in g.screens.iter().flat_map(|s| &s.files) {
+                page[f as usize] = true;
+            }
+        }
         let mut screen_of_node = FxHashMap::default();
         for (si, s) in g.screens.iter().enumerate() {
             for &nd in &s.nodes {
@@ -294,6 +309,7 @@ impl<'g> Engine<'g> {
             rev,
             file_nodes,
             hub,
+            page,
             maybe: g.maybe.iter().copied().collect(),
             screen_of_node,
             layout_of_node,
@@ -324,11 +340,11 @@ impl<'g> Engine<'g> {
     /// One walk per platform (web, ios, android), over the edges that run on it, as `reach_by` does for `tier`.
     /// None when `base` (the same walk over all edges) met no platform-limited edge: each platform walk would be
     /// `base` itself.
-    fn per_platform(&self, starts: &[u32], with_types: bool, near: bool, base: &Walk) -> Option<[Walk; 3]> {
+    fn per_platform(&self, starts: &[u32], with_types: bool, near: bool, skip: u32, base: &Walk) -> Option<[Walk; 3]> {
         if !self.limited || !base.limited {
             return None;
         }
-        Some([1u8, 2, 4].map(|p| self.reach_by(starts, with_types, near, 0, p)))
+        Some([1u8, 2, 4].map(|p| self.reach_by(starts, with_types, near, skip, p)))
     }
 
     /// The platforms a whole chain (screen first, as `Walk::chain` gives it) runs on: those its route file and every
@@ -419,8 +435,8 @@ impl<'g> Engine<'g> {
         self.reach_by(starts, with_types, near, 0, 0)
     }
 
-    /// `skip`: also leave out edges with any of these flags (`LATER`). `plat`: when not 0, leave out edges that do not
-    /// run on that platform bit.
+    /// `skip`: also leave out edges with any of these flags (`LATER`), and with `PAGES` every edge into a screen's
+    /// file. `plat`: when not 0, leave out edges that do not run on that platform bit.
     fn reach_by(&self, starts: &[u32], with_types: bool, near: bool, skip: u32, plat: u8) -> Walk {
         self.reach_with(starts, with_types, near, skip, plat, false)
     }
@@ -438,6 +454,9 @@ impl<'g> Engine<'g> {
             let cur = w.order[i];
             i += 1;
             if near && w.parent[&cur] != u32::MAX && self.is_hub(cur) {
+                continue;
+            }
+            if skip & PAGES != 0 && self.page.get(self.g.node_file[cur as usize] as usize) == Some(&true) {
                 continue;
             }
             for (from, flags) in self.dependents(cur) {
@@ -485,15 +504,11 @@ impl<'g> Engine<'g> {
         let mut seen = HashSet::new();
         // The same walks once per platform, over the edges that run on it.
         let by_platform = [
-            self.per_platform(starts, false, true, &near),
-            self.per_platform(starts, false, false, &value),
-            self.per_platform(starts, true, false, &all),
+            self.per_platform(starts, false, true, 0, &near),
+            self.per_platform(starts, false, false, 0, &value),
+            self.per_platform(starts, true, false, 0, &all),
         ];
-        // When a platform draws the change, over its own edges: as `drawn` and `sure`, once per platform.
-        let timed_by_platform = |near: bool| {
-            [1u8, 2, 4].map(|p| (self.reach_by(starts, false, near, LATER, p), self.reach_with(starts, false, near, LATER, p, true)))
-        };
-        let drawn_by_platform = by_platform[0].as_ref().map(|_| timed_by_platform(true));
+        let drawn_by_platform = by_platform[0].as_ref().map(|_| self.timed_by_platform(starts, true, 0));
 
         for ((walk, tier), plats) in [(&near, Tier::Draws), (&value, Tier::Data), (&all, Tier::Types)]
             .into_iter()
@@ -549,37 +564,13 @@ impl<'g> Engine<'g> {
                 }
             }
         }
-        let mut seen_layouts = HashSet::new();
-        // A layout that only runs the change (through a side-effect import) has a timing too: the same walks over
-        // every edge, without events and effects, then without unknown callbacks. Built only when such a layout exists.
-        let near_layouts: HashSet<u32> = near.order.iter().filter_map(|n| self.layout_of_node.get(n).copied()).collect();
-        let runs_any = value.order.iter().any(|n| self.layout_of_node.get(n).is_some_and(|li| !near_layouts.contains(li)));
-        let run_walks = runs_any.then(|| {
-            (self.reach_by(starts, false, false, LATER, 0), self.reach_with(starts, false, false, LATER, 0, true))
-        });
-        let run_by_platform = run_walks.as_ref().and(by_platform[1].as_ref()).map(|_| timed_by_platform(false));
-        for ((walk, tier), plats) in [(&near, Tier::Draws), (&value, Tier::Data)].into_iter().zip(&by_platform) {
-            let (d, s, timed) = match (&run_walks, tier) {
-                (Some((d, s)), Tier::Data) => (d, s, run_by_platform.as_ref()),
-                _ => (&drawn, &sure, drawn_by_platform.as_ref()),
-            };
-            for &nd in &walk.order {
-                if let Some(&li) = self.layout_of_node.get(&nd) {
-                    let mask = self.route_mask(nd, plats.as_ref(), walk);
-                    if mask != 0 && seen_layouts.insert(li) {
-                        let Some((t, chain)) = self.witness(&[nd], mask, (d, s, walk), per(plats.as_ref(), timed)) else {
-                            continue;
-                        };
-                        out.layouts.push(LayoutHit {
-                            layout: li,
-                            platform: mask_label(mask),
-                            timing: t,
-                            chain,
-                            tier,
-                        });
-                    }
-                }
-            }
+        let [near_plats, value_plats, _] = by_platform;
+        let walks = LayoutWalks { near, value, drawn, sure, near_plats, value_plats, timed: drawn_by_platform };
+        // Layouts that import their screens are walked for on their own, stopping at the screens.
+        if !self.g.layouts_mount {
+            out.layouts = self.layout_hits(starts, 0, walks);
+        } else if walks.value.order.iter().any(|n| self.layout_of_node.contains_key(n)) {
+            out.layouts = self.layout_hits(starts, PAGES, self.layout_walks(starts, PAGES));
         }
         out.layouts.sort_by_key(|l| {
             (
@@ -607,6 +598,67 @@ impl<'g> Engine<'g> {
                 }
             }
             out.linked_from.push(Linked { screen: si, from });
+        }
+        out
+    }
+
+    /// When each platform runs the change, over its own edges: without events and effects, then also without unknown
+    /// callbacks.
+    fn timed_by_platform(&self, starts: &[u32], near: bool, skip: u32) -> [(Walk, Walk); 3] {
+        let skip = LATER | skip;
+        [1u8, 2, 4].map(|p| (self.reach_by(starts, false, near, skip, p), self.reach_with(starts, false, near, skip, p, true)))
+    }
+
+    /// The walks `layout_hits` reads, with `skip` added to each.
+    fn layout_walks(&self, starts: &[u32], skip: u32) -> LayoutWalks {
+        let near = self.reach_by(starts, false, true, skip, 0);
+        let value = self.reach_by(starts, false, false, skip, 0);
+        let near_plats = self.per_platform(starts, false, true, skip, &near);
+        LayoutWalks {
+            drawn: self.reach_by(starts, false, true, LATER | skip, 0),
+            sure: self.reach_with(starts, false, true, LATER | skip, 0, true),
+            timed: near_plats.as_ref().map(|_| self.timed_by_platform(starts, true, skip)),
+            value_plats: self.per_platform(starts, false, false, skip, &value),
+            near_plats,
+            near,
+            value,
+        }
+    }
+
+    /// The layouts `w` reaches, each once, with the chain that shows it. `skip` is the one `w` was walked with.
+    fn layout_hits(&self, starts: &[u32], skip: u32, w: LayoutWalks) -> Vec<LayoutHit> {
+        let mut out = Vec::new();
+        let mut seen_layouts = HashSet::new();
+        // A layout that only runs the change (through a side-effect import) has a timing too: the same walks over
+        // every edge, without events and effects, then without unknown callbacks. Built only when such a layout exists.
+        let near_layouts: HashSet<u32> = w.near.order.iter().filter_map(|n| self.layout_of_node.get(n).copied()).collect();
+        let runs_any = w.value.order.iter().any(|n| self.layout_of_node.get(n).is_some_and(|li| !near_layouts.contains(li)));
+        let run_walks = runs_any.then(|| {
+            (self.reach_by(starts, false, false, LATER | skip, 0), self.reach_with(starts, false, false, LATER | skip, 0, true))
+        });
+        let run_by_platform = run_walks.as_ref().and(w.value_plats.as_ref()).map(|_| self.timed_by_platform(starts, false, skip));
+        for ((walk, tier), plats) in [(&w.near, Tier::Draws), (&w.value, Tier::Data)].into_iter().zip([&w.near_plats, &w.value_plats]) {
+            let (d, s, timed) = match (&run_walks, tier) {
+                (Some((d, s)), Tier::Data) => (d, s, run_by_platform.as_ref()),
+                _ => (&w.drawn, &w.sure, w.timed.as_ref()),
+            };
+            for &nd in &walk.order {
+                if let Some(&li) = self.layout_of_node.get(&nd) {
+                    let mask = self.route_mask(nd, plats.as_ref(), walk);
+                    if mask != 0 && seen_layouts.insert(li) {
+                        let Some((t, chain)) = self.witness(&[nd], mask, (d, s, walk), per(plats.as_ref(), timed)) else {
+                            continue;
+                        };
+                        out.push(LayoutHit {
+                            layout: li,
+                            platform: mask_label(mask),
+                            timing: t,
+                            chain,
+                            tier,
+                        });
+                    }
+                }
+            }
         }
         out
     }
@@ -707,6 +759,18 @@ struct Walk {
     order: Vec<u32>,
     /// It followed or met an edge that runs on some platforms only.
     limited: bool,
+}
+
+/// The walks that say which layouts a change reaches and when: `near` for what is drawn, `value` for what only runs.
+/// The per-platform ones are there when an edge limited to some platforms was met.
+struct LayoutWalks {
+    near: Walk,
+    value: Walk,
+    drawn: Walk,
+    sure: Walk,
+    near_plats: Option<[Walk; 3]>,
+    value_plats: Option<[Walk; 3]>,
+    timed: Option<[(Walk, Walk); 3]>,
 }
 
 /// Each platform's (drawn, sure, tier) walks, as `Engine::witness` takes them; none unless both are there.

@@ -1048,6 +1048,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         edges,
         screens,
         layouts,
+        layouts_mount: routes.layouts_mount,
         links: node_links,
         hub_files,
         maybe,

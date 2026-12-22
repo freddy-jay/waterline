@@ -296,7 +296,7 @@ impl Adapter for ReactRouter {
                 l
             })
             .collect();
-        RouteTable { screens, layouts }
+        RouteTable { screens, layouts, ..Default::default() }
     }
 
     fn opens(&self, link: &str, url: &str) -> bool {

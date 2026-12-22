@@ -957,6 +957,11 @@ impl Report<'_> {
                     "sources": c.sources,
                     "routes": if c.adapter == "glob" { None } else { Some(&c.routes) },
                     "screens": if c.adapter == "glob" { Some(&c.screens) } else { None },
+                    "layouts": if c.adapter == "glob" {
+                        c.layouts.iter().map(|l| json!({ "file": l.file, "screens": l.screens.as_ref().map(|(globs, _)| globs) })).collect()
+                    } else {
+                        Value::Null
+                    },
                     "aliases": pairs(&c.aliases),
                     "packages": pairs(&c.packages),
                     "hubs": c.hubs,
@@ -965,7 +970,7 @@ impl Report<'_> {
                 "parse_errors": self.built.parse_errors.iter().map(|(f, e)| json!({ "file": f, "error": e.lines().next().unwrap_or("") })).collect::<Vec<_>>(),
                 "hub_suggestions": self.hub_suggestions().into_iter().map(|(d, n)| json!({ "dir": format!("{d}/"), "files": n })).collect::<Vec<_>>(),
                 "screens": self.built.graph.screens.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
-                "warnings": if self.built.graph.screens.is_empty() { vec![no_screens_hint(c)] } else { vec![] },
+                "warnings": self.built.graph.screens.is_empty().then(|| no_screens_hint(c)).into_iter().chain(crate::routes::glob::problems(&c.layouts, g)).collect::<Vec<_>>(),
             });
             let mut out = out;
             if let Some(s) = crate::system::doctor_json(self) {
@@ -995,6 +1000,10 @@ impl Report<'_> {
         if c.adapter == "glob" {
             let shown = if c.screens.is_empty() { "(defaults)".to_string() } else { c.screens.join(", ") };
             println!("  screens    {shown}");
+            for l in &c.layouts {
+                let globs = l.screens.as_ref().map_or("every screen".to_string(), |(globs, _)| globs.join(", "));
+                println!("  layout     {} wraps {globs}", l.file);
+            }
         } else {
             println!("  routes     {}", c.routes);
         }
@@ -1072,6 +1081,9 @@ impl Report<'_> {
             if more > 0 {
                 println!("  +{more} more (`--doctor --json` lists them all)");
             }
+        }
+        for p in crate::routes::glob::problems(&c.layouts, g) {
+            println!("\n{p}");
         }
         if !c.surfaces.notices.is_empty() {
             println!("\n{}", self.b("Notices"));

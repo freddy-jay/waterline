@@ -46,7 +46,7 @@ pub fn adapter(cfg: &Config) -> Result<Box<dyn Adapter>> {
             app_dir: cfg.routes.clone(),
             root: cfg.root.clone(),
         }),
-        "glob" => Box::new(glob::Globs::new(&cfg.screens)?),
+        "glob" => Box::new(glob::Globs::new(&cfg.screens, &cfg.layouts)?),
         other => {
             bail!("unknown adapter {other:?} (expected expo-router, next, react-router or glob)")
         }
@@ -75,6 +75,8 @@ pub struct RouteLayout {
 pub struct RouteTable {
     pub screens: Vec<RouteScreen>,
     pub layouts: Vec<RouteLayout>,
+    /// The layouts may import the screens they wrap (see `Graph::layouts_mount`).
+    pub layouts_mount: bool,
 }
 
 impl RouteTable {
