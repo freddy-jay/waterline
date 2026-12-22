@@ -169,7 +169,8 @@ Each part comes from the code between the screen and the change, and from what t
   leaves out 600. It is read through constants, named numbers and hooks. A test that cannot be read leaves nothing out.
 - **Language** is the one with the largest locale file (`locales/de.json`, `messages/de/*.json`) when the text is
   translated.
-- **Fields** get the longest value they take, from `maxLength` and the keyboard type.
+- **Fields** get the longest value they take, from `maxLength` and the keyboard type. A visit types only in the fields of its
+  platform: one in `Panel.web.tsx` is left out on a phone. iOS and Android get a visit each when their fields differ.
 - **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it.
 - **Also drawn** lists loading, error, empty, disabled and offline branches of the change.
 - On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024; again only a device that
