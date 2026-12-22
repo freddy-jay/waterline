@@ -499,7 +499,7 @@ fn callers(rep: &Report, g: &Graph, at: At) -> Vec<String> {
     let At::Entry(_) = at else { return Vec::new() };
     let w = g.reach(&nodes_of(rep, at), false, false);
     let all = &rep.built.graph.layouts;
-    let layouts = (0..all.len() as u32).filter(|&l| w.chain(rep, &[all[l as usize].node]).is_some());
+    let layouts = (0..all.len() as u32).filter(|&l| w.chain(rep, &[all[l as usize].node]).is_some_and(|c| layouts::is_own(rep, &c)));
     all_entries(rep)
         .into_iter()
         .filter(|&o| o != at && w.chain(rep, &nodes_of(rep, o)).is_some())

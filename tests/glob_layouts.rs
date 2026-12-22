@@ -53,6 +53,20 @@ fn a_change_in_a_page_is_not_the_layouts() {
 }
 
 #[test]
+fn impact_keeps_a_page_change_to_its_page() {
+    let files = |v: &Value| v["layouts"].as_array().unwrap().iter().map(|l| l["file"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    for file in ["src/pages/home.ts", "src/pages/pricing.ts", "src/price.ts"] {
+        assert!(files(&run("static", &["--impact", file])).is_empty(), "{file}");
+    }
+    assert_eq!(files(&run("static", &["--impact", "src/header.ts"])), ["src/shell.ts"]);
+    // The page's own use of the button is as near as the header's: the chain shown for the shell is the header's.
+    let v = run("static", &["--impact", "src/button.ts"]);
+    assert_eq!(files(&v), ["src/shell.ts"]);
+    let hops = chain(&v["layouts"][0]);
+    assert!(hops.iter().any(|h| h.starts_with("src/header.ts")) && !hops.iter().any(|h| h.starts_with("src/pages/")), "{hops:?}");
+}
+
+#[test]
 fn a_screen_lists_its_layouts() {
     let v = run("static", &["--screen", "src/pages/docs/setup"]);
     assert_eq!(v["screens"][0]["layouts"], json!(["src/shell.ts", "src/docs/frame.ts"]));
