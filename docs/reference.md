@@ -874,6 +874,9 @@ Opens: 4
   its moves leave from it. A component whose only return value is one other component (`PriceEditor` returning just
   `<PriceSheet />`) is looked through, so showing it opens the sheet; not when it has a condition, another element
   or its own state for `visible`.
+- A handler that calls a function of another file (`onPress={() => resumeOrder()}`, one hop through imports) makes
+  that function's navigations too, so they leave from the card or sheet with the button. The function's own edge stays,
+  with no trigger.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
 - A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
   `track/new.tsx` and not `track/[id].tsx`. A link that names a route's own pattern (`pathname: '/track/[id]'`)

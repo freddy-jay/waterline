@@ -120,3 +120,44 @@ fn a_link_held_in_a_const_is_followed() {
     assert_eq!(got[..5], vec![push; 5]);
     assert_eq!(got[5..], [some("Link \"Basket\" link"), None, None]);
 }
+
+#[test]
+fn a_move_through_an_imported_function_leaves_from_the_card_or_sheet_that_calls_it() {
+    let files = [
+        ("waterline.toml", "[surfaces]\nnotices = [\"ui/HomeCards.tsx:cards\"]\n"),
+        ("lib/paths.ts", "export const BASKET = '/basket';\n"),
+        // Through a function of its own file, and a path held in another file. `load` only fetches.
+        (
+            "lib/resume.ts",
+            "import { router } from 'expo-router';\nimport { BASKET } from './paths';\nfunction go() { router.push(BASKET); }\nexport function resumeOrder() { go(); }\nexport const restart = () => router.replace('/basket');\nexport function load() { return fetch('x'); }\n",
+        ),
+        ("lib/index.ts", "export * from './resume';\n"),
+        (
+            "ui/HomeCards.tsx",
+            "import { router } from 'expo-router';\nimport { load, resumeOrder as resume } from '../lib';\nimport * as orders from '../lib/resume';\nfunction DirectCard() { return <Button label=\"Direct\" onPress={() => router.push('/basket')} />; }\nfunction HelperCard() { return <Button label=\"Helper\" onPress={() => resume()} />; }\nfunction NamedCard() { return <Button label=\"Named\" onPress={resume} />; }\nfunction SpaceCard() { const again = () => orders.restart(); return <Button label=\"Space\" onPress={again} />; }\nfunction LoadCard() { return <Button label=\"Load\" onPress={() => load()} />; }\nfunction EffectCard() { useEffect(() => resume(), []); return <Button label=\"Effect\" onPress={() => load()} />; }\nconst cards = { direct: <DirectCard />, helper: <HelperCard />, named: <NamedCard />, space: <SpaceCard />, load: <LoadCard />, effect: <EffectCard /> };\nexport function HomeCards({ kind }) { return cards[kind]; }\n",
+        ),
+        (
+            "ui/PaySheet.tsx",
+            "import { Sheet } from 'ui-kit';\nimport { resumeOrder } from '../lib/resume';\nexport function PaySheet() { return <Sheet><Menu items={[{ label: 'Resume', onPress: () => resumeOrder() }]} /></Sheet>; }\n",
+        ),
+        ("app/index.tsx", "import { HomeCards } from '../ui/HomeCards';\nexport default function Home() { return <HomeCards kind=\"direct\" />; }\n"),
+        ("app/pay.tsx", "import { PaySheet } from '../ui/PaySheet';\nexport default function Pay() { return <PaySheet />; }\n"),
+        ("app/basket.tsx", "export default function Basket() { return null; }\n"),
+    ];
+    let from = ["notice:direct", "notice:helper", "notice:named", "notice:space", "sheet:PaySheet", "notice:load", "notice:effect"];
+    let journeys: Vec<[&str; 2]> = from.iter().map(|s| [*s, "screen:/basket"]).collect();
+    let got = edges("imported-moves", &files, &journeys);
+    assert_eq!(
+        got,
+        [
+            some("Button \"Direct\" push"),
+            some("Button \"Helper\" push"),
+            some("Button \"Named\" push"),
+            some("Button \"Space\" replace"),
+            some("Menu \"Resume\" push"),
+            // Negative controls: a function that does not navigate, and a call no control makes.
+            None,
+            None,
+        ]
+    );
+}
