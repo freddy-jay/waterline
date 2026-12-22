@@ -2016,6 +2016,85 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
 }
 
 #[test]
+fn a_popup_title_held_in_a_const_is_read_as_if_written_in_place() {
+    let dir = std::env::temp_dir().join(format!("waterline-const-titles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "waterline.toml",
+            "[surfaces]\nprimitives = { alert = [\"AlertDialog\"] }\ncalls = { alert = [\"Alert.alert\", \"confirm\"] }\nlocale = \"en.json\"\n",
+        ),
+        ("en.json", r#"{ "order": { "send": "Send this order?", "drop": "Drop this order?" } }"#),
+        ("ui/AlertDialog.tsx", "export function AlertDialog() { return null; }\n"),
+        (
+            "components/asks.tsx",
+            r#"import { Alert } from 'react-native';
+import { SHARED } from './shared';
+const TOP = 'Leave?' as const;
+const SAME = TOP;
+export function askConst() { const title = t('order.drop'); Alert.alert(title); }
+export function askTop() { Alert.alert(SAME); }
+export function askOption() { const title = 'Option?'; confirm({ title, message: 'x' }); }
+export function askPlain() { confirm(TOP); }
+export function askChoice(a) { Alert.alert(a ? t('order.send') : t('order.drop')); }
+export function askLet() { let title = 'One'; title = 'Two'; Alert.alert(title); }
+export function askParam(TOP) { Alert.alert(TOP); }
+export function askImported() { Alert.alert(SHARED); }
+"#,
+        ),
+        ("components/shared.ts", "export const SHARED = 'Shared?';\n"),
+        (
+            "app/index.tsx",
+            r#"import { useState } from 'react';
+import { Alert } from 'react-native';
+import { AlertDialog } from '../ui/AlertDialog';
+export default function Home() {
+  const [open, setOpen] = useState(false);
+  const title = t('order.drop');
+  const askConst = () => { const title = t('order.send'); Alert.alert(title); };
+  return <><Button label="Drop" onPress={() => setOpen(true)} /><Button label="Send" onPress={askConst} /><AlertDialog visible={open} title={title} /></>;
+}
+"#,
+        ),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--surfaces"]);
+    assert_eq!(code, 0, "{v}");
+    let ids: Vec<&str> = v["surfaces"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "alert:Home/Drop this order?",
+            "alert:Home/Send this order?",
+            "alert:askChoice",
+            "alert:askConst/Drop this order?",
+            "alert:askImported",
+            "alert:askLet",
+            "alert:askOption/Option?",
+            "alert:askParam",
+            "alert:askPlain/Leave?",
+            "alert:askTop/Leave?",
+        ],
+        "{v}"
+    );
+
+    // The edge that opens each popup reads the same title.
+    for (id, label) in [("alert:Home/Drop this order?", "Drop"), ("alert:Home/Send this order?", "Send")] {
+        let (v, _) = run_in(&dir, &["--surface", id]);
+        assert_eq!(v["surface"]["opened_by"][0]["trigger"]["label"], label, "{v}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_move_through_an_href_helper_goes_where_the_helper_returns() {
     let dir = std::env::temp_dir().join(format!("waterline-href-helper-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

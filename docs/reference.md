@@ -770,7 +770,9 @@ A spec that matches nothing, or a key that an earlier spec already made, is list
 
 The title of a call is its first argument, or the `title` of an options object; the title of a primitive is its
 `title`. It is read from a plain string or from `t('key')`, resolved through the `locale` file (`t(key)` when it is
-not there). With no such title the id is `<kind>:<Owner>`, one for all of that owner's.
+not there), written in place or held in a `const` of the same file (`const title = t('clear.title')`, in the function
+or at the top level). A title that arrives as a parameter or a prop, is imported, sits in a `let`, or is chosen by a
+condition (`a ? 'Send?' : 'Drop?'`) is not read. With no title the id is `<kind>:<Owner>`, one for all of that owner's.
 
 `--surface` and `--journeys` accept other names for a titled one, as long as only one surface goes by it: the helper
 in place of the owner (`alert:confirmDestructive/Clear?`), the key in place of its text (`alert:Home/t(clear.title)`),

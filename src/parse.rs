@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -764,7 +765,8 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
         }
     }
     b.m.mocks = std::mem::take(&mut lits.mocks);
-    let mut scan = crate::surfaces::scan::Scan::default();
+    let titles = Rc::new(crate::surfaces::titles::Titles::new(nodes, scoping));
+    let mut scan = crate::surfaces::scan::Scan::new(titles.clone());
     scan.visit_program(program);
     for (pos, callee, title) in scan.calls {
         for d in owners(pos) {
@@ -776,7 +778,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
             b.m.decls[d].elements.push((name.clone(), depth, title.clone()));
         }
     }
-    let mut trig = crate::surfaces::triggers::Triggers::default();
+    let mut trig = crate::surfaces::triggers::Triggers::new(titles);
     trig.visit_program(program);
     for (pos, m) in trig.moves() {
         let line = b.line(pos);

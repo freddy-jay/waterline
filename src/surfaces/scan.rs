@@ -4,16 +4,18 @@
 //! object literals held in a `const` (a table of notice cards), at the top level or inside a component. Positions
 //! only: `parse` gives each to the declarations that hold it.
 
+use std::rc::Rc;
+
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::titles::Titles;
 use super::triggers::element_name;
-use crate::parse::static_string;
 
 /// Calls and object keys, with their source position.
 #[derive(Default)]
 pub struct Scan {
-    /// (position, callee as written: `Alert.alert`, `confirm`, its title as `call_title` reads it).
+    /// (position, callee as written: `Alert.alert`, `confirm`, its title as `Titles::call` reads it).
     pub calls: Vec<(u32, String, Option<String>)>,
     /// Every capitalised JSX element: (position, name as written, how many elements and fragments it is inside, its
     /// `title`).
@@ -22,44 +24,17 @@ pub struct Scan {
     /// value draws: `{ unfinished: <ResumeCard /> }`).
     pub objects: Vec<(u32, String, Keys)>,
     depth: u32,
+    titles: Rc<Titles>,
+}
+
+impl Scan {
+    pub fn new(titles: Rc<Titles>) -> Scan {
+        Scan { titles, ..Default::default() }
+    }
 }
 
 /// The keys of an object literal, each with the components its value draws.
 pub type Keys = Vec<(String, Vec<String>)>;
-
-/// The title a call or an element gives its popup: a plain string, or `t('key')` kept as `t(key)` for the locale
-/// to resolve.
-pub fn title_of(e: &Expression) -> Option<String> {
-    let e = e.without_parentheses();
-    static_string(e).or_else(|| super::triggers::translation(e).map(|k| format!("t({k})")))
-}
-
-/// The title of a call: its first argument as `title_of` reads it, or the `title` of an options object
-/// (`confirmDestructive({ title, message })`).
-pub fn call_title(first: Option<&Expression>) -> Option<String> {
-    let e = first?.without_parentheses();
-    title_of(e).or_else(|| match e {
-        Expression::ObjectExpression(o) => o.properties.iter().find_map(|p| match p {
-            ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|k| k.as_str() == Some("title")) => {
-                title_of(&p.value)
-            }
-            _ => None,
-        }),
-        _ => None,
-    })
-}
-
-/// The `title` of an element, as `title_of` reads it.
-pub fn element_title(o: &JSXOpeningElement) -> Option<String> {
-    o.attributes.iter().find_map(|a| match a {
-        JSXAttributeItem::Attribute(a) if matches!(&a.name, JSXAttributeName::Identifier(i) if i.name == "title") => match &a.value {
-            Some(JSXAttributeValue::StringLiteral(s)) => Some(crate::parse::js_text(s.value)),
-            Some(JSXAttributeValue::ExpressionContainer(c)) => c.expression.as_expression().and_then(title_of),
-            _ => None,
-        },
-        _ => None,
-    })
-}
 
 /// Callees never worth keeping: translation and module calls take a string but open nothing.
 const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
@@ -78,7 +53,7 @@ pub fn callee(e: &Expression) -> Option<String> {
 impl<'a> Visit<'a> for Scan {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Some(name) = callee(&it.callee).filter(|n| !SKIP.contains(&n.as_str())) {
-            let title = call_title(it.arguments.first().and_then(|a| a.as_expression()));
+            let title = self.titles.call(it.arguments.first().and_then(|a| a.as_expression()));
             // A call with no string first argument is kept only as a member call (`Alert.alert(t('x'))`): a plain
             // `f(x)` is too common to keep.
             if title.is_some() || name.contains('.') {
@@ -91,7 +66,7 @@ impl<'a> Visit<'a> for Scan {
     fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
         let o = &it.opening_element;
         if let Some(name) = element_name(&o.name).filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())) {
-            let title = element_title(o);
+            let title = self.titles.element(o);
             self.elements.push((it.span.start, name, self.depth, title));
         }
         self.depth += 1;
