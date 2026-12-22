@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, WHOLE, label_has};
 use serde_json::{Value, json};
 
+use crate::actions::Actions;
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
 use crate::scope::Left;
 
@@ -27,6 +28,8 @@ struct Pick {
     screen: u32,
     platform: Option<String>,
     covers: Vec<usize>,
+    /// The changed store actions it runs, by their place in `Actions::list`.
+    runs: Vec<usize>,
     /// Tests that split the items it covers into states that never draw together (see `states`).
     splits: Vec<crate::states::Split>,
 }
@@ -75,7 +78,7 @@ impl Report<'_> {
     /// Rows of one file whose impact is the same become one row. The key is what the row reports: the screens drawn
     /// on which platforms and when, the drawing layouts, the data screens, and (only when nothing else is reached) the
     /// types screens.
-    fn merge(&self, seen: &crate::states::Seen, items: Vec<Item>) -> Vec<Item> {
+    fn merge(&self, seen: &crate::states::Seen, items: Vec<Item>, actions: &Actions) -> Vec<Item> {
         type Key = (u32, Vec<(u32, u8, Option<String>)>, Vec<u32>, Vec<u32>, Vec<u32>);
         let ids = |v: Vec<u32>| v.into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let key = |it: &Item| -> Key {
@@ -98,6 +101,11 @@ impl Report<'_> {
                 continue;
             }
             it.draws = vec![it.impact.draws.clone()];
+            // A store with a changed action keeps its own row.
+            if actions.concerns(it.node) {
+                out.push(it);
+                continue;
+            }
             match at.entry(key(&it)) {
                 // Two declarations a screen draws in different states stay two rows, so the review can name each.
                 std::collections::btree_map::Entry::Occupied(e) if !self.split_apart(seen, &out[*e.get()].draws, &it.impact.draws) => {
@@ -163,15 +171,16 @@ impl Report<'_> {
     /// Per platform (`ios`, `android`, `web`): a small set of screens (greedy, not always the smallest) that together
     /// draw every changed declaration that reaches a screen on it. A hit counts only when its platform label includes
     /// the platform, so a screen reached by one of two twin files never stands in for the other. Each entry: screen,
-    /// the platform of its hit for the first item it covers, the items it covers.
-    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item]) -> Vec<(&'static str, Vec<Pick>)> {
+    /// the platform of its hit for the first item it covers, the items it covers. A store changed only in its actions is
+    /// covered by no screen that draws it: a screen that calls each action is picked instead, first of all.
+    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions) -> Vec<(&'static str, Vec<Pick>)> {
         let broad: Vec<bool> = items.iter().map(|it| self.is_broad(it)).collect();
         ["ios", "android", "web"]
             .into_iter()
             .map(|plat| {
                 let mut covers: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
                 let mut hit_platform: BTreeMap<(u32, usize), Option<String>> = BTreeMap::new();
-                for (i, it) in items.iter().enumerate() {
+                for (i, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
                     for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
                         covers.entry(h.screen).or_default().insert(i);
                         hit_platform.insert((h.screen, i), h.platform.clone());
@@ -179,7 +188,10 @@ impl Report<'_> {
                 }
                 // Broad items (many screens show them) do not drive the pick: cover the others first.
                 let mut left: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| !broad[i]).collect();
-                let mut out = Vec::new();
+                let mut out = self.callers_to_open(actions, plat, &covers, &mut left);
+                for p in out.iter_mut().filter(|p| !p.covers.is_empty()) {
+                    p.platform = hit_platform[&(p.screen, p.covers[0])].clone();
+                }
                 while !left.is_empty() {
                     let Some((&s, set)) =
                         covers.iter().max_by_key(|(s, c)| (c.intersection(&left).count(), std::cmp::Reverse(**s)))
@@ -194,12 +206,12 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, splits: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new() });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
                 for &i in rest.clone().iter() {
-                    if let Some(p) = out.iter_mut().find(|p| covers[&p.screen].contains(&i)) {
+                    if let Some(p) = out.iter_mut().find(|p| covers.get(&p.screen).is_some_and(|c| c.contains(&i))) {
                         p.covers.push(i);
                         p.covers.sort_unstable();
                         p.platform = hit_platform[&(p.screen, p.covers[0])].clone();
@@ -220,12 +232,12 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, splits: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new() });
                 }
                 // A change that reaches only layouts is covered by a picked screen one of its layouts wraps.
                 let g = &self.built.graph;
                 for (i, it) in items.iter().enumerate() {
-                    if !it.impact.draws.is_empty() {
+                    if !it.impact.draws.is_empty() || replaced(it, actions) {
                         continue;
                     }
                     let wraps = |screen: u32| {
@@ -260,11 +272,41 @@ impl Report<'_> {
             .collect()
     }
 
+    /// The screens to open for the changed store actions on a platform: greedy, the screen that runs the most of them,
+    /// then the one that also shows the most of `left` (taken out of it), then the shortest way to a caller.
+    fn callers_to_open(&self, actions: &Actions, plat: &str, covers: &BTreeMap<u32, BTreeSet<usize>>, left: &mut BTreeSet<usize>) -> Vec<Pick> {
+        type Runs<'h> = BTreeMap<usize, &'h crate::actions::Hit>;
+        let mut runs: BTreeMap<u32, Runs> = BTreeMap::new();
+        for (a, action) in actions.list.iter().enumerate() {
+            for h in action.hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
+                runs.entry(h.screen).or_default().entry(a).or_insert(h);
+            }
+        }
+        let mut todo: BTreeSet<usize> = runs.values().flat_map(|r| r.keys().copied()).collect();
+        let mut out = Vec::new();
+        while !todo.is_empty() {
+            let rank = |(s, r): &(&u32, &Runs)| {
+                let new: Vec<_> = r.iter().filter(|(a, _)| todo.contains(a)).map(|(_, h)| h.chain.len()).collect();
+                let also = covers.get(*s).map_or(0, |c| c.intersection(left).count());
+                (new.len(), also, std::cmp::Reverse((new.iter().sum::<usize>(), **s)))
+            };
+            let Some((&screen, r)) = runs.iter().max_by_key(rank) else { break };
+            let new: Vec<usize> = r.keys().copied().filter(|a| todo.remove(a)).collect();
+            if new.is_empty() {
+                break;
+            }
+            let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
+            left.retain(|i| !shows.contains(i));
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new() });
+        }
+        out
+    }
+
     /// Items that reach no screen but reach a layout, and no screen picked above sits under that layout.
-    fn uncovered<'a>(&self, items: &'a [Item], verify: &[(&str, Vec<Pick>)]) -> Vec<&'a Item> {
+    fn uncovered<'a>(&self, items: &'a [Item], verify: &[(&str, Vec<Pick>)], actions: &Actions) -> Vec<&'a Item> {
         let covered = |i: usize| verify.iter().any(|(_, picks)| picks.iter().any(|p| p.covers.contains(&i)));
         (0..items.len())
-            .filter(|&i| items[i].impact.draws.is_empty() && !items[i].impact.layouts.is_empty() && !covered(i))
+            .filter(|&i| items[i].impact.draws.is_empty() && !items[i].impact.layouts.is_empty() && !covered(i) && !replaced(&items[i], actions))
             .map(|i| &items[i])
             .collect()
     }
@@ -336,7 +378,7 @@ impl Report<'_> {
     }
 
     /// The rows of a review: one per changed declaration or whole changed file, the widest first, alike ones merged.
-    fn items(&self, seen: &crate::states::Seen, starts: &[u32], changed: &[Changed]) -> Vec<Item> {
+    fn items(&self, seen: &crate::states::Seen, starts: &[u32], changed: &[Changed], actions: &Actions) -> Vec<Item> {
         let g = &self.built.graph;
         // A whole changed file is one item; a file changed in places gives one item per changed declaration.
         let whole: BTreeSet<&str> = changed.iter().filter(|c| c.names.is_none()).map(|c| c.file.as_str()).collect();
@@ -352,22 +394,37 @@ impl Report<'_> {
             .collect();
         // Widest first.
         items.sort_by_key(|it| (std::cmp::Reverse(it.impact.draws.len()), it.node));
-        self.merge(seen, items)
+        self.merge(seen, items, actions)
     }
 
     /// The screens to open to see a change, for `--scenarios`: the ones the review picks, or only the one at `on`. With
     /// the ids of the changes that no screen draws.
-    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>) -> (Vec<crate::scenarios::Open>, Vec<String>) {
+    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>, actions: &Actions) -> (Vec<crate::scenarios::Open>, Vec<String>) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
-        let items = self.items(&seen, starts, changed);
-        let picks: Vec<(&'static str, Vec<(u32, Vec<usize>)>)> = match on {
-            None => self.to_verify(&seen, &items).into_iter().map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers)).collect())).collect(),
+        let items = self.items(&seen, starts, changed, actions);
+        type Open = (u32, Vec<usize>, Vec<usize>);
+        let picks: Vec<(&'static str, Vec<Open>)> = match on {
+            None => {
+                let v = self.to_verify(&seen, &items, actions).into_iter();
+                v.map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers, p.runs)).collect())).collect()
+            }
             Some(url) => ["ios", "android", "web"]
                 .into_iter()
                 .map(|plat| {
                     let mut v: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-                    for (i, it) in items.iter().enumerate() {
+                    let mut runs: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                    for (i, a) in actions.list.iter().enumerate() {
+                        for h in a.hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
+                            let s = &g.screens[h.screen as usize];
+                            let of = runs.entry(h.screen).or_default();
+                            if (s.url == url || s.id == url) && !of.contains(&i) {
+                                of.push(i);
+                                v.entry(h.screen).or_default();
+                            }
+                        }
+                    }
+                    for (i, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
                         for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
                             let s = &g.screens[h.screen as usize];
                             let of = v.entry(h.screen).or_default();
@@ -377,13 +434,14 @@ impl Report<'_> {
                         }
                     }
                     // One URL shown in several tab stacks is one screen to open.
-                    (plat, v.into_iter().filter(|x| !x.1.is_empty()).take(1).collect())
+                    let open = v.into_iter().map(|(s, covers)| (s, covers, runs.remove(&s).unwrap_or_default()));
+                    (plat, open.filter(|x| !x.1.is_empty() || !x.2.is_empty()).take(1).collect())
                 })
                 .collect(),
         };
         let mut out: Vec<crate::scenarios::Open> = Vec::new();
         for (plat, list) in picks {
-            for (screen, covers) in list {
+            for (screen, covers, runs) in list {
                 let (mut ids, mut changes, mut chains) = (Vec::new(), Vec::new(), Vec::new());
                 let shortest = |draws: &[waterline_core::Hit]| {
                     let hits = draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
@@ -404,6 +462,13 @@ impl Report<'_> {
                         chains.push(shortest(draws).unwrap_or_default());
                     }
                 }
+                // An action shows where it is called: the caller stands for the change.
+                for a in runs.iter().map(|&a| &actions.list[a]) {
+                    let hit = a.hits.iter().find(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
+                    ids.push(a.id(self));
+                    changes.push(hit.map(|h| vec![a.callers[h.caller].node]).unwrap_or_default());
+                    chains.push(hit.map(|h| h.chain.clone()).unwrap_or_default());
+                }
                 match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains) {
                     Some(o) => o.platforms.push(plat),
                     None => out.push(crate::scenarios::Open {
@@ -418,8 +483,9 @@ impl Report<'_> {
         }
         let none = items
             .iter()
-            .filter(|it| it.impact.draws.is_empty())
+            .filter(|it| it.impact.draws.is_empty() && !replaced(it, actions))
             .flat_map(|it| if it.whole_file { vec![self.row_id(it)] } else { it.members.iter().map(|&n| self.decl_id(n)).collect() })
+            .chain(actions.gaps(self))
             .collect();
         (out, none)
     }
@@ -427,8 +493,9 @@ impl Report<'_> {
     pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
-        let items = self.items(&seen, starts, changed);
-        let verify = self.to_verify(&seen, &items);
+        let actions = &extra.actions;
+        let items = self.items(&seen, starts, changed, actions);
+        let verify = self.to_verify(&seen, &items, actions);
         // Why: the shortest chain on the screen picked to check it, so the report shows the path the reviewer opens.
         // The native set first, then web.
         let checked_on = |i: usize| verify.iter().flat_map(|(_, picks)| picks).find(|p| p.covers.contains(&i)).map(|p| p.screen);
@@ -445,6 +512,8 @@ impl Report<'_> {
         let decls_json = |it: &Item| -> Vec<Value> {
             it.members.iter().map(|&n| json!({ "id": self.decl_id(n), "name": self.item_name(n), "line": self.line_of(n) })).collect()
         };
+
+        let runs_json = |p: &Pick| json!(p.runs.iter().map(|&a| actions.list[a].id(self)).collect::<Vec<_>>());
 
         if compact {
             let row_json = |it: &Item| {
@@ -480,13 +549,16 @@ impl Report<'_> {
                         "url": g.screens[p.screen as usize].url,
                         "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
                     });
+                    if !p.runs.is_empty() {
+                        v["runs"] = runs_json(p);
+                    }
                     if !p.splits.is_empty() {
                         v["states"] = self.splits_json(&items, p, true);
                     }
                     v
                 }).collect()))).collect::<serde_json::Map<String, Value>>(),
                 "verify_same": same_on_all(&verify),
-                "uncovered": self.uncovered(&items, &verify).iter().map(|it| json!({
+                "uncovered": self.uncovered(&items, &verify, actions).iter().map(|it| json!({
                     "id": self.row_id(it),
                     "layouts": it.impact.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
@@ -550,6 +622,9 @@ impl Report<'_> {
                                 "platform": p.platform,
                                 "covers": p.covers.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>(),
                             });
+                            if !p.runs.is_empty() {
+                                v["runs"] = runs_json(p);
+                            }
                             if !p.splits.is_empty() {
                                 v["states"] = self.splits_json(&items, p, false);
                             }
@@ -560,7 +635,7 @@ impl Report<'_> {
                 })
                 .collect();
             let uncovered_json: Vec<Value> = self
-                .uncovered(&items, &verify)
+                .uncovered(&items, &verify, actions)
                 .iter()
                 .map(|it| {
                     json!({
@@ -633,7 +708,7 @@ impl Report<'_> {
         }
         if verify.iter().any(|(_, picks)| !picks.is_empty()) {
             // Platforms with the same set share a line.
-            let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone())).collect::<Vec<_>>();
+            let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone())).collect::<Vec<_>>();
             let mut sets: Vec<(Vec<&str>, &Vec<Pick>)> = Vec::new();
             for (plat, picks) in &verify {
                 match sets.iter_mut().find(|(_, p)| key(p) == key(picks)) {
@@ -645,7 +720,8 @@ impl Report<'_> {
             let n = verify.iter().flat_map(|(_, picks)| picks.iter().map(|p| p.screen)).collect::<BTreeSet<_>>().len();
             let states = verify.iter().any(|(_, picks)| picks.iter().any(|p| !p.splits.is_empty()));
             let in_states = if states { ", some in more than one state" } else { "" };
-            println!("\n{}", self.b(&format!("What to check: {} the changes that reach a screen{in_states}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
+            let what = if actions.has_gaps() { "some of the changes" } else { "the changes that reach a screen" };
+            println!("\n{}", self.b(&format!("What to check: {} {what}{in_states}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
             for (names, picks) in sets {
                 let label = if names.len() == verify.len() { "all platforms".to_string() } else { names.join(", ") };
                 let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
@@ -653,7 +729,12 @@ impl Report<'_> {
                 for p in picks {
                     let labels = self.labels(&items, &p.covers);
                     let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", labels[&i], self.broad_tag(&items[i]))).collect();
-                    println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                    if !names.is_empty() {
+                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                    }
+                    for &a in &p.runs {
+                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));
+                    }
                     for sp in &p.splits {
                         println!("      2 states: {}", self.split_text(&labels, sp));
                     }
@@ -663,7 +744,7 @@ impl Report<'_> {
                 }
             }
         }
-        let uncovered = self.uncovered(&items, &verify);
+        let uncovered = self.uncovered(&items, &verify, actions);
         if !uncovered.is_empty() {
             println!("\n{}", self.b("Not covered by these screens"));
             for it in uncovered {
@@ -697,9 +778,14 @@ impl Report<'_> {
     }
 }
 
+/// A store row that no screen covers by drawing it: only its actions changed.
+fn replaced(it: &Item, actions: &Actions) -> bool {
+    !it.whole_file && actions.replaces(it.node)
+}
+
 /// All three platforms list the same screens and none is platform-limited: read one list.
 fn same_on_all(verify: &[(&str, Vec<Pick>)]) -> bool {
-    let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone())).collect::<Vec<_>>();
+    let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone())).collect::<Vec<_>>();
     verify.iter().all(|(_, picks)| key(picks) == key(&verify[0].1) && picks.iter().all(|p| p.platform.is_none()))
 }
 

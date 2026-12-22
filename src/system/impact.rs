@@ -500,7 +500,7 @@ fn commands(rep: &Report, files: Vec<String>) -> Vec<(String, Vec<String>)> {
     out
 }
 
-pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
+pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate::actions::Actions, &[u32])) {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
@@ -639,7 +639,11 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     }
     imp.playwright.text(rep, all, "  ", limit);
     let checks: Vec<String> = runs.iter().filter(|h| !matches!(h.at, At::Screen(_))).map(|h| check(rep, h.at)).collect();
-    let screen_checks: Vec<String> = screens.iter().map(|h| name_of(rep, h.at)).collect();
+    // Opening a screen that only reads a store does not run its changed action: name the ones that call it.
+    let screen_checks: Vec<String> = match actions.0.screens(rep, actions.1) {
+        Some(urls) => urls,
+        None => screens.iter().map(|h| name_of(rep, h.at)).collect(),
+    };
     if !checks.is_empty() || !screen_checks.is_empty() {
         println!("  {}", rep.b("by hand:"));
         for c in checks.iter().take(limit) {

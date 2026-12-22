@@ -835,12 +835,12 @@ pub fn parse(path: &Path, text: &str) -> Module {
 }
 
 /// `onPress`, `onChange`, ...: a prop or key that names an event handler.
-fn is_handler_name(n: &str) -> bool {
+pub(crate) fn is_handler_name(n: &str) -> bool {
     n.strip_prefix("on").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
 /// Calls whose function argument runs later, not while the component draws.
-const LATER_CALLS: [&str; 9] = [
+pub(crate) const LATER_CALLS: [&str; 9] = [
     "useEffect",
     "useLayoutEffect",
     "useInsertionEffect",

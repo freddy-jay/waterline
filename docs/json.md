@@ -72,6 +72,8 @@ waterline prints is named here, so this list cannot fall behind the code.
     `test` (as written, without a leading `!`), `line` (of the test), `when_true` and `otherwise` (the rows drawn on
     each side: `id`, and `line` of the reference), `site` (the declaration that holds the test: `id`, `file`). Which
     side a platform or a screen width shows is not known.
+  - `runs` (only when there are some): ids of the changed store actions a caller on this screen runs (see
+    [Changed store actions](#changed-store-actions)). A store changed only in its actions is in no `covers`.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
   `layouts` (layout hits)
@@ -85,10 +87,28 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `changed[]`: `id`, `file`, `declarations` (`id`, `name`, `line`), `timing`, `draws`, `url_count`, `urls`,
   `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`
 - `verify`: `ios`, `android`, `web`, each a list of `url`, `covers` (row ids)
+  - `runs`: as in the review
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `skipped`: a count
+
+## Changed store actions
+
+When a change is inside an action of a Zustand store, or a target names one (`store.ts:useBag.add`), the impact, review
+and `--impact` answers get an `actions` key:
+
+- `checks`: always `invocation`: a visit to a listed screen checks that the action runs, not what it changes elsewhere
+- `list[]`, one per action:
+  - `id` (`store.ts:useBag.add`), `declaration` (the store, or the slice that holds it), `action`, `line`
+  - `status`: `called`, or `unresolved` when no screen is known to call it; `why` then says why, else `null`
+  - `callers[]`: `id`, `line`, `handler` (`onPress` when it is handed to an event, else `null`), `through` (the actions
+    and hooks between the caller and this action, the caller's side first)
+  - `screens[]`: `screen`, `platform`, `timing`, `caller` (an id), `chain` (screen first, store last). Compact: the first
+    ten as `url`, `caller`, with `screens_more`
+  - `not_followed[]`: places that may run it and could not be followed: `id`, `line`, `why`
+
+When the changed lines of a store cannot be matched to an action, its entry has `action: null` and is `unresolved`.
 
 ## Compare: `waterline --review --compare A B`
 
@@ -116,7 +136,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `roles_in_source`: roles the code compares with, when `[verify]` lists none
 - `left_out[]`: `url`, `switches`: layout switches past the limit, not checked
 - `never_shown[]`: `url`, `platforms`: where a test the change needs always fails on that screen, so no visit is planned
-- `uncovered`: ids of the changes no screen draws
+- `uncovered`: ids of the changes no screen draws, and of the changed store actions no screen is known to call
 - `skipped[]`: `file`, `reason`
 
 ## Tests: `--tests`
