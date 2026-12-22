@@ -4,6 +4,7 @@ mod actions;
 mod architecture;
 mod base;
 mod branches;
+mod built;
 mod cache;
 mod compare;
 mod config;
@@ -182,6 +183,11 @@ struct Cli {
     /// With --scenarios: write the phone and tablet visits as Maestro flows to this directory. Runs nothing.
     #[arg(long, value_name = "DIR", requires = "scenarios")]
     maestro: Option<PathBuf>,
+    /// Compare two folders a build of the site wrote, OLD and NEW: the pages whose text, title, address, images or markup
+    /// changed, the same change on many pages once, a few pages to open that show them all, and the changed files the
+    /// pages name. Reads only the folders: any site generator, no config. Works with --json and --all.
+    #[arg(long, value_names = ["OLD", "NEW"], num_args = 2, conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "impact", "scenarios", "surfaces", "surface", "journeys", "fail_over"])]
+    built: Option<Vec<PathBuf>>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
     repo: Option<PathBuf>,
@@ -290,6 +296,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // The base goes to git as a revision: one that starts with `-` would be read as an option.
     if let Some(d) = cli.diff.as_deref().filter(|d| d.starts_with('-')) {
         bail!("--diff {d}: not a revision");
+    }
+    if let Some([old, new]) = cli.built.as_deref() {
+        let built = built::run(old, new)?;
+        if cli.json { built.json(cli.all) } else { built.text(cli.all) }
+        return Ok(ExitCode::SUCCESS);
     }
     let mut root = repo_root(&cli)?;
     let hook = match cli.cmd {

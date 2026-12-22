@@ -137,6 +137,26 @@ When the changed lines of a store cannot be matched to an action, its entry has 
   screen's `platform` in a group is the platforms that group holds it on: a screen can be in `a_only` for
   `ios` and in `b_only` for `web`. A group with no screen has `screens: 0` and an empty `list`.
 
+## Built pages: `waterline --built OLD NEW`
+
+- `old`, `new`: the folders as given
+- `compared`: how many pages both builds have (a moved page counts). `changed`: how many of them differ. `files_only`:
+  how many differ only in a file they name
+- `changes[]`, each a set of differences found on exactly the same pages, the widest first:
+  - `id`: a number, used in `covers`
+  - `kinds`: `title`, `description`, `address` (canonical link, `og:url`, `hreflang` links), `share_text`,
+    `share_image`, `text`, `image`, `structured_data` (JSON-LD), `order` (the same parts in another order), `markup`,
+    `inline_style`, `inline_script`
+  - `page_count`, `urls` (the first ten; every one with `--all`), `urls_more`
+  - `pieces[]` (the first ten; every one with `--all`), `pieces_more`: `kind`, `name` (which head value: `og:title`,
+    `canonical`; else `null`), `before`, `after`. One of them is `null` when nothing took its place. A value over 300
+    characters is cut around the first difference, with `…`; `--all` prints it whole
+- `check[]`: the pages to open to see every change: `url`, `file` (in the new build), `covers` (ids)
+- `added`, `removed`: URLs. `moved[]`: `from`, `to`, `title` (the one title both pages have)
+- `files[]`: changed files that pages name: `kind` (`style`, `script`, `file`), `before`, `after` (the same path when only
+  the bytes changed; `null` when it is newly named or no longer named), `page_count`, `urls`, `urls_more`
+- `unnamed_files`: paths of changed files no page names (`sitemap.xml`, a script another script loads)
+
 ## Scenarios: `waterline --scenarios`
 
 - `commit`, `files[]` (`file`, `note`)
