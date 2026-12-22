@@ -9,6 +9,7 @@ mod config;
 mod conflicts;
 mod diff;
 mod graph;
+mod guards;
 mod hook;
 mod html;
 mod init;
@@ -418,8 +419,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         diff_dirs.extend(sys.dirs());
     }
     let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
-    let (touched, mut left) = match &diff_arg {
-        Some(base) => diff::touched_and_left(&root, &diff::merge_base(&root, base), &diff_dirs)?,
+    let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
+    let (touched, mut left) = match &since {
+        Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs)?,
         None => Default::default(),
     };
 
@@ -601,6 +603,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         (s, c)
     };
     let actions = if cli.brief { Default::default() } else { actions::find(&rep, &changed, &touched)? };
+    // `[[guard]]` rules read changed lines, not declarations: files outside the graph and deleted files count too.
+    let guards = if cli.tests || cli.impact {
+        guards::find(&rep, since.as_deref(), &changed)?
+    } else {
+        guards::Guards::default()
+    };
     if cli.impact {
         let is_test = |f: &str| config::is_test_file(f);
         let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
@@ -617,7 +625,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             shown.join("  ")
         };
-        let imp = system::impact::find(&rep, &starts);
+        let imp = system::impact::find(&rep, &starts, guards);
         if cli.json {
             let mut v = system::impact::json(&rep, &imp);
             if let Some(a) = actions.json(&rep, false) {
@@ -667,7 +675,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // With --tests the graph holds test files: they get the tests section, not rows of their own.
-    let tests = cli.tests.then(|| test_reach::find(&rep, &starts));
+    let tests = cli.tests.then(|| test_reach::find(&rep, &starts, guards));
     let (starts, changed) = if cli.tests {
         let is_test = |f: &str| config::is_test_file(f);
         let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();

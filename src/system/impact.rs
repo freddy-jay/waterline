@@ -73,6 +73,8 @@ pub struct Impact {
     pub mocked: Vec<TestHit>,
     /// Playwright specs that visit what the change reaches: suggestions, in no count.
     pub playwright: crate::playwright::Suggestions,
+    /// Tests that `[[guard]]` rules require for this change.
+    pub guards: crate::guards::Guards,
     /// The test files in the graph (code and SQL), for "N of M".
     pub test_total: usize,
 }
@@ -263,7 +265,7 @@ fn sure_of(rep: &Report, nodes: &[u32], walks: [(&Reach, Sure); 4]) -> Option<(S
     walks.into_iter().find_map(|(w, sure)| w.chain(rep, nodes).map(|c| (sure, c)))
 }
 
-pub fn find(rep: &Report, starts: &[u32]) -> Impact {
+pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impact {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
@@ -365,9 +367,9 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     tests.sort_by_key(|t| (t.sure, t.chain.len(), t.node));
     mocked.sort_by_key(|t| (t.chain.len(), t.node));
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
-    let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
+    let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, starts, &confirmed);
-    Impact { hits, depends, unknown, tests, mocked, playwright, test_total }
+    Impact { hits, depends, unknown, tests, mocked, playwright, guards, test_total }
 }
 
 fn kind_rank(rep: &Report, at: At) -> u8 {
@@ -500,6 +502,17 @@ fn commands(rep: &Report, files: Vec<String>) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// The files of `tests`, then the ones guards require, each once.
+fn to_run<'a>(rep: &Report, imp: &Impact, tests: impl Iterator<Item = &'a TestHit>) -> Vec<String> {
+    let mut files: Vec<String> = tests.map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
+    for f in imp.guards.tests(rep) {
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    files
+}
+
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate::actions::Actions, &[u32])) {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
@@ -630,7 +643,8 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             println!("      {}", rep.d(&format!("+{} more (--all lists them)", imp.mocked.len() - 4)));
         }
     }
-    let files: Vec<String> = imp.tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
+    imp.guards.text(rep, all);
+    let files = to_run(rep, imp, imp.tests.iter().filter(|t| t.sure <= Sure::Inferred));
     for (line, _) in commands(rep, files) {
         println!("    {} {line}", rep.d("run:"));
     }
@@ -734,7 +748,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
             "chain": rep.hops_json(&d.chain),
         })
     };
-    let files: Vec<String> = imp.tests.iter().map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
+    let files = to_run(rep, imp, imp.tests.iter());
     json!({
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(hit).collect::<Vec<_>>(),
         "through_shared_state": imp.hits.iter().filter(|h| h.sure == Sure::Shared).map(hit).collect::<Vec<_>>(),
@@ -751,6 +765,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
                 "mock": t.mock.map(|m| rep.decl_id(m)),
                 "chain": rep.hops_json(&t.chain),
             })).collect::<Vec<_>>(),
+            "guards": imp.guards.json(rep),
             "playwright": imp.playwright.json(rep),
             "run": commands(rep, files).into_iter().map(|(c, f)| json!({ "command": c, "files": f })).collect::<Vec<_>>(),
         },

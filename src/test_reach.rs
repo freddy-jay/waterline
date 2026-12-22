@@ -35,6 +35,8 @@ pub struct Tests {
     pub reads: Vec<crate::reads_source::Read>,
     /// Playwright specs that visit what the change reaches: suggestions, in no count.
     pub playwright: crate::playwright::Suggestions,
+    /// Tests that `[[guard]]` rules require for this change.
+    pub guards: crate::guards::Guards,
     pub total: usize,
 }
 
@@ -79,7 +81,7 @@ fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, rules: &Rules) -> Optio
     None
 }
 
-pub fn find(rep: &Report, starts: &[u32]) -> Tests {
+pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Tests {
     let g = &rep.built.graph;
     let goal: HashSet<u32> = starts.iter().copied().collect();
     // Every node with a runtime way to the change: the forward walks stay inside it.
@@ -136,14 +138,18 @@ pub fn find(rep: &Report, starts: &[u32]) -> Tests {
     let reads = crate::reads_source::find(rep, &changed);
     // A changed test file is itself in `starts`: only app code reaches a screen.
     let app: Vec<u32> = starts.iter().copied().filter(|&n| !crate::config::is_test_file(rep.file(g.node_file[n as usize]))).collect();
-    let confirmed = hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| rep.file(h.file).to_string()).collect();
+    let confirmed = hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| rep.file(h.file).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, &app, &confirmed);
-    Tests { hits, reads, playwright, total: rep.built.tests.len() }
+    Tests { hits, reads, playwright, guards, total: rep.built.tests.len() }
 }
 
 /// The test runner of the package that holds `file`: the nearest package.json up to the repo root that depends on
 /// vitest or jest. (package directory, command).
 fn runner(root: &Path, file: &str) -> Option<(String, &'static str)> {
+    // A guard may name a script (`checks/flags.sh`): neither runner takes it.
+    if !Path::new(file).extension().and_then(|e| e.to_str()).is_some_and(|e| crate::resolve::CODE_EXT.contains(&e)) {
+        return None;
+    }
     let mut dir = Path::new(file).parent();
     while let Some(d) = dir {
         if let Ok(text) = std::fs::read_to_string(root.join(d).join("package.json"))
@@ -185,15 +191,17 @@ impl Tests {
         self.hits.iter().filter(move |h| h.kind == k)
     }
 
-    /// The tests that run the change (not the mocked ones) and the tests that read it: one command per `[system.run]`
-    /// command that matches, then one per package for the rest, by its runner. Files under no package with a known
-    /// runner are listed with `runner: null`. Playwright's specs never go to another runner.
+    /// The tests that run the change (not the mocked ones), that read it and that a guard requires: one command per
+    /// `[system.run]` command that matches, then one per package for the rest, by its runner. Files under no package
+    /// with a known runner are listed with `runner: null`. Playwright's specs never go to another runner.
     pub fn commands(&self, rep: &Report) -> Vec<Run> {
         let runs = self.hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
         let mut seen = HashSet::new();
         let mut files: Vec<String> =
             runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)).map(|t| rep.file(t).to_string()).collect();
+        files.extend(self.guards.tests(rep));
         files.sort();
+        files.dedup();
         let (specs, files) = crate::playwright::split(rep.cfg, files);
         let (declared, rest) = crate::system::run::commands(rep.cfg, &files);
         let mut out: Vec<Run> = declared
@@ -268,7 +276,8 @@ impl Tests {
             }
             more(self.reads.len().min(limit), self.reads.len());
         }
-        if runs > 0 || !self.reads.is_empty() {
+        self.guards.text(rep, all);
+        if runs > 0 || !self.reads.is_empty() || !self.guards.tests(rep).is_empty() {
             println!("  {}", rep.b("Run them:"));
             for run in self.commands(rep) {
                 if run.runner.is_none() {
@@ -280,7 +289,7 @@ impl Tests {
         self.playwright.text(rep, all, "  ", limit);
         println!(
             "  {}",
-            rep.d("Not seen: other tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime, source reads of paths built at runtime.")
+            rep.d("Not seen: other tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime, source reads of paths built at runtime. Declare a test that such code needs as a [[guard]] in waterline.toml.")
         );
     }
 
@@ -309,6 +318,7 @@ impl Tests {
                 "path": r.path,
                 "certain": r.certain,
             })).collect::<Vec<_>>(),
+            "guards": self.guards.json(rep),
             "playwright": self.playwright.json(rep),
             "run": self.commands(rep).into_iter().map(|r| json!({
                 "dir": r.dir,
