@@ -11,11 +11,14 @@ Cut a release after each batch of merged fixes, so the install script (and every
    fix before the tag. Keep each app's targets in your own notes, not in this repository.
 3. Full checks on the exact `main` commit you will tag: `cargo test --locked` and `cargo clippy --locked --all-targets --
    -D clippy::correctness -D clippy::suspicious`. A PR can merge without being up to date with `main`, so two PRs that
-   only break together show up here first. CI tests on Linux only, so run this on a Mac if you can.
-4. Tag that commit: `git tag -a vX.Y.Z -m "waterline X.Y.Z" && git push origin vX.Y.Z`. The Release workflow runs
-   the tests on macOS, builds the binaries and publishes them with `SHA256SUMS`, then publishes both crates to crates.io
-   ([how](#publishing-to-cratesio)). A version on crates.io can be yanked, never replaced
-   or deleted. If the macOS tests fail, nothing is published: fix it on `main` and release the next version.
+   only break together show up here first. Run this on an Apple silicon Mac: CI tests on Linux only, and nothing else
+   tests macOS before the release is out.
+4. Tag that commit: `git tag -a vX.Y.Z -m "waterline X.Y.Z" && git push origin vX.Y.Z`. The Release workflow builds
+   the binaries (the macOS one on Linux, with Zig) and publishes them with `SHA256SUMS`, then publishes both crates to
+   crates.io ([how](#publishing-to-cratesio)). A version on crates.io can be yanked, never replaced or deleted.
+   Its `macos-test` job does not block publishing, and GitHub may cancel it when no macOS runner is free. If a test fails
+   there, fix it on `main` and release the next version.
+   Then download the macOS binary and run it on a Mac: `waterline --version`, and one report on a real app.
 5. On a branch: in `scripts/agent.sh`, set `VERSION=X.Y.Z` and the three sums from the release's `SHA256SUMS`. Check
    that it installs (for example in a Linux container with `CLAUDE_CODE_REMOTE=true sh scripts/agent.sh --version`),
    and merge it by PR.
