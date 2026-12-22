@@ -128,6 +128,14 @@ impl Module {
     }
 }
 
+/// `lines` from the class's first decorator on: one before `export` is outside the statement's span.
+fn with_decorators(c: &Class, mut lines: Span) -> Span {
+    if let Some(d) = c.decorators.first() {
+        lines.start = lines.start.min(d.span.start);
+    }
+    lines
+}
+
 struct Builder<'s> {
     m: Module,
     /// (start, end, declaration indexes): the source spans whose references belong to a declaration.
@@ -180,7 +188,7 @@ impl Builder<'_> {
             .push((exported.to_string(), local.to_string()));
     }
 
-    fn declaration(&mut self, d: &Declaration, exported: bool, lines: Span) {
+    fn declaration(&mut self, d: &Declaration, exported: bool, mut lines: Span) {
         let (name, span): (String, Span) = match d {
             Declaration::VariableDeclaration(v) => {
                 for dec in &v.declarations {
@@ -206,11 +214,10 @@ impl Builder<'_> {
                     .map_or("default".into(), |i| i.name.to_string()),
                 f.span,
             ),
-            Declaration::ClassDeclaration(c) => (
-                c.id.as_ref()
-                    .map_or("default".into(), |i| i.name.to_string()),
-                c.span,
-            ),
+            Declaration::ClassDeclaration(c) => {
+                lines = with_decorators(c, lines);
+                (c.id.as_ref().map_or("default".into(), |i| i.name.to_string()), c.span)
+            }
             Declaration::TSTypeAliasDeclaration(t) => (t.id.name.to_string(), t.span),
             Declaration::TSInterfaceDeclaration(t) => (t.id.name.to_string(), t.span),
             Declaration::TSEnumDeclaration(t) => (t.id.name.to_string(), t.span),
@@ -315,7 +322,7 @@ impl Builder<'_> {
                     self.default_export(f.id.as_ref().map(|i| i.name.as_str()), f.span, d.span, false)
                 }
                 ExportDefaultDeclarationKind::ClassDeclaration(c) => {
-                    self.default_export(c.id.as_ref().map(|i| i.name.as_str()), c.span, d.span, false)
+                    self.default_export(c.id.as_ref().map(|i| i.name.as_str()), c.span, with_decorators(c, d.span), false)
                 }
                 ExportDefaultDeclarationKind::TSInterfaceDeclaration(t) => {
                     self.default_export(Some(t.id.name.as_str()), t.span, d.span, true)

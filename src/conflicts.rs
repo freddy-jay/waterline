@@ -404,7 +404,7 @@ impl<'a> Repo<'a> {
                         // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
                         // changed is read against it as it is.
                         let (diffed, gone) = rayon::join(
-                            || diff::touched(wroot, &froms[i], &cfg.sources).map(|t| crate::from_diff(&t, &built, &engine)),
+                            || diff::touched(wroot, &froms[i], &cfg.sources, &built.ranges).map(|t| crate::from_diff(&t, &built, &engine)),
                             || removed(wroot, &froms[i], &cfg, &built),
                         );
                         let ((starts, _, _), gone) = (diffed?, gone?);
@@ -700,7 +700,7 @@ fn removed(root: &Path, merge_base: &str, cfg: &Config, built: &Built) -> Result
         olds.push(old);
     }
     let mut out = BTreeSet::new();
-    for (old, text) in olds.iter().zip(blobs(root, merge_base, &olds)?) {
+    for (old, text) in olds.iter().zip(diff::blobs(root, merge_base, &olds)?) {
         let Some(text) = text else { continue };
         let m = crate::parse::parse(Path::new(old), &text);
         let now: HashSet<&str> = built.ranges.get(*old).map(|r| r.iter().map(|(n, _, _)| n.as_str()).collect()).unwrap_or_default();
@@ -711,44 +711,6 @@ fn removed(root: &Path, merge_base: &str, cfg: &Config, built: &Built) -> Result
             }
         }
     }
-    Ok(out)
-}
-
-/// Each file's text at `rev`, through one `git cat-file --batch`: one process, not one per file. `None` when missing.
-fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String>>> {
-    use std::io::{BufRead, Read, Write};
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    crate::cache::count(&crate::cache::GIT);
-    let mut child = std::process::Command::new("git")
-        .args(["--no-optional-locks", "cat-file", "--batch"])
-        .current_dir(root)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()?;
-    let input: String = files.iter().map(|f| format!("{rev}:{f}\n")).collect();
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let mut r = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut out = Vec::with_capacity(files.len());
-    for _ in files {
-        let mut head = String::new();
-        r.read_line(&mut head)?;
-        // `<sha> blob <size>`, or `<name> missing`.
-        let size = head.trim_end().rsplit(' ').next().and_then(|n| n.parse::<usize>().ok());
-        match size.filter(|_| head.contains(" blob ")) {
-            Some(n) => {
-                let mut buf = vec![0; n + 1];
-                r.read_exact(&mut buf)?;
-                buf.pop();
-                out.push(Some(String::from_utf8_lossy(&buf).into_owned()));
-            }
-            None => out.push(None),
-        }
-    }
-    writer.join().unwrap()?;
-    child.wait()?;
     Ok(out)
 }
 

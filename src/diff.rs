@@ -7,6 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::deletions::{self, Deletion, Deletions, Ranges};
 use crate::scope::Left;
 
 /// Changed files and their touched lines (None: a new file, staged or not).
@@ -79,20 +80,60 @@ pub fn merge_base(root: &Path, base: &str) -> String {
     git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string())
 }
 
+/// Each file's text at `rev`, through one `git cat-file --batch`: one process, not one per file. `None` when missing.
+pub fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String>>> {
+    use std::io::{BufRead, Read, Write};
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::cache::count(&crate::cache::GIT);
+    let mut child = std::process::Command::new("git")
+        .args(["--no-optional-locks", "cat-file", "--batch"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let input: String = files.iter().map(|f| format!("{rev}:{f}\n")).collect();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let mut r = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut out = Vec::with_capacity(files.len());
+    for _ in files {
+        let mut head = String::new();
+        r.read_line(&mut head)?;
+        // `<sha> blob <size>`, or `<name> missing`.
+        let size = head.trim_end().rsplit(' ').next().and_then(|n| n.parse::<usize>().ok());
+        match size.filter(|_| head.contains(" blob ")) {
+            Some(n) => {
+                let mut buf = vec![0; n + 1];
+                r.read_exact(&mut buf)?;
+                buf.pop();
+                out.push(Some(String::from_utf8_lossy(&buf).into_owned()));
+            }
+            None => out.push(None),
+        }
+    }
+    writer.join().unwrap()?;
+    child.wait()?;
+    Ok(out)
+}
+
 /// Changed files since `merge_base` and their touched lines (`None`: a new file, staged or not).
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
-/// untracked files that are not the app.
-pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<Touched> {
-    touched_and_left(root, merge_base, sources).map(|(t, _)| t)
+/// untracked files that are not the app. `ranges` are the current declarations: lines that were only removed touch the
+/// declarations that held them.
+pub fn touched(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Touched> {
+    touched_and_left(root, merge_base, sources, ranges).map(|(t, _)| t)
 }
 
 /// `touched`, and a count of the changed files it has no entry for.
-pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String]) -> Result<(Touched, Left)> {
+pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<(Touched, Left)> {
     let text = git(
         root,
         &["diff", "-U0", "--no-color", "--no-ext-diff", merge_base],
     )?;
-    let mut out = parse_diff(&text);
+    let (mut out, deleted) = parse_diff(&text);
+    deletions::add(root, merge_base, ranges, &deleted, &mut out)?;
     let left = Left::of_diff(&text);
     if sources.is_empty() {
         return Ok((out, left));
@@ -112,13 +153,22 @@ pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String]) -> Re
     Ok((out, left))
 }
 
-pub fn parse_diff(text: &str) -> BTreeMap<String, Option<Vec<u32>>> {
-    let mut out: BTreeMap<String, Option<Vec<u32>>> = BTreeMap::new();
+/// Changed files with their added or replaced lines, and the hunks that only remove lines.
+pub fn parse_diff(text: &str) -> (Touched, BTreeMap<String, Deletions>) {
+    let mut out = Touched::new();
+    let mut deleted: BTreeMap<String, Deletions> = BTreeMap::new();
+    let mut old = "";
     let mut cur: Option<String> = None;
     let mut new = false;
+    let range = |p: &str| -> (u32, u32) {
+        let mut it = p[1..].split(',').map(|s| s.parse().ok());
+        (it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(1))
+    };
     for ln in text.lines() {
         if ln == "--- /dev/null" {
             new = true;
+        } else if let Some(rest) = ln.strip_prefix("--- a/") {
+            old = rest;
         } else if let Some(rest) = ln.strip_prefix("+++ ") {
             cur = rest.strip_prefix("b/").map(String::from);
             if let Some(c) = &cur {
@@ -126,22 +176,21 @@ pub fn parse_diff(text: &str) -> BTreeMap<String, Option<Vec<u32>>> {
             }
             new = false;
         } else if ln.starts_with("@@") {
-            let (Some(c), Some(plus)) = (&cur, ln.split(' ').find(|p| p.starts_with('+'))) else {
+            let mut parts = ln.split(' ').skip(1);
+            let (Some(c), Some(minus), Some(plus)) = (&cur, parts.next(), parts.next()) else {
                 continue;
             };
-            let mut it = plus[1..].split(',');
-            let start: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            let count: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-            if let Some(Some(lines)) = out.get_mut(c) {
-                if count == 0 {
-                    lines.extend([start, start + 1]); // a pure deletion sits between two lines
-                } else {
-                    lines.extend(start..start + count);
-                }
+            let (start, count) = range(plus);
+            if count == 0 {
+                let (from, n) = range(minus);
+                let d = deleted.entry(c.clone()).or_insert_with(|| Deletions { old: old.to_string(), hunks: Vec::new() });
+                d.hunks.push(Deletion { after: start, removed: (from, from + n.max(1) - 1) });
+            } else if let Some(Some(lines)) = out.get_mut(c) {
+                lines.extend(start..start + count);
             }
         }
     }
-    out
+    (out, deleted)
 }
 
 #[cfg(test)]
@@ -150,16 +199,19 @@ mod tests {
 
     #[test]
     fn hunk_lines() {
-        let d = "+++ b/a.ts\n@@ -3,0 +4,2 @@\n+x\n+y\n@@ -7 +6,0 @@\n-z\n+++ /dev/null\n";
-        let t = parse_diff(d);
-        assert_eq!(t["a.ts"], Some(vec![4, 5, 6, 7]));
+        let d = "--- a/old.ts\n+++ b/a.ts\n@@ -3,0 +4,2 @@\n+x\n+y\n@@ -7 +6,0 @@\n-z\n@@ -9,3 +7,0 @@ f() {\n--- a/old.ts\n+++ /dev/null\n";
+        let (t, gone) = parse_diff(d);
+        assert_eq!(t["a.ts"], Some(vec![4, 5]));
         assert_eq!(t.len(), 1);
+        let hunks = vec![Deletion { after: 6, removed: (7, 7) }, Deletion { after: 7, removed: (9, 11) }];
+        assert_eq!(gone["a.ts"], Deletions { old: "old.ts".into(), hunks });
+        assert_eq!(gone.len(), 1);
     }
 
     #[test]
     fn a_staged_new_file_has_no_lines() {
         let d = "--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1,2 @@\n+x\n+y\n--- a/old.ts\n+++ b/old.ts\n@@ -1 +1 @@\n-x\n+y\n";
-        let t = parse_diff(d);
+        let (t, _) = parse_diff(d);
         assert_eq!(t["new.ts"], None);
         assert_eq!(t["old.ts"], Some(vec![1]));
     }
