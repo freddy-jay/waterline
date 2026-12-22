@@ -71,6 +71,8 @@ pub struct Impact {
     pub tests: Vec<TestHit>,
     /// Code tests that reach the change only through a module they mock: they never run it.
     pub mocked: Vec<TestHit>,
+    /// Playwright specs that visit what the change reaches: suggestions, in no count.
+    pub playwright: crate::playwright::Suggestions,
     /// The test files in the graph (code and SQL), for "N of M".
     pub test_total: usize,
 }
@@ -363,7 +365,9 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     tests.sort_by_key(|t| (t.sure, t.chain.len(), t.node));
     mocked.sort_by_key(|t| (t.chain.len(), t.node));
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
-    Impact { hits, depends, unknown, tests, mocked, test_total }
+    let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
+    let playwright = crate::playwright::find(rep, starts, &confirmed);
+    Impact { hits, depends, unknown, tests, mocked, playwright, test_total }
 }
 
 fn kind_rank(rep: &Report, at: At) -> u8 {
@@ -484,6 +488,17 @@ fn via_hub(rep: &Report, chain: &[u32]) -> String {
     format!("via {}", chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))
 }
 
+/// The commands for tests that reach the change: `[system.run]`, and Playwright's own for its specs. (command, files
+/// from the repo root).
+fn commands(rep: &Report, files: Vec<String>) -> Vec<(String, Vec<String>)> {
+    let (specs, files) = crate::playwright::split(rep.cfg, files);
+    let mut out: Vec<(String, Vec<String>)> = run::commands(rep.cfg, &files).0.into_iter().map(|c| (c.line, c.files)).collect();
+    out.extend(crate::playwright::commands(rep.cfg, &specs).into_iter().map(|r| {
+        let files = r.files.iter().map(|f| crate::resolve::join(&r.dir, f)).collect();
+        (r.command, files)
+    }));
+    out
+}
 
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
     let none = HashSet::new();
@@ -616,12 +631,13 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool) {
         }
     }
     let files: Vec<String> = imp.tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).collect();
-    for cmd in run::commands(rep.cfg, &files).0 {
-        println!("    {} {}", rep.d("run:"), cmd.line);
+    for (line, _) in commands(rep, files) {
+        println!("    {} {line}", rep.d("run:"));
     }
     if imp.test_total == 0 {
         println!("    {}", rep.d("no test files in the graph: add --tests for code tests, [system] sql_tests for SQL tests"));
     }
+    imp.playwright.text(rep, all, "  ", limit);
     let checks: Vec<String> = runs.iter().filter(|h| !matches!(h.at, At::Screen(_))).map(|h| check(rep, h.at)).collect();
     let screen_checks: Vec<String> = screens.iter().map(|h| name_of(rep, h.at)).collect();
     if !checks.is_empty() || !screen_checks.is_empty() {
@@ -731,7 +747,8 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
                 "mock": t.mock.map(|m| rep.decl_id(m)),
                 "chain": rep.hops_json(&t.chain),
             })).collect::<Vec<_>>(),
-            "run": run::commands(rep.cfg, &files).0.into_iter().map(|c| json!({ "command": c.line, "files": c.files })).collect::<Vec<_>>(),
+            "playwright": imp.playwright.json(rep),
+            "run": commands(rep, files).into_iter().map(|(c, f)| json!({ "command": c, "files": f })).collect::<Vec<_>>(),
         },
         "depends_on": imp.depends.iter().filter(|d| d.sure != Sure::Shared).map(dep).collect::<Vec<_>>(),
         "depends_through_shared_state": imp.depends.iter().filter(|d| d.sure == Sure::Shared).map(dep).collect::<Vec<_>>(),

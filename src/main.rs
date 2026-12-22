@@ -13,6 +13,7 @@ mod html;
 mod init;
 mod lookalikes;
 mod parse;
+mod playwright;
 mod reads_source;
 mod refresh;
 mod report;
@@ -732,8 +733,10 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if cli.targets.iter().any(|t| need::by_name(t)) || sql_touched() {
         return true;
     }
-    // Entries of `[[refresh]]` may name journeys, which go through popups.
-    if rep.cfg.refresh.iter().any(|e| !e.journeys.is_empty()) && need::surfaces(rep) {
+    // Entries of `[[refresh]]` and `[[playwright]]` may name journeys, which go through popups.
+    let journeys = rep.cfg.refresh.iter().any(|e| !e.journeys.is_empty())
+        || (cli.tests && rep.cfg.playwright.iter().any(|m| !m.journeys.is_empty()));
+    if journeys && need::surfaces(rep) {
         return true;
     }
     let mut starts = from_diff(touched, rep.built, rep.engine).0;

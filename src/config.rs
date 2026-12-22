@@ -35,6 +35,8 @@ pub struct FileConfig {
     pub system: Option<crate::system::SystemFile>,
     /// For `--review`: things outside the app to refresh when a change reaches what they show (see `refresh`).
     pub refresh: Option<Vec<crate::refresh::EntryFile>>,
+    /// For `--tests` and `--impact`: what existing Playwright specs visit (see `playwright`).
+    pub playwright: Option<Vec<crate::playwright::Mapping>>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,
 }
@@ -69,6 +71,8 @@ pub struct Config {
     pub system: Option<crate::system::System>,
     /// `[[refresh]]` entries, in file order. Empty when none are declared.
     pub refresh: Vec<crate::refresh::Entry>,
+    /// `[[playwright]]` entries, in file order.
+    pub playwright: Vec<crate::playwright::Mapping>,
     /// `[verify]`, or its defaults.
     pub verify: crate::scenarios::config::Verify,
 }
@@ -220,6 +224,7 @@ impl Config {
         let surfaces = crate::surfaces::Rules::from_file(fc.surfaces)?;
         let system = fc.system.map(crate::system::System::from_file).transpose()?;
         let refresh = crate::refresh::from_file(fc.refresh)?;
+        let playwright = crate::playwright::from_file(fc.playwright)?;
         let verify = fc.verify.unwrap_or_default().check()?;
         Ok(Config {
             root: root.to_path_buf(),
@@ -244,6 +249,7 @@ impl Config {
             surfaces,
             system,
             refresh,
+            playwright,
             verify,
         })
     }

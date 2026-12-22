@@ -33,6 +33,8 @@ pub struct Tests {
     pub hits: Vec<Hit>,
     /// Tests that read a changed file as text: no import edge, kept apart from `hits`.
     pub reads: Vec<crate::reads_source::Read>,
+    /// Playwright specs that visit what the change reaches: suggestions, in no count.
+    pub playwright: crate::playwright::Suggestions,
     pub total: usize,
 }
 
@@ -132,7 +134,11 @@ pub fn find(rep: &Report, starts: &[u32]) -> Tests {
         .filter(|f| !crate::config::is_test_file(f))
         .collect();
     let reads = crate::reads_source::find(rep, &changed);
-    Tests { hits, reads, total: rep.built.tests.len() }
+    // A changed test file is itself in `starts`: only app code reaches a screen.
+    let app: Vec<u32> = starts.iter().copied().filter(|&n| !crate::config::is_test_file(rep.file(g.node_file[n as usize]))).collect();
+    let confirmed = hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| rep.file(h.file).to_string()).collect();
+    let playwright = crate::playwright::find(rep, &app, &confirmed);
+    Tests { hits, reads, playwright, total: rep.built.tests.len() }
 }
 
 /// The test runner of the package that holds `file`: the nearest package.json up to the repo root that depends on
@@ -181,13 +187,14 @@ impl Tests {
 
     /// The tests that run the change (not the mocked ones) and the tests that read it: one command per `[system.run]`
     /// command that matches, then one per package for the rest, by its runner. Files under no package with a known
-    /// runner are listed with `runner: null`.
+    /// runner are listed with `runner: null`. Playwright's specs never go to another runner.
     pub fn commands(&self, rep: &Report) -> Vec<Run> {
         let runs = self.hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
         let mut seen = HashSet::new();
         let mut files: Vec<String> =
             runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)).map(|t| rep.file(t).to_string()).collect();
         files.sort();
+        let (specs, files) = crate::playwright::split(rep.cfg, files);
         let (declared, rest) = crate::system::run::commands(rep.cfg, &files);
         let mut out: Vec<Run> = declared
             .into_iter()
@@ -205,6 +212,7 @@ impl Tests {
             dir,
             files,
         }));
+        out.extend(crate::playwright::commands(rep.cfg, &specs));
         out
     }
 
@@ -269,9 +277,10 @@ impl Tests {
                 println!("    {}", run.command);
             }
         }
+        self.playwright.text(rep, all, "  ", limit);
         println!(
             "  {}",
-            rep.d("Not seen: tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime, source reads of paths built at runtime.")
+            rep.d("Not seen: other tests that reach the app without importing it (end-to-end), setup-file mocks, imports built at runtime, source reads of paths built at runtime.")
         );
     }
 
@@ -300,6 +309,7 @@ impl Tests {
                 "path": r.path,
                 "certain": r.certain,
             })).collect::<Vec<_>>(),
+            "playwright": self.playwright.json(rep),
             "run": self.commands(rep).into_iter().map(|r| json!({
                 "dir": r.dir,
                 "runner": r.runner,

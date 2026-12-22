@@ -1,0 +1,222 @@
+//! Existing Playwright specs suggested for a change: inferred from the URLs they open, or mapped in the config, and
+//! never counted with the tests that run the change.
+
+mod common;
+use std::path::PathBuf;
+
+use common::*;
+use serde_json::{Value, json};
+
+const PICKER: &str = "import { Pressable } from 'react-native';\nexport function Picker() { return <Pressable />; }\n";
+const HOME: &str = "import { Link } from 'expo-router';\nexport default function Home() { return <Link href=\"/session\" />; }\n";
+
+/// An app with `Picker` on /session and /post/[id], and a root page without it.
+fn app(tag: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-playwright-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let base = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*"},"devDependencies":{"@playwright/test":"*","vitest":"*"}}"#),
+        ("ui/Picker.tsx", PICKER),
+        ("app/index.tsx", HOME),
+        ("app/session.tsx", "import { Picker } from '../ui/Picker';\nexport default function Session() { return <Picker />; }\n"),
+        ("app/post/[id].tsx", "import { Picker } from '../../ui/Picker';\nexport default function Post() { return <Picker />; }\n"),
+        ("app/post/new.tsx", "export default function New() { return null; }\n"),
+    ];
+    for (f, text) in base.iter().chain(extra) {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+fn spec(body: &str) -> String {
+    format!("import {{ expect, test }} from '@playwright/test';\ntest('it', async ({{ page }}) => {{\n  {body}\n}});\n")
+}
+
+/// The answer of `--tests` and of `--impact`, which must agree.
+fn suggested(dir: &std::path::Path, target: &str) -> Value {
+    let (t, code) = run_in(dir, &[target, "--tests"]);
+    assert_eq!(code, 0, "{t}");
+    let (i, code) = run_in(dir, &["--impact", target]);
+    assert_eq!(code, 0, "{i}");
+    assert_eq!(t["tests"]["playwright"], i["verify"]["playwright"]);
+    let (r, _) = run_in(dir, &[target, "--review", "--tests", "--compact"]);
+    assert_eq!(t["tests"]["playwright"], r["tests"]["playwright"]);
+    t["tests"]["playwright"].clone()
+}
+
+fn names(v: &Value) -> Vec<&str> {
+    v["suggested"].as_array().unwrap().iter().map(|s| s["file"].as_str().unwrap()).collect()
+}
+
+fn text(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(dir).args(args).output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
+    let dir = app(
+        "inferred",
+        &[
+            ("e2e/session.spec.ts", &spec("await page.goto('/session?tab=1');")),
+            ("e2e/post.spec.ts", &spec("await page.goto('http://localhost:8081/post/7');")),
+            // Not affected: another route, the literal sibling of a dynamic one, the home page, another site.
+            ("e2e/other.spec.ts", &spec("await page.goto('/post/new'); await page.goto('/'); await page.goto('https://example.com/session');")),
+            // Not literal, or only in a comment.
+            ("e2e/built.spec.ts", &spec("await page.goto('/session' + q); await page.goto(`/post/${id}`); // page.goto('/session')")),
+            // Opens the URL, but Playwright does not run it.
+            ("e2e/unit.test.ts", "import { test } from 'vitest';\ntest('it', async () => { await page.goto('/session'); });\n"),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    assert_eq!(names(&p), ["e2e/post.spec.ts", "e2e/session.spec.ts"]);
+    let s = &p["suggested"][1];
+    assert_eq!(s["coverage"], "inferred");
+    assert_eq!(s["visits"], json!([{ "line": 3, "url": "/session?tab=1", "screens": ["/session"] }]));
+    assert_eq!(p["run"], json!([{
+        "dir": "",
+        "runner": "npx playwright test",
+        "command": "npx playwright test e2e/post.spec.ts e2e/session.spec.ts",
+        "files": ["e2e/post.spec.ts", "e2e/session.spec.ts"],
+    }]));
+    // The confirmed groups and their command do not change.
+    let (v, _) = run_in(&dir, &["ui/Picker.tsx:Picker", "--tests"]);
+    assert_eq!(v["tests"]["direct"], json!([]));
+    assert_eq!(v["tests"]["integration"], json!([]));
+    assert_eq!(v["tests"]["run"], json!([]));
+
+    for args in [&["ui/Picker.tsx:Picker", "--tests"][..], &["--impact", "ui/Picker.tsx:Picker"]] {
+        let t = text(&dir, args);
+        assert!(t.contains("Playwright: 2 existing specs may visit it, not confirmed"), "{t}");
+        assert!(t.contains("e2e/session.spec.ts  inferred: opens /session?tab=1 at line 3"), "{t}");
+        assert!(t.contains("run: npx playwright test e2e/post.spec.ts e2e/session.spec.ts"), "{t}");
+        assert!(!t.contains("vitest"), "{t}");
+    }
+    // Nothing to suggest: nothing printed.
+    assert!(!text(&dir, &["app/index.tsx", "--tests", "--review"]).contains("session.spec.ts"));
+    // Quiet everywhere else.
+    assert!(!text(&dir, &["ui/Picker.tsx", "--brief"]).contains("spec"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_home_page_and_only_what_a_browser_draws() {
+    let dir = app(
+        "home",
+        &[
+            ("e2e/home.spec.ts", &spec("await page.goto('/');")),
+            ("ui/Native.ios.tsx", "export function Native() { return null; }\n"),
+            ("ui/Native.tsx", "export function Native() { return null; }\n"),
+            ("app/native.tsx", "import { Native } from '../ui/Native';\nexport default function N() { return <Native />; }\n"),
+            ("e2e/native.spec.ts", &spec("await page.goto('/native');")),
+        ],
+    );
+    assert_eq!(names(&suggested(&dir, "app/index.tsx")), ["e2e/home.spec.ts"]);
+    assert_eq!(names(&suggested(&dir, "ui/Native.tsx")), ["e2e/native.spec.ts"]);
+    // The iOS file never runs in a browser.
+    assert!(names(&suggested(&dir, "ui/Native.ios.tsx")).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_spec_that_imports_the_change_is_confirmed_and_runs_with_playwright() {
+    let dir = app(
+        "confirmed",
+        &[
+            ("ui/Picker.test.tsx", "import { Picker } from './Picker';\nimport { test } from 'vitest';\ntest('it', () => { Picker(); });\n"),
+            ("e2e/session.spec.ts", &format!("import {{ Picker }} from '../ui/Picker';\n{}", spec("await page.goto('/session'); Picker;"))),
+            // A wide glob for vitest does not take Playwright's specs.
+            ("waterline.toml", "[system.run]\n\"**/*.{test,spec}.ts*\" = \"npx vitest run {files}\"\n"),
+        ],
+    );
+    let (v, _) = run_in(&dir, &["ui/Picker.tsx:Picker", "--tests"]);
+    assert_eq!(v["tests"]["direct"].as_array().unwrap().len(), 2);
+    let run: Vec<&str> = v["tests"]["run"].as_array().unwrap().iter().map(|r| r["command"].as_str().unwrap()).collect();
+    assert_eq!(run, ["npx vitest run ui/Picker.test.tsx", "npx playwright test e2e/session.spec.ts"]);
+    // Confirmed: not a suggestion too.
+    assert!(names(&suggested(&dir, "ui/Picker.tsx:Picker")).is_empty());
+    let (i, _) = run_in(&dir, &["--impact", "ui/Picker.tsx:Picker"]);
+    assert_eq!(i["verify"]["run"][1]["command"], "npx playwright test e2e/session.spec.ts");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_mapped_spec_is_configured_by_route_or_journey() {
+    let config = r#"
+[[playwright]]
+spec = "e2e/clicks.spec.ts"
+routes = ["/session", "/post/new"]
+
+[[playwright]]
+spec = "e2e/walk.spec.ts"
+journeys = ["reader/Start a session"]
+
+[[playwright]]
+spec = "e2e/elsewhere.spec.ts"
+routes = ["/post/new"]
+
+[[playwright]]
+spec = "e2e/gone.spec.ts"
+routes = ["/sesion"]
+journeys = ["Nope"]
+
+[system.run]
+"e2e/*.spec.ts" = "npm run e2e -- {files}"
+"#;
+    let click = spec("await openSession(page);");
+    let dir = app(
+        "configured",
+        &[
+            ("waterline.toml", config),
+            ("waterline.journeys.json", r#"{ "reader": [{ "name": "Start a session", "steps": ["screen:/", "screen:/session"] }] }"#),
+            ("e2e/clicks.spec.ts", &click),
+            ("e2e/walk.spec.ts", &click),
+            ("e2e/elsewhere.spec.ts", &click),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    assert_eq!(names(&p), ["e2e/clicks.spec.ts", "e2e/walk.spec.ts"]);
+    assert!(p["suggested"].as_array().unwrap().iter().all(|s| s["coverage"] == "configured"));
+    // Only the mapped route the change reaches.
+    assert_eq!(p["suggested"][0]["routes"], json!(["/session"]));
+    assert_eq!(p["suggested"][1]["journeys"], json!([{ "journey": "reader/Start a session", "step": "screen:/session" }]));
+    assert_eq!(p["run"][0]["command"], "npm run e2e -- e2e/clicks.spec.ts e2e/walk.spec.ts");
+    // A stale entry does not go quiet.
+    let bad: Vec<(&str, &str)> = p["unresolved"].as_array().unwrap().iter().map(|u| (u["kind"].as_str().unwrap(), u["name"].as_str().unwrap())).collect();
+    assert_eq!(bad, [("spec", "e2e/gone.spec.ts"), ("route", "/sesion"), ("journey", "Nope")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn specs_outside_the_sources_are_found_by_their_config() {
+    let dir = app(
+        "outside",
+        &[
+            ("waterline.toml", "sources = [\"app\", \"ui\"]\n"),
+            ("e2e/playwright.config.ts", "export default { testDir: './journeys' };\n"),
+            ("e2e/lib/fixtures.ts", "import { test as base } from '@playwright/test';\nexport const test = base.extend({});\nexport { expect } from '@playwright/test';\n"),
+            ("e2e/journeys/[id].spec.ts", "import { expect, test } from '../lib/fixtures';\ntest('it', async ({ page }) => { await page.goto('/post/1'); });\n"),
+            ("e2e/old/session.spec.ts", &spec("await page.goto('/session');")),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    // `old/` is not in testDir.
+    assert_eq!(names(&p), ["e2e/journeys/[id].spec.ts"]);
+    assert_eq!(p["run"][0]["dir"], "e2e");
+    assert_eq!(p["run"][0]["command"], r"cd e2e && npx playwright test 'journeys/\[id\].spec.ts'");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_command_without_a_runner() {
+    let dir = app(
+        "no-runner",
+        &[("package.json", r#"{"dependencies":{"expo-router":"*"}}"#), ("e2e/session.spec.ts", &spec("await page.goto('/session');"))],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    assert_eq!(names(&p), ["e2e/session.spec.ts"]);
+    assert_eq!(p["run"], json!([]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
