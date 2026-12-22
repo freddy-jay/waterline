@@ -26,10 +26,11 @@ It understands Expo Router, Next.js, React Router and [custom screen patterns](d
 ## Quickstart
 
 [Download a release](https://github.com/freddy-jay/waterline/releases/latest) for Linux (x64 or ARM64) or macOS
-(Apple silicon). Extract `waterline` into a directory on your `PATH`. Or build from a Waterline checkout with stable Rust.
+(Apple silicon). Extract `waterline` into a directory on your `PATH`. Or install it from [crates.io](https://crates.io/crates/waterline)
+with current stable Rust.
 
 ```sh
-cargo install --locked --path .
+cargo install --locked waterline
 ```
 
 In your **app repository**, start with two read-only checks.
