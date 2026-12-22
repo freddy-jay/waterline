@@ -107,3 +107,40 @@ fn source_guards_of_another_file_stay_out() {
     // direct-read.test.ts names Other.tsx only in a comment.
     assert!(v["tests"]["reads_source"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_run_command_from_the_config_replaces_the_runner_found() {
+    let dir = std::env::temp_dir().join(format!("waterline-tests-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"},"devDependencies":{"vitest":"*"}}"#),
+        ("waterline.toml", "sources = [\"app\", \"lib\", \"spec\"]\n[system.run]\n\"spec/*.test.ts\" = \"npx vitest run --config extra.ts {files}\"\n"),
+        ("app/index.tsx", "import { greet } from '../lib/greet';\nexport default function Home() { return greet(); }\n"),
+        ("lib/greet.ts", "export function greet() { return 'hi'; }\n"),
+        ("lib/greet.test.ts", "import { greet } from './greet';\ntest('greets', () => greet());\n"),
+        ("spec/greet.test.ts", "import { greet } from '../lib/greet';\ntest('greets', () => greet());\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    // A test no glob matches keeps the runner of its package.
+    let want = serde_json::json!([
+        {
+            "dir": "",
+            "runner": "npx vitest run --config extra.ts {files}",
+            "command": "npx vitest run --config extra.ts spec/greet.test.ts",
+            "files": ["spec/greet.test.ts"],
+        },
+        { "dir": "", "runner": "npx vitest run", "command": "npx vitest run lib/greet.test.ts", "files": ["lib/greet.test.ts"] },
+    ]);
+    for args in [&["lib/greet.ts", "--tests"][..], &["lib/greet.ts", "--review", "--tests"]] {
+        let (v, code) = run_in(&dir, args);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["tests"]["run"], want, "{args:?}");
+    }
+    // The same command as `--impact`.
+    let (v, _) = run_in(&dir, &["--impact", "lib/greet.ts"]);
+    assert_eq!(v["verify"]["run"][0]["command"], want[0]["command"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

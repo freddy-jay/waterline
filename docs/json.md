@@ -131,8 +131,9 @@ With `--tests`, the impact and review answers get a `tests` key:
   import edge: `file` (the test), `reads` (the changed file), `line` (where the test writes the path), `path` (as the
   test writes it), `certain` (`true` when the path is an argument of the reader call on that line, `false` for a
   possible guard, such as a list of paths read in a loop). A test can be here and in another group.
-- `run[]`: one per package: `dir`, `runner` (`npx vitest run`, `npx jest`, or `null` when none is found), `command`
-  (copyable), `files` (relative to `dir`). Mocked tests are left out; tests that read the source are in.
+- `run[]`: one per `[system.run]` command that matches a test, then one per package for the other tests: `dir` (empty
+  for the repo root, where a `[system.run]` command runs), `runner` (the `[system.run]` command as written, else
+  `npx vitest run`, `npx jest`, or `null` when none is found), `command` (copyable), `files` (relative to `dir`). Mocked tests are left out; tests that read the source are in.
 
 With `--compact` the rows have no `chain`.
 
