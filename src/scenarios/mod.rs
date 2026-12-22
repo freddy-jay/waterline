@@ -497,7 +497,7 @@ impl Plan {
             println!("\n{u} never shows the change on {}. {}", p.join(", "), rep.d("To check another screen there: --on URL."));
         }
         if !uncovered.is_empty() {
-            println!("\n{}", rep.b("No scenario: no screen draws it"));
+            println!("\n{}", rep.b("No scenario: no screen is known to show it"));
             for u in uncovered {
                 println!("  {u}");
             }

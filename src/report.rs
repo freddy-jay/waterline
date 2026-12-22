@@ -57,11 +57,16 @@ pub struct Extras {
     pub lookalikes: Option<crate::lookalikes::Lookalikes>,
     /// Declared `[[refresh]]` entries the change reaches; None when none are declared.
     pub refresh: Option<crate::refresh::Refresh>,
+    /// Changed store actions and who calls them.
+    pub actions: crate::actions::Actions,
 }
 
 impl Extras {
     /// Add the sections to a JSON answer. `compact`: no chains.
     pub fn add_json(&self, rep: &Report, v: &mut Value, compact: bool) {
+        if let Some(a) = self.actions.json(rep, compact) {
+            v["actions"] = a;
+        }
         if let Some(t) = &self.tests {
             v["tests"] = t.json(rep, compact);
         }
@@ -74,6 +79,7 @@ impl Extras {
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
+        self.actions.text(rep, all);
         if let Some(t) = &self.tests {
             t.text(rep, all);
         }

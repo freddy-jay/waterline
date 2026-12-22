@@ -1,5 +1,6 @@
 //! waterline: which screens a change reaches, before you make it.
 
+mod actions;
 mod architecture;
 mod base;
 mod cache;
@@ -537,6 +538,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             bail!("--compare takes two targets: waterline --review --compare A B");
         };
         let side = |t: &String| -> Result<compare::Side> {
+            if member_of(t).is_some() {
+                bail!("{t}: --compare takes files and declarations, not one action of a store");
+            }
             let (starts, changed) = from_targets(&root, std::slice::from_ref(t), &built, &engine)?;
             Ok(compare::Side::new(&rep, t, &starts, changed))
         };
@@ -585,6 +589,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         c.extend(sys_changed);
         (s, c)
     };
+    let actions = if cli.brief { Default::default() } else { actions::find(&rep, &changed, &touched)? };
     if cli.impact {
         let is_test = |f: &str| config::is_test_file(f);
         let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
@@ -604,19 +609,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let imp = system::impact::find(&rep, &starts);
         if cli.json {
             let mut v = system::impact::json(&rep, &imp);
+            if let Some(a) = actions.json(&rep, false) {
+                v["actions"] = a;
+            }
             v["schema"] = serde_json::json!(report::SCHEMA);
             v["waterline"] = serde_json::json!(report::VERSION);
             v["changed"] = serde_json::json!(changed.iter().map(|c| serde_json::json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>());
             v["skipped"] = serde_json::json!(skipped.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
         } else {
-            system::impact::text(&rep, &label, &imp, cli.all);
+            system::impact::text(&rep, &label, &imp, cli.all, (&actions, &starts));
+            actions.text(&rep, cli.all);
             rep.text_skipped(&skipped);
         }
         return Ok(ExitCode::SUCCESS);
     }
     if cli.scenarios {
-        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref());
+        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref(), &actions);
         if let Some(url) = &cli.on {
             opens = scenarios::only(&rep, url, opens)?;
         }
@@ -655,6 +664,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         tests,
         lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)),
         refresh: (!cfg.refresh.is_empty()).then(|| refresh::find(&rep, &starts)),
+        actions,
     };
     if cli.review || cli.compact {
         let base = match &diff_arg {
@@ -799,6 +809,16 @@ fn graph_file(root: &Path, built: &graph::Built, raw: &str) -> Option<String> {
         .find(|f| built.file_index.contains_key(f))
 }
 
+/// `name`, or `store.action` with any number of keys.
+fn is_symbol(s: &str) -> bool {
+    s.split('.').all(|k| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+}
+
+/// The symbol of a target that names an action of a store: `useBag.add` in `store.ts:useBag.add`.
+fn member_of(target: &str) -> Option<&str> {
+    target.rsplit_once(':').map(|(_, s)| s).filter(|s| s.contains('.') && is_symbol(s))
+}
+
 fn from_targets(
     root: &Path,
     targets: &[String],
@@ -809,15 +829,11 @@ fn from_targets(
     let mut changed = Vec::new();
     for raw in targets {
         let (path, sym) = match raw.rsplit_once(':') {
-            Some((p, s))
-                if !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$') =>
-            {
-                (p, Some(s))
-            }
+            Some((p, s)) if is_symbol(s) => (p, Some(s)),
             _ => (raw.as_str(), None),
         };
+        // `useBag.add`: the store's declaration, and its action (`actions::find` reads it).
+        let decl = sym.map(|s| s.split('.').next().unwrap_or(s));
         let Some(f) = graph_file(root, built, path) else {
             bail!(
                 "{raw} is not in the graph (not under a source root, ignored, or not a code file)"
@@ -827,10 +843,10 @@ fn from_targets(
         let nodes: Vec<u32> = engine.file_nodes[fi as usize]
             .iter()
             .copied()
-            .filter(|&nd| sym.is_none_or(|s| built.graph.node_name[nd as usize] == s))
+            .filter(|&nd| decl.is_none_or(|s| built.graph.node_name[nd as usize] == s))
             .collect();
         if nodes.is_empty() {
-            bail!("no top-level declaration {} in {f}", sym.unwrap_or("?"));
+            bail!("no top-level declaration {} in {f}", decl.unwrap_or("?"));
         }
         for nd in nodes {
             if !starts.contains(&nd) {

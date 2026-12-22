@@ -29,6 +29,7 @@ Use `--doctor` to troubleshoot.
 | Where does a file or export end up? | `waterline FILE[:SYMBOL] ...` |
 | Which declarations did the branch change? | `waterline --diff [BASE]` |
 | What should I open to check those changes? | `waterline --review [--diff BASE]` |
+| Which screens call an action of a store? | `waterline --review FILE:STORE.ACTION` (`store.ts:useBag.add`) |
 | Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | Which guides or pages outside the app need refreshing? | `waterline --review` with [`[[refresh]]`](#refresh-after-release) entries |
@@ -112,6 +113,35 @@ When a screen draws two of the changes in branches that never render together (`
 changes, there is no split. Tests are read from the code where the two
 chains part; which value a hook or a width gives on each platform is not inferred. Literal `Platform.OS` checks
 already split the lists by platform.
+
+### Changed store actions
+
+A store reaches every screen that reads any part of it, so a screen that draws the store can't check a change to one
+of its actions. When a change is inside an action of a [Zustand](https://github.com/pmndrs/zustand) store,
+`--review` picks a screen that calls that action instead, and `--scenarios` and the "by hand" list of `--impact` use
+the same screens. The reach of the store itself is still reported.
+
+```text
+What to check: 1 screen covers the changes that reach a screen
+  all platforms: /update
+    /update  runs useBag.add, called by Edit (app/update.tsx:1)
+
+Changed store actions: a visit checks that the action runs, not what it changes on other screens
+  useBag.add  store.ts:5
+    run on /update
+    called by Edit (app/update.tsx:1)
+```
+
+- The visit checks **invocation only**. The screens that show what the action wrote are not listed yet.
+- The changed lines pick the actions. A change to state (`color: 'green'`) keeps the screens that read the store.
+- You can name an action as a target: `waterline --review store.ts:useBag.add`, or `useBag.actions.add` for a nested one.
+- A call is followed through `useBag((s) => s.add)`, `useBag()`, `useBag.getState()`, destructuring, `useShallow`,
+  re-exports, a hook that returns the action, a slice, and another action that calls it (`through useBag.addTwice`).
+  `onPress={add}` counts as a call: any prop named `on*` is taken for an event.
+- When no call can be confirmed, the review says so and suggests no screen for that action. The places that hold the
+  action or the whole store and hand it on (`<Row add={add} />`, `save(useBag.getState())`) are listed as not followed.
+- Not covered: an action removed from the store, a helper that an action calls (it is reviewed as any declaration), and
+  other state libraries.
 
 ### Output for agents
 
