@@ -207,6 +207,9 @@ is not known. When no screen has it, the line says so: opening the screen does n
 - `--review --json --compact` produces one minified line without chains. `verify` maps each platform to
   entries with `url` and `covers`. `skipped` is a count. Run `waterline FILE:NAME` using a returned ID
   for the full chain. A whole-file ID is the file path. Compact mode also works with `--diff` or explicit targets.
+- `--impact --json --compact` produces one minified line: the entry points, tests, commands and dependencies the change
+  reaches directly, each with how sure it is and a `target` to ask about next. Shared-state, type-only and mocked
+  results are counts, so nothing is left out silently.
 - [JSON reference](json.md) covers the schema, version policy and keys for each command.
 
 ### Compare two changes

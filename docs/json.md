@@ -217,6 +217,31 @@ With `--compact` the rows have no `chain`.
 
 The `id` of a database node is `<migration file>:<name>`, such as `supabase/migrations/x.sql:save_program()`.
 
+### Compact impact: `waterline --impact --json --compact`
+
+One line, for an agent's context. What the change reaches and uses directly is listed in full, without chains. A part
+that is left out is a number under the same key, so `0` always means none and a list is never cut without saying so.
+
+- `changed[]`: as above; `skipped`: a count
+- `could_break[]`: `target` (what `waterline --impact` takes to ask about it: a screen's route file, or `entry:NAME`),
+  `kind`, `name`, `sure`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
+- `through_shared_state`, `types_only`: counts of entry points
+- `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: confirmed and inferred only),
+  `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
+  of the suggested specs), `run[]` (`command`), `tests_without_command` (how many of `tests` and the tests guards
+  require no command runs). Unlike the full answer, `run` leaves out the
+  tests that reach the change only through shared state, as the text does.
+- `depends_on[]`: `target` (`db:save_item` for every overload of a function, `db:table profiles`,
+  `db:profiles.name`, `entry:NAME`), `id`, `kind`, `sure`
+- `depends_on_statements`: a count of the later statements about those objects (grants, alters)
+- `depends_through_shared_state`: a count
+- `shared_state[]`: the shared modules that the two shared-state counts go through, the most used first, at most 10:
+  `id` (also a target), `could_break` and `depends_on` (how many of each go through it). `shared_state_more` counts the
+  rest.
+- `unknown[]`: the first 10, as above; `unknown_more` counts the rest
+
+Run the same command without `--compact` for the chains and the parts left out.
+
 ## Lookalikes: `--lookalikes`
 
 With `--lookalikes`, the impact and review answers get a `lookalikes` key: one entry per changed component.

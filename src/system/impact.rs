@@ -3,6 +3,8 @@
 //! it is: confirmed (every link on the way is an import, a call by exact name or a statement that names it), inferred
 //! (some link was found by name only), or unknown (the reader met a call it could not follow).
 
+pub mod compact;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
