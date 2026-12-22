@@ -25,6 +25,8 @@ pub struct FileConfig {
     pub routes: Option<String>,
     /// For the glob adapter: files that are screens.
     pub screens: Option<Vec<String>>,
+    /// For the glob adapter: files that wrap screens, as a layout does (see `routes::glob`).
+    pub layout: Option<Vec<crate::routes::glob::LayoutFile>>,
     pub hubs: Option<Vec<String>>,
     pub ignore: Option<Vec<String>>,
     pub platforms: Option<Vec<String>>,
@@ -74,6 +76,8 @@ pub struct Config {
     /// `routes` came from waterline.toml, not detection.
     pub routes_explicit: bool,
     pub screens: Vec<String>,
+    /// `[[layout]]` entries, in file order. Only with the glob adapter.
+    pub layouts: Vec<crate::routes::glob::LayoutRule>,
     pub hubs: Vec<String>,
     pub ignore: Vec<String>,
     pub platforms: Vec<String>,
@@ -254,6 +258,7 @@ impl Config {
         let playwright = crate::playwright::from_file(fc.playwright)?;
         let guards = crate::guards::from_file(fc.guard)?;
         let verify = fc.verify.unwrap_or_default().check()?;
+        let layouts = crate::routes::glob::from_file(fc.layout, &adapter)?;
         let translations = fc.translations.map(crate::translations::Rules::from_file).transpose()?;
         Ok(Config {
             root: root.to_path_buf(),
@@ -262,6 +267,7 @@ impl Config {
             routes,
             routes_explicit,
             screens: fc.screens.unwrap_or_default(),
+            layouts,
             hubs: fc.hubs.unwrap_or_default(),
             ignore: fc
                 .ignore

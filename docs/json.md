@@ -323,10 +323,10 @@ not in the locale file), `declaration`, `file`, `line`
 
 - `graph`
 - `config`: `adapter`, `app` (`.` for the repo root), `sources`, `routes` (`null` for glob), `screens` (globs; `null`
-  unless glob), `aliases`, `packages`, `hubs`
+  unless glob), `layouts` (`file` and `screens`, its globs or `null` for every screen; `null` unless glob), `aliases`, `packages`, `hubs`
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
-- `warnings[]`: what to fix, such as no screens found
+- `warnings[]`: what to fix, such as no screens found, or a `[[layout]]` that names no source file or wraps no screen
 - `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when
   `[system]` is written), `migrations` (files read), `definitions` (count per kind), `entries` (count per
   kind), `sql_tests`, `unknown`

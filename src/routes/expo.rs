@@ -78,7 +78,7 @@ impl Adapter for Expo {
                 .then(a.url.cmp(&b.url))
                 .then(a.id.cmp(&b.id))
         });
-        RouteTable { screens, layouts }
+        RouteTable { screens, layouts, ..Default::default() }
     }
 
     fn opens(&self, link: &str, url: &str) -> bool {

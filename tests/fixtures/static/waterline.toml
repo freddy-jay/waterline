@@ -1,0 +1,9 @@
+adapter = "glob"
+screens = ["src/pages/**/*.ts"]
+
+[[layout]]
+file = "src/shell.ts"
+
+[[layout]]
+file = "./src/docs/frame.ts"
+screens = ["src/pages/docs/"]

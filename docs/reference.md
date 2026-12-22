@@ -995,10 +995,35 @@ Waterline detects the framework from the app's `package.json`. Set `adapter` to 
 | `expo-router` | Files under `app/` or `src/app/`, including `+not-found`. Other `+` files are skipped. Groups such as `(a)` disappear from URLs. A group like `(a,b)` places a route in several tab stacks. | `_layout` files |
 | `next` | App Router `page` files and Pages Router files outside `api/`. Group and `@slot` folders disappear from URLs. Waterline skips `_private` folders and intercepting routes. | `layout`, `template`, `loading`, `error`, `_app` and `_document` |
 | `react-router` | Routes from `app/routes.ts` using `route`, `index`, `layout`, `prefix` or `flatRoutes`, plus flat file routes. | `layout()` routes, dot-prefix parents and `root.tsx` |
-| `glob` | Files matching `screens`. The entry points are exports unused inside the file itself. | None |
+| `glob` | Files matching `screens`. The entry points are exports unused inside the file itself. | Files named by [`[[layout]]`](#layouts-without-a-framework) |
 
 The default glob patterns cover `**/screens/**/*`, `**/*Screen.*`, `**/pages/**/*` and `**/*-page.*`
 with `.tsx`, `.jsx`, `.ts` and `.js` extensions.
+
+### Layouts without a framework
+
+With `adapter = "glob"` no file name says what is a layout. Name the files that draw around the screens, such as the
+header and footer of a site without React:
+
+```toml
+adapter = "glob"
+screens = ["src/pages/**/*.ts"]
+
+[[layout]]
+file = "src/shell.ts"              # wraps every screen
+
+[[layout]]
+file = "src/docs/frame.ts"
+screens = ["src/pages/docs/"]      # only these: globs, or a directory that ends in `/`
+```
+
+- Reports treat them as the layouts of any other adapter. A change to the header says that `src/shell.ts` draws it
+  around every screen, and in `--review` any picked screen it wraps covers it.
+- A layout may import the screens it wraps, as a hand-written router does. A change it reaches only through a screen
+  counts for that screen, not for the layout.
+- A file named here is not a screen, even when `screens` matches it.
+- `--doctor` lists an entry whose file is missing or whose `screens` match nothing. The other adapters find layouts
+  themselves and refuse `[[layout]]`.
 
 ## Config
 
@@ -1030,6 +1055,8 @@ platforms = ["web", "ios", "android", "native"]
   Include any additional shared directories you need to trace.
 - `routes` selects the routes directory or React Router's `routes.ts`. With `adapter = "glob"` use a
   top-level `screens` setting such as `screens = ["src/screens/**/*.tsx"]`.
+- `[[layout]]` names the files that wrap screens when `adapter = "glob"`. See
+  [Layouts without a framework](#layouts-without-a-framework).
 - `hubs` identifies shared state. Without this setting an imported store can make a change appear to
   draw on every screen. Check the suggestions from `--doctor`.
 - `ignore` normally excludes tests, mocks and stories. `platforms` lists supported file suffixes.
