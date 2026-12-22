@@ -67,6 +67,8 @@ pub struct Decl {
     /// The capitalised elements it draws, as `surfaces::scan` keeps them: (name, how many elements it is inside,
     /// `title`).
     pub elements: Vec<(String, u32, Option<String>)>,
+    /// The one component it always draws, when it is a transparent wrapper (`surfaces::wrappers`).
+    pub wraps: Option<String>,
     /// The object literals it holds in a `const`, itself or a local (`const cards = { a: <A />, b: <B /> }`): (name,
     /// keys, each with the components its value draws).
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
@@ -768,6 +770,11 @@ pub fn parse(path: &Path, text: &str) -> Module {
     for d in &mut b.m.decls {
         if let Some(paths) = trig.returns.get(&d.name) {
             d.returns = paths.clone();
+        }
+    }
+    for (name, inner) in crate::surfaces::wrappers::wrappers(program) {
+        if let Some(&d) = b.m.decl_index.get(&name) {
+            b.m.decls[d].wraps = Some(inner);
         }
     }
     for (pos, name, keys) in scan.objects {

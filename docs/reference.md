@@ -593,7 +593,9 @@ Opens: 4
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
   nothing but a primitive (`FinishConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
-  its moves leave from it.
+  its moves leave from it. A component whose only return value is one other component (`PriceEditor` returning just
+  `<PriceSheet />`) is looked through, so showing it opens the sheet; not when it has a condition, another element
+  or its own state for `visible`.
 - A move with no handler around it (a redirect in an effect) is kept with no trigger.
 - A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
   `track/new.tsx` and not `track/[id].tsx`. A link built from a template (`/track/${id}`) may open any route it

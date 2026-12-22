@@ -21,6 +21,7 @@ pub mod edges;
 pub mod journeys;
 pub mod scan;
 pub mod triggers;
+pub mod wrappers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

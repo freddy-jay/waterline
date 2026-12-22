@@ -1584,6 +1584,50 @@ fn a_popup_opened_by_its_own_button_is_reached_from_the_screen() {
 }
 
 #[test]
+fn a_popup_shown_through_a_transparent_wrapper_is_reached_from_the_screen() {
+    // #120: the screen owns the state and the button; PriceEditor only draws the sheet, through a second wrapper.
+    let dir = std::env::temp_dir().join(format!("waterline-wrapped-sheet-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let editor = "import { PriceBox } from './PriceBox';\nexport function PriceEditor() { return <PriceBox />; }\n";
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*"}}"#),
+        (
+            "app/index.tsx",
+            "import { PriceEditor } from '../ui/PriceEditor';\nimport { useState } from 'react';\nimport { Button } from 'react-native';\nexport default function Info() {\n  const [open, setOpen] = useState(false);\n  return <><Button title=\"Edit\" onPress={() => setOpen(true)} />{open ? <PriceEditor /> : null}</>;\n}\n",
+        ),
+        ("ui/PriceEditor.tsx", editor),
+        ("ui/PriceBox.tsx", "import { PriceSheet } from './PriceSheet';\nexport const PriceBox = () => <PriceSheet />;\n"),
+        ("ui/PriceSheet.tsx", "import { Sheet } from './Sheet';\nexport function PriceSheet() { return <Sheet title=\"Price\" />; }\n"),
+        ("ui/Sheet.tsx", "import { Modal } from 'react-native';\nexport function Sheet() { return <Modal />; }\n"),
+        ("journeys.json", r#"{ "user": [ { "name": "Edit", "steps": ["screen:/", "sheet:PriceSheet"] } ] }"#),
+    ];
+    for (f, text) in &files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--journeys", "journeys.json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["journeys"][0]["steps"][1]["edge"]["trigger"]["label"], "Edit", "{v}");
+
+    // Negative controls: a wrapper with its own condition, and one with its own opener, decide when the sheet shows.
+    for own in [
+        "import { PriceSheet } from './PriceSheet';\nexport function PriceEditor() { return ready ? <PriceSheet /> : null; }\n",
+        "import { PriceSheet } from './PriceSheet';\nimport { useState } from 'react';\nexport function PriceEditor() {\n  const [on, setOn] = useState(false);\n  return <PriceSheet visible={on} />;\n}\n",
+        "import { PriceSheet } from './PriceSheet';\nimport { useState } from 'react';\nexport function PriceEditor() {\n  const [on, setOn] = useState(false);\n  return <><Button title=\"Own\" onPress={() => setOn(true)} />{on && <PriceSheet />}</>;\n}\n",
+    ] {
+        std::fs::write(dir.join("ui/PriceEditor.tsx"), own).unwrap();
+        let (v, _) = run_in(&dir, &["--surface", "sheet:PriceSheet"]);
+        let by = v["surface"]["opened_by"].as_array().unwrap();
+        assert!(by.iter().all(|e| e["trigger"]["label"] != "Edit"), "{own}\n{v}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn brief_says_screen_for_one_and_screens_for_more() {
     // #63
     let brief = |args: &[&str]| {
