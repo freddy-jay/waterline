@@ -1,0 +1,305 @@
+//! `--test-plan` as text and JSON.
+
+use serde_json::{Value, json};
+
+use super::paths::{Form, Kind as Point, PathPoint};
+use super::{Item, Level, Meet, Plan, Seam, Test};
+use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
+use crate::scenarios::Need;
+use crate::test_reach::Kind;
+
+const GUIDE: &str = "Evidence from the source, not a list of tests to write. Take each expected result from the requirement, not from the code. \
+A test that reaches a declaration may not take every path in it: which ones it takes is not known.";
+
+impl Level {
+    fn word(self) -> &'static str {
+        match self {
+            Level::Unit => "unit",
+            Level::Component => "component",
+        }
+    }
+}
+
+impl Form {
+    fn word(self) -> &'static str {
+        match self {
+            Form::Component => "component",
+            Form::Hook => "hook",
+            Form::Code => "code",
+            Form::Value => "value",
+        }
+    }
+}
+
+impl Seam {
+    fn word(self) -> &'static str {
+        match self {
+            Seam::State => "shared state",
+            Seam::Context => "context",
+            Seam::Database(_) => "database",
+            Seam::Endpoint => "endpoint",
+            Seam::Code => "code",
+        }
+    }
+}
+
+fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The first `limit`, and how many more there are.
+fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
+    let mut out: Vec<String> = list.iter().take(limit).map(|s| s.as_ref().to_string()).collect();
+    if list.len() > limit {
+        out.push(format!("+{} more", list.len() - limit));
+    }
+    out.join(", ")
+}
+
+impl PathPoint {
+    /// `if to < 0 returns`, `loop over items`.
+    fn label(&self) -> String {
+        let t = &self.text;
+        match self.kind {
+            Point::If => format!("if {t}{}", self.ends.map_or(String::new(), |e| format!("  → {e}"))),
+            Point::Switch => format!("switch {t}: {}{}", self.cases.join(", "), if self.has_default { ", default" } else { "; no default" }),
+            Point::Loop => format!("loop {t}: none, one, several"),
+            Point::Catch => format!("catch, when this fails: {t}"),
+            Point::Default => format!("default {t}: given, left out"),
+            Point::Ternary | Point::And => format!("when {t}"),
+            Point::Or => format!("unless {t}"),
+            Point::Fallback | Point::Compare => t.clone(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "kind": self.kind.word(),
+            "text": self.text,
+            "line": self.line,
+            "parts": self.parts,
+            "cases": self.cases,
+            "has_default": (self.kind == Point::Switch).then_some(self.has_default),
+            "bounds": self.bounds.iter().map(|b| json!({ "left": b.left, "op": b.op, "right": b.right })).collect::<Vec<_>>(),
+            "ends": self.ends,
+            "changed": self.changed,
+        })
+    }
+}
+
+impl Item {
+    fn id(&self, rep: &Report) -> String {
+        let id = rep.decl_id(self.node);
+        self.action.as_ref().map_or(id.clone(), |a| format!("{id}.{a}"))
+    }
+
+    fn of(&self, k: Kind) -> impl Iterator<Item = &Test> {
+        self.tests.iter().filter(move |t| t.kind == k)
+    }
+
+    fn text(&self, rep: &Report, all: bool) {
+        let g = &rep.built.graph;
+        let limit = |n: usize| if all { usize::MAX } else { n };
+        let file = rep.file(g.node_file[self.node as usize]);
+        let name = match &self.action {
+            Some(a) => format!("{}.{a}", g.node_name[self.node as usize]),
+            None => g.node_name[self.node as usize].clone(),
+        };
+        println!("\n{}  {}", rep.b(&name), rep.d(&format!("{file}{}", self.line.map_or(String::new(), |l| format!(":{l}")))));
+        let how = match self.form {
+            None => "the source could not be read",
+            Some(Form::Component) => "a component: draw it",
+            Some(Form::Hook) => "a hook: call it from a component",
+            Some(Form::Code) => "plain code: call it",
+            Some(Form::Value) => "a value",
+        };
+        println!("  {}  {}", rep.b(if self.level() == Some(Level::Component) { "Component" } else { "Unit" }), rep.d(how));
+        // With a diff, the paths in unchanged code are only counted.
+        let shown: Vec<&PathPoint> = self.paths.iter().filter(|p| all || p.changed != Some(false)).collect();
+        for p in shown.iter().take(limit(20)) {
+            println!("    {}  {}", rep.d(&format!(":{}", p.line)), p.label());
+            // A comparison that is the whole condition says its own edge.
+            if !p.bounds.is_empty() {
+                let edges: Vec<String> = p.bounds.iter().map(|b| format!("{} = {}", b.left, b.right)).collect();
+                println!("         {}", rep.d(&format!("edge: {}", edges.join(", "))));
+            }
+        }
+        if shown.len() > limit(20) {
+            println!("    {}", rep.d(&format!("+{} more (--all lists them)", shown.len() - 20)));
+        }
+        if shown.len() < self.paths.len() {
+            println!("    {}", rep.d(&format!("+{} in unchanged lines (--all lists them)", self.paths.len() - shown.len())));
+        } else if self.paths.is_empty() && self.level().is_some() {
+            println!("    {}", rep.d("no condition: one way through"));
+        }
+        self.tests_text(rep, Kind::Direct, "tested by", limit(4), limit(8));
+        if self.of(Kind::Direct).next().is_none() {
+            let at = match self.beside.as_slice() {
+                [] => String::new(),
+                [f, ..] => format!("; {} tests other code of this file", rep.file(*f)),
+            };
+            println!("    {}", rep.b(&format!("no test uses it directly{at}")));
+        }
+        if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
+            println!("  {}", rep.b("Integration"));
+            for m in self.meets.iter().take(limit(8)) {
+                println!("    {}", self.meet_text(rep, m));
+            }
+            if self.meets.len() > limit(8) {
+                println!("    {}", rep.d(&format!("+{} more (--all lists them)", self.meets.len() - 8)));
+            }
+            self.tests_text(rep, Kind::Integration, "reached by", limit(3), limit(3));
+            let mocked: Vec<&str> = self.of(Kind::Mocked).map(|t| rep.file(t.file)).collect();
+            if !mocked.is_empty() {
+                println!("    replaced by a mock in {}", some(&mocked, limit(3)));
+            }
+            if self.further > 0 {
+                println!("    {}", rep.d(&format!("{} further away (--all looks at them)", count(self.further, "test file"))));
+            }
+        }
+    }
+
+    fn tests_text(&self, rep: &Report, k: Kind, head: &str, limit: usize, cases: usize) {
+        // A test further away than one step has no cases to show: its name is enough.
+        let (tests, far): (Vec<&Test>, Vec<&Test>) = self.of(k).partition(|t| k == Kind::Direct || t.cases.is_some());
+        for t in tests.iter().take(limit) {
+            let via = t.via.map_or(String::new(), |v| format!("  via {}", rep.decl_id(v)));
+            // A long way has a condition at every step: the first ones are enough to see that it hangs on some.
+            let needs: Vec<String> = t.needs.iter().map(Need::text).collect();
+            let needs = if needs.is_empty() { String::new() } else { format!("  only {}", some(&needs, 2)) };
+            println!("    {head} {}{}", rep.file(t.file), rep.d(&format!("{via}{needs}")));
+            let Some(list) = &t.cases else { continue };
+            for c in list.iter().take(cases) {
+                println!("      {}  {}{}", rep.d(&format!(":{}", c.line)), c.title, if c.skipped { rep.d("  (skipped)") } else { String::new() });
+            }
+            if list.len() > cases {
+                println!("      {}", rep.d(&format!("+{}", count(list.len() - cases, "more case"))));
+            }
+            if list.is_empty() && k == Kind::Direct {
+                println!("      {}", rep.d(&match &self.action {
+                    Some(a) => format!("no case names {a}"),
+                    None => "no case that uses it was found".to_string(),
+                }));
+            }
+        }
+        if tests.len() > limit {
+            println!("    {}", rep.d(&format!("+{} (--all lists them)", count(tests.len() - limit, "more test file"))));
+        }
+        if !far.is_empty() {
+            println!("    {head} {}  {}", some(&far.iter().map(|t| rep.file(t.file)).collect::<Vec<_>>(), limit), rep.d("through more code"));
+        }
+    }
+
+    fn meet_text(&self, rep: &Report, m: &Meet) -> String {
+        let near = |n: usize| if n == 1 { "the 1 test looked at".to_string() } else { format!("all {n} tests looked at") };
+        let state = match m.seam {
+            Seam::Database(_) | Seam::Endpoint if m.own_tests.is_empty() => rep.b("no test uses it itself"),
+            Seam::Database(_) | Seam::Endpoint => {
+                format!("its own tests are {}", some(&m.own_tests.iter().map(|&f| rep.file(f)).collect::<Vec<_>>(), 2))
+            }
+            _ => {
+                let mocked = some(&m.mocked.iter().map(|&i| rep.file(self.tests[i].file)).collect::<Vec<_>>(), 2);
+                match (m.unmocked.len(), m.mocked.len()) {
+                    (0, 0) => rep.b("no test reaches both"),
+                    (n, 0) => format!("left real by {}", near(n)),
+                    (0, n) => rep.b(&format!("mocked by {}: {mocked}", near(n))),
+                    (n, _) => format!("mocked in {mocked}; left real by {n}"),
+                }
+            }
+        };
+        format!("meets {}  {}", rep.decl_id(m.node), rep.d(&format!("{}: ", m.seam.word())) + &state)
+    }
+
+    fn json(&self, rep: &Report, all: bool) -> Value {
+        let limit = |n: usize| if all { usize::MAX } else { n };
+        // As in the text: with a diff, the paths in unchanged code are only counted.
+        let paths: Vec<&PathPoint> = self.paths.iter().filter(|p| all || p.changed != Some(false)).collect();
+        let file = |t: usize| json!(rep.file(self.tests[t].file));
+        json!({
+            "id": self.id(rep),
+            "file": rep.file(rep.built.graph.node_file[self.node as usize]),
+            "line": self.line,
+            "form": self.form.map(Form::word),
+            "level": self.level().map(Level::word),
+            "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
+            "paths_unchanged": self.paths.len() - paths.len(),
+            "tests": self.tests.iter().map(|t| json!({
+                "file": rep.file(t.file),
+                "reach": match t.kind { Kind::Direct => "direct", Kind::Integration => "integration", Kind::Mocked => "mocked" },
+                "via": t.via.map(|v| rep.decl_id(v)),
+                "mock": t.mock.map(|m| rep.decl_id(m)),
+                "needs": t.needs.iter().take(limit(3)).map(Need::json).collect::<Vec<_>>(),
+                "needs_more": t.needs.len().saturating_sub(limit(3)),
+                "cases": t.cases.as_ref().map(|l| l.iter().take(limit(20)).map(|c| json!({ "title": c.title, "line": c.line, "skipped": c.skipped })).collect::<Vec<_>>()),
+                "cases_more": t.cases.as_ref().map_or(0, |l| l.len().saturating_sub(limit(20))),
+            })).collect::<Vec<_>>(),
+            "further": self.further,
+            "beside": self.beside.iter().map(|&f| rep.file(f)).collect::<Vec<_>>(),
+            "meets": self.meets.iter().map(|m| json!({
+                "id": rep.decl_id(m.node),
+                "kind": m.seam.word(),
+                "object": match m.seam { Seam::Database(k) => Some(k.word()), _ => None },
+                "unmocked": m.unmocked.iter().map(|&t| file(t)).collect::<Vec<_>>(),
+                "mocked": m.mocked.iter().map(|&t| file(t)).collect::<Vec<_>>(),
+                "own_tests": m.own_tests.iter().map(|&f| rep.file(f)).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl Plan {
+    pub fn text(&self, rep: &Report, all: bool) {
+        println!("{}", rep.b(&format!("Test plan · {}", count(self.items.len(), "declaration"))));
+        let few = if all { usize::MAX } else { 5 };
+        let values: Vec<&Item> = self.items.iter().filter(|i| i.form == Some(Form::Value)).collect();
+        for it in self.items.iter().filter(|i| i.form != Some(Form::Value)) {
+            it.text(rep, all);
+        }
+        if !values.is_empty() {
+            let ids: Vec<String> = values.iter().map(|i| i.id(rep)).collect();
+            println!("\n{}  {}", rep.b("Values: nothing in them runs, so test what uses them"), some(&ids, few));
+        }
+        if !self.types.is_empty() {
+            let ids: Vec<String> = self.types.iter().map(|&n| rep.decl_id(n)).collect();
+            println!("\n{}  {}", rep.b("Types only: run the type check"), some(&ids, few));
+        }
+        if self.items.is_empty() && self.types.is_empty() {
+            println!("  Nothing here to test: no declaration changed.");
+            return;
+        }
+        println!("\n{}", rep.b("End to end"));
+        if self.screens.is_empty() && self.layouts == 0 {
+            println!("  runs on no screen that waterline can see");
+        }
+        if !self.screens.is_empty() {
+            let urls: Vec<String> = self.screens.iter().map(|&(s, later)| {
+                let url = &rep.built.graph.screens[s as usize].url;
+                if later { format!("{url} (on an event)") } else { url.clone() }
+            }).collect();
+            println!("  runs on {}: {}", count(self.screens.len(), "screen"), some(&urls, few));
+        }
+        if self.layouts > 0 {
+            println!("  drawn by {}", count(self.layouts, "shared layout"));
+        }
+        self.playwright.text(rep, all, "  ", few);
+        self.guards.text(rep, all);
+        println!("\n{}", rep.d(GUIDE));
+    }
+
+    pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], all: bool) -> Value {
+        let g = &rep.built.graph;
+        json!({
+            "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
+            "commit": rep.commit,
+            "changed": changed.iter().map(|c| json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>(),
+            "plan": self.items.iter().map(|i| i.json(rep, all)).collect::<Vec<_>>(),
+            "types": self.types.iter().map(|&n| rep.decl_id(n)).collect::<Vec<_>>(),
+            "screens": self.screens.iter().map(|&(s, later)| json!({ "url": g.screens[s as usize].url, "later": later })).collect::<Vec<_>>(),
+            "layouts": self.layouts,
+            "playwright": self.playwright.json(rep),
+            "guards": self.guards.json(rep),
+            "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
+            "guide": GUIDE,
+        })
+    }
+}

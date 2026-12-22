@@ -227,6 +227,38 @@ Playwright command.
 
 With `--compact` the rows have no `chain`.
 
+## Test plan: `waterline --test-plan`
+
+- `commit`, `changed[]` (`file`, `names`, `note`), `skipped[]` (`file`, `reason`)
+- `plan[]`, one per changed declaration, or per changed action of a store:
+  - `id`, `file`, `line`
+  - `form`: `component` (it holds JSX), `hook` (it calls hooks), `code` (any other function, class or object of
+    functions), `value` (nothing in it runs); `null` when the source could not be read
+  - `level`: the lowest level that can take its paths: `unit` (call it) or `component` (draw it); `null` for a value
+  - `paths[]`: the ways through it. `kind` (`if`, `ternary`, `and`, `or`, `fallback` for `??`, `switch`, `loop`,
+    `catch`, `default` for a default value, `compare` for an order comparison outside a condition), `text` and `line` as
+    written, `parts` (the operands when a condition joins several), `cases` and `has_default` (of a `switch`; else empty
+    and `null`), `bounds[]` (order comparisons: `left`, `op`, `right`), `ends` (for an `if`: `returns`, `throws`,
+    `continues`, `breaks` or `null`), `changed` (`null` without a diff)
+  - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
+  - `tests[]`: `file`, `reach` (`direct`, `integration`, `mocked`: the test replaces the declaration), `via` (for
+    `integration`: the first declaration the test itself uses), `mock` (for `mocked`: what it replaces), `needs[]` (as
+    in [`--tests`](#tests---tests)) and `needs_more`, `cases[]` (`title`, `line`, `skipped`) and `cases_more`. `cases`
+    are the ones that use the declaration or `via`; `null` when they were not read, as `via` is further away
+  - `further`: other test files with some way to it, not looked at without `--all`
+  - `beside[]`: when no test uses it directly, the test files that use something else of the same file
+  - `meets[]`: what it uses itself that a test can leave real or replace: `id`, `kind` (`shared state`, `context`,
+    `database`, `endpoint`, or `code` that one of `tests` mocks), `object` (for the database: `function`, `table`,
+    `view`), `unmocked` and `mocked` (files of `tests`), `own_tests` (for the database and endpoints, where the other two
+    are empty: the test files that use it themselves)
+- `types[]`: ids of changed declarations that are types alone
+- `screens[]`: `url`, `later` (`true`: only an event or effect runs the change), nearest first; `layouts`: how many shared
+  layouts draw it
+- `playwright`, `guards`: as in [`--tests`](#tests---tests)
+- `guide`: how to read the plan
+
+Nothing here is an expected result, and no test is known to take a given path.
+
 ## Impact across the system: `waterline --impact`
 
 - `changed[]` (`file`, `names`, `note`; a `db:` or `entry:` target is its own `file`), `skipped[]` (files)

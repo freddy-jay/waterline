@@ -35,6 +35,7 @@ mod states;
 mod stored;
 mod surfaces;
 mod system;
+mod test_plan;
 mod test_reach;
 mod translations;
 mod whole;
@@ -179,6 +180,13 @@ struct Cli {
     /// files, --diff, or alone (the branch). Set what the source cannot say in `[verify]`. Works with --json.
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact"])]
     scenarios: bool,
+    /// What a test author needs to know about a change, by test level: the paths through each changed declaration and
+    /// the lowest level that can take them, the test cases that use it now, where it meets shared state, a server or
+    /// the database and whether a test runs that for real or mocks it, and the screens and specs. Evidence only: it
+    /// writes no cases and no expected results. With files, file:symbol, --diff, or alone (the branch). Works with
+    /// --json and --all.
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact", "scenarios", "surfaces", "surface", "journeys", "fail_over"])]
+    test_plan: bool,
     /// With --scenarios: check the change on this screen, not on the smallest set that shows it.
     #[arg(long, value_name = "URL", requires = "scenarios")]
     on: Option<String>,
@@ -393,10 +401,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     let mut cfg = Config::load(&root, cli.config.as_deref())?;
-    if (cli.tests || cli.impact) && hook.is_none() {
+    if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
     }
-    if (cli.impact || cli.doctor) && hook.is_none() {
+    if (cli.impact || cli.doctor || cli.test_plan) && hook.is_none() {
         system::detect::apply(&mut cfg);
     }
     let cfg = cfg;
@@ -434,14 +442,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
     // What the branch changed, read once: for the hooks against the worktree's base, else against --diff BASE.
     // `--brief` or `--review` alone checks the branch, as the hook does.
-    let mut diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios) && cli.targets.is_empty()) {
+    let mut diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios || cli.test_plan) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),
         (d, _) => d.clone(),
     };
     let mut diff_dirs = cfg.sources.clone();
     if hook.is_some() {
         diff_arg = edit_files.is_none().then(String::new);
-    } else if asks_no_change(&cli) || (built.graph.screens.is_empty() && !(cli.impact && cfg.system.is_some())) {
+    } else if asks_no_change(&cli) || (built.graph.screens.is_empty() && !((cli.impact || cli.test_plan) && cfg.system.is_some())) {
         diff_arg = None;
     } else if let Some(sys) = &cfg.system {
         diff_dirs.extend(sys.dirs());
@@ -525,7 +533,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // With no screens every answer is empty, which reads as "nothing affected": say so instead. The hooks stay quiet.
     // A server repo has entry points instead, which --impact answers for.
     let entries = built.system.as_ref().is_some_and(|s| !s.entries.is_empty());
-    if built.graph.screens.is_empty() && !(cli.impact && entries) {
+    if built.graph.screens.is_empty() && !((cli.impact || cli.test_plan) && entries) {
         bail!("{}", report::no_screens_hint(&cfg));
     }
     if let Some(out) = &cli.html {
@@ -634,7 +642,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let actions = if cli.brief { Default::default() } else { actions::find(&rep, &changed, &touched)? };
     // `[[guard]]` rules read changed lines, not declarations: files outside the graph and deleted files count too.
-    let guards = if cli.tests || cli.impact {
+    let guards = if cli.tests || cli.impact || cli.test_plan {
         guards::find(&rep, since.as_deref(), &changed)?
     } else {
         guards::Guards::default()
@@ -674,6 +682,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } else {
             system::impact::text(&rep, &label, &imp, cli.all, (&actions, &starts));
             actions.text(&rep, cli.all);
+            rep.text_skipped(&skipped);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.test_plan {
+        let plan = test_plan::find(&rep, &starts, &actions, since.is_some().then_some(&touched), guards, cli.all);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, cli.all)).unwrap());
+        } else {
+            plan.text(&rep, cli.all);
             rep.text_skipped(&skipped);
         }
         return Ok(ExitCode::SUCCESS);
@@ -804,7 +822,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
             || need::impact(rep, &from_diff(touched, rep.built, rep.engine).0);
     }
     // These read the whole graph.
-    if cli.impact || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
+    if cli.impact || cli.test_plan || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
         return true;
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() {

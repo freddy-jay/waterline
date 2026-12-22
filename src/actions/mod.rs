@@ -53,8 +53,10 @@ pub struct Action {
     /// The declaration that changed: the store, or a slice of it.
     pub node: u32,
     /// `add`, or `actions.add`.
-    name: String,
-    line: u32,
+    pub name: String,
+    pub line: u32,
+    /// Where it is written: first and last line of each place.
+    pub lines: Vec<(u32, u32)>,
     pub callers: Vec<Caller>,
     pub hits: Vec<Hit>,
     lost: Vec<Lost>,
@@ -394,7 +396,8 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
     }
     let mut out = Actions::default();
     let mut fd = Finder::new(rep, stores);
-    let mut found: Vec<(u32, Keys, u32, Vec<u32>)> = Vec::new();
+    // (declaration, the action's keys, its line, where it is written, its stores)
+    let mut found: Vec<(u32, Keys, u32, Vec<(u32, u32)>, Vec<u32>)> = Vec::new();
     for (n, names, whole) in asked {
         let id = rep.decl_id(n);
         let stores = fd.stores_of(n);
@@ -406,7 +409,7 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
                 let all: Vec<String> = def.actions().map(|m| dotted(&m.path)).collect();
                 bail!("{id} has no action {name}{}", if all.is_empty() { String::new() } else { format!(" (it has {})", all.join(", ")) });
             };
-            found.push((n, m.path.clone(), m.line, stores.clone()));
+            found.push((n, m.path.clone(), m.line, def.lines(m), stores.clone()));
         }
         if !whole {
             out.only.insert(n);
@@ -425,13 +428,13 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
         let text = fd.text(fd.file(n)).unwrap_or_default();
         let text: Vec<&str> = text.lines().collect();
         let mut state = false;
-        let mut hit: BTreeMap<Keys, u32> = BTreeMap::new();
+        let mut hit: BTreeMap<Keys, (u32, Vec<(u32, u32)>)> = BTreeMap::new();
         for l in lines {
             let mut any = false;
             for m in def.on_line(l) {
                 any = true;
                 if m.action {
-                    hit.insert(m.path.clone(), m.line);
+                    hit.entry(m.path.clone()).or_insert_with(|| (m.line, def.lines(m)));
                 } else {
                     state = true;
                 }
@@ -443,20 +446,20 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
         if !state && !hit.is_empty() {
             out.only.insert(n);
         }
-        found.extend(hit.into_iter().map(|(path, line)| (n, path, line, stores.clone())));
+        found.extend(hit.into_iter().map(|(path, (line, lines))| (n, path, line, lines, stores.clone())));
     }
     if found.is_empty() {
         return Ok(out);
     }
 
     let keys = |path: &Keys, stores: &[u32]| -> Vec<Key> { stores.iter().map(|&s| (s, Source::Store, path.clone())).collect() };
-    let steps = fd.search_all(found.iter().flat_map(|(_, path, _, stores)| keys(path, stores)).collect());
+    let steps = fd.search_all(found.iter().flat_map(|(_, path, _, _, stores)| keys(path, stores)).collect());
     // The screens of a caller, not through a store: using one part of a store does not run another.
     let mut graph = g.clone();
     graph.hub_files.extend(fd.stores.iter().map(|&s| g.node_file[s as usize]));
     let engine = Engine::new(&graph);
-    for (node, path, line, stores) in found {
-        let mut a = Action { node, name: dotted(&path), line, callers: Vec::new(), hits: Vec::new(), lost: Vec::new(), none: None };
+    for (node, path, line, lines, stores) in found {
+        let mut a = Action { node, name: dotted(&path), line, lines, callers: Vec::new(), hits: Vec::new(), lost: Vec::new(), none: None };
         let mut queue: VecDeque<(Key, Vec<(u32, String)>)> = keys(&path, &stores).into_iter().map(|k| (k, Vec::new())).collect();
         let mut seen: HashSet<Key> = queue.iter().map(|(k, _)| k.clone()).collect();
         while let Some((key, through)) = queue.pop_front() {

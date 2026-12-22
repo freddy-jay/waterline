@@ -112,7 +112,9 @@ fn every_key_is_documented() {
     let mut missing = std::collections::BTreeSet::new();
     let system = run_in(&fixture("system"), &["--impact", "lib/role.tsx:Role", "entry:strava-webhook", "--compact"]).0;
     let shop = run_in(&fixture("shop"), &["--config", fixture("shop").join("verify.toml").to_str().unwrap(), "--scenarios", "components/CartLine.tsx"]).0;
-    for v in runs.into_iter().map(out).chain([shop, system]) {
+    let plan = run_in(&fixture("tests"), &["--test-plan", "src/components/ui/Card.tsx", "src/components/ui/Button.tsx"]).0;
+    let sql = run_in(&fixture("system"), &["--test-plan", "lib/store.ts"]).0;
+    for v in runs.into_iter().map(out).chain([shop, system, plan, sql]) {
         let mut keys = Vec::new();
         walk(&v, &mut keys);
         missing.extend(keys.into_iter().filter(|k| !doc.contains(&format!("`{k}`")) && !doc.contains(&format!("`{k}[]`"))).map(String::from));
