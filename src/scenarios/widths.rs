@@ -8,13 +8,12 @@
 use oxc_ast::ast::*;
 use waterline_core::{INIT, mask_of_name};
 
-use super::Need;
 use super::facts::{Raw, Read, media_widths, used, value};
 use crate::parse::static_string;
 use crate::report::Report;
 
 /// Names and calls followed from one test at most.
-const STEPS: u32 = 12;
+pub(super) const STEPS: u32 = 12;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Ex {
@@ -30,6 +29,8 @@ pub(super) enum Ex {
     /// The window's size, an object with a `width`.
     Window,
     Width,
+    /// The parameters of the URL, an object.
+    Params,
     /// A media query's widths, all of which must match: (width, at most).
     Media(Vec<(f64, bool)>),
     Not(Box<Ex>),
@@ -44,7 +45,7 @@ pub(super) enum Ex {
 
 /// What an expression comes to. An object keeps the declaration its values are read in.
 #[derive(Debug, Clone, PartialEq)]
-enum Val {
+pub(super) enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
@@ -54,7 +55,7 @@ enum Val {
 }
 
 impl Val {
-    fn truthy(&self) -> bool {
+    pub(super) fn truthy(&self) -> bool {
         match self {
             Val::Num(n) => *n != 0.0,
             Val::Str(s) => !s.is_empty(),
@@ -129,6 +130,7 @@ impl Ex {
         }
         match c.callee_name() {
             Some("useWindowDimensions" | "useWindowSize") => Ex::Window,
+            Some("useLocalSearchParams" | "useGlobalSearchParams") => Ex::Params,
             Some("useMediaQuery") => argument(0).and_then(static_string).and_then(|q| media(&q)).map_or(Ex::Unknown, Ex::Media),
             // What the function in it gives.
             Some("useSyncExternalStore") => argument(1).map_or(Ex::Unknown, given),
@@ -210,20 +212,26 @@ pub(super) fn bound(id: &BindingPattern, init: Ex) -> Vec<(String, Ex)> {
     out
 }
 
+/// The one platform of a mask, as `Platform.OS` names it.
+fn platform_of(on: u8) -> Option<&'static str> {
+    ["ios", "android", "web"].into_iter().find(|p| mask_of_name(p) == on)
+}
+
 /// Works tests out at one window width, on one platform (its bit).
-struct At<'r> {
-    rep: &'r Report<'r>,
-    read: &'r Read,
-    width: f64,
-    on: u8,
+pub(super) struct At<'r> {
+    pub rep: &'r Report<'r>,
+    pub read: &'r Read,
+    pub trees: &'r super::together::Trees,
+    pub width: f64,
+    pub on: u8,
 }
 
 impl At<'_> {
-    fn raw(&self, node: u32) -> Option<&Raw> {
+    pub(super) fn raw(&self, node: u32) -> Option<&Raw> {
         self.read.of(self.rep.built.graph.node_file[node as usize])
     }
 
-    fn eval(&self, e: &Ex, node: u32, steps: u32) -> Option<Val> {
+    pub(super) fn eval(&self, e: &Ex, node: u32, steps: u32) -> Option<Val> {
         let steps = steps.checked_sub(1)?;
         let val = |e: &Ex| self.eval(e, node, steps);
         let holds = |e: &Ex| val(e).map(|v| v.truthy());
@@ -237,6 +245,7 @@ impl At<'_> {
             Ex::Object(o) => Val::Object(o.clone(), node),
             Ex::Media(m) => Val::Bool(m.iter().all(|&(px, most)| if most { self.width <= px } else { self.width >= px })),
             Ex::Name(n) => return self.name(n, node, steps),
+            Ex::Member(of, key) if key == "OS" && **of == Ex::Name("Platform".into()) => Val::Str(platform_of(self.on)?.into()),
             Ex::Member(of, key) => match val(of) {
                 Some(Val::Window) if key == "width" => Val::Num(self.width),
                 Some(Val::Object(o, at)) => return self.eval(&o.iter().rfind(|p| p.0 == *key)?.1, at, steps),
@@ -281,7 +290,7 @@ impl At<'_> {
                     a
                 }
             },
-            Ex::Unknown => return None,
+            Ex::Params | Ex::Unknown => return None,
         })
     }
 
@@ -314,19 +323,9 @@ impl At<'_> {
     }
 }
 
-/// False when one of the tests is known to fail at this window width on this platform.
-pub(super) fn can_hold<'n>(rep: &Report, read: &Read, needs: impl IntoIterator<Item = &'n Need>, width: u32, platform: &str) -> bool {
-    let at = At { rep, read, width: f64::from(width), on: mask_of_name(platform) };
-    needs.into_iter().all(|n| {
-        let Some(raw) = at.raw(n.site) else { return true };
-        let Some(t) = raw.tests.iter().find(|t| t.line == n.line && t.text == n.test) else { return true };
-        at.eval(&t.holds, n.site, STEPS).is_none_or(|v| v.truthy() == n.holds)
-    })
-}
-
 impl Report<'_> {
     /// The lines of a declaration. None for a file's top-level code.
-    fn lines_of(&self, node: u32) -> Option<(u32, u32)> {
+    pub(super) fn lines_of(&self, node: u32) -> Option<(u32, u32)> {
         let g = &self.built.graph;
         let name = &g.node_name[node as usize];
         if name == INIT {

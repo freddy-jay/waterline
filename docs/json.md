@@ -165,16 +165,23 @@ When the changed lines of a store cannot be matched to an action, its entry has 
   - `screen`, `path` (what to open; `null` when the URL has a parameter and `[verify]` gives no path), `platforms`
   - `viewport` (`width`, `height`) for the web, else `null`; `device` (`phone`, `tablet`) for iOS and Android, else `null`
   - `locale`, `role`, `state`: `null` when not known or not set
-  - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`,
-    `flags[]` (build flags the test reads through a constant: `name`, `value` as the source writes it, `line`)
+  - `needs[]`: what must hold for the changes in `covers` to draw: `test`, `holds` (`false`: it must not hold), `file`,
+    `line`, `flags[]` (build flags the test reads through a constant: `name`, `value` as the source writes it, `line`).
+    Changes whose tests exclude each other, or may, are in visits of their own. When a change draws in more than one way,
+    these are the tests of one of them
   - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
   - `covers`: ids of the changes this visit can show, one per changed declaration (a whole changed file is one), `why`
+  - `uncertain_with[]`: ids of visits in the same window whose changes this one might also show. The source does not
+    tell whether their tests can hold at once, so they are apart
+  - `uncertain_needs[]`: ids in `covers` that draw here in a way that was not read, so `needs` may lack one of their tests
   - `switch`: the layout switch it starts at: `at`, `test`, `file`, `line`; `null` when there is none
 - `states[]`: other states the change draws: `url`, `kind` (`loading`, `error`, `empty`, `disabled`, `offline`), `test`,
   `file`, `line`
 - `roles_in_source`: roles the code compares with, when `[verify]` lists none
 - `left_out[]`: `url`, `switches`: layout switches past the limit, not checked
 - `never_shown[]`: `url`, `platforms`: where a test the change needs always fails on that screen, so no visit is planned
+- `unplanned[]`: `url`, `change` (id), `needs[]`: a changed declaration that no visit shows, because the tests on its way
+  exclude each other or fail in every window planned
 - `copy[]` (only for a changed dictionary): `url`, `platforms`, `changed` (as `copy` in the review), `file_only`
 - `copy_to_verify[]`: as in the review
 - `uncovered`: ids of the changes no screen draws, and of the changed store actions no screen is known to call
