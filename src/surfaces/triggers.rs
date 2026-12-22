@@ -1,7 +1,8 @@
 //! Which control makes each move, read from one parsed file. A move is a navigation (`router.push('/x')`,
 //! `<Link href="/x">`) or a popup opening (`Alert.alert('Delete?')`, or a surface shown by state:
 //! `<FinishSheet visible={open} />` after `setOpen(true)`). Its trigger is the JSX element whose handler makes it,
-//! directly or through a function of the file, labelled from `label`, `title`, `accessibilityLabel` or its text.
+//! directly or through a function of the file, labelled from `label`, `title`, `accessibilityLabel` or its text; or an
+//! object with a handler passed to an element (`items={[{ label: 'Add', onPress: add }]}`, see `items`).
 //! A move with no handler around it (a redirect in an effect) keeps no trigger. Positions only: `parse` gives each
 //! edge to the declaration that holds it, and `graph` resolves its target.
 
@@ -11,8 +12,10 @@ use std::rc::Rc;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::items::{self, Held};
+use super::scope::{Locals, Scope};
 use super::titles::Titles;
-use crate::parse::{link_of, static_string};
+use crate::parse::{is_handler_name, link_of, static_string};
 
 /// A label as written: plain text, or a translation key that a locale file may resolve.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,12 +85,14 @@ enum Cond {
 /// Attributes that show a component while their value holds.
 pub(crate) const SHOW: [&str; 7] = ["visible", "open", "isOpen", "isVisible", "show", "opened", "presented"];
 /// Attributes that label a control, best first.
-const LABELS: [&str; 6] = ["label", "title", "accessibilityLabel", "aria-label", "text", "name"];
+pub(crate) const LABELS: [&str; 6] = ["label", "title", "accessibilityLabel", "aria-label", "text", "name"];
 /// Calls that hold a string but open nothing.
 const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
 
 /// An element with a handler: its position, the control, and what the handler does.
 type Handler = (u32, Trigger, Vec<(u32, Act)>);
+/// An object with a handler: its label, and what the handler does.
+type Item = (Option<Label>, Vec<(u32, Act)>);
 
 #[derive(Default)]
 pub struct Triggers {
@@ -101,6 +106,13 @@ pub struct Triggers {
     states: HashMap<String, String>,
     /// Elements with a handler: (position, trigger, what the handler does).
     handlers: Vec<Handler>,
+    /// Objects with an `on...` property, by position: the label, and what the handlers do.
+    objects: HashMap<u32, Item>,
+    /// What each `const` holds that may be, or name, such objects.
+    consts: Locals<Vec<Held>>,
+    /// What each element is passed: (position, element, objects and names).
+    passed: Vec<(u32, String, Vec<Held>)>,
+    scope: Scope,
     /// Components shown by state: (component name, its title, condition).
     shows: Vec<(String, Option<String>, Cond)>,
     /// Every navigation and call, to keep the ones no handler makes.
@@ -153,7 +165,7 @@ pub fn translation(e: &Expression) -> Option<String> {
     c.arguments.first()?.as_expression().and_then(static_string)
 }
 
-fn label_of_expr(e: &Expression) -> Option<Label> {
+pub(crate) fn label_of_expr(e: &Expression) -> Option<Label> {
     if let Some(s) = static_string(e.without_parentheses()) {
         let s = squash(&s);
         return (!s.is_empty()).then_some(Label::Text(s));
@@ -408,12 +420,33 @@ impl Triggers {
         }
     }
 
-    /// The moves of the file, each with its position: the handler's element, or the call itself when no handler
-    /// makes it.
+    /// The objects with a handler that an element is passed, each a control of that element.
+    fn item_handlers(&self) -> Vec<Handler> {
+        let mut out = Vec::new();
+        for (at, element, held) in &self.passed {
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut next: Vec<&Held> = held.iter().collect();
+            while let Some(h) = next.pop() {
+                match h {
+                    Held::Object(pos) => {
+                        if let Some((label, acts)) = self.objects.get(pos) {
+                            out.push((*pos, Trigger { element: element.clone(), label: label.clone() }, acts.clone()));
+                        }
+                    }
+                    Held::Name(n) if seen.insert(n) => next.extend(self.scope.find(&self.consts, *at, n).into_iter().flatten()),
+                    Held::Name(_) => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The moves of the file, each with its position: the handler's element or object, or the call itself when no
+    /// handler makes it.
     pub fn moves(&self) -> Vec<(u32, Move)> {
         let mut out = Vec::new();
         let mut used: HashSet<u32> = HashSet::new();
-        for (pos, trigger, acts) in &self.handlers {
+        for (pos, trigger, acts) in self.handlers.iter().chain(&self.item_handlers()) {
             let mut flat = Vec::new();
             self.flatten(acts, &mut HashSet::new(), &mut flat);
             for (at, a) in flat {
@@ -457,6 +490,41 @@ impl Triggers {
 }
 
 impl<'a> Visit<'a> for Triggers {
+    fn visit_program(&mut self, it: &Program<'a>) {
+        self.scope = Scope::of(it);
+        walk::walk_program(self, it);
+    }
+
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        let mut acts = Vec::new();
+        for p in &it.properties {
+            let own = match p {
+                ObjectPropertyKind::ObjectProperty(p) if items::is_handler(&p.key) => {
+                    if let Expression::Identifier(id) = p.value.without_parentheses() {
+                        acts.push((p.span.start, Act::Fn(id.name.to_string())));
+                        continue;
+                    }
+                    self.collect(|s| s.visit_expression(&p.value))
+                }
+                ObjectPropertyKind::MethodProperty(p) if items::is_handler(&p.key) => {
+                    self.collect(|s| s.visit_object_method_property(p))
+                }
+                p => {
+                    self.visit_object_property_kind(p);
+                    continue;
+                }
+            };
+            // An object no element is passed (the buttons of `Alert.alert`) acts for the handler around it.
+            if let Some(top) = self.stack.last_mut() {
+                top.extend(own.iter().cloned());
+            }
+            acts.extend(own);
+        }
+        if !acts.is_empty() {
+            self.objects.insert(it.span.start, (items::label(it), acts));
+        }
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
         match &it.id {
             Some(id) => {
@@ -479,6 +547,12 @@ impl<'a> Visit<'a> for Triggers {
                 p.elements.as_slice()
         {
             self.states.insert(v.name.to_string(), s.name.to_string());
+        }
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
+            let held = items::held(init);
+            if !held.is_empty() {
+                self.consts.insert(self.scope.key(it.span.start, &id.name), held);
+            }
         }
         // `const finish = () => ...`, `useCallback(() => ...)` too.
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
@@ -572,8 +646,7 @@ impl<'a> Visit<'a> for Triggers {
                 }
             };
             let an = attr_name(a);
-            let is_handler = an.strip_prefix("on").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
-            if is_handler && let Some(e) = attr_expr(a) {
+            if is_handler_name(&an) && let Some(e) = attr_expr(a) {
                 // `onPress={finish}` names a function; `onPress={() => ...}` is read in place.
                 if let Expression::Identifier(id) = e.without_parentheses() {
                     acts.push((a.span.start, Act::Fn(id.name.to_string())));
@@ -601,6 +674,12 @@ impl<'a> Visit<'a> for Triggers {
                 && let Some(c) = cond_of(e)
             {
                 self.shows.push((n.clone(), self.titles.element(&it.opening_element), c));
+            }
+            if let (Some(n), Some(e)) = (&name, attr_expr(a)) {
+                let held = items::held(e);
+                if !held.is_empty() {
+                    self.passed.push((pos, n.clone(), held));
+                }
             }
             self.visit_jsx_attribute_item(item);
         }
@@ -678,6 +757,52 @@ mod tests {
                 ("Link \"Local\"", &link("/local/*")),
                 ("Link \"Playlist\"", &link("/none")),
                 ("Link \"Playlist\"", &Target::Returned("playlistHref".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_object_with_a_handler_passed_to_an_element_is_a_control() {
+        let got = moves(
+            r#"
+            const LINKS = [{ title: t('nav.help'), onPress: () => router.push('/help') }];
+            export function Shelf({ extra }) {
+              const [sheet, setSheet] = useState(null);
+              const remove = () => setSheet('remove');
+              const items = [
+                { label: 'Add', onPress: () => setSheet('add') },
+                ...(extra ? [{ text: 'Remove', onPress: remove }] : []),
+              ];
+              const more = useMemo(() => { return [{ label: 'More', items: [{ label: 'Sort', onSelect() { setSheet('sort'); } }] }]; }, []);
+              const unused = [{ label: 'Unused', onPress: () => setSheet('add') }, { label: 'Far', onPress: () => router.push('/far') }];
+              return <>
+                <ActionSheet items={[...items, ...more].filter(Boolean)} />
+                <Links links={LINKS} />
+                <Tags tags={tags.map((tag) => ({ label: 'Tag', onPress: () => router.push(`/tag/${tag}`) }))} />
+                <Button title="Ask" onPress={() => Alert.alert('Sure?', '', [{ text: 'Yes', onPress: () => router.push('/yes') }])} />
+                {sheet === 'add' && <AddSheet />}
+                {sheet === 'remove' && <RemoveSheet />}
+                {sheet === 'sort' && <SortSheet />}
+              </>;
+            }
+            // Its own `items`: not the shelf's.
+            export function Other({ items }) { return <Menu items={items} />; }
+            "#,
+        );
+        let s = |x: &str| Some(x.to_string());
+        let opens = |c: &str| Target::Component(c.into(), None);
+        assert_eq!(
+            got,
+            vec![
+                (None, "opens", Target::Call("tags.map".into(), None)),
+                (None, "push", Target::Link("/far".into())),
+                (s("ActionSheet \"Add\""), "opens", opens("AddSheet")),
+                (s("ActionSheet \"Remove\""), "opens", opens("RemoveSheet")),
+                (s("ActionSheet \"Sort\""), "opens", opens("SortSheet")),
+                (s("Button \"Ask\""), "opens", Target::Call("Alert.alert".into(), s("Sure?"))),
+                (s("Button \"Ask\""), "push", Target::Link("/yes".into())),
+                (s("Links t(nav.help)"), "push", Target::Link("/help".into())),
+                (s("Tags \"Tag\""), "push", Target::Link("/tag/*".into())),
             ]
         );
     }

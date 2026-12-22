@@ -1,0 +1,87 @@
+//! `--journeys` over small apps: which control leads from one step to the next.
+
+mod common;
+use common::run_in;
+use serde_json::{Value, json};
+use std::process::Command;
+
+/// The edges of `--journeys` in a small app, one per journey of two steps: the trigger's `Element "label"` and the
+/// `via`, or None where no edge leads to the second step.
+fn edges(tag: &str, files: &[(&str, &str)], journeys: &[[&str; 2]]) -> Vec<Option<String>> {
+    let dir = std::env::temp_dir().join(format!("waterline-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |f: &str, text: &str| {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*"}}"#);
+    let list: Vec<Value> = journeys.iter().map(|steps| json!({ "name": steps[0], "steps": steps })).collect();
+    write("waterline.journeys.json", &json!({ "cook": list }).to_string());
+    for (f, text) in files {
+        write(f, text);
+    }
+    for args in [&["init", "-q"][..], &["add", "-A"]] {
+        assert!(Command::new("git").args(args).current_dir(&dir).status().unwrap().success());
+    }
+    let (v, _) = run_in(&dir, &["--journeys"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let step = |j: &Value| {
+        let e = &j["steps"][1]["edge"];
+        let t = &e["trigger"];
+        (!e.is_null()).then(|| match t["element"].as_str() {
+            Some(el) => format!("{el} {} {}", t["label"], e["via"].as_str().unwrap()),
+            None => format!("(no control) {}", e["via"].as_str().unwrap()),
+        })
+    };
+    v["journeys"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(step).collect()
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+
+const ADD_SHEET: (&str, &str) =
+    ("ui/AddSheet.tsx", "import { Sheet } from 'ui-kit';\nexport function AddSheet() { return <Sheet />; }\n");
+
+#[test]
+fn a_popup_opened_from_a_menu_item_leaves_from_the_item() {
+    let screen = |before: &str, menu: &str| {
+        format!(
+            "import {{ useState }} from 'react';\nimport {{ router }} from 'expo-router';\nimport {{ AddSheet }} from '../ui/AddSheet';\nexport default function Screen({{ extra }}) {{\n  const [sheet, setSheet] = useState(null);\n  {before}\n  return <>{menu}{{sheet === 'add' ? <AddSheet /> : null}}</>;\n}}\n"
+        )
+    };
+    let inline = screen("", "<ActionSheet items={[{ label: 'Add', onPress: () => setSheet('add') }]} />");
+    let held = screen("const items = [{ title: 'Add', onPress: () => setSheet('add') }];", "<ActionSheet items={items} />");
+    let spread = screen(
+        "const add = () => setSheet('add');\n  const items = [...(extra ? [{ text: 'Add', onPress: add }] : [])];",
+        "<ActionSheet items={items} />",
+    );
+    let moves = screen("", "<ActionSheet items={[{ label: 'Basket', onPress: () => router.push('/basket') }]} />");
+    // Negative controls: a value that shows another popup, and objects no element is passed.
+    let other = screen("", "<ActionSheet items={[{ label: 'Edit', onPress: () => setSheet('edit') }]} />");
+    let unused = screen("const items = [{ label: 'Add', onPress: () => setSheet('add') }];", "<ActionSheet items={[]} />");
+    let got = edges(
+        "menu-items",
+        &[
+            ADD_SHEET,
+            ("app/inline.tsx", &inline),
+            ("app/held.tsx", &held),
+            ("app/spread.tsx", &spread),
+            ("app/moves.tsx", &moves),
+            ("app/other.tsx", &other),
+            ("app/unused.tsx", &unused),
+            ("app/basket.tsx", "export default function Basket() { return null; }\n"),
+        ],
+        &[
+            ["screen:/inline", "sheet:AddSheet"],
+            ["screen:/held", "sheet:AddSheet"],
+            ["screen:/spread", "sheet:AddSheet"],
+            ["screen:/moves", "screen:/basket"],
+            ["screen:/other", "sheet:AddSheet"],
+            ["screen:/unused", "sheet:AddSheet"],
+        ],
+    );
+    let add = some("ActionSheet \"Add\" opens");
+    assert_eq!(got, [add.clone(), add.clone(), add, some("ActionSheet \"Basket\" push"), None, None]);
+}
