@@ -138,6 +138,8 @@ Paste this into your app's `AGENTS.md` or `CLAUDE.md`.
 > Report which screens you checked, which you couldn't check, and any `uncovered` changes.
 > If `skipped` is nonzero, inspect `waterline --review --json` for the reasons.
 
+For writing tests, there is [a rule that goes with `--test-plan`](docs/reference.md#give-the-agent-a-test-writing-rule).
+
 ### Optional hooks for Codex and Claude Code
 
 Run `waterline init` in the app repo to create a missing
