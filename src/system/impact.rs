@@ -4,6 +4,7 @@
 //! (some link was found by name only), or unknown (the reader met a call it could not follow).
 
 pub mod compact;
+mod layouts;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -68,6 +69,8 @@ pub struct TestHit {
 
 pub struct Impact {
     pub hits: Vec<Hit>,
+    /// The layouts it reaches: no entry points, but a break in one shows on every screen it wraps.
+    pub layouts: Vec<layouts::LayoutHit>,
     /// The ones reached only through shared state (`Sure::Shared`) come last.
     pub depends: Vec<Dep>,
     pub unknown: Vec<(u32, String)>,
@@ -309,6 +312,7 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
         .into_iter()
         .filter_map(|at| sure_of(rep, &nodes_of(rep, at), walks).map(|(sure, chain)| Hit { at, sure, chain }))
         .collect();
+    let layouts = layouts::find(rep, starts, walks);
     hits.sort_by_key(|h| (h.sure, kind_rank(rep, h.at), h.chain.len(), h.at));
 
     // What the change depends on: the system nodes (database, entry points) forward of it.
@@ -398,7 +402,7 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
     let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, starts, &confirmed);
-    Impact { hits, depends, unknown, tests, mocked, playwright, guards, test_total }
+    Impact { hits, layouts, depends, unknown, tests, mocked, playwright, guards, test_total }
 }
 
 fn kind_rank(rep: &Report, at: At) -> u8 {
@@ -479,14 +483,17 @@ fn check(rep: &Report, at: At) -> String {
     }
 }
 
-/// The screens and entry points that reach an entry point (its callers), by name.
+/// The screens, entry points and layouts that reach an entry point (its callers), by name.
 fn callers(rep: &Report, g: &Graph, at: At) -> Vec<String> {
     let At::Entry(_) = at else { return Vec::new() };
     let w = g.reach(&nodes_of(rep, at), false, false);
+    let all = &rep.built.graph.layouts;
+    let layouts = (0..all.len() as u32).filter(|&l| w.chain(rep, &[all[l as usize].node]).is_some());
     all_entries(rep)
         .into_iter()
         .filter(|&o| o != at && w.chain(rep, &nodes_of(rep, o)).is_some())
         .map(|o| name_of(rep, o))
+        .chain(layouts.map(|l| layouts::file(rep, l).to_string()))
         .collect()
 }
 
@@ -555,7 +562,8 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
     let shared: Vec<&Hit> = imp.hits.iter().filter(|h| h.sure == Sure::Shared).collect();
     let typed = imp.hits.iter().filter(|h| h.sure == Sure::Types).count();
     let count = |s: Sure| runs.iter().filter(|h| h.sure == s).count();
-    let mut also = Vec::new();
+    let wrapping = layouts::running(&imp.layouts);
+    let mut also = layouts::headline(&imp.layouts);
     if !shared.is_empty() {
         also.push(format!("{} more only through shared state", shared.len()));
     }
@@ -572,7 +580,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             if also.is_empty() { String::new() } else { format!("; {}", also.join(", ")) }
         ))
     );
-    if runs.is_empty() {
+    if runs.is_empty() && wrapping.is_empty() {
         println!("  {}", rep.d("nothing that runs reaches it"));
     }
     let mut by_kind: BTreeMap<(u8, String), Vec<&Hit>> = BTreeMap::new();
@@ -589,6 +597,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             println!("    {}", rep.d(&format!("+{} more (--all lists them)", list.len() - limit)));
         }
     }
+    layouts::text(rep, &imp.layouts, all, limit);
     if !shared.is_empty() {
         println!("  {} {}", rep.b("only through shared state:"), shared.len());
         if all {
@@ -646,7 +655,10 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
         let as_roles = if r.is_empty() { String::new() } else { format!(", signed in as {}", r.into_iter().collect::<Vec<_>>().join(" or ")) };
         println!("  people on {} screen{}{as_roles}", screens.len(), if screens.len() == 1 { "" } else { "s" });
     }
-    if runs.is_empty() {
+    if !wrapping.is_empty() {
+        println!("  {}", layouts::who(rep, &wrapping));
+    }
+    if runs.is_empty() && wrapping.is_empty() {
         println!("  {}", rep.d("no one, as far as the graph shows"));
     }
 
@@ -689,7 +701,13 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
         Some(urls) => urls,
         None => screens.iter().map(|h| name_of(rep, h.at)).collect(),
     };
-    if !checks.is_empty() || !screen_checks.is_empty() {
+    let opened: Vec<u32> = screens
+        .iter()
+        .filter(|h| screen_checks.iter().take(6).any(|c| *c == name_of(rep, h.at)))
+        .filter_map(|h| if let At::Screen(si) = h.at { Some(si) } else { None })
+        .collect();
+    let layout_checks = layouts::checks(rep, &wrapping, &opened);
+    if !checks.is_empty() || !screen_checks.is_empty() || !layout_checks.is_empty() {
         println!("  {}", rep.b("by hand:"));
         for c in checks.iter().take(limit) {
             println!("    {c}");
@@ -698,6 +716,9 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             let shown: Vec<String> = screen_checks.iter().take(6).cloned().collect();
             let more = if screen_checks.len() > 6 { format!(" +{} more", screen_checks.len() - 6) } else { String::new() };
             println!("    open {}{more}", shown.join(", "));
+        }
+        for c in layout_checks.iter().take(limit) {
+            println!("    {c}");
         }
     }
     if typed > 0 {
@@ -782,6 +803,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
     let files = to_run(rep, imp, imp.tests.iter());
     json!({
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(hit).collect::<Vec<_>>(),
+        "layouts": layouts::json(rep, &imp.layouts),
         "through_shared_state": imp.hits.iter().filter(|h| h.sure == Sure::Shared).map(hit).collect::<Vec<_>>(),
         "types_only": imp.hits.iter().filter(|h| h.sure == Sure::Types).map(hit).collect::<Vec<_>>(),
         "verify": {
