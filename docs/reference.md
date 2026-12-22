@@ -595,6 +595,27 @@ Every run kept `to` in range, so no test takes the early return. `✗ not run` m
 all. Repeat `--coverage` for several packages. A file you changed after the report is listed and not marked: run the
 tests again first. Coverage says that a path ran, not that a test checked the result.
 
+### Give the agent a test-writing rule
+
+Paste this into your app's `AGENTS.md` or `CLAUDE.md`. It works best when one agent writes the tests and another the
+code.
+
+> Before writing tests, run `waterline --test-plan --json` on the branch, or `waterline --test-plan FILE:SYMBOL --json`
+> before the code is changed.
+>
+> 1. Write down what the requirement says should happen, before reading the implementation. Take every expected result
+>    from there. If the requirement does not say, ask; do not copy what the code does now.
+> 2. Pick cases from the requirement first, then use `paths` to find what it left out: each side of a condition, the
+>    value on an edge, nothing in the list, a failure. Skip a path that makes no difference to a user or a caller.
+> 3. Put each case at the lowest level that would fail if the behaviour broke: `level` for a path, an integration test
+>    for something in `meets`, a screen test only for a flow no smaller test can show.
+> 4. Read `cases` first and extend a test that exists. Do not repeat a case at a higher level.
+> 5. When `meets` has a dependency in `mocked` and nothing in `unmocked`, add one test that keeps it real.
+> 6. For each case, write its preconditions, action, expected result, test file and why it matters. Then write the test,
+>    and see it fail for the right reason: before the change, or with the behaviour broken on purpose.
+> 7. Run the tests with coverage and pass the report with `--coverage`. A path that never ran is a question, not a
+>    target: test it, or say why not.
+
 ## Across the system: `--impact`
 
 `--impact` answers one question for any starting point, whether it is a component, an endpoint, a webhook, a scheduled

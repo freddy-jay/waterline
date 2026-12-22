@@ -104,7 +104,8 @@ change reaches many screens or, when a feature map is configured, adds a depende
 Code also gets a summary of the screens your change reaches before you finish; in Codex, run \
 `waterline --review --diff` before reporting done. Act on what it says: coordinate or wait when another worktree changes the same \
 code, and check the screens it names. To dig in: `waterline FILE:SYMBOL` (what a declaration reaches), \
-`waterline --review --diff` (what to check), `waterline --conflicts --set NAME=FILE:SYMBOL` (before splitting work). \
+`waterline --review --diff` (what to check), `waterline --test-plan` (before writing tests), \
+`waterline --conflicts --set NAME=FILE:SYMBOL` (before splitting work). \
 Verify findings against the source; never delete code only because waterline calls it unused.";
 
 /// What the other active worktrees change (as seen from this one), the lock held while it is read, and the directory
