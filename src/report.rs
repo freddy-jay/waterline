@@ -50,6 +50,9 @@ impl Skipped {
     }
 }
 
+/// The note of a changed file with no changed declaration.
+pub const QUIET: &str = "imports, comments or removed declarations only";
+
 /// Sections that options add to an answer: `--tests`, `--lookalikes`.
 #[derive(Default)]
 pub struct Extras {

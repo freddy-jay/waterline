@@ -36,7 +36,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 
 - `graph`
 - `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
-  `imports or comments only`, or `new file`, which lists every declaration in it)
+  `imports, comments or removed declarations only`, or `new file`, which lists every declaration in it)
 - `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
 - `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier
 - `data[]`, `types[]`: screens that get the change only as shared state, or only as types

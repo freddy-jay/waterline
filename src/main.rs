@@ -7,6 +7,7 @@ mod cache;
 mod compare;
 mod config;
 mod conflicts;
+mod deletions;
 mod diff;
 mod graph;
 mod guards;
@@ -424,7 +425,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
     let (touched, mut left) = match &since {
-        Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs)?,
+        Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs, &built.ranges)?,
         None => Default::default(),
     };
 
@@ -961,7 +962,7 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> 
             changed.push(Changed {
                 file: f,
                 names: Some(Vec::new()),
-                note: Some("imports or comments only".into()),
+                note: Some(report::QUIET.into()),
             });
             continue;
         }

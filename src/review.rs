@@ -866,7 +866,7 @@ impl Report<'_> {
         }
 
         println!("{}", self.b(&crate::scope::head(changed.len(), skipped.len(), left, base)));
-        let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some("imports or comments only")).collect();
+        let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some(crate::report::QUIET)).collect();
         let asked_on = |it: &Item| self.dictionary(copy, it).map_or(0, |d| d.screens());
         let reaches = |it: &Item| asked_on(it) > 0 || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
@@ -993,7 +993,7 @@ impl Report<'_> {
                 println!("  {}  {}", self.label(it), self.d(&format!("{at}  {why}")));
             }
             for c in quiet {
-                println!("  {}  {}", self.short(&c.file), self.d("imports or comments only"));
+                println!("  {}  {}", self.short(&c.file), self.d(crate::report::QUIET));
             }
         }
         self.text_skipped(skipped);
