@@ -1,6 +1,7 @@
 //! Route conventions. Each framework is one `Adapter`: which files are screens and layouts, their URLs, and which link
 //! literal opens which screen. Nothing outside this module knows URL syntax.
 
+pub mod addresses;
 pub mod expo;
 pub mod glob;
 pub mod next;
@@ -46,7 +47,7 @@ pub fn adapter(cfg: &Config) -> Result<Box<dyn Adapter>> {
             app_dir: cfg.routes.clone(),
             root: cfg.root.clone(),
         }),
-        "glob" => Box::new(glob::Globs::new(&cfg.screens, &cfg.layouts)?),
+        "glob" => Box::new(glob::Globs::new(&cfg.screens, &cfg.layouts, &cfg.addresses)?),
         other => {
             bail!("unknown adapter {other:?} (expected expo-router, next, react-router or glob)")
         }

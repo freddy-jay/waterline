@@ -100,7 +100,8 @@ pub struct Engine<'g> {
     /// By file: a screen's own. Filled only with `Graph::layouts_mount`.
     page: Vec<bool>,
     maybe: FxHashSet<(u32, u32)>,
-    screen_of_node: FxHashMap<u32, u32>,
+    /// Several when one file is served at several addresses.
+    screens_of_node: FxHashMap<u32, Vec<u32>>,
     layout_of_node: FxHashMap<u32, u32>,
     linkers: Vec<Vec<u32>>,
     file_platform: Vec<u8>,
@@ -285,10 +286,10 @@ impl<'g> Engine<'g> {
                 page[f as usize] = true;
             }
         }
-        let mut screen_of_node = FxHashMap::default();
+        let mut screens_of_node: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         for (si, s) in g.screens.iter().enumerate() {
             for &nd in &s.nodes {
-                screen_of_node.insert(nd, si as u32);
+                screens_of_node.entry(nd).or_default().push(si as u32);
             }
         }
         let layout_of_node = g
@@ -311,7 +312,7 @@ impl<'g> Engine<'g> {
             hub,
             page,
             maybe: g.maybe.iter().copied().collect(),
-            screen_of_node,
+            screens_of_node,
             layout_of_node,
             linkers,
             file_platform: file_platforms(&g.files),
@@ -404,6 +405,11 @@ impl<'g> Engine<'g> {
                 pick(&mut on, d, s, w)
             })
             .min_by_key(|(t, _)| rank(t))
+    }
+
+    /// The screens whose route file `nd` stands for.
+    fn screens_of(&self, nd: u32) -> &[u32] {
+        self.screens_of_node.get(&nd).map_or(&[], Vec::as_slice)
     }
 
     pub fn is_hub(&self, nd: u32) -> bool {
@@ -514,10 +520,7 @@ impl<'g> Engine<'g> {
             .into_iter()
             .zip(&by_platform)
         {
-            for &nd in &walk.order {
-                let Some(&si) = self.screen_of_node.get(&nd) else {
-                    continue;
-                };
+            for (nd, si) in walk.order.iter().flat_map(|&nd| self.screens_of(nd).iter().map(move |&si| (nd, si))) {
                 if seen.contains(&si) {
                     continue;
                 }
@@ -582,7 +585,7 @@ impl<'g> Engine<'g> {
 
         let mut changed: Vec<u32> = starts
             .iter()
-            .filter_map(|nd| self.screen_of_node.get(nd).copied())
+            .flat_map(|&nd| self.screens_of(nd).iter().copied())
             .collect();
         changed.sort();
         changed.dedup();
@@ -591,7 +594,7 @@ impl<'g> Engine<'g> {
             let mut from: Vec<(u32, Vec<u32>)> = Vec::new();
             let mut got = HashSet::new();
             for &nd in &p.order {
-                if let Some(&s2) = self.screen_of_node.get(&nd) {
+                for &s2 in self.screens_of(nd) {
                     if s2 != si && got.insert(s2) {
                         from.push((s2, p.chain(nd)));
                     }

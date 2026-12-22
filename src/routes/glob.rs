@@ -1,13 +1,16 @@
 //! The fallback for apps without file-based routing (React Navigation, a custom router): screens are the files that
-//! match `screens` globs in `waterline.toml`, named by their path. Links cannot be matched to them. `[[layout]]` names the
-//! files that wrap them.
+//! match `screens` globs in `waterline.toml`, named by the address `[addresses]` gives them, else by their path. Links can
+//! only be matched to an address. `[[layout]]` names the files that wrap them.
+
+use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use waterline_core::Graph;
 
-use super::{Adapter, RouteLayout, RouteScreen, RouteTable};
+use super::addresses::{self, Rule};
+use super::{Adapter, RouteLayout, RouteScreen, RouteTable, bracket_match};
 
 pub const DEFAULT_SCREENS: [&str; 4] = [
     "**/screens/**/*.{tsx,jsx,ts,js}",
@@ -83,10 +86,11 @@ pub fn problems(rules: &[LayoutRule], g: &Graph) -> Vec<String> {
 pub struct Globs {
     set: GlobSet,
     layouts: Vec<LayoutRule>,
+    addresses: Vec<Rule>,
 }
 
 impl Globs {
-    pub fn new(patterns: &[String], layouts: &[LayoutRule]) -> Result<Self> {
+    pub fn new(patterns: &[String], layouts: &[LayoutRule], addresses: &[Rule]) -> Result<Self> {
         let mut b = GlobSetBuilder::new();
         if patterns.is_empty() {
             for p in DEFAULT_SCREENS {
@@ -96,30 +100,32 @@ impl Globs {
         for p in patterns {
             b.add(Glob::new(p)?);
         }
-        Ok(Globs { set: b.build()?, layouts: layouts.to_vec() })
+        Ok(Globs { set: b.build()?, layouts: layouts.to_vec(), addresses: addresses.to_vec() })
     }
 }
 
 impl Adapter for Globs {
     fn routes(&self, files: &[String]) -> RouteTable {
         let is_layout = |f: &str| self.layouts.iter().any(|l| l.file == f);
-        let screens: Vec<RouteScreen> = files
-            .iter()
-            .filter(|f| self.set.is_match(f.as_str()) && !is_layout(f))
-            .map(|f| {
-                let name = f
-                    .rsplit_once('.')
-                    .map_or(f.as_str(), |(s, _)| s)
-                    .to_string();
-                RouteScreen {
-                    id: name.clone(),
-                    url: name,
-                    section: String::new(),
-                    tabs: Vec::new(),
-                    files: vec![f.clone()],
+        let mut screens: Vec<RouteScreen> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for f in files.iter().filter(|f| self.set.is_match(f.as_str()) && !is_layout(f)) {
+            let mut urls = addresses::of(&self.addresses, f);
+            if urls.is_empty() {
+                urls.push(f.rsplit_once('.').map_or(f.as_str(), |(s, _)| s).to_string());
+            }
+            for url in urls {
+                // Files served at one address are one screen.
+                if url.starts_with('/')
+                    && let Some(&i) = at.get(&url)
+                {
+                    screens[i].files.push(f.clone());
+                    continue;
                 }
-            })
-            .collect();
+                at.insert(url.clone(), screens.len());
+                screens.push(RouteScreen { id: url.clone(), url, section: String::new(), tabs: Vec::new(), files: vec![f.clone()] });
+            }
+        }
         let layouts = self
             .layouts
             .iter()
@@ -135,7 +141,8 @@ impl Adapter for Globs {
         RouteTable { screens, layouts, layouts_mount: true }
     }
 
-    fn opens(&self, _link: &str, _url: &str) -> bool {
-        false
+    fn opens(&self, link: &str, url: &str) -> bool {
+        // A screen without an address is named by its path, which no link opens.
+        url.starts_with('/') && bracket_match(link, url)
     }
 }

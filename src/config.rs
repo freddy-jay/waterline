@@ -27,6 +27,8 @@ pub struct FileConfig {
     pub screens: Option<Vec<String>>,
     /// For the glob adapter: files that wrap screens, as a layout does (see `routes::glob`).
     pub layout: Option<Vec<crate::routes::glob::LayoutFile>>,
+    /// For the glob adapter: the address each screen file is served at (see `routes::addresses`).
+    pub addresses: Option<BTreeMap<String, crate::routes::addresses::AddressFile>>,
     pub hubs: Option<Vec<String>>,
     pub ignore: Option<Vec<String>>,
     pub platforms: Option<Vec<String>>,
@@ -78,6 +80,8 @@ pub struct Config {
     pub screens: Vec<String>,
     /// `[[layout]]` entries, in file order. Only with the glob adapter.
     pub layouts: Vec<crate::routes::glob::LayoutRule>,
+    /// `[addresses]`, the entry that decides first. Only with the glob adapter.
+    pub addresses: Vec<crate::routes::addresses::Rule>,
     pub hubs: Vec<String>,
     pub ignore: Vec<String>,
     pub platforms: Vec<String>,
@@ -259,6 +263,7 @@ impl Config {
         let guards = crate::guards::from_file(fc.guard)?;
         let verify = fc.verify.unwrap_or_default().check()?;
         let layouts = crate::routes::glob::from_file(fc.layout, &adapter)?;
+        let addresses = crate::routes::addresses::from_file(fc.addresses, &adapter)?;
         let translations = fc.translations.map(crate::translations::Rules::from_file).transpose()?;
         Ok(Config {
             root: root.to_path_buf(),
@@ -268,6 +273,7 @@ impl Config {
             routes_explicit,
             screens: fc.screens.unwrap_or_default(),
             layouts,
+            addresses,
             hubs: fc.hubs.unwrap_or_default(),
             ignore: fc
                 .ignore
