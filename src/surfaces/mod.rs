@@ -20,6 +20,7 @@
 pub mod edges;
 pub mod journeys;
 pub mod scan;
+pub mod titles;
 pub mod triggers;
 pub mod wrappers;
 

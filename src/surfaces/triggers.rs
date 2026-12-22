@@ -6,11 +6,12 @@
 //! edge to the declaration that holds it, and `graph` resolves its target.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
-use super::scan::element_title;
+use super::titles::Titles;
 use crate::parse::{link_of, static_string};
 
 /// A label as written: plain text, or a translation key that a locale file may resolve.
@@ -104,6 +105,7 @@ pub struct Triggers {
     shows: Vec<(String, Option<String>, Cond)>,
     /// Every navigation and call, to keep the ones no handler makes.
     all: Vec<(u32, Act)>,
+    titles: Rc<Titles>,
 }
 
 pub(crate) fn element_name(n: &JSXElementName) -> Option<String> {
@@ -342,9 +344,9 @@ fn value_of(e: Option<&Expression>) -> Value {
 }
 
 /// The name and the title of an element.
-fn jsx_name(e: &Expression) -> Option<(String, Option<String>)> {
+fn jsx_name(e: &Expression, titles: &Titles) -> Option<(String, Option<String>)> {
     match e.without_parentheses() {
-        Expression::JSXElement(el) => Some((element_name(&el.opening_element.name)?, element_title(&el.opening_element))),
+        Expression::JSXElement(el) => Some((element_name(&el.opening_element.name)?, titles.element(&el.opening_element))),
         _ => None,
     }
 }
@@ -354,6 +356,10 @@ fn is_setter(name: &str) -> bool {
 }
 
 impl Triggers {
+    pub fn new(titles: Rc<Titles>) -> Triggers {
+        Triggers { titles, ..Default::default() }
+    }
+
     fn act(&mut self, pos: u32, a: Act) {
         if matches!(a, Act::Nav(..) | Act::Call(..)) {
             self.all.push((pos, a.clone()));
@@ -525,7 +531,7 @@ impl<'a> Visit<'a> for Triggers {
             } else if is_setter(&name) && !name.contains('.') {
                 self.act(pos, Act::Set(name.clone(), value_of(first)));
             } else if !SKIP.contains(&name.as_str()) {
-                let title = crate::surfaces::scan::call_title(first);
+                let title = self.titles.call(first);
                 if title.is_some() || name.contains('.') {
                     self.act(pos, Act::Call(name.clone(), title));
                 }
@@ -539,7 +545,7 @@ impl<'a> Visit<'a> for Triggers {
 
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
         if it.operator == LogicalOperator::And
-            && let (Some((name, title)), Some(c)) = (jsx_name(&it.right), cond_of(&it.left))
+            && let (Some((name, title)), Some(c)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
         {
             self.shows.push((name, title, c));
         }
@@ -547,7 +553,7 @@ impl<'a> Visit<'a> for Triggers {
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        if let (Some((name, title)), Some(c)) = (jsx_name(&it.consequent), cond_of(&it.test)) {
+        if let (Some((name, title)), Some(c)) = (jsx_name(&it.consequent, &self.titles), cond_of(&it.test)) {
             self.shows.push((name, title, c));
         }
         walk::walk_conditional_expression(self, it);
@@ -594,7 +600,7 @@ impl<'a> Visit<'a> for Triggers {
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
                 && let Some(c) = cond_of(e)
             {
-                self.shows.push((n.clone(), element_title(&it.opening_element), c));
+                self.shows.push((n.clone(), self.titles.element(&it.opening_element), c));
             }
             self.visit_jsx_attribute_item(item);
         }
