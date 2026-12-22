@@ -332,52 +332,58 @@ fn opposed(a: &[Vec<Arm>], b: &[Vec<Arm>]) -> Option<(String, bool, u32)> {
 /// The branches around a reference, innermost first.
 fn arms(nodes: &AstNodes, at: NodeId, text: &str, line: &dyn Fn(u32) -> u32) -> Vec<Arm> {
     let mut out = Vec::new();
-    let mut prev = nodes.get_node(at).span();
-    let arm = |e: &Expression, side: bool| -> Arm {
+    branches(nodes, at, &mut |e, side| {
         let (t, flip) = test_text(e, text);
-        (t, side != flip, line(e.span().start))
-    };
+        out.push((t, side != flip, line(e.span().start)));
+    });
+    out
+}
+
+/// Each test around a node, innermost first, with the side of it the node is on: the arm of an `if`, `? :`, `&&` or
+/// `||`, and the `if`s before it in its block that always return.
+pub(crate) fn branches(nodes: &AstNodes, at: NodeId, found: &mut dyn FnMut(&Expression, bool)) {
+    let mut prev = nodes.get_node(at).span();
     for a in nodes.ancestor_ids(at) {
         match nodes.kind(a) {
             AstKind::IfStatement(s) => {
                 if s.consequent.span() == prev {
-                    out.push(arm(&s.test, true));
+                    found(&s.test, true);
                 } else if s.alternate.as_ref().is_some_and(|x| x.span() == prev) {
-                    out.push(arm(&s.test, false));
+                    found(&s.test, false);
                 }
             }
             AstKind::ConditionalExpression(c) => {
                 if c.consequent.span() == prev {
-                    out.push(arm(&c.test, true));
+                    found(&c.test, true);
                 } else if c.alternate.span() == prev {
-                    out.push(arm(&c.test, false));
+                    found(&c.test, false);
                 }
             }
             AstKind::LogicalExpression(l) if l.right.span() == prev => match l.operator {
-                LogicalOperator::And => out.push(arm(&l.left, true)),
-                LogicalOperator::Or => out.push(arm(&l.left, false)),
+                LogicalOperator::And => found(&l.left, true),
+                LogicalOperator::Or => found(&l.left, false),
                 _ => {}
             },
-            AstKind::BlockStatement(b) => out.extend(returned_before(&b.body, prev, &arm)),
-            AstKind::FunctionBody(b) => out.extend(returned_before(&b.statements, prev, &arm)),
+            AstKind::BlockStatement(b) => returned_before(&b.body, prev, found),
+            AstKind::FunctionBody(b) => returned_before(&b.statements, prev, found),
             _ => {}
         }
         prev = nodes.get_node(a).span();
     }
-    out
 }
 
 /// The `if (x) return ...` statements before the one at `prev` in a block: the code after one runs only when its
 /// test fails.
-fn returned_before(body: &[Statement], prev: Span, arm: &dyn Fn(&Expression, bool) -> Arm) -> Vec<Arm> {
-    let Some(i) = body.iter().position(|s| s.span() == prev) else { return Vec::new() };
-    body[..i]
-        .iter()
-        .filter_map(|s| match s {
-            Statement::IfStatement(s) if s.alternate.is_none() && returns(&s.consequent) => Some(arm(&s.test, false)),
-            _ => None,
-        })
-        .collect()
+fn returned_before(body: &[Statement], prev: Span, found: &mut dyn FnMut(&Expression, bool)) {
+    let Some(i) = body.iter().position(|s| s.span() == prev) else { return };
+    for s in &body[..i] {
+        if let Statement::IfStatement(s) = s
+            && s.alternate.is_none()
+            && returns(&s.consequent)
+        {
+            found(&s.test, false);
+        }
+    }
 }
 
 /// A statement that always returns: `return`, or a block that ends in one.

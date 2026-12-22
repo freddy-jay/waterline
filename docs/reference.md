@@ -180,6 +180,21 @@ read. When more than 50 keys of a file changed, they are not matched one by one.
 files named on the command line, a review of a locale file says that it checks the file only. `--scenarios` uses the
 same screens, in the changed dictionary's language.
 
+### Edits that need a prop
+
+With a diff, an edit to a component can show only where a caller passes some prop: code inside `{warning && ...}`, the
+left of `warning ?? value`, one arm of `size === 'lg' ? ... : ...`, a default. The review then picks a screen whose
+call has it, and names the call:
+
+```
+/profile  covers Field
+  an edit shows only with warning: this screen's Field has it (app/profile.tsx:2)
+```
+
+The other screens stay in the counts. Only a value written out in the call counts as having it. When the best call
+passes a value known only at run time, spreads its props, or is a wrapper that hands on its own prop, the line says it
+is not known. When no screen has it, the line says so: opening the screen does not show that edit.
+
 ### Output for agents
 
 - `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch

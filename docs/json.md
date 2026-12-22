@@ -80,6 +80,11 @@ waterline prints is named here, so this list cannot fall behind the code.
     ask for it), `why` (what makes it only possible, else `null`), `call` (as written), `file`, `line`
   - `file_only` (only when there are some): dictionaries in `covers` that the screen loads, with no changed key matched
     to it. Opening it does not check the changed copy.
+  - `passes` (only when there are some, and only for a diff): an edit in a row it covers shows only where a caller passes
+    some prop. One entry per such edit that this screen shows best: `id` (the row), `component`, `with` (what the call
+    must have: `warning`, `no warning`, `size="lg"`), `shown` (`yes`: the call has it, written out; `value_unknown`: it
+    is passed, with a value known only when it runs; `unknown`: a spread, a wrapper or a use that is not an element;
+    `no`: no screen has it), `file` and `line` of the call (`null` for `no`).
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
   `layouts` (layout hits)
@@ -100,6 +105,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `runs`: as in the review
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
   - `copy`, `file_only`: as in the review
+  - `passes`: as in the review
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `copy_to_verify[]`: as in the review
