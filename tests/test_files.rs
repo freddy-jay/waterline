@@ -170,3 +170,30 @@ fn an_exact_file_import_has_no_platform_limit() {
     // Twins cover every platform, so only an exact import runs the plain file.
     assert_eq!(platforms("ui/Badge.tsx:Badge"), [("/shadowed".into(), Value::Null)]);
 }
+
+#[test]
+fn a_whole_module_import_runs_its_values_not_its_types() {
+    let both = ["test/captions.test.ts", "test/namespace.test.ts"];
+    let ran = |v: &Value| {
+        let mut f = [files(v, "direct"), files(v, "integration")].concat();
+        f.sort();
+        f
+    };
+    // The type alias, and the barrel's entry for it.
+    for target in ["models.ts:Choice", "index.ts:Choice"] {
+        let v = run("erased-types", &[target, "--tests"]);
+        assert!(ran(&v).is_empty(), "{target}: {}", v["tests"]);
+        assert_eq!(v["tests"]["run"], serde_json::json!([]));
+        assert_eq!(v["tests"]["types_only"], true);
+        let i = run("erased-types", &[target, "--impact"]);
+        assert_eq!(i["verify"]["tests"], serde_json::json!([]), "{target}");
+    }
+    // The value beside it, and the whole file, still run in both tests.
+    for target in ["models.ts:captions", "models.ts"] {
+        let v = run("erased-types", &[target, "--tests"]);
+        assert_eq!(ran(&v), both, "{target}");
+        assert_eq!(v["tests"]["types_only"], false);
+        let i = run("erased-types", &[target, "--impact"]);
+        assert_eq!(i["verify"]["tests"].as_array().unwrap().len(), 2, "{target}");
+    }
+}

@@ -37,7 +37,8 @@ pub struct Built {
     pub whole: HashSet<(u32, u32)>,
     /// Declarations initialised by `createContext(...)`.
     pub context: HashSet<u32>,
-    /// Declarations that are only types (`type Props`, `interface Props`): nothing of them runs or draws.
+    /// Declarations that are only types (`type Props`, `interface Props`) and re-exports of nothing else: nothing of
+    /// them runs or draws.
     pub types: HashSet<u32>,
     /// Side-effect imports (`import './x'`) of a file with no top-level code: (importing file, imported file). The
     /// file is loaded, but nothing in it runs, so no edge stands for it in the graph; `--architecture` counts it.
@@ -918,6 +919,14 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     unresolved.sort();
     unresolved.dedup();
 
+    let mut types: HashSet<u32> = files
+        .iter()
+        .zip(&parsed)
+        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.ty).map(move |d| (f, &d.name)))
+        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
+        .collect();
+    let inits: HashSet<u32> = (0..b.node_name.len() as u32).filter(|&n| b.node_name[n as usize] == INIT).collect();
+    crate::erased::mark(&mut deps, &b.rex, &inits, &b.node_file, &mut types);
     let Edges { start: edge_start, edges, maybe, lazy } = Edges::new(&mut deps, b.node_file.len());
 
     let screens: Vec<Screen> = routes
@@ -1048,12 +1057,6 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .iter()
         .zip(&parsed)
         .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
-        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
-        .collect();
-    let types = files
-        .iter()
-        .zip(&parsed)
-        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.ty).map(move |d| (f, &d.name)))
         .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
         .collect();
     Ok(Built {

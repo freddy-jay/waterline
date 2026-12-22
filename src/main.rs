@@ -9,6 +9,7 @@ mod config;
 mod conflicts;
 mod deletions;
 mod diff;
+mod erased;
 mod graph;
 mod guards;
 mod hook;
