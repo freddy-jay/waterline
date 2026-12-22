@@ -702,7 +702,7 @@ fn removed(root: &Path, merge_base: &str, cfg: &Config, built: &Built) -> Result
     let mut out = BTreeSet::new();
     for (old, text) in olds.iter().zip(diff::blobs(root, merge_base, &olds)?) {
         let Some(text) = text else { continue };
-        let m = crate::parse::parse(Path::new(old), &text);
+        let m = crate::parse::parse(Path::new(old), &text, false);
         let now: HashSet<&str> = built.ranges.get(*old).map(|r| r.iter().map(|(n, _, _)| n.as_str()).collect()).unwrap_or_default();
         let names = m.decls.iter().map(|d| d.name.as_str()).chain(m.reexports.iter().map(|r| r.exported.as_str()));
         for n in names {

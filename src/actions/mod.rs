@@ -237,7 +237,7 @@ impl<'r> Finder<'r> {
         let f = self.file(n);
         let mut names: HashSet<(String, String)> = stand[1..].iter().map(|&t| (self.file(t).to_string(), self.name(t).to_string())).collect();
         if let Some(t) = self.text(f) {
-            let m = crate::parse::parse(std::path::Path::new(f), &t);
+            let m = crate::parse::parse(std::path::Path::new(f), &t, false);
             names.extend(m.exported.into_iter().filter(|(_, local)| local == self.name(n)).map(|(e, _)| (f.to_string(), e)));
         }
         (names, stand)

@@ -48,7 +48,7 @@ pub fn add(root: &Path, base: &str, ranges: &Ranges, deletions: &BTreeMap<String
     }
     let olds: Vec<&str> = open.iter().map(|(_, d)| d.old.as_str()).collect();
     let texts = crate::diff::blobs(root, base, &olds)?;
-    let bases: Vec<Module> = olds.par_iter().zip(texts).map(|(f, t)| t.map(|t| parse(Path::new(f), &t)).unwrap_or_default()).collect();
+    let bases: Vec<Module> = olds.par_iter().zip(texts).map(|(f, t)| t.map(|t| parse(Path::new(f), &t, false)).unwrap_or_default()).collect();
     for ((f, d), was) in open.iter().zip(bases) {
         if let Some(Some(lines)) = out.get_mut(*f) {
             touch(d, &ranges[*f], Some(&was), lines);

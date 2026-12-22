@@ -336,3 +336,60 @@ fn a_chain_no_platform_runs_whole_is_not_a_hit() {
     assert_eq!(hits("Row.tsx:Row"), vec!["screen /detail confirmed", "screen /profile confirmed"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_call_through_a_function_in_a_hub_is_confirmed() {
+    let dir = std::env::temp_dir().join(format!("waterline-hub-calls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let screen = |import: &str, body: &str| format!("import {{ {import} }} from '../store/history';\nexport default function S() {{ {body} }}\n");
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","vitest":"*"}}"#.to_string()),
+        ("waterline.toml", "hubs = [\"store/\"]\n\n[system]\nmigrations = [\"sql\"]\n".to_string()),
+        ("sql/20260101000000_wipe.sql", "create function wipe() returns void language sql as $$ select 1 $$;\n".to_string()),
+        (
+            "store/history.ts",
+            "import { create } from 'zustand';\nimport { db } from '../db';\n\
+             function apply(n: number) { return n + 1 }\n\
+             export function undo(n: number) { return apply(n) }\n\
+             export const later = (n: number) => { const step = () => apply(n); [n].forEach(() => step()) }\n\
+             export function useActions() { return { redo: () => apply(1), other: () => 2 } }\n\
+             export const useHistory = create(() => ({ count: 0, redo: () => apply(1) }));\n\
+             export function useCount() { return useHistory((s) => s.count) }\n\
+             export function erase() { return db.rpc('wipe') }\n"
+                .to_string(),
+        ),
+        ("store/index.ts", "export { undo } from './history';\n".to_string()),
+        ("db.ts", "export const db = { rpc: (n: string) => n };\n".to_string()),
+        ("app/undo.tsx", screen("undo", "return <button onClick={() => undo(1)} />")),
+        ("app/barrel.tsx", screen("undo", "return <button onClick={() => undo(1)} />").replace("/history", "")),
+        ("app/later.tsx", screen("later", "return <button onClick={() => later(1)} />")),
+        ("app/actions.tsx", screen("useActions", "return useActions().other()")),
+        ("app/count.tsx", screen("useCount", "return useCount()")),
+        ("app/erase.tsx", screen("erase", "return <button onClick={() => erase()} />")),
+        ("test/undo.test.ts", "import { undo } from '../store/history';\nit('undoes', () => undo(1));\n".to_string()),
+        ("test/count.test.ts", "import { useCount } from '../store/history';\nit('counts', () => useCount());\n".to_string()),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let names = |v: &Value, key: &str| {
+        let mut out: Vec<String> = v[key].as_array().unwrap().iter().map(|h| format!("{} {}", h["name"].as_str().unwrap(), h["sure"].as_str().unwrap())).collect();
+        out.sort();
+        out
+    };
+    // A function that calls the change on every call leads on. A store's value, and one action of several that a hook
+    // returns, do not: their users may use another part.
+    let (v, _) = run_in(&dir, &["--impact", "store/history.ts:apply"]);
+    assert_eq!(names(&v, "could_break"), ["/barrel confirmed", "/later confirmed", "/undo confirmed"], "{v}");
+    assert_eq!(names(&v, "through_shared_state"), ["/actions through shared state", "/count through shared state"], "{v}");
+    let tests: Vec<(&str, &str)> = v["verify"]["tests"].as_array().unwrap().iter().map(|t| (t["file"].as_str().unwrap(), t["sure"].as_str().unwrap())).collect();
+    assert_eq!(tests, [("test/undo.test.ts", "confirmed"), ("test/count.test.ts", "through shared state")], "{v}");
+    // The same for a database call, both ways.
+    let (v, _) = run_in(&dir, &["--impact", "db:wipe"]);
+    assert_eq!(names(&v, "could_break"), ["/erase confirmed"], "{v}");
+    let (v, _) = run_in(&dir, &["--impact", "app/erase.tsx"]);
+    assert!(depends(&v).contains(&"wipe() confirmed".to_string()), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
