@@ -121,6 +121,7 @@ needs its own analysis with the relevant source available.
 | Before merging | `waterline --conflicts --prs` | The same for open pull requests, plus files Git cannot merge ([uses the network](docs/reference.md#open-pull-requests)) |
 | Before handing off | `waterline --review --json --compact` | One line of JSON with changed IDs and screens to check per platform |
 | Before handing off | `waterline --review --tests` | The tests that run the change (direct, through other code, mocked) and a command to run them |
+| Before writing tests | `waterline --test-plan` | The paths through each change, the lowest test level that can take them, the cases that exist, and dependencies every test mocks ([how](docs/reference.md#plan-the-tests)) |
 | Checking a UI change | `waterline --scenarios` | Which screen to open at which width, language, role and state, and what to type ([how](docs/reference.md#scenarios)) |
 | Before a redesign | `waterline Button.tsx --tests --lookalikes` | The tests to run, and components that may be their own version of it |
 | Before changing the backend | `waterline --impact db:save_program` | Across app, edge functions, webhooks, jobs and the database: what could break, who would notice, how to verify, each marked confirmed, inferred or unknown ([setup](docs/reference.md#across-the-system---impact)) |

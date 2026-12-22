@@ -1,0 +1,367 @@
+//! `--test-plan`: what a test author needs to know about a change, by the level of the test pyramid that can see it.
+//!
+//! - **Unit**: the ways through each changed declaration (`paths`), and the test cases that already use it (`cases`).
+//! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
+//!   mock; and for each, which of the nearest tests leave it unmocked.
+//! - **End to end**: the screens it reaches, and the specs that open one.
+//!
+//! It reports evidence only. Which cases matter and what their outcome should be comes from the requirement: a plan that
+//! took it from the code would repeat the code's mistakes. A test that reaches a declaration is not known to take any one
+//! of its paths: the graph says what a test loads, not which arguments it passes.
+
+mod cases;
+mod out;
+mod paths;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use rayon::prelude::*;
+use waterline_core::{INIT, TYPE_ONLY, Tier, Timing};
+
+use crate::actions::Actions;
+use crate::diff::Touched;
+use crate::report::Report;
+use crate::resolve::Resolver;
+use crate::scenarios::Need;
+use crate::system::sql;
+use crate::test_reach::{self, Kind};
+use cases::Case;
+use paths::{Form, Lines, PathPoint, Want};
+
+/// Tests looked at per declaration that reach it only through other code: the nearest. Central code is reached by
+/// hundreds, and a far one says nothing about it.
+const NEAREST: usize = 10;
+/// Test files read for their cases, per declaration.
+const READ: usize = 20;
+
+/// The lowest level at which a test can take the paths of a declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// Call it.
+    Unit,
+    /// Draw it, or a component that calls it.
+    Component,
+}
+
+pub struct Test {
+    pub file: u32,
+    pub kind: Kind,
+    /// For `Integration`: the first declaration outside the test file on its way.
+    pub via: Option<u32>,
+    pub mock: Option<u32>,
+    pub needs: Vec<Need>,
+    /// The cases that use the declaration, or a `via` that uses it itself. For an action, only those that name it. None
+    /// when they were not read: `via` is further away, or there are many tests.
+    pub cases: Option<Vec<Case>>,
+}
+
+/// What a declaration meets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Seam {
+    /// A `hubs` file: a store.
+    State,
+    Context,
+    /// A database object, by its kind.
+    Database(sql::Kind),
+    /// An endpoint it sends a request to.
+    Endpoint,
+    /// Other code that a test of the declaration mocks.
+    Code,
+}
+
+pub struct Meet {
+    pub node: u32,
+    pub seam: Seam,
+    /// Tests (indexes into `Item::tests`) with a way from the declaration to it past every module they mock. A package
+    /// they mock, such as a database client, is not seen.
+    pub unmocked: Vec<usize>,
+    pub mocked: Vec<usize>,
+    /// For a database object or an endpoint: the test files that use it themselves. Whether a code test reaches the
+    /// real one cannot be told, so the two lists above are empty.
+    pub own_tests: Vec<u32>,
+}
+
+/// One changed declaration, or one action of a store.
+pub struct Item {
+    pub node: u32,
+    /// For an action: its name in the store.
+    pub action: Option<String>,
+    pub line: Option<u32>,
+    ranges: Vec<Lines>,
+    /// None when the source could not be read.
+    pub form: Option<Form>,
+    pub paths: Vec<PathPoint>,
+    /// By kind, nearest first: every direct one, the nearest that reach it through other code, and those that mock it.
+    pub tests: Vec<Test>,
+    /// Other test files with some way to it.
+    pub further: usize,
+    pub meets: Vec<Meet>,
+    /// Test files that use something else of the same file: where a first test of it would fit.
+    pub beside: Vec<u32>,
+}
+
+impl Item {
+    pub fn level(&self) -> Option<Level> {
+        match self.form? {
+            Form::Component | Form::Hook => Some(Level::Component),
+            Form::Code => Some(Level::Unit),
+            Form::Value => None,
+        }
+    }
+}
+
+pub struct Plan {
+    pub items: Vec<Item>,
+    /// Changed declarations that are types alone.
+    pub types: Vec<u32>,
+    /// Screens that run the change, nearest first, and whether only an event or effect does.
+    pub screens: Vec<(u32, bool)>,
+    /// Shared layouts that draw it.
+    pub layouts: usize,
+    pub guards: crate::guards::Guards,
+    pub playwright: crate::playwright::Suggestions,
+}
+
+/// Test code: a test file, or a helper in a test directory that nothing else uses. It needs no tests of its own.
+fn is_support(rep: &Report, n: u32, users: &[Vec<u32>]) -> bool {
+    let g = &rep.built.graph;
+    let test = |n: u32| {
+        let f = rep.file(g.node_file[n as usize]);
+        crate::config::is_test_file(f) || f.split('/').rev().skip(1).any(|d| matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs" | "__mocks__"))
+    };
+    test(n) && users[n as usize].iter().all(|&u| test(u)) && !g.screens.iter().any(|s| s.nodes.contains(&n))
+}
+
+/// A declaration to plan: its node, the action in it, and its lines.
+struct Ask {
+    node: u32,
+    action: Option<String>,
+    line: Option<u32>,
+    ranges: Vec<Lines>,
+}
+
+fn asks(rep: &Report, starts: &[u32], actions: &Actions) -> Vec<Ask> {
+    let g = &rep.built.graph;
+    let mut out = Vec::new();
+    for &n in starts {
+        let name = &g.node_name[n as usize];
+        for a in actions.list.iter().filter(|a| a.node == n) {
+            out.push(Ask { node: n, action: Some(a.name.clone()), line: Some(a.line), ranges: a.lines.clone() });
+        }
+        if actions.replaces(n) && actions.list.iter().any(|a| a.node == n) {
+            continue;
+        }
+        let ranges: Vec<Lines> =
+            rep.built.ranges.get(rep.file(g.node_file[n as usize])).into_iter().flatten().filter(|r| r.0 == *name).map(|r| (r.1, r.2)).collect();
+        out.push(Ask { node: n, action: None, line: ranges.first().map(|r| r.0), ranges });
+    }
+    out
+}
+
+/// `touched`: the changed lines, when the change comes from a diff. `all`: look at every test, not the nearest.
+pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&Touched>, guards: crate::guards::Guards, all: bool) -> Plan {
+    let g = &rep.built.graph;
+    let users = test_reach::users(rep);
+    let starts: Vec<u32> = starts.iter().copied().filter(|&n| !is_support(rep, n, &users)).collect();
+    let (types, code): (Vec<u32>, Vec<u32>) = starts.iter().copied().partition(|n| rep.built.types.contains(n));
+    // Top-level code runs on import, and a re-export holds nothing: no test calls either.
+    let code: Vec<u32> = code.into_iter().filter(|&n| g.node_name[n as usize] != INIT && !rep.built.reexports.contains(&n)).collect();
+    let files: HashSet<String> = g.files.iter().cloned().collect();
+    let resolver = Resolver::new(rep.cfg, &files);
+    let asks = asks(rep, &code, actions);
+    let mut by_file: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, a) in asks.iter().enumerate() {
+        by_file.entry(g.node_file[a.node as usize]).or_default().push(i);
+    }
+    let mut shapes: HashMap<usize, paths::Shape> = by_file
+        .into_par_iter()
+        .flat_map_iter(|(f, list)| {
+            let file = rep.file(f);
+            let lines = touched.map(|t| t.get(file).and_then(|l| l.as_deref()));
+            let wants: Vec<Want> = list.iter().map(|&i| Want { ranges: &asks[i].ranges, touched: lines }).collect();
+            let read = std::fs::read_to_string(rep.cfg.root.join(file)).ok().and_then(|text| paths::read(file, &text, &wants));
+            list.into_iter().zip(read.into_iter().flatten()).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut items: Vec<Item> = asks
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new() }
+        })
+        .collect();
+    items.par_iter_mut().for_each(|it| {
+        (it.tests, it.further) = tests(rep, it, &users, &resolver, all);
+        it.meets = meets(rep, it, &users);
+        if !it.tests.iter().any(|t| t.kind == Kind::Direct) {
+            it.beside = beside(rep, it.node, &users);
+        }
+    });
+
+    let drawn: Vec<u32> = starts.iter().copied().filter(|&n| !actions.replaces(n)).collect();
+    let hit = rep.engine.impact(&drawn);
+    let mut screens: Vec<(usize, u32, bool)> = hit.draws.iter().map(|h| (h.chain.len(), h.screen, h.timing == Timing::Later)).collect();
+    screens.extend(actions.list.iter().flat_map(|a| &a.hits).map(|h| (h.chain.len(), h.screen, h.timing == Timing::Later)));
+    screens.sort_unstable();
+    let mut seen = HashSet::new();
+    let screens = screens.into_iter().filter(|s| seen.insert(s.1)).map(|s| (s.1, s.2)).collect();
+    let layouts = hit.layouts.iter().filter(|l| l.tier == Tier::Draws).map(|l| l.layout).collect::<BTreeSet<_>>().len();
+    // A spec that imports the change is among the tests already.
+    let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
+    let playwright = crate::playwright::find(rep, &starts, &confirmed);
+    Plan { items, types, screens, layouts, guards, playwright }
+}
+
+/// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest
+/// first.
+fn reaching(rep: &Report, node: u32, users: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
+    let g = &rep.built.graph;
+    let is_test: HashSet<u32> = rep.built.tests.iter().copied().collect();
+    let walk = |on: &dyn Fn(u32) -> bool| {
+        let (mut seen, mut files, mut out) = (HashSet::from([node]), HashSet::new(), Vec::new());
+        let mut queue = std::collections::VecDeque::from([node]);
+        while let Some(n) = queue.pop_front() {
+            let f = g.node_file[n as usize];
+            if is_test.contains(&f) && files.insert(f) {
+                out.push(f);
+            }
+            queue.extend(users[n as usize].iter().copied().filter(|&u| on(u) && seen.insert(u)));
+        }
+        out
+    };
+    let near = walk(&|n| rep.built.reexports.contains(&n) || is_test.contains(&g.node_file[n as usize]));
+    let direct: HashSet<u32> = near.iter().copied().collect();
+    let far = walk(&|_| true).into_iter().filter(|f| !direct.contains(f)).collect();
+    (near, far)
+}
+
+/// The tests of a declaration, and how many more reach it.
+fn tests(rep: &Report, it: &Item, users: &[Vec<u32>], resolver: &Resolver, all: bool) -> (Vec<Test>, usize) {
+    let g = &rep.built.graph;
+    let word = it.action.as_deref().map(|a| a.rsplit('.').next().unwrap_or(a));
+    let (mut look, mut far) = reaching(rep, it.node, users);
+    let rest = if all { Vec::new() } else { far.split_off(far.len().min(NEAREST)) };
+    look.extend(far);
+    let mut further = rest.len();
+    let file = g.node_file[it.node as usize];
+    let mut out = Vec::new();
+    for h in test_reach::hits(rep, &[it.node], users, &look) {
+        // A test that mocks something on a longer way says nothing about this declaration.
+        if h.kind == Kind::Mocked && !h.mock.is_some_and(|m| g.node_file[named(rep, m) as usize] == file) {
+            further += 1;
+            continue;
+        }
+        let test = rep.file(h.file);
+        // The first declaration on the way that the test file does not hold: what its cases use.
+        let used = h.chain.iter().position(|&n| g.node_file[n as usize] != h.file);
+        let close = |at: usize| h.chain[at..].iter().filter(|n| !rep.built.reexports.contains(n)).count() <= 2;
+        let cases = used.filter(|&at| h.kind != Kind::Mocked && close(at) && (all || out.len() < READ)).and_then(|at| {
+            let n = h.chain[at];
+            let target = rep.file(g.node_file[n as usize]);
+            let from = |spec: &str| resolver.resolve(test, spec).iter().any(|f| f == target);
+            // Through other code, a case has no reason to name the action.
+            let word = word.filter(|_| h.kind == Kind::Direct);
+            let text = std::fs::read_to_string(rep.cfg.root.join(test)).ok()?;
+            cases::using(test, &text, &g.node_name[n as usize], &from, word)
+        });
+        let via = used.filter(|_| h.kind == Kind::Integration).map(|at| h.chain[at]);
+        out.push(Test { file: h.file, kind: h.kind, via, mock: h.mock, needs: h.needs, cases });
+    }
+    (out, further)
+}
+
+/// What a re-export stands for.
+fn named(rep: &Report, n: u32) -> u32 {
+    let mut at = n;
+    for _ in 0..8 {
+        if !rep.built.reexports.contains(&at) {
+            break;
+        }
+        let Some((to, _)) = rep.engine.deps(at).find(|(_, f)| f & TYPE_ONLY == 0) else { break };
+        at = to;
+    }
+    at
+}
+
+/// What `n` is, when a declaration that uses it meets something outside itself there.
+fn seam(rep: &Report, from: u32, n: u32) -> Option<Seam> {
+    let g = &rep.built.graph;
+    if let Some(sys) = &rep.built.system {
+        if let Some(i) = sys.info.get(&n) {
+            // A table stands for its columns and policies.
+            return matches!(i.kind, sql::Kind::Function | sql::Kind::Table | sql::Kind::View).then_some(Seam::Database(i.kind));
+        }
+        if sys.requests.contains(&(from, n)) {
+            return Some(Seam::Endpoint);
+        }
+    }
+    if rep.built.context.contains(&n) {
+        return Some(Seam::Context);
+    }
+    // A type or a constant next to a store is no state, but which is which is not known.
+    (rep.engine.is_hub(n) && g.node_name[n as usize] != INIT && !rep.engine.is_hub(from)).then_some(Seam::State)
+}
+
+/// The words in some lines of a file.
+fn words(rep: &Report, file: &str, ranges: &[Lines]) -> HashSet<String> {
+    let text = std::fs::read_to_string(rep.cfg.root.join(file)).unwrap_or_default();
+    let lines = text.lines().zip(1u32..).filter(|(_, n)| ranges.iter().any(|(a, b)| a <= n && n <= b));
+    lines.flat_map(|(l, _)| l.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))).map(String::from).collect()
+}
+
+/// What the declaration uses itself that a test can leave real or replace.
+fn meets(rep: &Report, it: &Item, users: &[Vec<u32>]) -> Vec<Meet> {
+    let g = &rep.built.graph;
+    let file = g.node_file[it.node as usize];
+    // The graph knows what a store uses, not which action does: an action uses what its lines name.
+    let said = it.action.is_some().then(|| words(rep, rep.file(file), &it.ranges));
+    let says = |n: u32| {
+        let name = g.node_name[n as usize].split('(').next().unwrap_or_default().rsplit(' ').next().unwrap_or_default();
+        said.as_ref().is_none_or(|w| w.contains(name))
+    };
+    let mocks: Vec<(usize, HashSet<u32>)> = it
+        .tests
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind != Kind::Mocked)
+        .map(|(i, t)| (i, rep.built.mocks.get(&t.file).into_iter().flatten().copied().collect()))
+        .collect();
+    let mut out: BTreeMap<u32, Meet> = BTreeMap::new();
+    for (to, flags) in rep.engine.deps(it.node) {
+        let n = named(rep, to);
+        if flags & TYPE_ONLY != 0 || g.node_file[n as usize] == file || rep.built.types.contains(&n) || !says(n) {
+            continue;
+        }
+        let (mocked, unmocked): (Vec<_>, Vec<_>) = mocks.iter().partition(|(_, m)| m.contains(&to) || m.contains(&n));
+        let Some(seam) = seam(rep, it.node, n).or((!mocked.is_empty()).then_some(Seam::Code)) else { continue };
+        let of = |l: Vec<&(usize, HashSet<u32>)>| l.into_iter().map(|(i, _)| *i).collect();
+        out.entry(n).or_insert_with(|| match seam {
+            Seam::Database(_) | Seam::Endpoint => Meet { node: n, seam, unmocked: Vec::new(), mocked: Vec::new(), own_tests: own_tests(rep, n, users) },
+            _ => Meet { node: n, seam, unmocked: of(unmocked), mocked: of(mocked), own_tests: Vec::new() },
+        });
+    }
+    let mut out: Vec<Meet> = out.into_values().collect();
+    // First what no test leaves real.
+    out.sort_by_key(|m| (!m.unmocked.is_empty() || !m.own_tests.is_empty(), m.seam, m.node));
+    out
+}
+
+/// The test files that use a database object or an endpoint themselves: SQL tests, and tests of the entry's code.
+fn own_tests(rep: &Report, n: u32, users: &[Vec<u32>]) -> Vec<u32> {
+    let g = &rep.built.graph;
+    let sql = rep.built.system.iter().flat_map(|s| &s.sql_tests).map(|&t| g.node_file[t as usize]);
+    let is_test: HashSet<u32> = rep.built.tests.iter().copied().chain(sql).collect();
+    let files: BTreeSet<u32> = users[n as usize].iter().map(|&u| g.node_file[u as usize]).filter(|f| is_test.contains(f)).collect();
+    files.into_iter().collect()
+}
+
+/// Test files that import something else of the file `node` is in.
+fn beside(rep: &Report, node: u32, users: &[Vec<u32>]) -> Vec<u32> {
+    let g = &rep.built.graph;
+    let tests: HashSet<u32> = rep.built.tests.iter().copied().collect();
+    let near = rep.engine.file_nodes[g.node_file[node as usize] as usize].iter().flat_map(|&n| &users[n as usize]);
+    let mut out: Vec<u32> = near.map(|&u| g.node_file[u as usize]).filter(|f| tests.contains(f)).collect::<BTreeSet<_>>().into_iter().collect();
+    out.sort_by_key(|&f| rep.file(f));
+    out
+}

@@ -83,18 +83,25 @@ fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, rules: &Rules) -> Optio
     None
 }
 
-pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Tests {
-    let g = &rep.built.graph;
-    let goal: HashSet<u32> = starts.iter().copied().collect();
-    // Every node with a runtime way to the change: the forward walks stay inside it.
-    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); g.node_file.len()];
-    for from in 0..g.node_file.len() as u32 {
+/// Per node, what uses it at runtime.
+pub fn users(rep: &Report) -> Vec<Vec<u32>> {
+    let n = rep.built.graph.node_file.len();
+    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for from in 0..n as u32 {
         for (to, flags) in rep.engine.deps(from) {
             if flags & TYPE_ONLY == 0 {
                 rev[to as usize].push(from);
             }
         }
     }
+    rev
+}
+
+/// The files among `tests` with a way to `starts`, sorted by kind and distance. `rev` is `users`.
+pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Vec<Hit> {
+    let g = &rep.built.graph;
+    let goal: HashSet<u32> = starts.iter().copied().collect();
+    // Every node with a runtime way to the change: the forward walks stay inside it.
     let mut useful: HashSet<u32> = goal.clone();
     let mut queue: Vec<u32> = starts.to_vec();
     while let Some(n) = queue.pop() {
@@ -108,7 +115,7 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Test
     let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
     let branches = Branches::new(rep, &useful, &goal);
     let mut hits = Vec::new();
-    for &t in &rep.built.tests {
+    for &t in tests {
         let own = &rep.engine.file_nodes[t as usize];
         if !own.iter().any(|n| useful.contains(n)) {
             continue;
@@ -132,6 +139,12 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Test
         }
     }
     hits.sort_by(|a, b| (a.kind, a.chain.len(), rep.file(a.file)).cmp(&(b.kind, b.chain.len(), rep.file(b.file))));
+    hits
+}
+
+pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Tests {
+    let g = &rep.built.graph;
+    let hits = hits(rep, starts, &users(rep), &rep.built.tests);
     let changed: HashSet<String> = starts
         .iter()
         .map(|&n| rep.file(g.node_file[n as usize]).to_string())

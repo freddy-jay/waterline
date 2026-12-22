@@ -31,6 +31,7 @@ Use `--doctor` to troubleshoot.
 | What should I open to check those changes? | `waterline --review [--diff BASE]` |
 | Which screens call an action of a store? | `waterline --review FILE:STORE.ACTION` (`store.ts:useBag.add`) |
 | Which tests should I run? | `waterline FILE[:SYMBOL] --tests`, or `waterline --review --diff --tests` |
+| Which tests are missing, and at which level? | `waterline --test-plan`, or `waterline --test-plan FILE:SYMBOL` before the edit ([how](#plan-the-tests)) |
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | Which guides or pages outside the app need refreshing? | `waterline --review` with [`[[refresh]]`](#refresh-after-release) entries |
 | What does a route use, and what links to it? | `waterline --screen URL` |
@@ -506,6 +507,55 @@ neither, the specs are listed with no command. Hooks and `--brief` never show th
 
 Not seen: URLs built at runtime (`goto("/post/" + id)`), `goto` calls in helpers, and screens a spec reaches by clicks. Map
 those.
+
+## Plan the tests
+
+`waterline --test-plan` gives a test author the evidence for deciding what to test and where. It takes files,
+`file:symbol` or `--diff`; alone it checks the branch. Name a symbol to plan before you change it.
+
+```sh
+waterline --test-plan lib/playlist.ts:moveTrack
+```
+
+```text
+Test plan · 1 declaration
+
+moveTrack  lib/playlist.ts:4
+  Unit  plain code: call it
+    :5  if to < 0 || to >= tracks.length  → returns
+         edge: to = 0, to = tracks.length
+    :7  loop tracks: none, one, several
+    :7  if t !== tracks[from]
+    tested by test/playlist.test.ts
+      :5  moveTrack > moves a track up
+  Integration
+    meets lib/store.ts:usePlayer  shared state: mocked by the 1 test looked at: test/playlist.test.ts
+
+End to end
+  runs on 1 screen: / (on an event)
+```
+
+Here the edges of the range and the empty list are worth a look, and no test runs `moveTrack` with the real store.
+
+- **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
+  and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
+  With a diff, paths that no changed line is in are only counted.
+- **tested by** names the cases (`it`, `test`) that use the declaration, also through a helper or a `beforeEach` in the
+  same file. For an action of a store (`store.ts:useBag.add`), only the cases that name the action.
+- **meets** lists what the declaration uses itself: [shared state](#config) (`hubs`), a context, an endpoint, the
+  database, and code that a test mocks. It says which tests replace it with `vi.mock` or `jest.mock` and which leave it
+  real. For the database and endpoints it lists the tests that use them directly instead.
+- **reached by** lists the nearest tests that run it through other code, ten at most. `--all` looks at every test.
+- **End to end** lists the screens and the [Playwright specs](#playwright-specs) that may open them.
+  `--scenarios` plans the visits.
+
+Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole
+flow can show.
+
+Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
+it should: take expected results from the requirement. It also can't tell which paths a test takes, only that a test
+reaches the declaration. A mocked package (`vi.mock('axios')`), a mock in a setup file and a symbol that does not exist
+yet are not seen.
 
 ## Across the system: `--impact`
 

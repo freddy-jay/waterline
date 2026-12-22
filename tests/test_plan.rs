@@ -1,0 +1,135 @@
+//! `--test-plan`: what a test author needs to know about a change, by test level.
+
+mod common;
+use common::run_in;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const PLAYLIST: &str = "import { usePlayer } from './store';
+import { clamp } from './math';
+
+export function moveTrack(tracks: string[], from: number, to: number) {
+  if (to < 0 || to >= tracks.length) return tracks;
+  const next: string[] = [];
+  for (const t of tracks) next.push(t);
+  usePlayer.getState().add(clamp(from));
+  return next;
+}
+
+export const shuffle = (tracks: string[], seed = 1) => (seed ? tracks : []);
+";
+
+fn app(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-plan-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, t) in [
+        ("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","zustand":"*"},"devDependencies":{"vitest":"*"}}"#),
+        ("waterline.toml", "adapter = \"expo-router\"\nhubs = [\"lib/store.ts\"]\n"),
+        ("lib/playlist.ts", PLAYLIST),
+        ("lib/math.ts", "export const clamp = (n: number) => (n > 0 ? n : 0);\n"),
+        (
+            "lib/store.ts",
+            "import { create } from 'zustand';\nexport const usePlayer = create((set) => ({\n  at: 0,\n  add: (n: number) => {\n    if (n > 9) return;\n    set({ at: n });\n  },\n  clear: () => set({ at: 0 }),\n}));\n",
+        ),
+        ("components/Row.tsx", "import { moveTrack } from '../lib/playlist';\nexport const Row = () => <View onPress={() => moveTrack([], 0, 1)} />;\n"),
+        ("app/index.tsx", "import { Row } from '../components/Row';\nexport default function Home() { return <Row />; }\n"),
+        (
+            "test/playlist.test.ts",
+            "import { moveTrack } from '../lib/playlist';\nvi.mock('../lib/store', () => ({ usePlayer: {} }));\ndescribe('moveTrack', () => {\n  const run = () => moveTrack(['a'], 0, 0);\n  it('moves a track up', () => expect(run()));\n  it.skip('moves a track down', () => moveTrack([], 0, 1));\n  it('is about nothing', () => {});\n});\n",
+        ),
+        ("test/Row.test.tsx", "import { Row } from '../components/Row';\nimport { setup } from './helpers';\nit('draws', () => setup(<Row />));\n"),
+        ("test/helpers.tsx", "export const setup = (x) => (x ? x : null);\n"),
+        ("test/store.test.ts", "import { usePlayer } from '../lib/store';\nit('adds', () => usePlayer.getState().add(1));\nit('clears', () => usePlayer.getState().clear());\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    }
+    dir
+}
+
+fn plan(dir: &Path, args: &[&str]) -> Value {
+    let mut all = vec!["--test-plan"];
+    all.extend(args);
+    let (v, code) = run_in(dir, &all);
+    assert_eq!(code, 0, "{v}");
+    v
+}
+
+fn list(v: &Value, key: &str) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|x| x[key].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn paths_cases_and_what_the_tests_mock() {
+    let dir = app("symbol");
+    let v = plan(&dir, &["lib/playlist.ts:moveTrack"]);
+    let p = &v["plan"][0];
+    assert_eq!((&p["id"], &p["form"], &p["level"]), (&json!("lib/playlist.ts:moveTrack"), &json!("code"), &json!("unit")));
+    assert_eq!(list(&p["paths"], "kind"), ["if", "loop"]);
+    assert_eq!(p["paths"][0]["parts"], json!(["to < 0", "to >= tracks.length"]));
+    assert_eq!(p["paths"][0]["ends"], "returns");
+    assert_eq!(p["paths"][0]["changed"], Value::Null);
+    // The cases that use it, by a helper too; not the one that does not.
+    let t = &p["tests"][0];
+    assert_eq!((&t["file"], &t["reach"]), (&json!("test/playlist.test.ts"), &json!("direct")));
+    assert_eq!(t["cases"], json!([
+        { "title": "moveTrack > moves a track up", "line": 5, "skipped": false },
+        { "title": "moveTrack > moves a track down", "line": 6, "skipped": true },
+    ]));
+    let t = &p["tests"][1];
+    assert_eq!((&t["file"], &t["reach"], &t["via"]), (&json!("test/Row.test.tsx"), &json!("integration"), &json!("components/Row.tsx:Row")));
+    // `clamp` is plain code that no test mocks: nothing to say about it.
+    assert_eq!(list(&p["meets"], "id"), ["lib/store.ts:usePlayer"]);
+    assert_eq!(p["meets"][0]["kind"], "shared state");
+    assert_eq!(p["meets"][0]["mocked"], json!(["test/playlist.test.ts"]));
+    assert_eq!(p["meets"][0]["unmocked"], json!(["test/Row.test.tsx"]));
+    assert_eq!(v["screens"], json!([{ "url": "/", "later": true }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_untested_declaration_names_the_test_beside_it() {
+    let dir = app("beside");
+    let v = plan(&dir, &["lib/playlist.ts:shuffle"]);
+    let p = &v["plan"][0];
+    assert_eq!(p["tests"], json!([]));
+    assert_eq!(p["beside"], json!(["test/playlist.test.ts"]));
+    assert_eq!(list(&p["paths"], "text"), ["seed = 1", "seed"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_action_is_planned_alone() {
+    let dir = app("action");
+    let v = plan(&dir, &["lib/store.ts:usePlayer.add"]);
+    let p = v["plan"].as_array().unwrap();
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0]["id"], "lib/store.ts:usePlayer.add");
+    assert_eq!(list(&p[0]["paths"], "text"), ["n > 9"]);
+    assert_eq!(list(&p[0]["tests"][0]["cases"], "title"), ["adds"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_diff_leaves_unchanged_paths_and_test_helpers_out() {
+    let dir = app("diff");
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(dir.join("lib/playlist.ts"), PLAYLIST.replace("to < 0", "to <= 0")).unwrap();
+    std::fs::write(dir.join("test/helpers.tsx"), "export const setup = (x) => (x ? x : undefined);\n").unwrap();
+    // Alone, it checks the branch.
+    let v = plan(&dir, &[]);
+    assert_eq!(list(&v["plan"], "id"), ["lib/playlist.ts:moveTrack"]);
+    let p = &v["plan"][0];
+    assert_eq!(list(&p["paths"], "kind"), ["if"]);
+    assert_eq!((&p["paths"][0]["changed"], &p["paths_unchanged"]), (&json!(true), &json!(1)));
+    let all = plan(&dir, &["--all"]);
+    assert_eq!(list(&all["plan"][0]["paths"], "kind"), ["if", "loop"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

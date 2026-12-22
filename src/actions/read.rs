@@ -52,10 +52,15 @@ impl Def {
         self.members.iter().find(|m| m.spans.iter().any(|&(a, b)| pos >= a && pos < b))
     }
 
+    /// The first and last line of each place a member is written.
+    pub fn lines(&self, m: &Member) -> Vec<(u32, u32)> {
+        let line_of = |pos: u32| self.line_starts.partition_point(|&s| s <= pos) as u32;
+        m.spans.iter().map(|&(a, b)| (line_of(a), line_of(b.saturating_sub(1)))).collect()
+    }
+
     /// The members written on a 1-based line.
     pub fn on_line(&self, line: u32) -> impl Iterator<Item = &Member> {
-        let line_of = |pos: u32| self.line_starts.partition_point(|&s| s <= pos) as u32;
-        self.members.iter().filter(move |m| m.spans.iter().any(|&(a, b)| line_of(a) <= line && line <= line_of(b.saturating_sub(1))))
+        self.members.iter().filter(move |m| self.lines(m).iter().any(|&(a, b)| a <= line && line <= b))
     }
 }
 
