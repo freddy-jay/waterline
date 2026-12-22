@@ -18,8 +18,10 @@
 //! A surface is on the screens that draw one of its nodes, as any declaration is. Which control opens it comes later.
 
 pub mod edges;
+pub mod items;
 pub mod journeys;
 pub mod scan;
+pub mod scope;
 pub mod titles;
 pub mod triggers;
 pub mod wrappers;
