@@ -38,6 +38,7 @@ Use `--doctor` to troubleshoot.
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
+| Which pages of a static or generated site changed between two builds? | `waterline --built OLD NEW` ([how](#compare-two-builds)) |
 | Can I explore the graph offline? | `waterline --html map.html` |
 
 `--diff` uses the merge base of `HEAD` and the selected ref, including uncommitted changes and untracked
@@ -727,6 +728,53 @@ Refresh after release: 1 of 3 declared
 Only declared entries are listed: nothing is guessed. The entries are report-only. They are not screens, edges or
 tests, so no screen count, chain or test changes, and waterline never runs `made_by`, writes `parts` or publishes
 anything.
+
+## Compare two builds
+
+A site generator reads templates, data and translations as files and writes HTML, so no import leads from a changed
+figure to the page that shows it. `--built` compares what came out instead. Build the base and the branch into two
+folders, then:
+
+```sh
+waterline --built /tmp/base/dist dist
+```
+
+```text
+Built pages · 42 compared · 31 changed
+
+What changed: 2 changes
+  1. 30 pages: /, /about, /cart +27 more
+     text
+       + Gift cards
+     markup
+       + <a href="/gift-cards">
+  2. 1 page: /shipping
+     title
+       - Shipping from $4
+       + Shipping from $5
+
+What to check: 2 pages show every change
+  /  shows 1
+  /shipping  shows 2
+```
+
+- It reads only the two folders: any generator, no config, no repository. It never runs a build, so it answers after
+  one, not before an edit.
+- **The same change on many pages is one change.** Changes found on exactly the same pages are listed together.
+- **What to check** is a small set of pages that shows every change.
+- **A new name is not a change.** `app.js?v=2` or `app.3f9c.js` in place of `app.js?v=1` counts only when the file's bytes
+  differ. Comments, whitespace, `nonce` and `integrity` are left out.
+- **Changed files the pages name** lists stylesheets, scripts and other files with the pages that name them. A changed
+  stylesheet can alter any of those pages: which ones look different is not known. A file that only another file loads (a
+  script's import, a font in a stylesheet) is under “Changed files no page names”.
+- A page at a new address is matched to the old one when the two have the same title and no other new or removed page has
+  it. Both versions are still compared.
+- An address ends in `.html` unless the page's canonical link says otherwise.
+- Text that a script writes in the browser is not in the HTML, so it is not compared.
+- Two builds of the same source that differ (a build date, a random id) show up as changes. Build both on the same day,
+  or leave such values out.
+
+`--all` lists everything, `--json` prints it for an agent ([keys](json.md#built-pages-waterline---built-old-new)).
 
 ## Popups and cards
 
