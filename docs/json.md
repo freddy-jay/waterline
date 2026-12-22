@@ -165,9 +165,16 @@ With `--tests`, the impact and review answers get a `tests` key:
   import edge: `file` (the test), `reads` (the changed file), `line` (where the test writes the path), `path` (as the
   test writes it), `certain` (`true` when the path is an argument of the reader call on that line, `false` for a
   possible guard, such as a list of paths read in a loop). A test can be here and in another group.
+- `guards`: the tests that [`[[guard]]` rules](reference.md#required-tests) require:
+  - `declared`: how many rules the config declares
+  - `matched[]`: `rule` (its name), `tests` (as the rule lists them), `matches[]` (the first 10: `file`, `line`,
+    `change`, `contains`), `matches_more`. `change` is `added`, `removed` (`line` is the number before the change) or
+    `named` (in the code named on the command line)
+  - `missing[]`: `rule`, `test`: tests that do not exist, for every rule; they are not in `run`
 - `run[]`: one per `[system.run]` command that matches a test, then one per package for the other tests: `dir` (empty
   for the repo root, where a `[system.run]` command runs), `runner` (the `[system.run]` command as written, else
-  `npx vitest run`, `npx jest`, or `null` when none is found), `command` (copyable), `files` (relative to `dir`). Mocked tests are left out; tests that read the source are in.
+  `npx vitest run`, `npx jest`, or `null` when none is found), `command` (copyable), `files` (relative to `dir`). Mocked tests are left
+  out; tests that read the source and tests that a guard requires are in.
 - `playwright`: existing Playwright specs that may visit what the change reaches. Suggestions: they are in no other key
   and no count.
   - `suggested[]`: `file`, `coverage` (`inferred`: it opens the URL of an affected screen; `configured`: a
@@ -194,7 +201,7 @@ With `--compact` the rows have no `chain`.
   only through types
 - `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`, `chain`: test first),
   `mocked[]` (`file`, `mock`: the first mocked declaration, `chain`: the way without the mocks; tests that reach the
-  change only through a module they mock, left out of `run`), `run[]` (`command` with `{files}` or `{files:DIR}`
+  change only through a module they mock, left out of `run`), `guards` (as in [`--tests`](#tests---tests)), `run[]` (`command` with `{files}` or `{files:DIR}`
   filled in, `files` repo-relative, from `[system.run]`, and Playwright's own command for a spec that imports the
   change), `playwright` (suggested specs, as in [`--tests`](#tests---tests))
 - `depends_on[]`: database objects and entry points the change uses: `id`, `name`, `kind` (`function`, `table`,

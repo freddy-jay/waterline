@@ -365,7 +365,43 @@ nearest `package.json` that depends on one of them. Text lists 20 tests per grou
 lists every one.
 
 Not seen: other end-to-end tests that drive the app without importing it, mocks set in setup files, imports built at
-runtime, and source reads of paths built at runtime (`join("src", name)`).
+runtime, and source reads of paths built at runtime (`join("src", name)`). Declare the tests that such code needs as
+[required tests](#required-tests).
+
+### Required tests
+
+Some tests check a convention across the whole app: one reads every file under `app/` and fails on a build variable
+that is not registered. No import and no written path ties it to the file you change. Say so with a rule in
+`waterline.toml`, and `--tests` and `--impact` add the test when a change needs it:
+
+```toml
+[[guard]]
+name = "Public build variables"
+files = ["app/**/*.tsx"]
+contains = ["process.env.EXPO_PUBLIC_"]
+tests = ["test/settings.test.ts"]
+```
+
+```text
+  Required by [[guard]] rules: 1
+    test/settings.test.ts  rule "Public build variables"
+      `process.env.EXPO_PUBLIC_` added app/index.tsx:3
+  Run them:
+    npx vitest run test/settings.test.ts
+```
+
+- A rule matches when a **changed line** of a file in `files` holds one of the texts in `contains`. Added and removed
+  lines both count, so taking the pattern out, deleting the file or moving it requires the test too. A line you did
+  not change never counts, even in a changed declaration. A removed line shows its number before the change.
+- Files outside the graph count too, such as JSON or a script, and so do untracked files.
+- When you name code instead of a diff (`waterline app/index.tsx:Home --tests`), that code is checked: the declaration,
+  or the whole file. The rule then says `in`, not `added`.
+- `contains` is plain text, matched as written, not a pattern. `files` takes globs, or a directory that ends in `/`.
+  `tests` takes file paths. All four keys are required.
+- A rule says which test must run, not that the test covers the change, so its tests are a group of their own and
+  count in no other. A test in `tests` that does not exist is reported and left out of the command.
+
+Waterline only reads the source text: it never loads environment values or runs a test.
 
 ### Playwright specs
 
@@ -937,6 +973,7 @@ platforms = ["web", "ios", "android", "native"]
   [Playwright specs](#playwright-specs).
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
   [Refresh after release](#refresh-after-release).
+- `[[guard]]` ties a text on a changed line to the tests that must run. See [Required tests](#required-tests).
 
 ## Architecture
 

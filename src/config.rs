@@ -37,6 +37,8 @@ pub struct FileConfig {
     pub refresh: Option<Vec<crate::refresh::EntryFile>>,
     /// For `--tests` and `--impact`: what existing Playwright specs visit (see `playwright`).
     pub playwright: Option<Vec<crate::playwright::Mapping>>,
+    /// For `--tests` and `--impact`: tests that lines holding a text require (see `guards`).
+    pub guard: Option<Vec<crate::guards::RuleFile>>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
@@ -75,6 +77,8 @@ pub struct Config {
     pub refresh: Vec<crate::refresh::Entry>,
     /// `[[playwright]]` entries, in file order.
     pub playwright: Vec<crate::playwright::Mapping>,
+    /// `[[guard]]` rules, in file order. Empty when none are declared.
+    pub guards: Vec<crate::guards::Rule>,
     /// `[verify]`, or its defaults.
     pub verify: crate::scenarios::config::Verify,
     /// `[translations]`. None when the file has none.
@@ -229,6 +233,7 @@ impl Config {
         let system = fc.system.map(crate::system::System::from_file).transpose()?;
         let refresh = crate::refresh::from_file(fc.refresh)?;
         let playwright = crate::playwright::from_file(fc.playwright)?;
+        let guards = crate::guards::from_file(fc.guard)?;
         let verify = fc.verify.unwrap_or_default().check()?;
         let translations = fc.translations.map(crate::translations::Rules::from_file).transpose()?;
         Ok(Config {
@@ -255,6 +260,7 @@ impl Config {
             system,
             refresh,
             playwright,
+            guards,
             verify,
             translations,
         })
