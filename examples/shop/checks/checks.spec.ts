@@ -64,3 +64,45 @@ test('text that runs out of its box is reported, and text that is clipped or flo
   await draw(page, wrapped(word + 1, `background: #ddd; width: ${word - 20}px`));
   expect(await layoutProblems(page)).toEqual(['"aaaa bbbb cccc dddd" runs 20 px out of its box']);
 });
+
+test('a label cut off by a box that does not scroll is reported', async ({ page }) => {
+  const preview = (overflow: string, width = 160, button = '') => `<div class="preview" style="width: ${width}px; ${overflow}"><button style="margin-left: 118px; width: 120px; white-space: nowrap; ${button}">Add Customer</button></div>`;
+  const cut = [expect.stringMatching(/^button "Add Customer" has \d+ px of its label cut off on the right by div\.preview, which does not scroll$/)];
+  for (const overflow of ['overflow: clip', 'overflow: hidden', 'overflow-x: clip']) {
+    await draw(page, preview(overflow));
+    expect(await layoutProblems(page), overflow).toEqual(cut);
+  }
+  // Two texts on one line are one label, also when the cut falls between them.
+  const word = '<button style="all: unset; white-space: nowrap"><span>Add</span> <b>Customer</b></button>';
+  await draw(page, word);
+  const add = await page.locator('span').evaluate((el) => el.getBoundingClientRect().width);
+  await draw(page, `<div class="preview" style="width: ${add + 1}px; overflow: hidden">${word}</div>`);
+  expect(await layoutProblems(page)).toEqual(cut);
+  await draw(page, '<div class="preview" style="height: 30px; overflow: hidden"><button style="display: block; height: 44px; margin-top: 8px">Save</button></div>');
+  expect(await layoutProblems(page)).toEqual([expect.stringContaining('of its label cut off on the bottom by div.preview')]);
+  // An outer box cuts what an inner one, wide enough, lets through.
+  await draw(page, `<div class="outer" style="width: 160px; overflow: hidden">${preview('overflow: hidden', 300)}</div>`);
+  expect(await layoutProblems(page)).toEqual([expect.stringContaining('by div.outer')]);
+});
+
+test('a label that is whole, hidden, in an ellipsis or in reach by scrolling is not cut off', async ({ page }) => {
+  const box = (style: string, inner: string) => `<div style="width: 160px; ${style}">${inner}</div>`;
+  const button = (style: string, label = 'Add Customer') => `<button style="width: 120px; white-space: nowrap; ${style}">${label}</button>`;
+  const quiet: Record<string, string> = {
+    'wide enough': box('overflow: hidden; width: 300px', button('margin-left: 118px')),
+    'scrolls': box('overflow: auto', button('margin-left: 118px')),
+    'scrolls inside a box that clips': box('overflow: hidden', box('overflow-x: auto; width: 200px', button('margin-left: 118px'))),
+    'a slide out of view': box('overflow: hidden; white-space: nowrap', button('width: 160px') + button('width: 160px')),
+    'an ellipsis': box('overflow: hidden', '<button style="width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Add Customer to the order</button>'),
+    'clipped padding': box('overflow: hidden', button('all: unset; padding: 14px; margin: -14px')),
+    'text for screen readers': '<button style="width: 44px; height: 44px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap">Close the window</span></button>',
+    'a closed panel': box('overflow: hidden; height: 0', button('')),
+    'a tight line height': box('overflow: hidden; height: 16px', '<button style="all: unset; display: block; line-height: 1">Agpy</button>'),
+    'placed outside the box that clips': `<div style="position: relative">${box('overflow: hidden; height: 40px', button('position: absolute; left: 118px'))}</div>`,
+    'a clip margin': box('overflow: clip; overflow-clip-margin: 90px', button('margin-left: 118px')),
+  };
+  for (const [what, html] of Object.entries(quiet)) {
+    await draw(page, html);
+    expect(await layoutProblems(page), what).toEqual([]);
+  }
+});

@@ -334,6 +334,8 @@ checks read the drawn page, so they need no baseline images. They report:
 - a page wider than its window, or a control that runs off it
 - text squeezed to a character or two a line
 - text that runs out of its box
+- a control whose label is cut off by a box that does not scroll (`overflow: hidden` or `clip`). A label that is out of
+  view altogether, or that ends in an ellipsis, is not reported
 - a typed value its field cuts off
 - controls drawn over each other (padding that only widens the tap area does not count)
 - fields side by side at different heights, or one column of fields whose edges differ

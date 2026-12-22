@@ -81,6 +81,8 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       const text = el.getAttribute('aria-label') || (el as HTMLInputElement).name || (el as HTMLInputElement).placeholder || el.textContent?.trim() || '';
       return `${el.tagName.toLowerCase()} "${text.replace(/\s+/g, ' ').slice(0, 40)}"`;
     };
+    /** How to find an element that has no label: `div#cart`, `div.preview`. */
+    const place = (el: Element) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : el.classList[0] ? `.${el.classList[0]}` : '');
     /** Drawn on its own layer (a bar, a sheet): what it covers is not a mistake. */
     const layer = (el: Element | null): Element | null => {
       for (let e = el; e; e = e.parentElement) if (['fixed', 'sticky'].includes(getComputedStyle(e).position)) return e;
@@ -155,6 +157,66 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       }
       return most;
     };
+    const controlsAre = 'input, textarea, select, button, [role=button], a[href]';
+    /** The control's own text, one box per block of it: a hidden label beside the visible one is a block of its own. */
+    const labels = (control: Element): Map<Element, Box> => {
+      const boxes = new Map<Element, Box[]>();
+      const texts = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+      for (let n = texts.nextNode(); n; n = texts.nextNode()) {
+        let e = n.parentElement!;
+        if (e.closest(controlsAre) !== control || !shown(e)) continue;
+        const box = letters(n);
+        while (e !== control && ['inline', 'contents'].includes(getComputedStyle(e).display)) e = e.parentElement!;
+        if (box) boxes.set(e, [...(boxes.get(e) ?? []), box]);
+      }
+      return new Map(Array.from(boxes, ([e, all]) => [e, around(all)!]));
+    };
+    /**
+     * Where a box that cannot scroll cuts through a label: the side that loses most. Null when all of the label is seen,
+     * none of it is, or it ends in an ellipsis. Text loses a third of its size in height before its letters are cut.
+     */
+    const cut = (el: Element, text: Box): { by: number; side: string; at: Element } | null => {
+      let left: Box = text;
+      let most: { by: number; side: string; at: Element } | null = null;
+      const slack = Math.max(2, parseFloat(getComputedStyle(el).fontSize) / 3);
+      // Past a box that scrolls one way, the label can be brought into view that way.
+      const free = { x: false, y: false };
+      // A positioned element is not cut by the boxes between it and the one it is placed in.
+      let placed = 'static';
+      for (let e: Element | null = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+        const s = getComputedStyle(e);
+        const holds = s.transform !== 'none' || s.perspective !== 'none' || s.filter !== 'none' || /paint|layout|strict|content/.test(s.contain);
+        if (placed === 'fixed' ? !holds : placed === 'absolute' && s.position === 'static' && !holds) continue;
+        placed = s.position;
+        if (s.display === 'inline' || s.display === 'contents') continue;
+        const scroll = (o: string) => o === 'auto' || o === 'scroll';
+        free.x ||= scroll(s.overflowX);
+        free.y ||= scroll(s.overflowY);
+        const x = !free.x && s.overflowX !== 'visible';
+        const y = !free.y && s.overflowY !== 'visible';
+        if (!x && !y) continue;
+        if ((x && s.textOverflow !== 'clip') || (y && !['none', ''].includes(s.webkitLineClamp))) return null;
+        const r = e.getBoundingClientRect();
+        // `overflow: clip` can let its content show a little past its edge.
+        const past = (o: string) => (o === 'clip' ? parseFloat(/([\d.]+)px/.exec(s.overflowClipMargin)?.[1] ?? '0') : 0);
+        const [mx, my] = [past(s.overflowX), past(s.overflowY)];
+        const edge = { left: r.left + parseFloat(s.borderLeftWidth) - mx, right: r.right - parseFloat(s.borderRightWidth) + mx, top: r.top + parseFloat(s.borderTopWidth) - my, bottom: r.bottom - parseFloat(s.borderBottomWidth) + my };
+        const sides = [
+          ...(x ? [{ by: edge.left - text.left, side: 'left', at: e }, { by: text.right - edge.right, side: 'right', at: e }] : []),
+          ...(y ? [{ by: edge.top - text.top, side: 'top', at: e }, { by: text.bottom - edge.bottom, side: 'bottom', at: e }] : []),
+        ].filter((c) => c.by > (c.side === 'left' || c.side === 'right' ? 2 : slack));
+        for (const c of sides) if (!most || c.by > most.by) most = c;
+        left = {
+          left: x ? Math.max(left.left, edge.left) : left.left,
+          right: x ? Math.min(left.right, edge.right) : left.right,
+          top: y ? Math.max(left.top, edge.top) : left.top,
+          bottom: y ? Math.min(left.bottom, edge.bottom) : left.bottom,
+        };
+        // None of it is seen: a slide out of view, a closed panel, text for screen readers in a box of one pixel.
+        if (left.right - left.left <= 2 || left.bottom - left.top <= 2) return null;
+      }
+      return most;
+    };
     const width = document.documentElement.clientWidth;
 
     if (document.documentElement.scrollWidth > width + 1) out.push(`the page is ${document.documentElement.scrollWidth} px wide in a ${width} px window`);
@@ -175,11 +237,18 @@ export async function layoutProblems(page: Page): Promise<string[]> {
       if (by > 0) out.push(`"${text.slice(0, 40)}" runs ${Math.round(by)} px out of its box`);
     }
 
-    const controls = Array.from(document.querySelectorAll('input, textarea, select, button, [role=button], a[href]')).filter(shown);
+    const controls = Array.from(document.querySelectorAll(controlsAre)).filter(shown);
     const seen = new Map(controls.map((el) => [el, drawn(el)]));
     for (const el of controls) {
       const r = seen.get(el);
       if (r && (r.right > width + 1 || r.left < -1) && !scrolls(el)) out.push(`${name(el)} runs off the window (${Math.round(r.left)} to ${Math.round(r.right)} of ${width} px)`);
+    }
+
+    for (const el of controls) {
+      for (const [block, text] of labels(el)) {
+        const c = cut(block, text);
+        if (c) out.push(`${name(el)} has ${Math.round(c.by)} px of its label cut off on the ${c.side} by ${place(c.at)}, which does not scroll`);
+      }
     }
 
     const inputs = controls.filter((el): el is HTMLInputElement => el.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden])'));
