@@ -111,6 +111,10 @@ struct Cli {
     /// pairs with this worktree, not every pair.
     #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
     mine: bool,
+    /// With --conflicts: compare only one planned change (the NAME of a --set) with the others, before its first
+    /// edit. Alone, against every other worktree active in --since (24h when not given); this worktree is left out.
+    #[arg(long, value_name = "NAME", requires = "conflicts", conflicts_with = "mine")]
+    focus: Option<String>,
     /// With --conflicts: worktrees with git activity in this span (24h, 7d). Nothing picked: the list shown (24h when
     /// not given). With --all-worktrees: only those.
     #[arg(long, value_name = "SPAN", value_parser = conflicts::parse_since, requires = "conflicts")]
@@ -315,13 +319,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
         }
-        let since = if cli.mine { cli.since.or(Some(conflicts::DAY)) } else { cli.since };
+        // A focused plan with no worktree picked is compared with the active ones, as --mine is.
+        let active = cli.mine || (cli.focus.is_some() && cli.worktrees.is_empty() && !cli.all_worktrees);
+        let since = if active { cli.since.or(Some(conflicts::DAY)) } else { cli.since };
         let pick = conflicts::Select {
             worktrees: &cli.worktrees,
-            all: cli.all_worktrees || cli.mine,
+            all: cli.all_worktrees || active,
             since,
             sets: &cli.sets,
             mine: cli.mine,
+            focus: cli.focus.as_deref(),
         };
         if pick.is_empty() {
             let d = conflicts::discover(&root, cli.since.unwrap_or(conflicts::DAY))?;

@@ -269,6 +269,11 @@ With sets picked:
   `cached` (`true` when the summary came from the cache and no graph was built in this run).
 - `mine`: with `--mine`, the name of this worktree's set (`null` when it has no change in the graph: nothing is
   compared); `null` without `--mine`.
+- `focus`: with `--focus`, the name of the planned set. Only pairs with it are compared: `conflicts` and `order` hold
+  only the sets it meets (sets in one layer are not compared with each other), `order.independent` is that name or
+  empty, and `sets` still lists every set it was compared with. `own`: this worktree's name, left out because the plan
+  starts from it. Its set's `head` is the commit it starts from. `null` without `--focus`.
+- `hint`: what to run instead when `--mine` has nothing to compare; else `null`.
 - `clean`: picked worktrees with no changes. `outside`: picked worktrees whose changes are all outside the graph,
   each `name`, `path` and `files` (changed files). `skipped`: worktrees that could not be read, each `path` and `reason`.
 - `conflicts`: each has `kind`:

@@ -153,7 +153,8 @@ waterline --repo tests/fixtures/expo --conflicts \
 ```
 
 The agents touch different files, but `Card` renders `Button`. Waterline suggests **ui, then home** and
-shows the line numbers behind that order. [How conflicts are classified →](docs/reference.md#conflicts-between-agents)
+shows the line numbers behind that order. To check one plan against the worktrees agents are editing now, add
+`--focus ui`. [How conflicts are classified →](docs/reference.md#conflicts-between-agents)
 
 ## Read the result
 

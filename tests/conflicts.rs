@@ -2,6 +2,7 @@
 
 mod common;
 use common::*;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
@@ -506,5 +507,134 @@ fn a_read_only_cache_still_gives_the_result() {
     for d in [&a, &b] {
         git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
     }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// Runs waterline as a person would: the text output and the exit code.
+fn run_text(repo: &Path, args: &[&str]) -> (String, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(repo).args(args).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (text, out.status.code().unwrap())
+}
+
+const BUTTON: &str = "next=src/components/ui/Button.tsx:Button";
+
+/// `--focus` compares one plan with the other active worktrees, from a clean or a changed checkout, and leaves out
+/// every pair without it: in the findings, the text and the order.
+#[test]
+fn focus_compares_only_pairs_with_the_plan() {
+    let main = temp_repo("conflicts-focus");
+    let a = worktree(&main, "a", "a");
+    let b = worktree(&main, "b", "b");
+    // Another branch may already have the plan's name: the plan keeps it.
+    let c = worktree(&main, "c", "next");
+    let d = worktree(&main, "d", "d");
+    // a and c change Button; b's Card builds on it; d changes code that has nothing to do with it.
+    edit(&a, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    edit(&b, "src/components/ui/Card.tsx", "<div>", "<section>");
+    edit(&b, "src/components/ui/Card.tsx", "</div>", "</section>");
+    edit(&c, "src/components/ui/Button.tsx", "<button />", "<button type='submit' />");
+    std::fs::write(d.join("src/components/loose.ts"), "export const loose = 1;\n").unwrap();
+    let args = ["--conflicts", "--diff", "main", "--focus", "next", "--set", BUTTON, "--fail-on", "same"];
+    let (v, code) = run_in(&main, &args);
+    assert_eq!(code, 2);
+    assert_eq!((v["focus"].as_str(), v["own"].as_str(), v["mine"].as_str()), (Some("next"), Some("main"), None));
+    let pairs: Vec<Value> = v["conflicts"].as_array().unwrap().iter().map(|c| json!([c["kind"], c["sets"], c["set"], c["on"]])).collect();
+    assert_eq!(
+        pairs,
+        [
+            json!(["same", ["a", "next"], null, null]),
+            json!(["builds_on", null, "b", "next"]),
+            json!(["same", ["next#2", "next"], null, null]),
+        ]
+    );
+    assert_eq!(v["order"]["coordinate"], json!(["a", "next#2", "next"]));
+    assert_eq!(v["order"]["after"], json!([["b"]]));
+    assert_eq!(v["order"]["layers"], json!([]), "d has no order with the plan");
+    assert_eq!(v["order"]["independent"], json!([]));
+
+    let (text, code) = run_text(&main, &args);
+    assert_eq!(code, 2);
+    assert!(text.contains("Suggested order for next: coordinate with a and next#2"), "{text}");
+    assert!(text.contains("land b after it"), "{text}");
+    assert!(text.contains("(1 others with no finding)"), "{text}");
+    assert!(!text.contains(d.to_str().unwrap()), "d is only counted: {text}");
+
+    // The checkout's own edits are where the plan starts: the same answer, and no conflict with them.
+    edit(&main, "src/components/ui/Button.tsx", "<button />", "<button type='reset' />");
+    let (dirty, code) = run_in(&main, &args);
+    assert_eq!((code, &dirty["conflicts"]), (2, &v["conflicts"]));
+
+    // A plan nothing meets passes the gate.
+    let quiet = ["--conflicts", "--diff", "main", "--worktree", "d", "--focus", "next", "--set", BUTTON, "--fail-on", "builds-on"];
+    let (v, code) = run_in(&main, &quiet);
+    assert_eq!((code, &v["conflicts"]), (0, &json!([])));
+    assert_eq!(v["order"]["independent"], json!(["next"]));
+
+    // builds-on fails only at its own level.
+    for (level, want) in [("same", 0), ("builds-on", 2)] {
+        let (_, code) =
+            run_in(&main, &["--conflicts", "--diff", "main", "--worktree", "b", "--focus", "next", "--set", BUTTON, "--fail-on", level]);
+        assert_eq!(code, want, "{level}");
+    }
+    for d in [&a, &b, &c, &d] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// The plan starts from this checkout's commit: work it already has from another branch is no conflict with that
+/// branch, and new work there is.
+#[test]
+fn focus_leaves_out_work_the_checkout_already_has() {
+    let main = temp_repo("conflicts-focus-fork");
+    let parent = worktree(&main, "parent", "parent");
+    edit(&parent, "src/components/ui/Button.tsx", "<button />", "<button type='button' />");
+    git(&parent, &["commit", "-qam", "button"]);
+    let me = main.with_extension("me");
+    let _ = std::fs::remove_dir_all(&me);
+    git(&main, &["worktree", "add", "-q", "-b", "me", me.to_str().unwrap(), "parent"]);
+    git(&me, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let sibling = main.with_extension("sib");
+    let _ = std::fs::remove_dir_all(&sibling);
+    git(&main, &["worktree", "add", "-q", "-b", "sibling", sibling.to_str().unwrap(), "parent"]);
+    std::fs::write(sibling.join("src/components/loose.ts"), "export const loose = 1;\n").unwrap();
+    let args = ["--conflicts", "--diff", "main", "--focus", "next", "--set", BUTTON, "--fail-on", "same"];
+    let (v, code) = run_in(&me, &args);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["conflicts"], json!([{ "kind": "stacked", "set": "next", "on": "parent" }]));
+
+    edit(&sibling, "src/components/ui/Button.tsx", "type='button'", "type='submit'");
+    let (v, code) = run_in(&me, &args);
+    assert_eq!(code, 2);
+    assert_eq!(v["conflicts"][1]["sets"], json!(["sibling", "next"]));
+    for d in [&parent, &me, &sibling] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
+/// A plan that was not checked never looks like one with no conflict: a name with no `--set`, a declaration that is
+/// not there, nothing to compare with, and `--mine` on a clean checkout.
+#[test]
+fn a_plan_that_was_not_checked_says_so() {
+    let main = temp_repo("conflicts-focus-unchecked");
+    let (text, code) = run_text(&main, &["--conflicts", "--diff", "main", "--focus", "next", "--set", "nxt=src/components/ui/Button.tsx"]);
+    assert_eq!(code, 1);
+    assert!(text.contains("--set next=FILE[:SYMBOL] (planned: nxt)"), "{text}");
+    let typo = "next=src/components/ui/Button.tsx:Buton";
+    let (text, code) = run_text(&main, &["--conflicts", "--diff", "main", "--focus", "next", "--set", typo]);
+    assert_eq!(code, 1, "{text}");
+    let (text, code) = run_text(&main, &["--conflicts", "--diff", "main", "--focus", "next", "--set", BUTTON]);
+    assert_eq!(code, 0);
+    assert!(text.contains("No other change set to compare next with: nothing was checked."), "{text}");
+
+    let (text, code) = run_text(&main, &["--conflicts", "--diff", "main", "--mine", "--set", BUTTON, "--fail-on", "same"]);
+    assert_eq!(code, 0, "--mine keeps its meaning");
+    assert!(text.contains("--set next was not checked") && text.contains("--focus next in place of --mine"), "{text}");
+    let (text, _) = run_text(&main, &["--conflicts", "--diff", "main", "--mine", "--set", BUTTON, "--brief"]);
+    assert!(text.contains("--set next was not checked"), "{text}");
+    let (text, _) = run_text(&main, &["--conflicts", "--diff", "main", "--mine", "--brief"]);
+    assert_eq!(text, "", "no plan was named: --brief stays silent");
     std::fs::remove_dir_all(&main).unwrap();
 }
