@@ -184,16 +184,19 @@ test('a chosen label must be readable in full, and the others may be cut short',
 });
 
 test('the checks wait for a page that draws late', async ({ page }) => {
-  const late = (steps: [number, string][], first = '') => draw(page, `<div id="root">${first}</div><script>${steps.map(([ms, html]) => `setTimeout(() => { document.getElementById('root').innerHTML = ${JSON.stringify(html)}; }, ${ms});`).join('')}</script>`);
+  const late = async (html: string, first = '') => {
+    await draw(page, `<div id="root">${first}</div>`);
+    await page.evaluate((html) => void setTimeout(() => { document.getElementById('root')!.innerHTML = html; }, 700), html);
+  };
   const shows = () => page.locator('#root').innerText();
-  await late([[700, '<p>Cart</p>']]);
+  await late('<p>Cart</p>');
   await waitUntilDrawn(page);
   expect(await shows()).toBe('Cart');
   // A loading indicator is not the page, nor is a frame around a part that is still to come.
-  await late([[700, '<p>Cart</p>']], '<div role="progressbar" style="width: 20px; height: 20px"><svg width="20" height="20"></svg></div>');
+  await late('<p>Cart</p>', '<div role="progressbar" style="width: 20px; height: 20px"><svg width="20" height="20"></svg></div>');
   await waitUntilDrawn(page);
   expect(await shows()).toBe('Cart');
-  await late([[700, '<h1>Shop</h1><p class="price">9</p>']], '<h1>Shop</h1>');
+  await late('<h1>Shop</h1><p class="price">9</p>', '<h1>Shop</h1>');
   await waitUntilDrawn(page, ['.price']);
   expect(await shows()).toContain('9');
 });
