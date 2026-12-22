@@ -795,7 +795,7 @@ impl Report<'_> {
     /// Screens with a link that opens this one.
     fn openers_of(&self, si: u32) -> Vec<u32> {
         let r = self.engine.impact(&self.built.graph.screens[si as usize].nodes);
-        let mut o: Vec<u32> = r.linked_from.iter().flat_map(|l| l.from.iter().map(|(s, _)| *s)).collect();
+        let mut o: Vec<u32> = r.linked_from.iter().filter(|l| l.screen == si).flat_map(|l| l.from.iter().map(|(s, _)| *s)).collect();
         o.sort_unstable();
         o.dedup();
         o
@@ -962,6 +962,7 @@ impl Report<'_> {
                     } else {
                         Value::Null
                     },
+                    "addresses": if c.adapter == "glob" { Some(c.addresses.iter().map(|r| (r.from.clone(), json!(r.to))).collect::<serde_json::Map<_, _>>()) } else { None },
                     "aliases": pairs(&c.aliases),
                     "packages": pairs(&c.packages),
                     "hubs": c.hubs,
@@ -970,7 +971,7 @@ impl Report<'_> {
                 "parse_errors": self.built.parse_errors.iter().map(|(f, e)| json!({ "file": f, "error": e.lines().next().unwrap_or("") })).collect::<Vec<_>>(),
                 "hub_suggestions": self.hub_suggestions().into_iter().map(|(d, n)| json!({ "dir": format!("{d}/"), "files": n })).collect::<Vec<_>>(),
                 "screens": self.built.graph.screens.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
-                "warnings": self.built.graph.screens.is_empty().then(|| no_screens_hint(c)).into_iter().chain(crate::routes::glob::problems(&c.layouts, g)).collect::<Vec<_>>(),
+                "warnings": self.built.graph.screens.is_empty().then(|| no_screens_hint(c)).into_iter().chain(crate::routes::glob::problems(&c.layouts, g)).chain(crate::routes::addresses::problems(&c.addresses, g)).collect::<Vec<_>>(),
             });
             let mut out = out;
             if let Some(s) = crate::system::doctor_json(self) {
@@ -1003,6 +1004,9 @@ impl Report<'_> {
             for l in &c.layouts {
                 let globs = l.screens.as_ref().map_or("every screen".to_string(), |(globs, _)| globs.join(", "));
                 println!("  layout     {} wraps {globs}", l.file);
+            }
+            for r in &c.addresses {
+                println!("  address    {} -> {}", r.from, if r.to.is_empty() { "(none)".to_string() } else { r.to.join(", ") });
             }
         } else {
             println!("  routes     {}", c.routes);
@@ -1082,7 +1086,7 @@ impl Report<'_> {
                 println!("  +{more} more (`--doctor --json` lists them all)");
             }
         }
-        for p in crate::routes::glob::problems(&c.layouts, g) {
+        for p in crate::routes::glob::problems(&c.layouts, g).into_iter().chain(crate::routes::addresses::problems(&c.addresses, g)) {
             println!("\n{p}");
         }
         if !c.surfaces.notices.is_empty() {

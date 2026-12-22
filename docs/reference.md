@@ -1025,6 +1025,28 @@ screens = ["src/pages/docs/"]      # only these: globs, or a directory that ends
 - `--doctor` lists an entry whose file is missing or whose `screens` match nothing. The other adapters find layouts
   themselves and refuse `[[layout]]`.
 
+### Addresses without a framework
+
+With `adapter = "glob"` a screen is named by its path, such as `src/pages/pricing`. `[addresses]` gives it the address
+people open:
+
+```toml
+[addresses]
+"src/pages/*.ts" = "/*"                          # src/pages/docs/setup.ts is /docs/setup
+"src/pages/costs-page.ts" = ["/pricing", "/de/preise"]
+"src/pages/404.ts" = false                       # no address of its own
+```
+
+- The left side is a file, or a pattern with one `*` that stands for the rest of the path, folders included. Put the
+  same `*` in the address. An `index` file is served at its folder: `src/pages/index.ts` is `/`.
+- A file entry wins over a pattern, and a longer pattern over a shorter one. When no rule fits your names, list the files.
+- A file with several addresses is one screen for each. Files with the same address are one screen.
+- Write a part that varies in brackets: `"/blog/[slug]"`.
+- Reports, `--screen /pricing`, `--scenarios` and `[[playwright]]` then use the addresses. A string in the code that is
+  a whole address, such as `href: "/pricing"`, counts as a link to that screen. An address inside a longer string of
+  HTML does not.
+- A file without an address keeps its path as its name. `--doctor` lists an entry that matches no screen.
+
 ## Config
 
 All keys in `waterline.toml` are optional. Paths are relative to the repository root.
@@ -1057,6 +1079,8 @@ platforms = ["web", "ios", "android", "native"]
   top-level `screens` setting such as `screens = ["src/screens/**/*.tsx"]`.
 - `[[layout]]` names the files that wrap screens when `adapter = "glob"`. See
   [Layouts without a framework](#layouts-without-a-framework).
+- `[addresses]` gives the address of each screen file when `adapter = "glob"`. See
+  [Addresses without a framework](#addresses-without-a-framework).
 - `hubs` identifies shared state. Without this setting an imported store can make a change appear to
   draw on every screen. Check the suggestions from `--doctor`.
 - `ignore` normally excludes tests, mocks and stories. `platforms` lists supported file suffixes.
