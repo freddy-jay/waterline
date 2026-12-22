@@ -726,6 +726,7 @@ waterline --conflicts --set 'ui=src/components/ui/Button.tsx:Button' \
                       --set 'home=src/components/ui/Card.tsx:Card'
 waterline --conflicts --all-worktrees
 waterline --conflicts --mine --since 24h
+waterline --conflicts --focus menu --set 'menu=src/components/ui/Button.tsx:Button'
 ```
 
 - **`--worktree`** compares changes against the base (`--diff BASE` or the default branch) in that worktree's graph.
@@ -735,7 +736,13 @@ waterline --conflicts --mine --since 24h
   Only the first `=` separates the name from the target, so paths with commas work.
 - **`--all-worktrees`** compares worktrees with changes. Add `--since` to restrict the activity window.
 - **`--mine`** compares the current worktree with each other recently active worktree and omits pairs between
-  the others. This option is available on `main` after v0.1.1.
+  the others. This option is available on `main` after v0.1.1. It compares the edits already in this checkout: all
+  the changes on its branch, not one task. With none it compares nothing, and a hint names `--focus`.
+- **`--focus NAME`** checks one planned change before its first edit: the `--set` with that name. It compares the plan
+  with every other worktree active in the last 24 hours (`--since` changes the window; `--worktree` or
+  `--all-worktrees` pick others) and with any other `--set`. Pairs without the plan are left out of the findings, the
+  order and `--fail-on`. The plan starts from this checkout, clean or not: its own edits are left out, and so is work
+  its branch already has from another one. `--worktree` with this checkout's branch compares its edits too.
 
 Waterline matches declarations by `file:name` regardless of line number. For branches that share commits past
 the base, it compares changes after their fork point.
@@ -750,7 +757,8 @@ the base, it compares changes after their fork point.
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
 Sets without findings are independent in the graph. Parse errors and unresolved imports make results uncertain.
 
-`--brief` prints shared declarations, dependencies that set an order and worktrees that couldn't be read.
+`--brief` prints shared declarations, dependencies that set an order and worktrees that couldn't be read. With
+`--mine` on a checkout with no change, it says that a `--set` was not checked.
 See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
 
 Only checked-out branches participate. Removed declarations count in comparisons but don't contribute screens.

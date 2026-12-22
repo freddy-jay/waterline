@@ -13,6 +13,8 @@ use crate::config::Config;
 use crate::graph::{self, Built};
 use crate::{diff, report, routes};
 
+mod focus;
+
 /// The levels a `--fail-on` can name, weakest last.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -772,6 +774,12 @@ pub struct Run {
     after: Vec<Vec<usize>>,
     /// With `--mine`: this worktree's set, when it has one. Only pairs with it are compared.
     mine: Option<Option<usize>>,
+    /// With `--focus`: the planned set. Only pairs with it are compared.
+    focus: Option<usize>,
+    /// With `--focus`: this worktree's name, when its own changes were left out.
+    own: Option<String>,
+    /// The names of the `--set`s, for the hint of an empty `--mine`.
+    planned: Vec<String>,
 }
 
 /// What to compare: worktrees picked by path or branch (or all of them), and planned sets as `NAME=FILE[:SYMBOL]`,
@@ -784,11 +792,13 @@ pub struct Select<'a> {
     pub sets: &'a [String],
     /// Compare only the pairs with the worktree waterline runs in.
     pub mine: bool,
+    /// Compare only the pairs with this planned set (a name in `sets`).
+    pub focus: Option<&'a str>,
 }
 
 impl Select<'_> {
     pub fn is_empty(&self) -> bool {
-        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine
+        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine && self.focus.is_none()
     }
 }
 
@@ -860,12 +870,35 @@ pub fn parse_since(s: &str) -> Result<u64, String> {
     n.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)).ok_or_else(|| format!("{s}: write hours (24h) or days (7d)"))
 }
 
+/// The planned sets, each with its targets. One target per `--set`, split at the first `=` only: paths may hold commas.
+fn planned(sets: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for d in sets {
+        let Some((name, target)) = d.split_once('=').filter(|(n, t)| !n.is_empty() && !t.is_empty()) else {
+            bail!("--set {d}: write NAME=FILE[:SYMBOL], one target per --set");
+        };
+        match out.iter_mut().find(|(n, _)| n == name) {
+            Some((_, ts)) => ts.push(target.to_string()),
+            None => out.push((name.to_string(), vec![target.to_string()])),
+        }
+    }
+    Ok(out)
+}
+
 /// Builds the selected sets and compares them.
 pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select) -> Result<Run> {
     let base = match base {
         Some(b) if !b.is_empty() => b.to_string(),
         _ => diff::default_base(root)?,
     };
+    let planned = planned(pick.sets)?;
+    if let Some(f) = pick.focus
+        && !planned.iter().any(|(n, _)| n == f)
+    {
+        let names: Vec<&str> = planned.iter().map(|(n, _)| n.as_str()).collect();
+        let have = if names.is_empty() { String::new() } else { format!(" (planned: {})", names.join(", ")) };
+        bail!("--focus {f}: name what it changes with --set {f}=FILE[:SYMBOL]{have}");
+    }
     let repo = Repo::new(root, config, base.clone())?;
     let mut sets: Vec<Set> = Vec::new();
     let mut skipped = Vec::new();
@@ -877,7 +910,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     let chosen: Vec<&Worktree> = if pick.all {
         let active = |w: &Worktree| pick.since.is_none_or(|s| w.idle().is_some_and(|i| i <= s));
         // With `--mine`, this worktree is read even when it has been quiet.
-        known.iter().filter(|w| active(w) || (pick.mine && is_me(w))).collect()
+        // With `--focus`, it is left out: the plan starts from it, so its own changes are no conflict.
+        known.iter().filter(|w| if is_me(w) { pick.mine || (pick.focus.is_none() && active(w)) } else { active(w) }).collect()
     } else {
         let mut out = Vec::new();
         for want in pick.worktrees {
@@ -897,12 +931,18 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         out
     };
     let mine_wt = if pick.mine { chosen.iter().position(|w| is_me(w)) } else { None };
+    let own = if pick.focus.is_some() && pick.all { known.iter().find(|w| is_me(w)).map(Worktree::name) } else { None };
+    // The commit a focused plan starts from.
+    let start = match pick.focus {
+        Some(_) => diff::git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok(),
+        None => None,
+    };
     // Two worktrees whose branches share commits past the base: each is also read against their fork point, so
     // changes both inherited do not count as a conflict.
     // One `git rev-list` per head lists its commits past the base, newest first (kept in the cache: two commits fix
     // it); two heads that share one have a fork past the base, and the first shared commit in that order is the fork
     // point. No git call per pair, so hundreds of worktrees stay cheap.
-    let mut heads: Vec<&String> = chosen.iter().filter_map(|w| w.head.as_ref()).collect();
+    let mut heads: Vec<&String> = chosen.iter().filter_map(|w| w.head.as_ref()).chain(&start).collect();
     heads.sort();
     heads.dedup();
     let lists = pool(&heads, |_, h| repo.past(h), |_| {});
@@ -915,7 +955,22 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     }
     let mut forks: Vec<BTreeSet<String>> = vec![BTreeSet::new(); chosen.len()];
     let mut fork_of: HashMap<(String, String), String> = HashMap::new();
+    if let Some(hs) = &start {
+        // A worktree that shares commits with the plan's start: what the plan already has is no conflict.
+        let held: HashSet<&String> = past.get(hs).into_iter().flatten().collect();
+        for (i, w) in chosen.iter().enumerate() {
+            let Some(hi) = &w.head else { continue };
+            if let Some(c) = past.get(hi).into_iter().flatten().find(|c| held.contains(c)) {
+                forks[i].insert(c.clone());
+                fork_of.insert((hi.clone(), hs.clone()), c.clone());
+            }
+        }
+    }
     for (i, w) in chosen.iter().enumerate() {
+        // With `--focus`, no two worktrees are compared.
+        if pick.focus.is_some() {
+            break;
+        }
         let Some(hi) = &w.head else { continue };
         let mut met = HashSet::new();
         for c in past.get(hi).into_iter().flatten() {
@@ -963,6 +1018,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         Ok(Some(Left::Set(Box::new(set))))
     };
     let mut mine = None;
+    let mut focus = None;
     for (wi, (wt, got)) in chosen.iter().zip(pool(&chosen, read, |_| {})).enumerate() {
         let shown = wt.path.display().to_string();
         match got {
@@ -977,30 +1033,27 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             Err(e) => skipped.push((shown, format!("{e:#}"))),
         }
     }
-    if !pick.sets.is_empty() {
-        // One target per --set, split at the first `=` only: paths may hold commas.
-        let mut planned: Vec<(String, Vec<String>)> = Vec::new();
-        for d in pick.sets {
-            let Some((name, target)) = d.split_once('=').filter(|(n, t)| !n.is_empty() && !t.is_empty()) else {
-                bail!("--set {d}: write NAME=FILE[:SYMBOL], one target per --set");
-            };
-            match planned.iter_mut().find(|(n, _)| n == name) {
-                Some((_, ts)) => ts.push(target.to_string()),
-                None => planned.push((name.to_string(), vec![target.to_string()])),
-            }
-        }
+    if !planned.is_empty() {
         let cfg = Config::load(root, config)?;
         let (built, ms) = build(&cfg)?;
         let engine = Engine::new(&built.graph);
-        for (name, targets) in planned {
-            let (starts, _) = crate::from_targets(root, &targets, &built, &engine)?;
-            let o = Origin { name, source: "declared", branch: None, path: None, head: None };
+        for (name, targets) in &planned {
+            let (starts, _) = crate::from_targets(root, targets, &built, &engine)?;
+            let focused = pick.focus == Some(name.as_str());
+            if focused {
+                focus = Some(sets.len());
+            }
+            let head = start.clone().filter(|_| focused);
+            let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head };
             sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new()), HashMap::new(), false, false));
         }
     }
-    // Names must tell the sets apart.
-    let mut used: HashSet<String> = HashSet::new();
-    for s in &mut sets {
+    // Names must tell the sets apart. The focused set keeps the name it was asked by.
+    let mut used: HashSet<String> = focus.iter().map(|&f: &usize| sets[f].name.clone()).collect();
+    for (i, s) in sets.iter_mut().enumerate() {
+        if focus == Some(i) {
+            continue;
+        }
         let mut name = s.name.clone();
         let mut c = 1;
         while !used.insert(name.clone()) {
@@ -1010,9 +1063,15 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         s.name = name;
     }
     // With `--mine` and no change of its own in the graph, there is nothing to compare.
-    let conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine) };
+    let conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine.or(focus)) };
     let (order, coordinate, after) = order(sets.len(), &conflicts);
-    Ok(Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after, mine: pick.mine.then_some(mine) })
+    let planned = planned.into_iter().map(|(n, _)| n).collect();
+    let mine = pick.mine.then_some(mine);
+    let mut run = Run { base, sets, skipped, clean, outside, conflicts, order, coordinate, after, mine, focus, own, planned };
+    if let Some(f) = focus {
+        run.focus_layers(f);
+    }
+    Ok(run)
 }
 
 /// Compares every pair of sets, or with `only` the pairs with that set. `past` holds each head's commits past the
@@ -1042,9 +1101,9 @@ fn compare(
                 continue;
             }
             if let (Some(ha), Some(hb)) = (&sets[a].head, &sets[b].head) {
-                let stacked = if holds(ha, hb) && clean(&sets[a]) {
+                let stacked = if clean(&sets[a]) && holds(ha, hb) {
                     Some((b, a))
-                } else if holds(hb, ha) && clean(&sets[b]) {
+                } else if clean(&sets[b]) && holds(hb, ha) {
                     Some((a, b))
                 } else {
                     None
@@ -1255,12 +1314,16 @@ impl Run {
                 Conflict::Screen { .. } => {}
             }
         }
-        (0..self.sets.len()).filter(|i| !linked.contains(i)).collect()
+        // With `--focus`, the others are not compared with each other: only the plan can be called independent.
+        (0..self.sets.len()).filter(|i| !linked.contains(i) && self.focus.is_none_or(|f| f == *i)).collect()
     }
 
     fn order_line(&self) -> Option<String> {
         if self.sets.len() < 2 {
             return None;
+        }
+        if let Some(f) = self.focus {
+            return self.focus_order(f);
         }
         let parts: Vec<String> = self
             .order
@@ -1288,18 +1351,34 @@ impl Run {
         Some(line)
     }
 
-    pub fn text(&self) {
+    /// What to run instead when `--mine` has no change to compare: the plan is checked with `--focus`.
+    fn mine_hint(&self) -> Option<String> {
+        if self.mine != Some(None) {
+            return None;
+        }
+        Some(match self.planned.as_slice() {
+            [] => "--mine compares only edits already made here. To check a plan before its first edit: \
+                   waterline --conflicts --focus NAME --set NAME=FILE[:SYMBOL]"
+                .to_string(),
+            [first, ..] => format!(
+                "--mine compares only edits already made here, so --set {first} was not checked. To check it: \
+                 the same command with --focus {first} in place of --mine"
+            ),
+        })
+    }
+
+    fn set_line(&self, i: usize, w: usize) {
+        let s = &self.sets[i];
+        let from = s.path.as_deref().unwrap_or("declared");
+        let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
+        println!("  {:w$}  {from}  {} declarations{gone}, draws on {} screens", s.name, s.changed.len(), s.screens.len());
+    }
+
+    fn head(&self) {
         let w = self.sets.iter().map(|s| s.name.len()).max().unwrap_or(0);
         println!("base {}, {} change sets", self.base, self.sets.len());
-        for s in &self.sets {
-            let from = s.path.as_deref().unwrap_or("declared");
-            let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
-            println!(
-                "  {:w$}  {from}  {} declarations{gone}, draws on {} screens",
-                s.name,
-                s.changed.len(),
-                s.screens.len()
-            );
+        for i in 0..self.sets.len() {
+            self.set_line(i, w);
         }
         if self.clean > 0 {
             println!("  ({} worktrees with no changes left out)", self.clean);
@@ -1313,12 +1392,22 @@ impl Run {
         for (i, why) in self.uncertain() {
             println!("  uncertain {}: {why}", self.sets[i].name);
         }
-        if self.mine == Some(None) {
-            println!("\nThis worktree has no change in the graph: nothing to compare.");
+    }
+
+    pub fn text(&self) {
+        match self.focus {
+            Some(f) => self.focus_head(f),
+            None => self.head(),
+        }
+        if let Some(hint) = self.mine_hint() {
+            println!("\nThis worktree has no change in the graph: nothing to compare.\n{hint}");
             return;
         }
         if self.sets.len() < 2 {
-            println!("\nFewer than two change sets: nothing to compare.");
+            match self.focus {
+                Some(f) => println!("\nNo other change set to compare {} with: nothing was checked.", self.sets[f].name),
+                None => println!("\nFewer than two change sets: nothing to compare."),
+            }
             return;
         }
         let same: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Same { .. })).collect();
@@ -1366,8 +1455,9 @@ impl Run {
                 println!("  {} and {}   {}{via}", self.sets[*a].name, self.sets[*b].name, cut(screens, 5));
             }
         }
-        if let Some(l) = self.order_line() {
-            println!("\n{l}");
+        match self.order_line() {
+            Some(l) => println!("\n{l}"),
+            None => println!(),
         }
         let free = self.independent();
         if !free.is_empty() {
@@ -1378,6 +1468,10 @@ impl Run {
     /// One line per worktree it could not read, per `same` and per strong `builds_on`, then the order; nothing when
     /// there are none.
     pub fn brief(&self) {
+        // Silence would read as "no conflict" for a plan that was not compared.
+        if let Some(hint) = self.mine_hint().filter(|_| !self.planned.is_empty()) {
+            println!("waterline: {hint}");
+        }
         for (p, why) in &self.skipped {
             println!("waterline: could not read worktree {p}: {why}");
         }
@@ -1443,6 +1537,7 @@ impl Run {
             "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD,
             "base": self.base, "sets": sets, "clean": self.clean, "skipped": skipped,
             "mine": self.mine.map(|m| m.map(|i| name(&i))),
+            "focus": self.focus.map(|i| name(&i)), "own": self.own, "hint": self.mine_hint(),
             "outside": self.outside.iter().map(|(n, p, f)| json!({ "name": n, "path": p, "files": f })).collect::<Vec<_>>(),
             "conflicts": conflicts,
             "order": {
