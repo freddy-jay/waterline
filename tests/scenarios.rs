@@ -152,6 +152,57 @@ fn playwright_files_hold_the_web_visits_and_keep_the_apps_own_opener() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+
+/// The input is five and more steps below the change, behind a re-export under another name and a second wrapper.
+#[test]
+fn a_wrapper_field_takes_what_its_input_takes_however_deep() {
+    let dir = std::env::temp_dir().join(format!("waterline-deep-field-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    for (f, t) in [
+        ("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#),
+        ("app/index.tsx", "import { Probe } from '../Probe';\nexport default function Page() { return <Probe /> }\n"),
+        (
+            "Probe.tsx",
+            "import { Panel } from './Panel';\nfunction Layer3() { return <Panel /> }\nfunction Layer2() { return <Layer3 /> }\nfunction Layer1() { return <Layer2 /> }\nexport function Probe() { return <Layer1 /> }\n",
+        ),
+        (
+            "Panel.tsx",
+            "import { AmountField, SizeField as Size, CodeField } from './fields';\nexport function Panel() {\n  return <>\n    <AmountField name=\"weight\" />\n    <Size name=\"size\" onChangeText={save} />\n    <CodeField name=\"code\" />\n    <CodeField name=\"short\" maxLength={2} />\n  </>;\n}\nfunction save() {}\n",
+        ),
+        ("fields.ts", "export { AmountField, BoxField as SizeField } from './AmountField';\nexport { CodeField } from './CodeField';\n"),
+        (
+            "AmountField.tsx",
+            "import { TextInput } from 'react-native';\nexport function AmountField({ name }) {\n  return <TextInput accessibilityLabel={name} keyboardType=\"decimal-pad\" maxLength={3} />;\n}\nexport function BoxField({ name }) { return <AmountField name={name} /> }\n",
+        ),
+        (
+            "CodeField.tsx",
+            "import { TextInput } from 'react-native';\nimport { CODE_LENGTH } from './limits';\nexport function CodeField(props) { return <TextInput maxLength={CODE_LENGTH} {...props} /> }\n",
+        ),
+        ("PinPanel.tsx", "import { PinField } from './PinField';\nexport function PinPanel() { return <PinField name=\"pin\" /> }\n"),
+        ("PinField.tsx", "import { TextInput } from 'react-native';\nexport function PinField() { return <TextInput inputMode=\"numeric\" maxLength={6} /> }\n"),
+        ("PinField.ios.tsx", "import { TextInput } from 'react-native';\nexport function PinField() { return <TextInput inputMode=\"numeric\" maxLength={4} /> }\n"),
+        ("app/pin.tsx", "import { PinPanel } from '../PinPanel';\nexport default function Pin() { return <PinPanel /> }\n"),
+        ("limits.ts", "export const CODE_LENGTH = 8;\n"),
+    ] {
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let fields = |change: &str| {
+        let v = run_in(&dir, &["--scenarios", change]).0;
+        v["scenarios"][0]["fields"].as_array().unwrap_or_else(|| panic!("{v:#}")).iter().map(|f| json!([f["name"], f["numeric"], f["max_length"], f["value"]])).collect::<Vec<_>>()
+    };
+    let want = [json!(["weight", true, 3, "999"]), json!(["size", true, 3, "999"]), json!(["code", false, 8, "Wolfesch"]), json!(["short", false, 2, "Wo"])];
+    for change in ["Probe.tsx:Layer1", "Probe.tsx:Probe"] {
+        let got = fields(change);
+        assert_eq!(got, want, "{change}");
+    }
+    // Each platform's own file gives the limit.
+    let v = run_in(&dir, &["--scenarios", "PinPanel.tsx:PinPanel"]).0;
+    let pins: Vec<Value> = v["scenarios"].as_array().unwrap().iter().map(|s| json!([s["platforms"], s["fields"][0]["value"]])).collect();
+    assert_eq!(pins, [json!([["ios"], "9999"]), json!([["android"], "999999"])]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An app of one screen that draws `PhoneOnly` and `Wide` as `body` says, planned for `args`:
 /// each visit's window or device, with the changes it covers.
 fn visits(tag: &str, head: &str, body: &str, args: &[&str]) -> Vec<(String, Vec<String>)> {

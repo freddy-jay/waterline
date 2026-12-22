@@ -22,6 +22,8 @@ const WINDOW: std::ops::RangeInclusive<f64> = 240.0..=2560.0;
 /// How far below the change the walk goes, and how many declarations it reads at most.
 const DEPTH: u32 = 4;
 const MOST: usize = 240;
+/// How many declarations are read at most to learn what one wrapper field takes.
+const WRAPPERS: usize = 16;
 /// Tailwind's default screens.
 const TAILWIND: [(&str, f64); 5] = [("sm", 640.0), ("md", 768.0), ("lg", 1024.0), ("xl", 1280.0), ("2xl", 1536.0)];
 
@@ -564,11 +566,21 @@ fn names_number(n: &str) -> bool {
     !n.chars().any(|c| c.is_ascii_lowercase()) || ["breakpoint", "width", "screens"].iter().any(|k| l.contains(k))
 }
 
+/// A file of the graph that holds declarations.
+fn read_known(rep: &Report, file: u32) -> Option<Raw> {
+    let path = rep.file(file);
+    if rep.built.ranges.contains_key(path) { read(&rep.cfg.root, path) } else { None }
+}
+
 /// The files one run has read: two screens that share declarations parse a file once.
 #[derive(Default)]
 pub struct Read(HashMap<u32, Option<Raw>>);
 
 impl Read {
+    fn load(&mut self, rep: &Report, file: u32) {
+        self.0.entry(file).or_insert_with(|| read_known(rep, file));
+    }
+
     pub(super) fn of(&self, file: u32) -> Option<&Raw> {
         self.0.get(&file)?.as_ref()
     }
@@ -647,21 +659,85 @@ pub(super) fn value(rep: &Report, read: &Read, node: u32, name: &str, on: u8) ->
     None
 }
 
+/// What a wrapper field takes, from the fields in its declaration.
+#[derive(Default)]
+struct Takes {
+    numeric: bool,
+    max_length: Option<u32>,
+}
+
+impl Takes {
+    /// With several fields inside, the shortest limit: a value that fits it fits them all.
+    fn add(&mut self, o: Takes) {
+        self.numeric |= o.numeric;
+        self.max_length = self.max_length.into_iter().chain(o.max_length).min();
+    }
+}
+
+/// What `element`, drawn by `node`, takes by its own declaration on the platforms `on`. Reads only that declaration and
+/// the wrappers inside it, at most `WRAPPERS`.
+fn inside_of(rep: &Report, read: &mut Read, node: u32, element: &str, on: u8, seen: &mut HashSet<u32>) -> Takes {
+    let g = &rep.built.graph;
+    let here = |flags: u32| flags & TYPE_ONLY == 0 && runs_on(flags, on);
+    let name = read.of(g.node_file[node as usize]).and_then(|r| r.imports.get(element)).map_or(element, String::as_str);
+    let mut to: Vec<u32> = rep.engine.deps(node).filter(|&(t, flags)| here(flags) && g.node_name[t as usize] == name).map(|d| d.0).collect();
+    let mut out = Takes::default();
+    while let Some(n) = to.pop() {
+        if seen.len() >= WRAPPERS || !seen.insert(n) {
+            continue;
+        }
+        // A re-export leads to the declaration, which can have another name.
+        if rep.built.reexports.contains(&n) {
+            to.extend(rep.engine.deps(n).filter(|d| here(d.1)).map(|d| d.0));
+            continue;
+        }
+        let fi = g.node_file[n as usize];
+        read.load(rep, fi);
+        let lines = rep.built.ranges.get(rep.file(fi)).and_then(|r| r.iter().find(|r| r.0 == g.node_name[n as usize])).map(|r| (r.1, r.2));
+        let (Some(raw), Some((a, b))) = (read.of(fi), lines) else { continue };
+        let fields: Vec<(String, bool, Option<Num>)> =
+            raw.fields.iter().filter(|f| (a..=b).contains(&raw.line(f.pos))).map(|f| (f.element.clone(), f.numeric, f.max.clone())).collect();
+        for (element, numeric, max) in fields {
+            let max = max.and_then(|m| match m {
+                Num::Is(v) => Some(v),
+                Num::Name(s) => {
+                    load_value(rep, read, n, &s, on);
+                    value(rep, read, n, &s, on)
+                }
+            });
+            let inner = inside_of(rep, read, n, &element, on, seen);
+            out.add(Takes { numeric: numeric || inner.numeric, max_length: max.map(|m| m as u32).or(inner.max_length) });
+        }
+    }
+    out
+}
+
+/// Read the files `value` looks in for an imported number.
+fn load_value(rep: &Report, read: &mut Read, node: u32, name: &str, on: u8) {
+    let g = &rep.built.graph;
+    let head = name.split('.').next().unwrap_or(name);
+    let Some(imported) = read.of(g.node_file[node as usize]).and_then(|r| r.imports.get(head)).cloned() else { return };
+    let mut at = node;
+    for _ in 0..4 {
+        let Some(next) = used(rep, at, &imported, on) else { return };
+        at = next;
+        read.load(rep, g.node_file[at as usize]);
+    }
+}
+
 /// What the source says about `changed` on the platforms `on` (bits, as `mask_of_name` gives them).
 pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32], on: u8) -> Facts {
     let g = &rep.built.graph;
     let nodes = around(rep, changed, above, on);
     let need: BTreeSet<u32> = nodes.iter().map(|n| g.node_file[n.0 as usize]).filter(|f| !read_files.0.contains_key(f)).collect();
-    let got: Vec<(u32, Option<Raw>)> =
-        need.into_par_iter().map(|f| (f, if rep.built.ranges.contains_key(rep.file(f)) { read(&rep.cfg.root, rep.file(f)) } else { None })).collect();
+    let got: Vec<(u32, Option<Raw>)> = need.into_par_iter().map(|f| (f, read_known(rep, f))).collect();
     read_files.0.extend(got);
     let read = &*read_files;
 
     let mut out = Facts::default();
     let mut seen: HashSet<(u32, u32)> = HashSet::new();
-    // A wrapper field (`<QtyField name="quantity"/>`) is numeric when the field inside it is.
-    let mut numeric_in: HashSet<&str> = HashSet::new();
-    let mut wrapped: Vec<(usize, u32)> = Vec::new();
+    // Each field with the declaration that draws it.
+    let mut fields: Vec<(u32, Field)> = Vec::new();
     for &(n, distance, below) in &nodes {
         let fi = g.node_file[n as usize];
         let Some(Some(raw)) = read.0.get(&fi) else { continue };
@@ -698,31 +774,32 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32],
             }
         }
         for f in raw.fields.iter().filter(|f| inside(f.pos) && seen.insert((fi, f.pos))) {
-            if f.numeric {
-                numeric_in.insert(name);
-            }
             let max_length = f.max.as_ref().and_then(|m| match m {
                 Num::Is(v) => Some(*v),
                 Num::Name(s) => value(rep, read, n, s, on),
             });
-            wrapped.push((out.fields.len(), distance));
-            out.fields.push(Field {
+            let field = Field {
                 element: f.element.clone(),
                 name: f.name.clone(),
                 numeric: f.numeric,
                 max_length: max_length.map(|m| m as u32),
                 file: file.to_string(),
                 line: raw.line(f.pos),
-            });
+            };
+            fields.push((n, field));
         }
-    }
-    for f in &mut out.fields {
-        f.numeric |= numeric_in.contains(f.element.as_str());
     }
     // One row per element and name; the field inside a listed wrapper adds nothing.
     let mut keep: HashSet<(String, Option<String>)> = HashSet::new();
-    let has_wrapper = out.fields.iter().any(|f| f.name.is_some());
-    out.fields.retain(|f| (f.name.is_some() || !has_wrapper) && keep.insert((f.element.clone(), f.name.clone())));
+    let has_wrapper = fields.iter().any(|(_, f)| f.name.is_some());
+    fields.retain(|(_, f)| (f.name.is_some() || !has_wrapper) && keep.insert((f.element.clone(), f.name.clone())));
+    // A wrapper field (`<QtyField name="quantity"/>`) takes what the field inside it takes, however deep the walk ended.
+    for (n, f) in &mut fields {
+        let inner = inside_of(rep, read_files, *n, &f.element, on, &mut HashSet::new());
+        f.numeric |= inner.numeric;
+        f.max_length = f.max_length.or(inner.max_length);
+    }
+    out.fields = fields.into_iter().map(|(_, f)| f).collect();
     out.switches.sort_by(|a, b| (a.at, a.distance, &a.file, a.line).cmp(&(b.at, b.distance, &b.file, b.line)));
     out.switches.dedup_by(|b, a| a.at == b.at && a.platform == b.platform);
     out.roles.sort();
