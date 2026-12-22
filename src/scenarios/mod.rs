@@ -407,6 +407,15 @@ pub fn only(rep: &Report, url: &str, opens: Vec<Open>) -> Result<Vec<Open>> {
     Ok(opens)
 }
 
+impl Scenario {
+    /// The first eight changes it covers, then `+N`; the JSON lists them all.
+    pub(crate) fn covers_text(&self) -> String {
+        let more = self.covers.len().saturating_sub(8);
+        let shown = self.covers[..self.covers.len() - more].join(", ");
+        if more > 0 { format!("{shown}, +{more}") } else { shown }
+    }
+}
+
 impl Plan {
     pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], uncovered: &[String]) -> Value {
         json!({
@@ -452,7 +461,7 @@ impl Plan {
             let first = &self.scenarios[i];
             let same: Vec<&Scenario> = self.scenarios[i..].iter().take_while(|s| s.screen == first.screen && s.covers == first.covers && s.path == first.path && s.fields == first.fields).collect();
             i += same.len();
-            println!("\n{}  {}", rep.b(&rep.screen_label(first.screen)), rep.d(&format!("shows {}", first.covers.join(", "))));
+            println!("\n{}  {}", rep.b(&rep.screen_label(first.screen)), rep.d(&format!("shows {}", first.covers_text())));
             if first.path.is_none() {
                 println!("  {}", rep.d(&format!("needs a path to open: [[verify.screen]] url = {:?}, path = \"...\"", first.url)));
             }

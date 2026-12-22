@@ -18,6 +18,8 @@ struct Item {
     impact: Impact,
     /// Every declaration in this row (the first is `node`): merged rows, or every changed node of a whole file.
     members: Vec<u32>,
+    /// The screens each member draws on, in the order of `members`; empty for a whole file. `impact` is the first one's.
+    draws: Vec<Vec<waterline_core::Hit>>,
 }
 
 /// A screen to open, the platform of its hit, and the items it covers.
@@ -71,15 +73,17 @@ impl Report<'_> {
     }
 
     /// Rows of one file whose impact is the same become one row. The key is what the row reports: the screens drawn
-    /// and when, the drawing layouts, the data screens, and (only when nothing else is reached) the types screens.
+    /// on which platforms and when, the drawing layouts, the data screens, and (only when nothing else is reached) the
+    /// types screens.
     fn merge(&self, seen: &crate::states::Seen, items: Vec<Item>) -> Vec<Item> {
-        type Key = (u32, Vec<(u32, u8)>, Vec<u32>, Vec<u32>, Vec<u32>);
+        type Key = (u32, Vec<(u32, u8, Option<String>)>, Vec<u32>, Vec<u32>, Vec<u32>);
         let ids = |v: Vec<u32>| v.into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let key = |it: &Item| -> Key {
             let r = &it.impact;
-            // The timing is part of the key: a row never mixes a change that draws with one that runs later.
-            let draws: Vec<(u32, u8)> =
-                r.draws.iter().map(|h| (h.screen, h.timing as u8)).collect::<BTreeSet<_>>().into_iter().collect();
+            // The timing and the platform are part of the key: a row never mixes a change that draws with one that runs
+            // later, or one drawn on the web with one drawn on iOS.
+            let draws: Vec<(u32, u8, Option<String>)> =
+                r.draws.iter().map(|h| (h.screen, h.timing as u8, h.platform.clone())).collect::<BTreeSet<_>>().into_iter().collect();
             let layouts = ids(r.layouts.iter().filter(|l| l.tier == Tier::Draws).map(|l| l.layout).collect());
             let data = ids(r.data.iter().map(|h| h.screen).collect());
             let reached = !draws.is_empty() || !layouts.is_empty() || !data.is_empty();
@@ -87,29 +91,23 @@ impl Report<'_> {
             (self.built.graph.node_file[it.node as usize], draws, layouts, data, types)
         };
         let mut out: Vec<Item> = Vec::new();
-        // Per row, the screen hits of each declaration merged into it: the row keeps only the first one's.
-        let mut parts: Vec<Vec<Vec<waterline_core::Hit>>> = Vec::new();
         let mut at: BTreeMap<Key, usize> = BTreeMap::new();
-        for it in items {
+        for mut it in items {
             if it.whole_file {
                 out.push(it);
-                parts.push(Vec::new());
                 continue;
             }
+            it.draws = vec![it.impact.draws.clone()];
             match at.entry(key(&it)) {
                 // Two declarations a screen draws in different states stay two rows, so the review can name each.
-                std::collections::btree_map::Entry::Occupied(e) if !self.split_apart(seen, &parts[*e.get()], &it.impact.draws) => {
+                std::collections::btree_map::Entry::Occupied(e) if !self.split_apart(seen, &out[*e.get()].draws, &it.impact.draws) => {
                     let k = *e.get();
-                    parts[k].push(it.impact.draws.clone());
                     out[k].members.extend(it.members);
+                    out[k].draws.extend(it.draws);
                 }
-                std::collections::btree_map::Entry::Occupied(_) => {
-                    parts.push(vec![it.impact.draws.clone()]);
-                    out.push(it);
-                }
+                std::collections::btree_map::Entry::Occupied(_) => out.push(it),
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(out.len());
-                    parts.push(vec![it.impact.draws.clone()]);
                     out.push(it);
                 }
             }
@@ -350,7 +348,7 @@ impl Report<'_> {
         }
         let mut items: Vec<Item> = groups
             .into_iter()
-            .map(|((_, one), nodes)| Item { node: nodes[0], whole_file: one.is_none(), impact: self.engine.impact(&nodes), members: nodes.clone() })
+            .map(|((_, one), nodes)| Item { node: nodes[0], whole_file: one.is_none(), impact: self.engine.impact(&nodes), members: nodes.clone(), draws: Vec::new() })
             .collect();
         // Widest first.
         items.sort_by_key(|it| (std::cmp::Reverse(it.impact.draws.len()), it.node));
@@ -386,26 +384,43 @@ impl Report<'_> {
         let mut out: Vec<crate::scenarios::Open> = Vec::new();
         for (plat, list) in picks {
             for (screen, covers) in list {
-                let mut changes = Vec::new();
-                let mut chains = Vec::new();
+                let (mut ids, mut changes, mut chains) = (Vec::new(), Vec::new(), Vec::new());
+                let shortest = |draws: &[waterline_core::Hit]| {
+                    let hits = draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
+                    hits.min_by_key(|h| h.chain.len()).map(|h| h.chain.clone())
+                };
                 for &i in &covers {
-                    changes.push(items[i].members.to_vec());
-                    let hit = items[i].impact.draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
-                    chains.push(hit.min_by_key(|h| h.chain.len()).map(|h| h.chain.clone()).unwrap_or_default());
+                    let it = &items[i];
+                    if it.whole_file {
+                        ids.push(self.row_id(it));
+                        changes.push(it.members.clone());
+                        chains.push(shortest(&it.impact.draws).unwrap_or_default());
+                        continue;
+                    }
+                    // Declarations in one row can hang on different tests, so each keeps its own chain.
+                    for (&n, draws) in it.members.iter().zip(&it.draws) {
+                        ids.push(self.decl_id(n));
+                        changes.push(vec![n]);
+                        chains.push(shortest(draws).unwrap_or_default());
+                    }
                 }
                 match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains) {
                     Some(o) => o.platforms.push(plat),
                     None => out.push(crate::scenarios::Open {
                         screen,
                         platforms: vec![plat],
-                        covers: covers.iter().map(|&i| self.row_id(&items[i])).collect(),
+                        covers: ids,
                         changes,
                         chains,
                     }),
                 }
             }
         }
-        let none = items.iter().filter(|it| it.impact.draws.is_empty()).map(|it| self.row_id(it)).collect();
+        let none = items
+            .iter()
+            .filter(|it| it.impact.draws.is_empty())
+            .flat_map(|it| if it.whole_file { vec![self.row_id(it)] } else { it.members.iter().map(|&n| self.decl_id(n)).collect() })
+            .collect();
         (out, none)
     }
 

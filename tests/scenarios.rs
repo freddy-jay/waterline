@@ -330,3 +330,59 @@ fn a_visit_types_only_in_the_fields_of_its_platform() {
         [row("home-320", &["web"], &["Note"]), row("home-phone-ios", &["ios"], &["iOS note"]), row("home-phone-android", &["android"], &["Note"])]
     );
 }
+
+/// An app of one screen that calls `label` of this `format.ts`, planned for `extra` and `base`: the changes its one
+/// visit covers, sorted, and the tests it needs.
+fn helpers(tag: &str, format: &str) -> (Vec<String>, Vec<(String, bool)>) {
+    let dir = std::env::temp_dir().join(format!("waterline-helpers-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+    write("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#);
+    write("waterline.toml", "[verify]\nplatforms = [\"web\"]\n");
+    write(
+        "app/index.tsx",
+        "import { Text } from 'react-native';\nimport { label } from '../format';\nexport default function Home({ mode }) {\n  return <Text>{label(mode)}</Text>;\n}\n",
+    );
+    write("format.ts", format);
+    let v = run_in(&dir, &["--scenarios", "format.ts:extra", "format.ts:base"]).0;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let list = v["scenarios"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{v:#}");
+    let mut covers: Vec<String> = list[0]["covers"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+    covers.sort();
+    let needs = list[0]["needs"].as_array().unwrap().iter().map(|n| (n["test"].as_str().unwrap().to_string(), n["holds"].as_bool().unwrap())).collect();
+    (covers, needs)
+}
+
+#[test]
+fn helpers_of_one_file_each_keep_what_must_hold() {
+    let base = "function base() { return 'Hi' }\n";
+    let extra = "function extra() { return '!' }\n";
+    let label = "export function label(mode) {\n  const title = base();\n  return mode === 'loud' ? title + extra() : title;\n}\n";
+    let want = (vec!["format.ts:base".to_string(), "format.ts:extra".to_string()], vec![("mode === 'loud'".to_string(), true)]);
+    // The order they are declared in does not change the plan.
+    assert_eq!(helpers("base-first", &format!("{base}{extra}{label}")), want);
+    assert_eq!(helpers("extra-first", &format!("{extra}{base}{label}")), want);
+}
+
+#[test]
+fn helpers_drawn_on_different_platforms_each_get_a_visit() {
+    let dir = std::env::temp_dir().join(format!("waterline-twins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+    write("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#);
+    write("waterline.toml", "[verify]\nplatforms = [\"ios\", \"web\"]\n");
+    write("app/index.tsx", "import { Title } from '../Title';\nexport default function Home() { return <Title /> }\n");
+    write("Title.tsx", "import { native } from './format';\nexport function Title() { return <b>{native()}</b> }\n");
+    write("Title.web.tsx", "import { web } from './format';\nexport function Title() { return <b>{web()}</b> }\n");
+    write("format.ts", "export function web() { return 'Hi' }\nexport function native() { return 'Hello' }\n");
+    let v = run_in(&dir, &["--scenarios", "format.ts:web", "format.ts:native"]).0;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut got: Vec<(String, String)> =
+        v["scenarios"].as_array().unwrap().iter().map(|s| (s["platforms"].to_string(), s["covers"].to_string())).collect();
+    got.sort();
+    let want = [(r#"["ios"]"#, r#"["format.ts:native"]"#), (r#"["web"]"#, r#"["format.ts:web"]"#)];
+    assert_eq!(got, want.map(|(p, c)| (p.to_string(), c.to_string())), "{v:#}");
+}

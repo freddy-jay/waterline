@@ -109,7 +109,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `locale`, `role`, `state`: `null` when not known or not set
   - `needs[]`: what must hold for the change to draw: `test`, `holds` (`false`: it must not hold), `file`, `line`
   - `fields[]`: `element`, `name`, `numeric`, `max_length`, `value` (what to type), `file`, `line`
-  - `covers`: ids of the changes this visit can show, `why`
+  - `covers`: ids of the changes this visit can show, one per changed declaration (a whole changed file is one), `why`
   - `switch`: the layout switch it starts at: `at`, `test`, `file`, `line`; `null` when there is none
 - `states[]`: other states the change draws: `url`, `kind` (`loading`, `error`, `empty`, `disabled`, `offline`), `test`,
   `file`, `line`
