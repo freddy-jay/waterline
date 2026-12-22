@@ -443,6 +443,36 @@ fn review_merges_declarations_that_reach_the_same_screens() {
 }
 
 #[test]
+fn review_tells_a_moved_function_from_its_reexport() {
+    let dir = std::env::temp_dir().join(format!("waterline-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    let put = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        assert!(Command::new("git").args(id).args(args).current_dir(&dir).status().unwrap().success());
+    };
+    put("package.json", r#"{"dependencies":{"expo-router":"*"}}"#);
+    put("waterline.toml", "sources = [\"app\", \"lib\"]\n");
+    put("app/index.tsx", "import { greet } from '../lib/words';\nexport default function Home() { return <Text>{greet()}</Text>; }\n");
+    put("lib/words.ts", "export const greet = () => 'hi';\n");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["mv", "lib/words.ts", "lib/greeting.ts"]);
+    put("lib/words.ts", "export { greet } from './greeting';\n");
+    git(&["add", "-A"]);
+
+    let t = text_in(&dir, &["--review", "--diff", "HEAD"]);
+    assert!(t.contains("/  covers greeting.ts:greet, words.ts:greet\n"), "{t}");
+    // One of them alone keeps the plain name.
+    let t = text_in(&dir, &["--review", "lib/greeting.ts:greet"]);
+    assert!(t.contains("/  covers greet\n"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn review_counts_a_file_once_when_two_targets_name_it() {
     let args = ["--review", "src/lib/actions.ts:share", "src/lib/actions.ts:report", "src/lib/actions.ts:share"];
     let v = run("expo", &args);

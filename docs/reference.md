@@ -93,7 +93,8 @@ Waterline groups declarations from the same file when they reach the same screen
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
 that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
 8/16 screens]`): only those screens show it. Waterline picks screens for narrower changes first, then adds a
-screen for a broad change only if necessary.
+screen for a broad change only if necessary. If a screen covers two changes with the same name from different
+files, such as a moved function and its re-export, each name also gets its file (`greeting.ts:greet`).
 
 If a change reaches only a layout, a selected screen under that layout can cover it on the applicable platforms.
 Review the remaining layout changes under “Not covered by these screens”. The checklist can omit other routes
