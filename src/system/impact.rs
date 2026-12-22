@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
-use waterline_core::TYPE_ONLY;
+use waterline_core::{ALL, PLATFORM_BITS, TYPE_ONLY, label_platforms};
 
 use crate::report::Report;
 use crate::system::run;
@@ -79,6 +79,8 @@ pub struct Impact {
 struct Walk {
     parent: HashMap<u32, u32>,
     order: Vec<u32>,
+    /// It met an edge that only some platforms run.
+    limited: bool,
 }
 
 impl Walk {
@@ -94,6 +96,34 @@ impl Walk {
             x = p;
         }
         out
+    }
+}
+
+/// A walk back from the change and, when it met a platform-limited edge, the same walk once per platform (web, ios,
+/// android): a chain counts only when one platform runs all of it.
+struct Reach {
+    all: Walk,
+    by_platform: Option<[(u8, Walk); 3]>,
+}
+
+impl Reach {
+    /// `walk` walks over the edges that run on a platform mask.
+    fn new(walk: impl Fn(u8) -> Walk) -> Self {
+        let all = walk(ALL);
+        let by_platform = all.limited.then(|| [1u8, 2, 4].map(|p| (p, walk(p))));
+        Reach { all, by_platform }
+    }
+
+    /// The shortest chain from one of `nodes` that a platform runs from end to end: its edges and the file it starts in.
+    fn chain(&self, rep: &Report, nodes: &[u32]) -> Option<Vec<u32>> {
+        let first = |w: &Walk, p: u8| {
+            let on = |n: u32| label_platforms(rep.engine.file_label(rep.built.graph.node_file[n as usize]).as_deref()) & p != 0;
+            nodes.iter().find(|&&n| w.parent.contains_key(&n) && on(n)).map(|&n| w.chain(n))
+        };
+        match &self.by_platform {
+            None => first(&self.all, ALL),
+            Some(walks) => walks.iter().filter_map(|(p, w)| first(w, *p)).min_by_key(Vec::len),
+        }
     }
 }
 
@@ -116,22 +146,23 @@ impl<'a> Graph<'a> {
         Graph { rep, rev, inferred }
     }
 
-    /// `back`: walk to what depends on the starts (else what they depend on). `types`: also over type-only edges.
-    /// `strict`: not over inferred edges.
-    fn walk(&self, starts: &[u32], back: bool, types: bool, strict: bool) -> Walk {
+    /// Back from `starts` to what depends on them. `types`: also over type-only edges. `strict`: not over inferred edges.
+    fn reach(&self, starts: &[u32], types: bool, strict: bool) -> Reach {
         // Not on through shared state (a hub such as a store): any user of it would look like a user of all of it.
         let hub = |n: u32| self.rep.engine.is_hub(n);
-        self.walk_until(starts, back, types, strict, &hub)
+        Reach::new(|on| self.walk_until(starts, true, types, strict, on, &hub))
     }
 
-    /// As `walk`, through shared state too.
-    fn walk_all(&self, starts: &[u32], back: bool) -> Walk {
-        self.walk_until(starts, back, false, false, &|_| false)
+    /// As `reach`, through shared state too.
+    fn reach_all(&self, starts: &[u32]) -> Reach {
+        Reach::new(|on| self.walk_until(starts, true, false, false, on, &|_| false))
     }
 
-    /// As `walk`, but nodes for which `stop` holds are reached and not walked on from.
-    fn walk_until(&self, starts: &[u32], back: bool, types: bool, strict: bool, stop: &dyn Fn(u32) -> bool) -> Walk {
-        let mut w = Walk { parent: HashMap::new(), order: Vec::new() };
+    /// `back`: walk to what depends on the starts (else what they depend on). `types`: also over type-only edges.
+    /// `strict`: not over inferred edges. `on`: only over edges that run on a platform of this mask. Nodes for which
+    /// `stop` holds are reached and not walked on from.
+    fn walk_until(&self, starts: &[u32], back: bool, types: bool, strict: bool, on: u8, stop: &dyn Fn(u32) -> bool) -> Walk {
+        let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
         let mut q: VecDeque<u32> = VecDeque::new();
         for &s in starts {
             if w.parent.insert(s, u32::MAX).is_none() {
@@ -149,11 +180,22 @@ impl<'a> Graph<'a> {
                 self.rep.engine.deps(cur).collect()
             };
             for (n, flags) in next {
-                if (!types && flags & TYPE_ONLY != 0) || w.parent.contains_key(&n) {
+                if !types && flags & TYPE_ONLY != 0 {
                     continue;
                 }
                 let e = if back { (n, cur) } else { (cur, n) };
                 if strict && self.inferred.contains(&e) {
+                    continue;
+                }
+                let runs_on = ((flags & PLATFORM_BITS) >> 3) as u8;
+                if runs_on != 0 {
+                    // Noted before the visited check: the edge may be the only way a platform has to a visited node.
+                    w.limited = true;
+                    if runs_on & on == 0 {
+                        continue;
+                    }
+                }
+                if w.parent.contains_key(&n) {
                     continue;
                 }
                 w.parent.insert(n, cur);
@@ -169,7 +211,7 @@ impl Graph<'_> {
     /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked`; with `lazy`, not over
     /// those edges (dynamic imports) or inferred ones; with `hubs`, not into shared state that is not the goal.
     fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&HashSet<(u32, u32)>>, hubs: bool) -> Option<Vec<u32>> {
-        let mut w = Walk { parent: HashMap::new(), order: Vec::new() };
+        let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
         let mut q: VecDeque<u32> = VecDeque::new();
         for &s in from {
             if !blocked.contains(&s) && w.parent.insert(s, u32::MAX).is_none() {
@@ -215,23 +257,23 @@ fn all_entries(rep: &Report) -> Vec<At> {
 }
 
 /// The best walk a node is in: strict, any runtime way, through shared state, or types.
-fn sure_of(nodes: &[u32], walks: [(&Walk, Sure); 4]) -> Option<(Sure, Vec<u32>)> {
-    walks.into_iter().find_map(|(w, sure)| nodes.iter().find(|n| w.parent.contains_key(n)).map(|&n| (sure, w.chain(n))))
+fn sure_of(rep: &Report, nodes: &[u32], walks: [(&Reach, Sure); 4]) -> Option<(Sure, Vec<u32>)> {
+    walks.into_iter().find_map(|(w, sure)| w.chain(rep, nodes).map(|c| (sure, c)))
 }
 
 pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
-    let strict = g.walk(starts, true, false, true);
-    let any = g.walk(starts, true, false, false);
-    let shared = g.walk_all(starts, true);
-    let types = g.walk(starts, true, true, false);
+    let strict = g.reach(starts, false, true);
+    let any = g.reach(starts, false, false);
+    let shared = g.reach_all(starts);
+    let types = g.reach(starts, true, false);
     let walks = [(&strict, Sure::Confirmed), (&any, Sure::Inferred), (&shared, Sure::Shared), (&types, Sure::Types)];
 
     let mut hits: Vec<Hit> = all_entries(rep)
         .into_iter()
-        .filter_map(|at| sure_of(&nodes_of(rep, at), walks).map(|(sure, chain)| Hit { at, sure, chain }))
+        .filter_map(|at| sure_of(rep, &nodes_of(rep, at), walks).map(|(sure, chain)| Hit { at, sure, chain }))
         .collect();
     hits.sort_by_key(|h| (h.sure, kind_rank(rep, h.at), h.chain.len(), h.at));
 
@@ -245,9 +287,9 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     };
     // Not on through shared state either: a user of one value in a store does not depend on all the store reaches.
     let stop = |n: u32| leaf(n) || rep.engine.is_hub(n);
-    let fwd_strict = g.walk_until(starts, false, false, true, &stop);
-    let fwd = g.walk_until(starts, false, false, false, &stop);
-    let fwd_shared = g.walk_until(starts, false, false, false, &leaf);
+    let fwd_strict = g.walk_until(starts, false, false, true, ALL, &stop);
+    let fwd = g.walk_until(starts, false, false, false, ALL, &stop);
+    let fwd_shared = g.walk_until(starts, false, false, false, ALL, &leaf);
     let start_set: HashSet<u32> = starts.iter().copied().collect();
     let entry_nodes: HashSet<u32> = rep.built.system.iter().flat_map(|s| s.entries.iter().map(|e| e.node)).collect();
     let mut depends: Vec<Dep> = fwd_shared
@@ -267,7 +309,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     depends.sort_by_key(|d| (d.sure, d.chain.len(), d.node));
 
     // What the readers could not follow, near the change: in it, in what reaches it, or in what it depends on.
-    let near: HashSet<u32> = any.order.iter().chain(&fwd.order).copied().collect();
+    let near: HashSet<u32> = any.all.order.iter().chain(&fwd.order).copied().collect();
     let mut unknown: Vec<(u32, String)> = rep
         .built
         .system
@@ -285,7 +327,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     // `await import('pkg')`) loads a whole module for other code to use: a way over one is inferred, never confirmed.
     let mut by_file: BTreeMap<u32, TestHit> = BTreeMap::new();
     for n in rep.built.system.iter().flat_map(|s| s.sql_tests.iter().copied()) {
-        if let Some((sure, chain)) = sure_of(&[n], [(&strict, Sure::Confirmed), (&any, Sure::Inferred), (&shared, Sure::Shared), (&any, Sure::Inferred)]) {
+        if let Some((sure, chain)) = sure_of(rep, &[n], [(&strict, Sure::Confirmed), (&any, Sure::Inferred), (&shared, Sure::Shared), (&any, Sure::Inferred)]) {
             let f = rep.built.graph.node_file[n as usize];
             let better = by_file.get(&f).is_none_or(|h| (sure, chain.len()) < (h.sure, h.chain.len()));
             if better {
@@ -298,7 +340,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Impact {
     let mut mocked = Vec::new();
     for &t in &rep.built.tests {
         let own = &rep.engine.file_nodes[t as usize];
-        if !own.iter().any(|n| shared.parent.contains_key(n)) {
+        if !own.iter().any(|n| shared.all.parent.contains_key(n)) {
             continue;
         }
         let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
@@ -405,10 +447,10 @@ fn check(rep: &Report, at: At) -> String {
 /// The screens and entry points that reach an entry point (its callers), by name.
 fn callers(rep: &Report, g: &Graph, at: At) -> Vec<String> {
     let At::Entry(_) = at else { return Vec::new() };
-    let w = g.walk(&nodes_of(rep, at), true, false, false);
+    let w = g.reach(&nodes_of(rep, at), false, false);
     all_entries(rep)
         .into_iter()
-        .filter(|&o| o != at && nodes_of(rep, o).iter().any(|n| w.parent.contains_key(n)))
+        .filter(|&o| o != at && w.chain(rep, &nodes_of(rep, o)).is_some())
         .map(|o| name_of(rep, o))
         .collect()
 }

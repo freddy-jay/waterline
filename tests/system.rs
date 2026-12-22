@@ -307,3 +307,32 @@ fn the_last_run_pattern_that_matches_a_test_wins() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_chain_no_platform_runs_whole_is_not_a_hit() {
+    // Menu.ios.tsx runs on ios only, detail.web.tsx on web only; Row.tsx, between them, has no platform of its own.
+    let dir = std::env::temp_dir().join(format!("waterline-impact-platform-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let menu = "export function Menu(){return null}";
+    let row = "import {Menu} from './Menu'; export function Row(){return <Menu/>}";
+    let screen = |name: &str| format!("import {{Row}} from '../Row'; export default function {name}(){{return <Row/>}}");
+    for (file, text) in [
+        ("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#),
+        ("waterline.toml", ""),
+        ("Menu.tsx", menu),
+        ("Menu.ios.tsx", menu),
+        ("Row.tsx", row),
+        ("app/detail.tsx", "export default function Detail(){return null}"),
+        ("app/detail.web.tsx", &screen("Detail")),
+        ("app/profile.tsx", &screen("Profile")),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let hits = |target: &str| names(&run_in(&dir, &["--impact", target]).0, "could_break");
+    assert_eq!(hits("Menu.ios.tsx:Menu"), vec!["screen /profile confirmed"]);
+    // The plain file is what web resolves to, so the web-only screen is a hit there, and for the shared file.
+    assert_eq!(hits("Menu.tsx:Menu"), vec!["screen /detail confirmed", "screen /profile confirmed"]);
+    assert_eq!(hits("Row.tsx:Row"), vec!["screen /detail confirmed", "screen /profile confirmed"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
