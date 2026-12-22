@@ -10,6 +10,7 @@ use waterline_core::{Engine, INIT, LATER, MAYBE_LATER, SIDE_EFFECT, TYPE_ONLY, W
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::default_branch::{self, Ask};
 use crate::graph::{self, Built};
 use crate::shared::{Files, Side};
 use crate::{diff, report, routes};
@@ -854,7 +855,7 @@ fn planned(sets: &[String]) -> Result<Vec<(String, Vec<String>)>> {
 pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select) -> Result<Run> {
     let base = match base {
         Some(b) if !b.is_empty() => b.to_string(),
-        _ => diff::default_base(root)?,
+        _ => default_branch::find(root, config, Ask::Always)?.0,
     };
     let planned = planned(pick.sets)?;
     if let Some(f) = pick.focus
@@ -1647,7 +1648,7 @@ pub struct Other {
 /// the shared cache, so only a worktree whose state changed builds a graph; `each` sees the list so far after every
 /// worktree, so the hook can use the first results while the rest are read.
 pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&Other], bool) + Sync) -> Result<Vec<Other>> {
-    let base = diff::default_base(root)?;
+    let base = default_branch::find(root, config, Ask::Spaced)?.0;
     let repo = Repo::new(root, config, base)?;
     let me = root.canonicalize()?;
     let all = worktrees(root)?;

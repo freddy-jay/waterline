@@ -41,14 +41,36 @@ Use `--doctor` to troubleshoot.
 | Can I explore the graph offline? | `waterline --html map.html` |
 
 `--diff` uses the merge base of `HEAD` and the selected ref, including uncommitted changes and untracked
-code or assets under the sources. The default ref comes from `origin/HEAD`, then `origin/main`, `origin/master`,
-`main` or `master`. In CI, fetch the base ref and enough history to find the merge base.
+code or assets under the sources. The default ref comes from `base` in `waterline.toml`, then `origin/HEAD`,
+`origin/main`, `origin/master`, `main` or `master`, then [the remote](#the-default-branch).
+In CI, fetch the base ref and enough history to find the merge base.
 A new source file counts as every declaration in it, whether or not it is staged; a changed test file counts whole.
 
 `--screen` lists direct components, logic, state, context, shared UI and layouts with file and line numbers.
 It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.
 Add `--all` for the full list of files. JSON includes incoming URLs in `opened_from` and, with `--all`, files in `built_from`.
 It also lists the popups and cards the screen can show (see [Popups and cards](#popups-and-cards)).
+
+### The default branch
+
+Some clones don't record the repository's default branch, such as those of cloud agent sessions and single-branch clones.
+When it isn't `main` or `master` either, waterline asks the remote for its name with
+`git ls-remote --symref origin HEAD`. It sends no source code.
+
+- It asks once per clone and keeps the answer in `.git/waterline/default-branch`, for every worktree.
+- It waits up to 4 seconds and never prompts for a password. After a failure the agent hooks stay
+  silent and wait ten minutes before they ask again. A command you run yourself always asks.
+- The branch itself must be in the clone. If it isn't, the error gives the `git fetch` command that gets it.
+
+To skip the lookup, name the branch in `waterline.toml`:
+
+```toml
+base = "trunk"
+```
+
+Waterline uses `origin/trunk` when the clone has it, else the local `trunk`. `git remote set-head origin --auto`
+records the default branch in one clone without a config file. A base set with
+[`waterline base REF`](#the-agent-hook) or given with `--diff BASE` wins over all of these.
 
 ### How to read a chain
 
@@ -936,10 +958,10 @@ names may ask you to review them again.
 | Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |
 
-The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's default branch. A
-branch built on another one also counts the parent's changes. In that worktree, `waterline base feature/cards` checks
-against the parent instead, and `waterline base --clear` goes back to the default. `waterline base` shows the current
-base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
+The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's
+[default branch](#the-default-branch). A branch built on another one also counts the parent's changes.
+In that worktree, `waterline base feature/cards` checks against the parent instead, and `waterline base --clear` goes
+back to the default. `waterline base` shows the current base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
 still checks the whole branch. `--conflicts` always compares worktrees against the default branch.
 
 The hooks never block the agent. On current `main`, Waterline saves each worktree summary as it arrives in
@@ -981,6 +1003,7 @@ All keys in `waterline.toml` are optional. Paths are relative to the repository 
 An unknown key causes an error. Start with `waterline --doctor` to see which defaults need an override.
 
 ```toml
+base = "main"
 adapter = "expo-router"
 app = "apps/mobile"
 sources = ["apps/mobile", "packages/ui/src"]
@@ -996,6 +1019,8 @@ platforms = ["web", "ios", "android", "native"]
 "@acme/ui" = "packages/ui/src"
 ```
 
+- `base` names the branch changes are checked against. Without it waterline finds the
+  [default branch](#the-default-branch).
 - `app` points to the package directory. The default is the first package with a recognized framework,
   starting at the root and then checking workspace packages in path order.
 - `sources` defaults to the app and source directories of its direct workspace dependencies.

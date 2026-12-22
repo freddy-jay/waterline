@@ -58,22 +58,6 @@ pub fn common_dir(root: &Path) -> Result<PathBuf> {
     }
 }
 
-/// The repo's default branch as a ref to diff against: `origin/HEAD`'s target, else `origin/main`, `main`, `master`.
-pub fn default_base(root: &Path) -> Result<String> {
-    if let Ok(r) = git(
-        root,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    ) {
-        return Ok(r);
-    }
-    for r in ["origin/main", "origin/master", "main", "master"] {
-        if git(root, &["rev-parse", "--verify", "--quiet", r]).is_ok() {
-            return Ok(r.to_string());
-        }
-    }
-    bail!("no default branch found; pass one: --diff <base>")
-}
-
 /// The commit HEAD forked from `base` at: what a branch's changes are read against (`base` itself when git cannot
 /// tell).
 pub fn merge_base(root: &Path, base: &str) -> String {
