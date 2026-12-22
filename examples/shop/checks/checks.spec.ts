@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { fillExtremes, layoutProblems, sectionProblems } from '../e2e/waterline.checks';
+import { fillExtremes, layoutProblems, sectionProblems, waitUntilDrawn } from '../e2e/waterline.checks';
 
 const draw = (page: Page, html: string) => page.setContent(`<style>body { margin: 0; font: 16px/1.4 sans-serif } * { box-sizing: border-box }</style>${html}`);
 const values = (page: Page) => page.locator('input').evaluateAll((all) => all.map((el) => (el as HTMLInputElement).value));
@@ -181,4 +181,30 @@ test('a chosen label must be readable in full, and the others may be cut short',
     <div style="height: 0; overflow: hidden"><div class="choice" style="${choice}; width: 90px">Suggested exercise</div></div>`);
   expect(await problems('.choice')).toEqual([]);
   expect(await problems('.chioce')).toEqual(['nothing matches .chioce, which must be readable in full']);
+});
+
+test('the checks wait for a page that draws late', async ({ page }) => {
+  const late = (steps: [number, string][], first = '') => draw(page, `<div id="root">${first}</div><script>${steps.map(([ms, html]) => `setTimeout(() => { document.getElementById('root').innerHTML = ${JSON.stringify(html)}; }, ${ms});`).join('')}</script>`);
+  const shows = () => page.locator('#root').innerText();
+  await late([[700, '<p>Cart</p>']]);
+  await waitUntilDrawn(page);
+  expect(await shows()).toBe('Cart');
+  // A loading indicator is not the page, nor is a frame around a part that is still to come.
+  await late([[700, '<p>Cart</p>']], '<div role="progressbar" style="width: 20px; height: 20px"><svg width="20" height="20"></svg></div>');
+  await waitUntilDrawn(page);
+  expect(await shows()).toBe('Cart');
+  await late([[700, '<h1>Shop</h1><p class="price">9</p>']], '<h1>Shop</h1>');
+  await waitUntilDrawn(page, ['.price']);
+  expect(await shows()).toContain('9');
+});
+
+test('a page that stays blank is an error, and one that never settles is checked as it is', async ({ page }) => {
+  await draw(page, '<div id="root"><p style="opacity: 0">Cart</p></div>');
+  await expect(waitUntilDrawn(page, [], 500)).rejects.toThrow('is still blank after 0.5 s');
+  // One that draws just before the time is up is not blank.
+  await draw(page, '<div id="root"></div><script>setTimeout(() => { document.getElementById("root").innerHTML = "<p aria-busy=true>Cart</p>"; }, 300)</script>');
+  await waitUntilDrawn(page, [], 700);
+  await draw(page, '<p id="clock">0</p><script>setInterval(() => { document.getElementById("clock").textContent = String(Date.now()); }, 50)</script>');
+  await waitUntilDrawn(page);
+  expect(await layoutProblems(page)).toEqual([]);
 });

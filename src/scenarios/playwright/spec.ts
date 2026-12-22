@@ -1,7 +1,7 @@
 // Written by `waterline --scenarios --playwright`. Do not edit: the next run writes it again.
 import { expect } from '@playwright/test';
 
-import { fillExtremes, layoutProblems, sectionProblems, type Scenario } from './waterline.checks';
+import { fillExtremes, layoutProblems, sectionProblems, waitUntilDrawn, type Scenario } from './waterline.checks';
 import { test } from './waterline.open';
 
 const scenarios: Scenario[] = [];
@@ -9,6 +9,7 @@ const scenarios: Scenario[] = [];
 for (const s of scenarios) {
   test(`${s.id}: ${s.why}`, async ({ open }, info) => {
     const page = await open(s);
+    await waitUntilDrawn(page, [...s.readable, ...(s.sections ? [s.sections.each] : [])]);
     const check = async (when: string) => {
       const problems = await layoutProblems(page, s.readable);
       await info.attach(when, { body: await page.screenshot(), contentType: 'image/png' });
