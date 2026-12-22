@@ -164,6 +164,7 @@ When the changed lines of a store cannot be matched to an action, its entry has 
 With `--tests`, the impact and review answers get a `tests` key:
 
 - `test_files`: how many test files the graph holds
+- `types_only`: `true` when the change is to type aliases and interfaces alone. No test runs them: run the type check
 - `direct[]`, `integration[]`, `mocked[]`: `file`, `chain` (test first, change last). `integration` rows add
   `distance` (hops from the test to the change); `mocked` rows add `mock`, the id of the first mocked declaration on the
   chain, and their `chain` is the way the test would take without its mocks.

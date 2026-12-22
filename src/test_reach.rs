@@ -38,6 +38,8 @@ pub struct Tests {
     /// Tests that `[[guard]]` rules require for this change.
     pub guards: crate::guards::Guards,
     pub total: usize,
+    /// The change is to types alone: nothing runs differently, and a type check covers it.
+    pub types_only: bool,
 }
 
 /// Where a walk may go: only through `useful` nodes, never into `blocked`, and over a dynamic `import()` edge only
@@ -140,7 +142,8 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Test
     let app: Vec<u32> = starts.iter().copied().filter(|&n| !crate::config::is_test_file(rep.file(g.node_file[n as usize]))).collect();
     let confirmed = hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| rep.file(h.file).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, &app, &confirmed);
-    Tests { hits, reads, playwright, guards, total: rep.built.tests.len() }
+    let types_only = !starts.is_empty() && starts.iter().all(|n| rep.built.types.contains(n));
+    Tests { hits, reads, playwright, guards, total: rep.built.tests.len(), types_only }
 }
 
 /// The test runner of the package that holds `file`: the nearest package.json up to the repo root that depends on
@@ -238,6 +241,9 @@ impl Tests {
         let n = |k| self.of(k).count();
         let runs = n(Kind::Direct) + n(Kind::Integration);
         println!("\n{}", rep.b(&format!("Tests that run this change: {runs} of {} test files", self.total)));
+        if self.types_only {
+            println!("  {}", rep.b("Only types changed, and types do not run: run the type check."));
+        }
         let limit = if all { usize::MAX } else { 20 };
         let more = |shown: usize, count: usize| {
             if count > shown {
@@ -308,6 +314,7 @@ impl Tests {
         let list = |k| self.of(k).map(row).collect::<Vec<_>>();
         json!({
             "test_files": self.total,
+            "types_only": self.types_only,
             "direct": list(Kind::Direct),
             "integration": list(Kind::Integration),
             "mocked": list(Kind::Mocked),
