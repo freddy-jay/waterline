@@ -14,11 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Linux only: macOS runners are often cancelled or slow to start. The Release workflow runs the tests on macOS.
+  # The branch rules require this job by name.
   test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: test (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       # Actions are pinned to a commit, not a tag: a moved tag cannot change what runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

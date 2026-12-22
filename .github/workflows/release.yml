@@ -36,6 +36,9 @@ jobs:
           [ "$TAG" = "v$version" ] || { echo "tag $TAG but Cargo.toml says $version"; exit 1; }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      # CI tests on Linux only, so this is where macOS is tested. A failure here publishes nothing.
+      - if: runner.os == 'macOS'
+        run: cargo test --locked
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         env:
