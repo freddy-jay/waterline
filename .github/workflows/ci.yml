@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Linux only: macOS runners are often cancelled or slow to start. The Release workflow runs the tests on macOS.
+  # Linux only: macOS runners are often cancelled or slow to start. macOS is tested before each tag (RELEASING.md).
   # The branch rules require this job by name.
   test:
     name: test (ubuntu-latest)
