@@ -144,3 +144,29 @@ fn a_run_command_from_the_config_replaces_the_runner_found() {
     assert_eq!(v["verify"]["run"][0]["command"], want[0]["command"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An import that names an existing file with its extension loads that file, not its platform twins.
+#[test]
+fn an_exact_file_import_does_not_run_the_platform_twin() {
+    let web = run("exact-import", &["ui/Frame.web.tsx:Frame", "--tests"]);
+    assert_eq!(files(&web, "direct"), ["test/web.test.tsx"]);
+    assert!(files(&web, "integration").is_empty());
+    // `./Frame` and `./Frame.js` (no such file: TS ESM style) still reach the twin.
+    assert_eq!(urls(&web, "draws"), ["/", "/esm"]);
+    let plain = run("exact-import", &["ui/Frame.tsx:Frame", "--tests"]);
+    assert_eq!(files(&plain, "direct"), ["test/native.test.tsx"]);
+}
+
+/// The plain file named exactly runs on every platform its importer runs on, twins or not.
+#[test]
+fn an_exact_file_import_has_no_platform_limit() {
+    let platforms = |file: &str| -> Vec<(String, Value)> {
+        let v = run("exact-import", &[file]);
+        v["draws"].as_array().unwrap().iter().map(|h| (h["url"].as_str().unwrap().to_string(), h["platform"].clone())).collect()
+    };
+    let frame = platforms("ui/Frame.tsx:Frame");
+    assert!(frame.contains(&("/".into(), "native".into())), "{frame:?}");
+    assert!(frame.contains(&("/plain".into(), Value::Null)), "{frame:?}");
+    // Twins cover every platform, so only an exact import runs the plain file.
+    assert_eq!(platforms("ui/Badge.tsx:Badge"), [("/shadowed".into(), Value::Null)]);
+}
