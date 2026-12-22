@@ -85,3 +85,38 @@ fn a_popup_opened_from_a_menu_item_leaves_from_the_item() {
     let add = some("ActionSheet \"Add\" opens");
     assert_eq!(got, [add.clone(), add.clone(), add, some("ActionSheet \"Basket\" push"), None, None]);
 }
+
+#[test]
+fn a_link_held_in_a_const_is_followed() {
+    let screen = |before: &str, body: &str| {
+        format!(
+            "import {{ Link, router }} from 'expo-router';\n{before}\nexport default function Screen({{ to }}) {{ return {body}; }}\n"
+        )
+    };
+    let button = |to: &str| format!("<Button label=\"Basket\" onPress={{() => router.push({to})}} />");
+    let named = "import { BASKET_PATH, BASKET_HREF as to_basket, last } from '../lib';";
+    let files = [
+        ("app/literal.tsx", screen("", &button("'/basket'"))),
+        ("app/local.tsx", screen("const BASKET = '/basket';", &button("BASKET"))),
+        ("app/imported.tsx", screen(named, &button("BASKET_PATH"))),
+        ("app/cast.tsx", screen(named, &button("to_basket"))),
+        ("app/namespace.tsx", screen("import * as paths from '../lib/paths';", &button("paths.BASKET_OBJECT"))),
+        ("app/link.tsx", screen(named, "<Link href={BASKET_PATH}>Basket</Link>")),
+        // Negative controls: a variable that may change, and a prop.
+        ("app/changed.tsx", screen(named, &button("last"))),
+        ("app/prop.tsx", screen("", &button("to"))),
+        ("app/basket.tsx", "export default function Basket() { return null; }\n".to_string()),
+        ("lib/index.ts", "export * from './paths';\n".to_string()),
+        (
+            "lib/paths.ts",
+            "export const BASKET_PATH = '/basket';\nexport const BASKET_HREF = BASKET_PATH as unknown as Href;\nexport const BASKET_OBJECT = { pathname: '/basket', params: {} };\nexport let last = '/basket';\n".to_string(),
+        ),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
+    let from = ["literal", "local", "imported", "cast", "namespace", "link", "changed", "prop"].map(|s| format!("screen:/{s}"));
+    let journeys: Vec<[&str; 2]> = from.iter().map(|s| [s.as_str(), "screen:/basket"]).collect();
+    let got = edges("const-links", &files, &journeys);
+    let push = some("Button \"Basket\" push");
+    assert_eq!(got[..5], vec![push; 5]);
+    assert_eq!(got[5..], [some("Link \"Basket\" link"), None, None]);
+}

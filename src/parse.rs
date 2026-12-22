@@ -76,7 +76,7 @@ pub struct Decl {
     /// The object literals it holds in a `const`, itself or a local (`const cards = { a: <A />, b: <B /> }`): (name,
     /// keys, each with the components its value draws).
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
-    /// The app paths it returns, when it is a function that does (`playlistHref`).
+    /// The app paths it returns, when it is a function that does (`playlistHref`), or holds (`const BASKET = '/basket'`).
     pub returns: Vec<String>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
@@ -787,9 +787,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
         }
     }
     for d in &mut b.m.decls {
-        if let Some(paths) = trig.returns.get(&d.name) {
-            d.returns = paths.clone();
-        }
+        d.returns = trig.paths(&d.name);
     }
     for (name, inner) in crate::surfaces::wrappers::wrappers(program) {
         if let Some(&d) = b.m.decl_index.get(&name) {

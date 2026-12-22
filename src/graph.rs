@@ -706,7 +706,8 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             }
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
-                // `router.push(playlistHref(id))`: the function that name is, through this file's import.
+                // `router.push(playlistHref(id))`, `router.push(BASKET)`: the declaration that name is, through this
+                // file's import.
                 for (_, mv) in &d.moves {
                     let Target::Returned(name) = &mv.to else { continue };
                     let (head, member) = name.split_once('.').map_or((name.as_str(), None), |(h, m)| (h, Some(m)));
