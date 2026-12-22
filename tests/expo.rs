@@ -1008,7 +1008,8 @@ fn hook_reports_findings_found_after_the_first_edit() {
     assert!(out.contains("other also changes"), "what was read so far is used: {out}");
     let finished = (0..200).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        std::fs::read_to_string(state.join("others.json")).is_ok_and(|t| t.contains(r#""complete":true"#))
+        // Its lock goes last: until then it still writes to the directory removed below.
+        std::fs::read_to_string(state.join("others.json")).is_ok_and(|t| t.contains(r#""complete":true"#)) && !state.join("warming").exists()
     });
     assert!(finished, "a new read finished the list");
     git(&dir, &["worktree", "remove", "--force", wt.to_str().unwrap()]);
