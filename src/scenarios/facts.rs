@@ -11,7 +11,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use rayon::prelude::*;
-use waterline_core::{INIT, LATER, PLATFORM_BITS, TYPE_ONLY};
+use waterline_core::{INIT, LATER, PLATFORM_BITS, TYPE_ONLY, label_platforms};
 
 use super::widths::{Ex, bound, given, returned};
 use crate::parse::static_string;
@@ -576,15 +576,16 @@ impl Read {
 
 /// The declarations whose source matters to `changed` on a screen, each with its distance: down from the change through
 /// all it runs while drawing, and from the declarations between the screen and it (`above`) through hooks, helpers and
-/// constants, not through the components beside the change.
-fn around(rep: &Report, changed: &[u32], above: &[u32]) -> Vec<(u32, u32, bool)> {
+/// constants, not through the components beside the change. Only what runs on one of the platforms `on`: a platform
+/// file (`Panel.web.tsx`) is followed on its own platform, its plain twin on the others.
+fn around(rep: &Report, changed: &[u32], above: &[u32], on: u8) -> Vec<(u32, u32, bool)> {
     let g = &rep.built.graph;
     let mut dist: HashMap<u32, (u32, bool)> = HashMap::new();
     let mut order = Vec::new();
     let mut queue: VecDeque<(u32, u32, bool)> = changed.iter().map(|&n| (n, 0, true)).collect();
     queue.extend(above.iter().rev().enumerate().map(|(i, &n)| (n, i as u32 + 1, false)));
     while let Some((n, d, below)) = queue.pop_front() {
-        if dist.contains_key(&n) || order.len() >= MOST {
+        if dist.contains_key(&n) || order.len() >= MOST || label_platforms(rep.engine.file_label(g.node_file[n as usize]).as_deref()) & on == 0 {
             continue;
         }
         dist.insert(n, (d, below));
@@ -596,7 +597,7 @@ fn around(rep: &Report, changed: &[u32], above: &[u32]) -> Vec<(u32, u32, bool)>
         }
         let last = !from_above && !below && d > above.len() as u32 + DEPTH || below && d >= DEPTH;
         for (t, flags) in rep.engine.deps(n) {
-            if flags & (TYPE_ONLY | LATER) != 0 || rep.built.types.contains(&t) || g.node_name[t as usize] == INIT {
+            if flags & (TYPE_ONLY | LATER) != 0 || !runs_on(flags, on) || rep.built.types.contains(&t) || g.node_name[t as usize] == INIT {
                 continue;
             }
             let name = &g.node_name[t as usize];
@@ -613,16 +614,15 @@ fn around(rep: &Report, changed: &[u32], above: &[u32]) -> Vec<(u32, u32, bool)>
     order
 }
 
-/// All platforms, as `mask_of_name` gives one.
-const ANY: u8 = u8::MAX;
+/// True when an edge with these flags is taken on one of the platforms `on`.
+fn runs_on(flags: u32, on: u8) -> bool {
+    let p = ((flags & PLATFORM_BITS) >> 3) as u8;
+    p == 0 || p & on != 0
+}
 
 /// What `node` uses by this name, in the file it has on one of these platforms (`useHover.web.ts`).
 pub(super) fn used(rep: &Report, node: u32, name: &str, on: u8) -> Option<u32> {
-    let here = |flags: u32| {
-        let p = ((flags & PLATFORM_BITS) >> 3) as u8;
-        p == 0 || p & on != 0
-    };
-    rep.engine.deps(node).find(|&(t, flags)| here(flags) && rep.built.graph.node_name[t as usize] == name).map(|d| d.0)
+    rep.engine.deps(node).find(|&(t, flags)| runs_on(flags, on) && rep.built.graph.node_name[t as usize] == name).map(|d| d.0)
 }
 
 /// A named number, looked up in the file and then where its import leads.
@@ -647,9 +647,10 @@ pub(super) fn value(rep: &Report, read: &Read, node: u32, name: &str, on: u8) ->
     None
 }
 
-pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32]) -> Facts {
+/// What the source says about `changed` on the platforms `on` (bits, as `mask_of_name` gives them).
+pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32], on: u8) -> Facts {
     let g = &rep.built.graph;
-    let nodes = around(rep, changed, above);
+    let nodes = around(rep, changed, above, on);
     let need: BTreeSet<u32> = nodes.iter().map(|n| g.node_file[n.0 as usize]).filter(|f| !read_files.0.contains_key(f)).collect();
     let got: Vec<(u32, Option<Raw>)> =
         need.into_par_iter().map(|f| (f, if rep.built.ranges.contains_key(rep.file(f)) { read(&rep.cfg.root, rep.file(f)) } else { None })).collect();
@@ -677,7 +678,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32])
         for c in raw.compares.iter().filter(|c| (c.window || window) && inside(c.pos)) {
             let v = match &c.num {
                 Num::Is(v) => Some(*v),
-                Num::Name(s) => value(rep, read, n, s, ANY),
+                Num::Name(s) => value(rep, read, n, s, on),
             };
             let Some(v) = v.filter(|v| WINDOW.contains(v)) else { continue };
             let at = if c.next { v.floor() as u32 + 1 } else { v.ceil() as u32 };
@@ -702,7 +703,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32])
             }
             let max_length = f.max.as_ref().and_then(|m| match m {
                 Num::Is(v) => Some(*v),
-                Num::Name(s) => value(rep, read, n, s, ANY),
+                Num::Name(s) => value(rep, read, n, s, on),
             });
             wrapped.push((out.fields.len(), distance));
             out.fields.push(Field {

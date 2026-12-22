@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use waterline_core::{ALL, mask_of_name};
 
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
 use facts::{Facts, Field, Read, Switch};
@@ -209,7 +210,14 @@ fn layouts(facts: &Facts, widths: Option<&[u32]>, platforms: &[&str], shows: &dy
     (out, left_out)
 }
 
+/// True when both lists take the same values in the same fields, in whichever files they are.
+fn same_typing(a: &[Field], b: &[Field]) -> bool {
+    let key = |f: &Field| (f.element.clone(), f.name.clone(), f.numeric, f.max_length);
+    a.iter().map(key).eq(b.iter().map(key))
+}
+
 /// One window or device to open a screen in.
+#[derive(Clone)]
 struct Visit {
     window: Window,
     platforms: Vec<&'static str>,
@@ -250,7 +258,7 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
             }
             v
         };
-        let f = facts::find(rep, &mut read, &o.changes.concat(), &above);
+        let f = facts::find(rep, &mut read, &o.changes.concat(), &above, ALL);
         let needs: Vec<Vec<Need>> = o.chains.iter().map(|c| rep.needs(&seen, c)).collect();
         let all: Vec<usize> = (0..o.covers.len()).collect();
         // The changes that some of these window widths can show on one of the platforms.
@@ -317,18 +325,29 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
                 visits.push(Visit { window: Window::Device("phone"), platforms: native.clone(), why: "a phone".into(), switch: None, shows: or_all(phone), main });
             }
             if let Some((why, switch, shows)) = tablet {
-                visits.push(Visit { window: Window::Device("tablet"), platforms: native, why, switch, shows, main: true });
+                visits.push(Visit { window: Window::Device("tablet"), platforms: native.clone(), why, switch, shows, main: true });
             }
         }
         let path = rule.and_then(|r| r.path.clone()).or_else(|| opens(&s.url).then(|| s.url.clone()));
-        // A visit that shows some of the changes types in their fields only.
-        let fields: Vec<Vec<Field>> = visits
-            .iter()
-            .map(|w| if w.shows == all { f.fields.clone() } else { facts::find(rep, &mut read, &w.shows.iter().flat_map(|&i| o.changes[i].clone()).collect::<Vec<_>>(), &above).fields })
-            .collect();
+        // A visit types in the fields of the changes it shows, on its own platform. iOS and Android share a visit unless
+        // their fields differ.
+        let mut typed: Vec<(Visit, Vec<Field>)> = Vec::new();
+        for w in visits {
+            let changes: Vec<u32> = w.shows.iter().flat_map(|&i| o.changes[i].iter().copied()).collect();
+            let first = typed.len();
+            for &p in &w.platforms {
+                let fields = facts::find(rep, &mut read, &changes, &above, mask_of_name(p)).fields;
+                match typed[first..].iter_mut().find(|(_, f)| same_typing(f, &fields)) {
+                    Some((v, _)) => v.platforms.push(p),
+                    None => typed.push((Visit { platforms: vec![p], ..w.clone() }, fields)),
+                }
+            }
+        }
         let mut add = |w: &Visit, fields: &[Field], role: Option<&String>, state: Option<&String>, extra: Option<String>| {
             let window = match w.window {
                 Window::Size(w, _) => w.to_string(),
+                // The platform tells two visits of one device apart.
+                Window::Device(d) if w.platforms.len() < native.len() => format!("{d}-{}", w.platforms.join("-")),
                 Window::Device(d) => d.to_string(),
             };
             let base = if s.url == "/" { "home" } else { &s.url };
@@ -356,10 +375,10 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
                 switch: w.switch.clone(),
             });
         };
-        for (w, fields) in visits.iter().zip(&fields) {
+        for (w, fields) in &typed {
             add(w, fields, roles.first(), states.first(), None);
         }
-        for (w, fields) in visits.iter().zip(&fields).filter(|(w, _)| w.main) {
+        for (w, fields) in typed.iter().filter(|(w, _)| w.main) {
             for r in roles.iter().skip(1) {
                 add(w, fields, Some(r), states.first(), Some(format!("another role: {r}")));
             }
@@ -431,7 +450,7 @@ impl Plan {
         let mut i = 0;
         while i < n {
             let first = &self.scenarios[i];
-            let same: Vec<&Scenario> = self.scenarios[i..].iter().take_while(|s| s.screen == first.screen && s.covers == first.covers && s.path == first.path).collect();
+            let same: Vec<&Scenario> = self.scenarios[i..].iter().take_while(|s| s.screen == first.screen && s.covers == first.covers && s.path == first.path && s.fields == first.fields).collect();
             i += same.len();
             println!("\n{}  {}", rep.b(&rep.screen_label(first.screen)), rep.d(&format!("shows {}", first.covers.join(", "))));
             if first.path.is_none() {

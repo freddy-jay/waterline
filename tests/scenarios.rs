@@ -274,3 +274,59 @@ fn maestro_flows_hold_the_device_visits() {
     assert_eq!(read("waterline.open.yaml"), "# mine");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Plans the change to `app/index.tsx` of an app whose `Panel` has these platform files (suffix, field label or none),
+/// and writes its flows: each visit's id, platforms and field names, and the names its flow types in.
+fn panel(tag: &str, files: &[(&str, Option<&str>)]) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let dir = std::env::temp_dir().join(format!("waterline-panel-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+    write("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*","react-native-web":"*"}}"#);
+    write("waterline.toml", "");
+    write("app/index.tsx", "import { Panel } from '../ui/Panel';\nexport default function Info() { return <Panel /> }\n");
+    for (suffix, label) in files {
+        let body = label.map_or("<Text>Ready</Text>".to_string(), |l| format!("<TextInput accessibilityLabel=\"{l}\" />"));
+        write(&format!("ui/Panel{suffix}.tsx"), &format!("import {{ Text, TextInput }} from 'react-native';\nexport function Panel() {{ return {body} }}\n"));
+    }
+    let v = run_in(&dir, &["--scenarios", "app/index.tsx", "--maestro", dir.join("flow").to_str().unwrap()]).0;
+    let strings = |v: &Value| v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let out = v["scenarios"].as_array().unwrap_or_else(|| panic!("{v:#}")).iter().map(|s| {
+        let id = s["id"].as_str().unwrap().to_string();
+        let names: Vec<String> = s["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        if s["device"] != Value::Null {
+            let flow = std::fs::read_to_string(dir.join(format!("flow/waterline-{id}.yaml"))).unwrap();
+            let typed: Vec<String> = flow.lines().filter_map(|l| l.trim().strip_prefix("FIELD: ")).map(|n| n.trim_matches('"').to_string()).collect();
+            assert_eq!(typed, names, "{flow}");
+            assert!(flow.contains(&format!("takeScreenshot: \"{id}-opened\"")), "{flow}");
+        }
+        (id, strings(&s["platforms"]), names)
+    });
+    let out = out.collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    out
+}
+
+#[test]
+fn a_visit_types_only_in_the_fields_of_its_platform() {
+    let row = |id: &str, on: &[&str], fields: &[&str]| {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        (id.to_string(), own(on), own(fields))
+    };
+    let native = ["ios", "android"];
+    assert_eq!(panel("web-only", &[("", None), (".web", Some("Web note"))]), [row("home-320", &["web"], &["Web note"]), row("home-phone", &native, &[])]);
+    assert_eq!(
+        panel("both", &[("", Some("Phone note")), (".web", Some("Web note"))]),
+        [row("home-320", &["web"], &["Web note"]), row("home-phone", &native, &["Phone note"])]
+    );
+    // iOS and Android share a visit when they type the same, and get one each when they do not.
+    assert_eq!(
+        panel("same", &[("", None), (".ios", Some("Note")), (".android", Some("Note"))]),
+        [row("home-320", &["web"], &[]), row("home-phone", &native, &["Note"])]
+    );
+    assert_eq!(
+        panel("split", &[("", Some("Note")), (".ios", Some("iOS note"))]),
+        [row("home-320", &["web"], &["Note"]), row("home-phone-ios", &["ios"], &["iOS note"]), row("home-phone-android", &["android"], &["Note"])]
+    );
+}
