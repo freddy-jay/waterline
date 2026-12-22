@@ -22,6 +22,52 @@ export interface Scenario {
   why: string;
 }
 
+/**
+ * Waits until the page has drawn: an app can draw after its page has loaded, and checks on a blank page find nothing.
+ * It has when something shows, no loading indicator does, each of `selectors` matches, and nothing was added for 200 ms.
+ * A page that shows something but never gets there is checked as it is after 5 s. One that stays blank is an error.
+ */
+export async function waitUntilDrawn(page: Page, selectors: string[] = [], timeout = 15_000): Promise<void> {
+  // `waitForFunction` starts over when the page goes to another one, such as after a sign-in.
+  const drawn = page.waitForFunction((selectors) => {
+    const shown = (el: Element | null) => {
+      const r = el?.getBoundingClientRect();
+      return !!el && !!r && r.width > 1 && r.height > 1 && (el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? true);
+    };
+    const any = () => {
+      if (!document.body) return false;
+      const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      for (let n = nodes.nextNode(); n; n = nodes.nextNode()) {
+        if (n instanceof Element ? (n.matches('img, svg, canvas, video, iframe, input, textarea, select, button') || n.shadowRoot) && shown(n) : n.textContent?.trim() && shown(n.parentElement)) return true;
+      }
+      return false;
+    };
+    const w = document.documentElement as { waterlineDrawn?: { first: number; changed: number; blank: boolean } };
+    const blank = !any();
+    const now = performance.now();
+    if (!w.waterlineDrawn) {
+      if (blank) return false;
+      const seen = (w.waterlineDrawn = { first: now, changed: now, blank });
+      new MutationObserver(() => (seen.changed = performance.now())).observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+      return false;
+    }
+    w.waterlineDrawn.blank = blank;
+    const { first, changed } = w.waterlineDrawn;
+    if (now - first < 5000) {
+      // A progress bar with a value is content.
+      const busy = () => Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).some(shown);
+      if (now - changed < 200 || !selectors.every((s) => document.querySelector(s)) || busy()) return false;
+    }
+    return !blank;
+  }, selectors, { timeout, polling: 50 });
+  await drawn.catch(async (e: Error) => {
+    if (e.name !== 'TimeoutError') throw e;
+    // Drawn, but only just: checked as it is.
+    if (await page.evaluate(() => (document.documentElement as { waterlineDrawn?: { blank: boolean } }).waterlineDrawn?.blank === false)) return;
+    throw new Error(`${page.url()} is still blank after ${timeout / 1000} s, so there is nothing to check`);
+  });
+}
+
 /** Marks the inputs a run typed in, so the checks can tell them from the rest. */
 const TYPED = 'data-waterline-typed';
 

@@ -331,8 +331,8 @@ A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file
 | `waterline.checks.ts` | The checks. Written again on every run. |
 | `waterline.open.ts` | Opens a visit. Written once, then yours: Waterline never changes it. |
 
-Each test opens the screen, checks the layout, types the extreme values and checks again, with a screenshot of both. The
-checks read the drawn page, so they need no baseline images. They report:
+Each test opens the screen, waits until the page has drawn, checks the layout, types the extreme values and checks again,
+with a screenshot of both. The checks read the drawn page, so they need no baseline images. They report:
 
 - a page wider than its window, or a control that runs off it
 - text squeezed to a character or two a line
@@ -345,6 +345,11 @@ checks read the drawn page, so they need no baseline images. They report:
 
 A label that is meant to end in an ellipsis is quiet too, unless you
 [choose it](#labels-that-must-be-readable-in-full).
+
+A page has drawn when it shows something, no loading indicator (`aria-busy`, or a `progressbar` without a value) is left
+and nothing was added for 0.2 s. The `sections` and `readable` elements must be there too. A page that shows something
+but never gets that far is checked as it is after 5 s. One that is still blank after 15 s fails the visit, since there is
+nothing to check.
 
 An extreme value goes to the input whose name, label or placeholder holds the field's name. Inputs with a translated
 label take the other fields in order, numbers in number inputs.
