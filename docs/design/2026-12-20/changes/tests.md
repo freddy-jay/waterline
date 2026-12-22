@@ -3,7 +3,7 @@
 ## Unit tests
 - **hunk_lines**: `@@ -3,0 +4,2 @@` touches lines 4 and 5; `@@ -7 +6,0 @@` touches lines 6 and 7.
 - **imports_only**: a hunk on an import line reaches no declaration.
-- **untracked**: a new file counts whole.
+- **untracked**: every declaration of a new file counts, staged or not.
 
 ## Integration contract tests
 - **fixture_repo**: in a temp git repo, editing one function selects that declaration only.
