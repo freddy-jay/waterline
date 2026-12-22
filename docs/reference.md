@@ -340,6 +340,10 @@ maestro start-device --platform ios --device-locale de_DE
 maestro test --include-tags phone .maestro/waterline
 ```
 
+Without a scheme, or a `path` for a screen like `/post/[id]`, a flow has no link to open. Waterline warns, names the
+setting in the flow, and tags the flow `needs-setup`; `--exclude-tags needs-setup` runs the others. A `waterline.open.yaml`
+of your own that does not use `LINK` needs no scheme.
+
 The screenshots are for a person or an agent to read. Maestro gives a flow no positions, so the layout checks of the
 Playwright spec do not run on a device.
 

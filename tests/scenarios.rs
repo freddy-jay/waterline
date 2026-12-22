@@ -437,3 +437,51 @@ fn helpers_drawn_on_different_platforms_each_get_a_visit() {
     let want = [(r#"["ios"]"#, r#"["format.ts:native"]"#), (r#"["web"]"#, r#"["format.ts:web"]"#)];
     assert_eq!(got, want.map(|(p, c)| (p.to_string(), c.to_string())), "{v:#}");
 }
+
+#[test]
+fn maestro_flows_say_which_setting_a_link_needs() {
+    let dir = std::env::temp_dir().join(format!("waterline-maestro-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = dir.join("w.toml");
+    // Writes the flow of one screen: its text, and what the run said.
+    let write = |verify: &str, url: &str, flow: &str| {
+        std::fs::write(&cfg, format!("[verify]\n{verify}")).unwrap();
+        let change = if url == "/about" { "src/components/ui/Button.tsx:Button" } else { "src/components/PostView.tsx:PostView" };
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline"))
+            .args(["--repo", fixture("expo").to_str().unwrap(), "--config", cfg.to_str().unwrap(), "--scenarios", change, "--on", url, "--maestro", dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{said}");
+        (std::fs::read_to_string(dir.join(flow)).unwrap(), said)
+    };
+    let (about, post) = ("waterline-about-phone.yaml", "waterline-post-id-phone.yaml");
+
+    // No scheme, or an empty one.
+    for verify in ["", "scheme = \"\"\n"] {
+        let (flow, said) = write(verify, "/about", about);
+        assert!(flow.contains("LINK: \"\"") && flow.contains("  - needs-setup\n") && flow.contains("set scheme = "), "{flow}");
+        assert!(said.contains("warning: 1 of 1 cannot open the screen, set scheme = \"...\" in [verify]: about-phone"), "{said}");
+    }
+    // The opener stops there: it never opens an empty link.
+    let open = std::fs::read_to_string(dir.join("waterline.open.yaml")).unwrap();
+    assert!(open.find("${LINK != ''}").unwrap() < open.find("openLink: ${LINK}").unwrap(), "{open}");
+
+    // A scheme, but no path for a screen with a parameter.
+    let (flow, said) = write("scheme = \"example\"\n", "/post/[id]", post);
+    assert!(flow.contains("needs-setup") && !flow.contains("set scheme"), "{flow}");
+    assert!(said.contains("path = \"...\" in [[verify.screen]] with url = \"/post/[id]\""), "{said}");
+
+    // Everything set.
+    let (flow, said) = write("scheme = \"example\"\n", "/about", about);
+    assert!(!flow.contains("needs-setup") && !said.contains("warning"), "{flow}{said}");
+
+    // An opener of the app's own that goes by the path needs no scheme, but still a path.
+    std::fs::write(dir.join("waterline.open.yaml"), "# no LINK here\nappId: a\n---\n- tapOn: ${SCREEN_PATH}\n").unwrap();
+    let (flow, said) = write("", "/about", about);
+    assert!(!flow.contains("needs-setup") && !said.contains("warning"), "{flow}{said}");
+    let (flow, said) = write("", "/post/[id]", post);
+    assert!(flow.contains("needs-setup") && !said.contains("set scheme"), "{flow}{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
