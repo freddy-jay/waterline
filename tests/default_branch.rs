@@ -149,3 +149,60 @@ fn a_default_branch_missing_from_the_clone_names_the_fetch() {
     assert!(out(&clone, &["--review"]).contains("Screen01"));
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+/// Writes a remote-tracking `main` that is behind `trunk`: against it, one more file has changed.
+fn with_an_old_main(top: &Path, clone: &Path) {
+    let remote = top.join("remote");
+    git(&remote, &["branch", "main"]);
+    let s = remote.join("src/screens/Screen02.tsx");
+    std::fs::write(&s, std::fs::read_to_string(&s).unwrap().replace("<div>", "<div data-y>")).unwrap();
+    git(&remote, &["commit", "-qam", "on trunk"]);
+    git(clone, &["stash", "-q"]);
+    git(clone, &["fetch", "-q", "origin", "+refs/heads/trunk:refs/remotes/origin/trunk", "+refs/heads/main:refs/remotes/origin/main"]);
+    let _ = Command::new("git").args(["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]).current_dir(clone).output();
+    git(clone, &["reset", "-q", "--hard", "origin/trunk"]);
+    git(clone, &["stash", "pop", "-q"]);
+}
+
+#[test]
+fn a_main_that_is_not_the_default_branch_is_not_guessed() {
+    let (top, clone) = cloned("old-main");
+    with_an_old_main(&top, &clone);
+    remote_runs(&clone, &format!("exec git-upload-pack '{}'", top.join("remote").display()));
+    let brief = out(&clone, &["--brief"]);
+    assert!(brief.starts_with("Waterline · vs origin/trunk · 1 file changed"), "{brief}");
+    assert!(out(&clone, &["hook", "stop"]).contains("vs origin/trunk"));
+    assert_eq!(asked(&clone), 1);
+    // The answer stands when the branch goes missing, also for a hook that does not ask again: never `main`.
+    git(&clone, &["update-ref", "-d", "refs/remotes/origin/trunk"]);
+    assert!(out(&clone, &["hook", "stop"]).is_empty());
+    assert_eq!(asked(&clone), 1);
+    remote_runs(&clone, "exit 1");
+    let e = err(&clone, &["--review"]);
+    assert!(e.contains("the default branch is trunk"), "{e}");
+    std::fs::remove_dir_all(&top).unwrap();
+}
+
+#[test]
+fn offline_main_is_used_and_the_remote_asked_rarely() {
+    let (top, clone) = cloned("offline");
+    with_an_old_main(&top, &clone);
+    remote_runs(&clone, "exit 1");
+    assert!(out(&clone, &["--brief"]).contains("vs origin/main · 2 files changed"));
+    assert_eq!(asked(&clone), 1);
+    let tried = clone.join(".git/waterline/default-branch-tried");
+    let aged = |secs: u64| {
+        let at = std::time::SystemTime::now() - Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(&tried).unwrap().set_modified(at).unwrap();
+    };
+    // A minute later nothing waits for the remote again, by hand or in a hook; after ten minutes it is asked.
+    aged(60);
+    assert!(out(&clone, &["--brief"]).contains("vs origin/main"));
+    assert!(out(&clone, &["hook", "stop"]).contains("vs origin/main"));
+    assert_eq!(asked(&clone), 1);
+    aged(601);
+    remote_runs(&clone, &format!("exec git-upload-pack '{}'", top.join("remote").display()));
+    assert!(out(&clone, &["--brief"]).contains("vs origin/trunk"));
+    assert_eq!(asked(&clone), 2);
+    std::fs::remove_dir_all(&top).unwrap();
+}
