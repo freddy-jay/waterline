@@ -50,10 +50,12 @@ pub struct Set {
     cached: bool,
 }
 
-/// What a set changes after a fork point, and what that code uses.
+/// What a set changes after a fork point, what that code uses, and the screens and layouts that draw it.
 struct Since {
     ids: BTreeSet<String>,
     uses: HashMap<String, Use>,
+    screens: BTreeMap<String, u8>,
+    layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -953,7 +955,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             cached &= hit;
             lines.extend(p.lines);
             let ids = p.changed.into_iter().chain(p.removed).collect();
-            since.insert(mb.clone(), Since { ids, uses: p.uses });
+            since.insert(mb.clone(), Since { ids, uses: p.uses, screens: p.screens, layouts: p.layouts });
         }
         let o = Origin { name: wt.name(), source: "worktree", branch: wt.branch.clone(), path: Some(shown), head: wt.head.clone() };
         let mut set = to_set(o, first, since, is_clean, cached);
@@ -1095,15 +1097,18 @@ fn compare(
             }
             if !linked {
                 // A screen both draw, on platforms that meet: an iOS-only and a web-only change never show together.
-                let on = |x: usize, id: &String, mask: u8| sets[x].screens.get(id).is_some_and(|m| m & mask != 0);
+                // Past a shared fork, only what the changes made after it draw on.
+                let drawn = |x: usize| since(x).map_or(&sets[x].screens, |s| &s.screens);
+                let layouts = |x: usize| since(x).map_or(&sets[x].layouts, |s| &s.layouts);
+                let on = |x: usize, id: &String, mask: u8| drawn(x).get(id).is_some_and(|m| m & mask != 0);
                 let shared: Vec<String> =
-                    sets[a].screens.iter().filter(|(id, m)| on(b, id, **m)).map(|(id, _)| id.clone()).collect();
+                    drawn(a).iter().filter(|(id, m)| on(b, id, **m)).map(|(id, _)| id.clone()).collect();
                 if !shared.is_empty() {
                     screens.push(Conflict::Screen { a, b, screens: shared, layout: None });
                 } else {
                     // A layout one set draws wraps screens the other draws (or the other draws it too).
                     'found: for (x, y) in [(a, b), (b, a)] {
-                        for (file, platform, wraps) in &sets[x].layouts {
+                        for (file, platform, wraps) in layouts(x) {
                             let mask = waterline_core::label_platforms(platform.as_deref());
                             let shared: Vec<String> = wraps.iter().filter(|id| on(y, id, mask)).cloned().collect();
                             if !shared.is_empty() {
@@ -1114,7 +1119,7 @@ fn compare(
                             // Both draw the layout, on platforms that meet (no platform is every platform): any screen
                             // under it shows both, so none is listed (the root layout wraps every screen).
                             let meets = |p: &Option<String>| waterline_core::label_platforms(p.as_deref()) & mask != 0;
-                            if sets[y].layouts.iter().any(|(f, p, _)| f == file && meets(p)) {
+                            if layouts(y).iter().any(|(f, p, _)| f == file && meets(p)) {
                                 let layout = Some((None, file.clone(), platform.clone()));
                                 screens.push(Conflict::Screen { a, b, screens: Vec::new(), layout });
                                 break 'found;
