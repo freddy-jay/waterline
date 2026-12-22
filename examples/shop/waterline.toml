@@ -12,3 +12,5 @@ path = "/checkout"
 states = ["two-lines"]
 # Each cart line must fit in the window.
 sections = { each = "li" }
+# Their names must never end in an ellipsis.
+readable = ["li"]

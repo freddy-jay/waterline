@@ -43,6 +43,9 @@ pub struct ScreenRule {
     pub states: Vec<String>,
     /// Parts of a long web page that must each fit in the window: `{ each = ".preview", below = "header" }`.
     pub sections: Option<Sections>,
+    /// CSS selectors of labels whose text must be readable in full, also where an ellipsis or a line clamp is meant.
+    #[serde(default)]
+    pub readable: Vec<String>,
 }
 
 /// Checked by the Playwright spec, one matching element at a time. Off unless a screen asks for it.
@@ -76,6 +79,9 @@ impl Verify {
             if s.sections.iter().any(|x| x.each.trim().is_empty() || x.below.as_ref().is_some_and(|b| b.trim().is_empty())) {
                 bail!("verify.screen: an empty selector in the sections of {}", s.url);
             }
+            if s.readable.iter().any(|r| r.trim().is_empty()) {
+                bail!("verify.screen: an empty selector in readable of {}", s.url);
+            }
         }
         Ok(self)
     }
@@ -87,5 +93,10 @@ impl Verify {
     /// The sections to check on a screen, on the platforms of a visit: only a browser has selectors.
     pub fn sections(&self, url: &str, platforms: &[&str]) -> Option<&Sections> {
         self.rule(url).and_then(|r| r.sections.as_ref()).filter(|_| platforms.contains(&"web"))
+    }
+
+    /// The labels that must be readable in full on a screen: for a browser, as `sections`.
+    pub fn readable(&self, url: &str, platforms: &[&str]) -> &[String] {
+        self.rule(url).filter(|_| platforms.contains(&"web")).map(|r| r.readable.as_slice()).unwrap_or_default()
     }
 }

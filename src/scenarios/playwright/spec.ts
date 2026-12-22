@@ -10,7 +10,7 @@ for (const s of scenarios) {
   test(`${s.id}: ${s.why}`, async ({ open }, info) => {
     const page = await open(s);
     const check = async (when: string) => {
-      const problems = await layoutProblems(page);
+      const problems = await layoutProblems(page, s.readable);
       await info.attach(when, { body: await page.screenshot(), contentType: 'image/png' });
       expect.soft(problems, when).toEqual([]);
       if (!s.sections) return;

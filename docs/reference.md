@@ -316,6 +316,7 @@ url = "/orders/[id]"
 path = "/orders/1"                       # a URL with a parameter needs a path to open
 states = ["paid", "refunded"]            # the usual one first; each other state adds one visit
 sections = { each = ".preview", below = "header" }   # off unless set; see "Every section of a long page"
+readable = [".choice", ".status"]         # off unless set; see "Labels that must be readable in full"
 ```
 
 A width computed at runtime, a custom Tailwind screen or a rule in a `.css` file is not seen: list it in `widths`.
@@ -341,6 +342,9 @@ checks read the drawn page, so they need no baseline images. They report:
 - a typed value its field cuts off
 - controls drawn over each other (padding that only widens the tap area does not count)
 - fields side by side at different heights, or one column of fields whose edges differ
+
+A label that is meant to end in an ellipsis is quiet too, unless you
+[choose it](#labels-that-must-be-readable-in-full).
 
 An extreme value goes to the input whose name, label or placeholder holds the field's name. Inputs with a translated
 label take the other fields in order, numbers in number inputs.
@@ -382,6 +386,25 @@ Each visit to that screen then scrolls to every `.preview` and reports, with a s
 
 A list that scrolls inside a section counts with the height it has, not that of its content. The first 50 are checked, at
 about 0.2 s each.
+
+#### Labels that must be readable in full
+
+An ellipsis or a line clamp is usually meant, so the checks leave it alone. Name the labels where it is not:
+
+```toml
+[[verify.screen]]
+url = "/product"
+readable = [".choice", ".status"]                     # CSS selectors
+```
+
+Each visit to that screen reports the ones cut short, in width or in height, with the language and the window:
+
+```text
+.choice 1 of 3, "Suggested exercise for next week", has 100 px of its width cut off (de, 320 x 844)
+```
+
+Labels you did not name stay quiet, and so do hidden ones and those that scroll. A selector that matches nothing is
+reported.
 
 ### Run them with Maestro
 

@@ -168,7 +168,13 @@ fn a_screen_can_ask_that_each_section_fits_the_window() {
     let spec = std::fs::read_to_string(out.join("waterline.spec.ts")).unwrap();
     assert_eq!(spec.matches(r#""each": ".preview""#).count(), widths(&v).len());
     // Off unless asked for.
-    assert_eq!(plan(&[LINE])["scenarios"][0]["sections"], Value::Null);
+    let off = plan(&[LINE]);
+    assert_eq!((&off["scenarios"][0]["sections"], &off["scenarios"][0]["readable"]), (&Value::Null, &json!([])));
+
+    write("{ each = \".preview\" }\nreadable = [\".choice\", \".status\"]");
+    let v = plan(&args);
+    assert!(v["scenarios"].as_array().unwrap().iter().all(|s| s["readable"] == json!([".choice", ".status"])), "{v:#}");
+    assert!(std::fs::read_to_string(out.join("waterline.spec.ts")).unwrap().contains("\".status\""));
 
     write(r#"{ each = " " }"#);
     let bad = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(fixture("shop")).arg("--scenarios").args(args).output().unwrap();
