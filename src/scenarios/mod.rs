@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use waterline_core::{ALL, mask_of_name};
 
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
+use crate::translations::{Copy, DIRS, language};
 use facts::{Facts, Field, Read, Switch};
 
 /// The narrowest phone still in use, and the height of the windows opened.
@@ -39,6 +40,14 @@ pub struct Open {
     /// The changed declarations behind each of them, and its chain from the screen.
     pub changes: Vec<Vec<u32>>,
     pub chains: Vec<Vec<u32>>,
+    /// For changed dictionaries (see `translations`): the changed keys it shows, as lines and as JSON, and the ids whose
+    /// file it only loads.
+    pub copy_text: Vec<String>,
+    pub copy: Value,
+    pub file_only: Vec<String>,
+    /// The declarations with those calls, and the languages of the changed dictionaries.
+    pub callers: Vec<u32>,
+    pub languages: Vec<String>,
 }
 
 /// A test on the way from the screen to the change that must hold (or not) for the change to draw.
@@ -89,24 +98,13 @@ pub struct Plan {
     pub left_out: Vec<(String, usize)>,
     /// Per screen URL: platforms where the change never shows on it, so no visit is planned.
     pub never: Vec<(String, Vec<&'static str>)>,
+    /// Per screen URL and platforms: the changed copy it shows, as lines and as JSON, and the files it only loads.
+    pub copy: Vec<(String, Vec<&'static str>, Vec<String>, Value, Vec<String>)>,
 }
 
 /// The app's languages, from locale files in the graph and the usual directories: (code, size), by code.
 fn locales(rep: &Report) -> Vec<(String, u64)> {
-    const DIRS: [&str; 6] = ["locales", "locale", "i18n", "messages", "translations", "lang"];
-    let code = |s: &str| {
-        let (l, r) = s.split_once(['-', '_']).map_or((s, None), |(l, r)| (l, Some(r)));
-        (l.len() == 2 && l.bytes().all(|b| b.is_ascii_lowercase()) && r.is_none_or(|r| (2..=4).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric())))
-            .then(|| s.to_string())
-    };
-    // `locales/it.json`, `messages/it/common.json`: the code is the file's stem or its directory.
-    let of = |path: &str| -> Option<String> {
-        let parts: Vec<&str> = path.split('/').collect();
-        let at = parts.iter().rposition(|p| DIRS.contains(p))?;
-        let next = parts.get(at + 1)?;
-        code(next.split('.').next().unwrap_or(next))
-    };
-    let mut found: BTreeSet<String> = rep.built.graph.files.iter().filter(|f| of(f).is_some()).cloned().collect();
+    let mut found: BTreeSet<String> = rep.built.graph.files.iter().filter(|f| language(f).is_some()).cloned().collect();
     // Files nothing imports by name (`messages/${locale}.json`).
     let app = &rep.cfg.app;
     for base in ["", "src", "public", "app"] {
@@ -114,7 +112,7 @@ fn locales(rep: &Report) -> Vec<(String, u64)> {
             let dir = [app.as_str(), base, d].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join("/");
             for e in std::fs::read_dir(rep.cfg.root.join(&dir)).into_iter().flatten().flatten() {
                 let p = format!("{dir}/{}", e.file_name().to_string_lossy());
-                if of(&p).is_none() {
+                if language(&p).is_none() {
                     continue;
                 }
                 if e.path().is_dir() {
@@ -128,7 +126,7 @@ fn locales(rep: &Report) -> Vec<(String, u64)> {
     let mut out: std::collections::BTreeMap<String, u64> = Default::default();
     for f in &found {
         let size = std::fs::metadata(rep.cfg.root.join(f)).map(|m| m.len()).unwrap_or(0);
-        *out.entry(of(f).unwrap()).or_default() += size;
+        *out.entry(language(f).unwrap()).or_default() += size;
     }
     // Size stands for length, so a script of two or three bytes a letter counts per letter.
     out.into_iter()
@@ -239,7 +237,7 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
     let ships = ships(rep);
     let mut read = Read::default();
     let seen = crate::states::Seen::new(rep);
-    let mut out = Plan { scenarios: Vec::new(), states: Vec::new(), roles: Vec::new(), left_out: Vec::new(), never: Vec::new() };
+    let mut out = Plan { scenarios: Vec::new(), states: Vec::new(), roles: Vec::new(), left_out: Vec::new(), never: Vec::new(), copy: Vec::new() };
     for o in opens_ {
         let on: Vec<&'static str> = o.platforms.iter().copied().filter(|p| ships.contains(p)).collect();
         if on.is_empty() {
@@ -247,8 +245,11 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
         }
         let s = &rep.built.graph.screens[o.screen as usize];
         let rule = v.rule(&s.url);
+        if !o.copy_text.is_empty() {
+            out.copy.push((s.url.clone(), on.clone(), o.copy_text.clone(), o.copy.clone(), o.file_only.clone()));
+        }
         let above: Vec<u32> = {
-            let mut v: Vec<u32> = Vec::new();
+            let mut v: Vec<u32> = o.callers.clone();
             for c in &o.chains {
                 for &n in &c[..c.len().saturating_sub(1)] {
                     if !v.contains(&n) {
@@ -271,7 +272,13 @@ pub fn plan(rep: &Report, opens_: &[Open]) -> Plan {
             let turns = f.switches.iter().flat_map(|s| [s.at.saturating_sub(1), s.at]).filter(|w| range.contains(w));
             shown(&turns.chain([*range.start(), *range.end()]).collect::<Vec<_>>(), on)
         };
-        let locale = if f.translated { longest.clone() } else { usual.clone() };
+        // Changed copy shows only in its own language.
+        let locale = match o.languages.first() {
+            Some(l) if !longest.as_ref().is_some_and(|l| o.languages.contains(l)) => Some(l.clone()),
+            Some(_) => longest.clone(),
+            None if f.translated => longest.clone(),
+            None => usual.clone(),
+        };
         let roles = rule.and_then(|r| r.roles.as_ref()).unwrap_or(&v.roles);
         let states = rule.map(|r| r.states.as_slice()).unwrap_or_default();
         let (mut bands, mut left_out) = layouts(&f, v.widths.as_deref(), &["web"], &|w| !shown(&[w], &["web"]).is_empty());
@@ -417,8 +424,8 @@ impl Scenario {
 }
 
 impl Plan {
-    pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], uncovered: &[String]) -> Value {
-        json!({
+    pub fn json(&self, rep: &Report, changed: &[Changed], skipped: &[Skipped], uncovered: &[String], copy: &Copy) -> Value {
+        let mut v = json!({
             "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
             "commit": rep.commit,
             "files": changed.iter().map(|c| json!({ "file": c.file, "note": c.note })).collect::<Vec<_>>(),
@@ -447,10 +454,17 @@ impl Plan {
             "never_shown": self.never.iter().map(|(u, p)| json!({ "url": u, "platforms": p })).collect::<Vec<_>>(),
             "uncovered": uncovered,
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
-        })
+        });
+        if !self.copy.is_empty() {
+            v["copy"] = self.copy.iter().map(|(url, platforms, _, keys, file_only)| json!({ "url": url, "platforms": platforms, "changed": keys, "file_only": file_only })).collect();
+        }
+        if copy.is_open() {
+            v["copy_to_verify"] = copy.open_json(rep);
+        }
+        v
     }
 
-    pub fn text(&self, rep: &Report, uncovered: &[String]) {
+    pub fn text(&self, rep: &Report, uncovered: &[String], copy: &Copy) {
         let n = self.scenarios.len();
         println!("{}", rep.b(&format!("Scenarios · {n} {}", if n == 1 { "visit" } else { "visits" })));
         if n == 0 {
@@ -481,6 +495,15 @@ impl Plan {
                 println!("  type {v:?} in {}  {}", f.name.as_ref().map_or(f.element.clone(), |n| format!("{} {n}", f.element)), rep.d(&format!("{}:{}", rep.short(&f.file), f.line)));
             }
         }
+        if !self.copy.is_empty() {
+            println!("\n{}", rep.b("Changed copy"));
+            for (url, _, lines, ..) in &self.copy {
+                for l in lines {
+                    println!("  {url}  {l}");
+                }
+            }
+        }
+        copy.open_text(rep);
         if !self.states.is_empty() {
             println!("\n{}", rep.b("Also drawn by the change"));
             for (u, s) in &self.states {

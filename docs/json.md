@@ -64,6 +64,7 @@ waterline prints is named here, so this list cannot fall behind the code.
   - `data`, `types`: screen counts
   - `why`: `screen`, `chain`: one path, on the screen picked to check it
   - `broad`: `true` when it draws on at least half of all screens (and at least 8); it does not drive the pick
+  - `changed_keys` (only for a dictionary in `[translations]`): the keys added, removed or with another value
   - `screens` (only with `--all`): `draws`, `data`, `types` (screens) and `layouts` (layout hits)
 - `verify`: `ios`, `android`, `web`, each a list of `screen`, `platform`, `covers` (row ids). Opening the screens of a
   platform checks every row that reaches a screen on that platform.
@@ -74,9 +75,18 @@ waterline prints is named here, so this list cannot fall behind the code.
     side a platform or a screen width shows is not known.
   - `runs` (only when there are some): ids of the changed store actions a caller on this screen runs (see
     [Changed store actions](#changed-store-actions)). A store changed only in its actions is in no `covers`.
+  - `copy` (only when there is some): the changed dictionary keys the screen was picked for. Each has `id` (the
+    dictionary's row), `key`, `language` (or `null`), `match` (`literal`: the call names the key; `possible`: it may
+    ask for it), `why` (what makes it only possible, else `null`), `call` (as written), `file`, `line`
+  - `file_only` (only when there are some): dictionaries in `covers` that the screen loads, with no changed key matched
+    to it. Opening it does not check the changed copy.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
   `layouts` (layout hits)
+- `copy_to_verify[]` (only when there is some): changed copy no screen is known to show: `id` (the dictionary), `keys`
+  (the ones no call on a screen may ask for), `reason` (why no key of the file was matched, else `null`),
+  `run_time_calls` (how many calls take a key known only at run time, so may ask for any of `keys`) and `run_time_call`
+  (the first: `call`, `file`, `line`, or `null`)
 - `skipped[]`: `file`, `reason`
 
 ## Compact review: `waterline --review --compact`
@@ -85,12 +95,14 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 
 - `base`, `merge_base`, `commit`
 - `changed[]`: `id`, `file`, `declarations` (`id`, `name`, `line`), `timing`, `draws`, `url_count`, `urls`,
-  `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`
+  `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`, `changed_keys`
 - `verify`: `ios`, `android`, `web`, each a list of `url`, `covers` (row ids)
   - `runs`: as in the review
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
+  - `copy`, `file_only`: as in the review
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
+- `copy_to_verify[]`: as in the review
 - `skipped`: a count
 
 ## Changed store actions
@@ -136,6 +148,8 @@ When the changed lines of a store cannot be matched to an action, its entry has 
 - `roles_in_source`: roles the code compares with, when `[verify]` lists none
 - `left_out[]`: `url`, `switches`: layout switches past the limit, not checked
 - `never_shown[]`: `url`, `platforms`: where a test the change needs always fails on that screen, so no visit is planned
+- `copy[]` (only for a changed dictionary): `url`, `platforms`, `changed` (as `copy` in the review), `file_only`
+- `copy_to_verify[]`: as in the review
 - `uncovered`: ids of the changes no screen draws, and of the changed store actions no screen is known to call
 - `skipped[]`: `file`, `reason`
 

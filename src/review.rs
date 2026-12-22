@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::actions::Actions;
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
 use crate::scope::Left;
+use crate::translations::{Copy, Shown};
 
 /// One changed declaration, or one whole changed file, and what it reaches.
 struct Item {
@@ -32,6 +33,24 @@ struct Pick {
     runs: Vec<usize>,
     /// Tests that split the items it covers into states that never draw together (see `states`).
     splits: Vec<crate::states::Split>,
+    /// For changed dictionaries: the changed keys it is picked for (see `translations`).
+    copy: Shown,
+}
+
+impl Pick {
+    /// Two picks with the same key say the same.
+    fn key(&self) -> (u32, &[usize], &[usize], &Shown) {
+        (self.screen, &self.covers, &self.runs, &self.copy)
+    }
+}
+
+/// One thing a screen must show to cover an item: the item itself, or one changed key of a dictionary.
+struct Goal<'a> {
+    item: usize,
+    key: Option<usize>,
+    /// The screens that show it, with the platform of each hit.
+    on: Vec<(u32, &'a Option<String>)>,
+    broad: bool,
 }
 
 impl Report<'_> {
@@ -164,26 +183,80 @@ impl Report<'_> {
     /// A declaration drawn on at least half of all screens, and on at least 8: many screens show it, so it does not
     /// drive which screens to check.
     fn is_broad(&self, it: &Item) -> bool {
-        let n = self.drawn_on(it);
-        n >= 8 && n * 2 >= self.built.graph.screens.len()
+        self.many(self.drawn_on(it))
+    }
+
+    fn many(&self, screens: usize) -> bool {
+        screens >= 8 && screens * 2 >= self.built.graph.screens.len()
+    }
+
+    /// The changed keys of a row that is a dictionary.
+    fn dictionary<'c>(&self, copy: &'c Copy, it: &Item) -> Option<&'c crate::translations::Dictionary> {
+        if it.whole_file { copy.of(self.file(self.built.graph.node_file[it.node as usize])) } else { None }
+    }
+
+    /// What to show on a platform: each item, and for a dictionary each changed key a call asks for in its place. A
+    /// dictionary with no such key there stays one goal: any screen that loads it.
+    fn goals<'a>(&self, copy: &'a Copy, items: &'a [Item], actions: &Actions, plat: &str) -> Vec<Goal<'a>> {
+        let mut out = Vec::new();
+        for (item, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
+            let before = out.len();
+            for (k, key) in self.dictionary(copy, it).iter().flat_map(|d| d.keys.iter().enumerate()) {
+                let on: Vec<(u32, &Option<String>)> = key.on(plat).into_iter().map(|s| (s.screen, &s.platform)).collect();
+                if !on.is_empty() {
+                    let broad = self.many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
+                    out.push(Goal { item, key: Some(k), on, broad });
+                }
+            }
+            if out.len() == before {
+                let on = it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)).map(|h| (h.screen, &h.platform)).collect();
+                out.push(Goal { item, key: None, on, broad: self.is_broad(it) });
+            }
+        }
+        out
+    }
+
+    /// The covered items of `goals`, in order, and what they say of changed copy.
+    fn covered(&self, copy: &Copy, items: &[Item], goals: &[&Goal]) -> (Vec<usize>, Shown) {
+        let covers: BTreeSet<usize> = goals.iter().map(|g| g.item).collect();
+        let keys = goals.iter().filter_map(|g| Some((g.item, g.key?))).collect::<BTreeSet<_>>().into_iter().collect();
+        let file_only = goals.iter().filter(|g| g.key.is_none() && self.only_loads(copy, &items[g.item])).map(|g| g.item).collect();
+        (covers.into_iter().collect(), Shown { keys, file_only })
+    }
+
+    /// A screen that shows this row as a file only: its copy changed, and no changed key is matched to the screen.
+    fn only_loads(&self, copy: &Copy, it: &Item) -> bool {
+        self.dictionary(copy, it).is_some_and(|d| !d.same_text())
+    }
+
+    /// The way from a screen to what an item changes on it: to the call for a changed key, else to the change.
+    fn chain_on<'a>(&self, copy: &'a Copy, items: &'a [Item], shown: &Shown, i: usize, screen: u32, plat: &str) -> Option<&'a [u32]> {
+        let keys = shown.keys.iter().filter(|k| k.0 == i).map(|k| k.1);
+        let file = self.file(self.built.graph.node_file[items[i].node as usize]);
+        copy.chain(file, keys, screen, plat).or_else(|| {
+            let hits = items[i].impact.draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
+            hits.min_by_key(|h| h.chain.len()).map(|h| h.chain.as_slice())
+        })
     }
 
     /// Per platform (`ios`, `android`, `web`): a small set of screens (greedy, not always the smallest) that together
-    /// draw every changed declaration that reaches a screen on it. A hit counts only when its platform label includes
-    /// the platform, so a screen reached by one of two twin files never stands in for the other. Each entry: screen,
-    /// the platform of its hit for the first item it covers, the items it covers. A store changed only in its actions is
-    /// covered by no screen that draws it: a screen that calls each action is picked instead, first of all.
-    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions) -> Vec<(&'static str, Vec<Pick>)> {
-        let broad: Vec<bool> = items.iter().map(|it| self.is_broad(it)).collect();
+    /// draw every changed declaration that reaches a screen on it, and for a changed dictionary ask for its changed
+    /// keys. A hit counts only when its platform label includes the platform, so a screen reached by one of two twin
+    /// files never stands in for the other. Each entry: screen, the platform of its hit for the first item it covers,
+    /// the items it covers. A store changed only in its actions is covered by no screen that draws it: a screen that
+    /// calls each action is picked instead, first of all.
+    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions, copy: &Copy) -> Vec<(&'static str, Vec<Pick>)> {
         ["ios", "android", "web"]
             .into_iter()
             .map(|plat| {
+                let goals = self.goals(copy, items, actions, plat);
+                let broad: Vec<bool> = goals.iter().map(|g| g.broad).collect();
                 let mut covers: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
                 let mut hit_platform: BTreeMap<(u32, usize), Option<String>> = BTreeMap::new();
-                for (i, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
-                    for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
-                        covers.entry(h.screen).or_default().insert(i);
-                        hit_platform.insert((h.screen, i), h.platform.clone());
+                for (i, goal) in goals.iter().enumerate() {
+                    for &(screen, platform) in &goal.on {
+                        covers.entry(screen).or_default().insert(i);
+                        hit_platform.insert((screen, i), platform.clone());
                     }
                 }
                 // Broad items (many screens show them) do not drive the pick: cover the others first.
@@ -206,7 +279,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default() });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -232,12 +305,16 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default() });
+                }
+                // From goals to the items they stand for.
+                for p in &mut out {
+                    (p.covers, p.copy) = self.covered(copy, items, &p.covers.iter().map(|&i| &goals[i]).collect::<Vec<_>>());
                 }
                 // A change that reaches only layouts is covered by a picked screen one of its layouts wraps.
                 let g = &self.built.graph;
                 for (i, it) in items.iter().enumerate() {
-                    if !it.impact.draws.is_empty() || replaced(it, actions) {
+                    if !it.impact.draws.is_empty() || out.iter().any(|p| p.covers.contains(&i)) || replaced(it, actions) {
                         continue;
                     }
                     let wraps = |screen: u32| {
@@ -248,6 +325,9 @@ impl Report<'_> {
                     for p in out.iter_mut().filter(|p| wraps(p.screen)) {
                         p.covers.push(i);
                         p.covers.sort_unstable();
+                        if self.only_loads(copy, it) {
+                            p.copy.file_only.push(i);
+                        }
                     }
                 }
                 // Changes one screen covers may sit in branches that never draw together.
@@ -255,15 +335,7 @@ impl Report<'_> {
                     let chains: Vec<(usize, &[u32])> = p
                         .covers
                         .iter()
-                        .filter_map(|&i| {
-                            items[i]
-                                .impact
-                                .draws
-                                .iter()
-                                .filter(|h| h.screen == p.screen && label_has(h.platform.as_deref(), plat))
-                                .min_by_key(|h| h.chain.len())
-                                .map(|h| (i, h.chain.as_slice()))
-                        })
+                        .filter_map(|&i| Some((i, self.chain_on(copy, items, &p.copy, i, p.screen, plat)?)))
                         .collect();
                     p.splits = self.splits(seen, &chains, &[plat]);
                 }
@@ -297,7 +369,7 @@ impl Report<'_> {
             }
             let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
             left.retain(|i| !shows.contains(i));
-            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new() });
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default() });
         }
         out
     }
@@ -377,6 +449,12 @@ impl Report<'_> {
         if it.whole_file { self.file(self.built.graph.node_file[it.node as usize]).to_string() } else { self.decl_id(it.node) }
     }
 
+    fn add_keys(&self, copy: &Copy, it: &Item, row: &mut Value) {
+        if let Some(d) = self.dictionary(copy, it).filter(|d| d.reason.is_none()) {
+            row["changed_keys"] = json!(d.keys.iter().map(|k| &k.name).collect::<Vec<_>>());
+        }
+    }
+
     /// The rows of a review: one per changed declaration or whole changed file, the widest first, alike ones merged.
     fn items(&self, seen: &crate::states::Seen, starts: &[u32], changed: &[Changed], actions: &Actions) -> Vec<Item> {
         let g = &self.built.graph;
@@ -399,49 +477,59 @@ impl Report<'_> {
 
     /// The screens to open to see a change, for `--scenarios`: the ones the review picks, or only the one at `on`. With
     /// the ids of the changes that no screen draws.
-    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>, actions: &Actions) -> (Vec<crate::scenarios::Open>, Vec<String>) {
+    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>, actions: &Actions, copy: &Copy) -> (Vec<crate::scenarios::Open>, Vec<String>) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
         let items = self.items(&seen, starts, changed, actions);
-        type Open = (u32, Vec<usize>, Vec<usize>);
+        type Open = (u32, Vec<usize>, Vec<usize>, Shown);
         let picks: Vec<(&'static str, Vec<Open>)> = match on {
             None => {
-                let v = self.to_verify(&seen, &items, actions).into_iter();
-                v.map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers, p.runs)).collect())).collect()
+                let v = self.to_verify(&seen, &items, actions, copy).into_iter();
+                v.map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers, p.runs, p.copy)).collect())).collect()
             }
             Some(url) => ["ios", "android", "web"]
                 .into_iter()
                 .map(|plat| {
-                    let mut v: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                    let at = |screen: u32| g.screens[screen as usize].url == url || g.screens[screen as usize].id == url;
+                    let mut goals = self.goals(copy, &items, actions, plat);
+                    // A dictionary whose keys are asked for elsewhere is still loaded here.
+                    for (item, it) in items.iter().enumerate() {
+                        if self.only_loads(copy, it) && !goals.iter().any(|x| x.item == item && x.on.iter().any(|h| at(h.0))) {
+                            let on = it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)).map(|h| (h.screen, &h.platform)).collect();
+                            goals.push(Goal { item, key: None, on, broad: false });
+                        }
+                    }
+                    let mut v: BTreeMap<u32, Vec<&Goal>> = BTreeMap::new();
                     let mut runs: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
                     for (i, a) in actions.list.iter().enumerate() {
-                        for h in a.hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
-                            let s = &g.screens[h.screen as usize];
+                        for h in a.hits.iter().filter(|h| label_has(h.platform.as_deref(), plat) && at(h.screen)) {
                             let of = runs.entry(h.screen).or_default();
-                            if (s.url == url || s.id == url) && !of.contains(&i) {
+                            if !of.contains(&i) {
                                 of.push(i);
                                 v.entry(h.screen).or_default();
                             }
                         }
                     }
-                    for (i, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
-                        for h in it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)) {
-                            let s = &g.screens[h.screen as usize];
-                            let of = v.entry(h.screen).or_default();
-                            if (s.url == url || s.id == url) && !of.contains(&i) {
-                                of.push(i);
+                    for goal in &goals {
+                        for h in &goal.on {
+                            if at(h.0) {
+                                v.entry(h.0).or_default().push(goal);
                             }
                         }
                     }
                     // One URL shown in several tab stacks is one screen to open.
-                    let open = v.into_iter().map(|(s, covers)| (s, covers, runs.remove(&s).unwrap_or_default()));
-                    (plat, open.filter(|x| !x.1.is_empty() || !x.2.is_empty()).take(1).collect())
+                    let one = v.into_iter().take(1).map(|(screen, goals)| {
+                        let (covers, shown) = self.covered(copy, &items, &goals);
+                        (screen, covers, runs.remove(&screen).unwrap_or_default(), shown)
+                    });
+                    (plat, one.collect())
                 })
                 .collect(),
         };
+        let file_of = |i: usize| self.file(g.node_file[items[i].node as usize]);
         let mut out: Vec<crate::scenarios::Open> = Vec::new();
         for (plat, list) in picks {
-            for (screen, covers, runs) in list {
+            for (screen, covers, runs, shown) in list {
                 let (mut ids, mut changes, mut chains) = (Vec::new(), Vec::new(), Vec::new());
                 let shortest = |draws: &[waterline_core::Hit]| {
                     let hits = draws.iter().filter(|h| h.screen == screen && label_has(h.platform.as_deref(), plat));
@@ -452,7 +540,7 @@ impl Report<'_> {
                     if it.whole_file {
                         ids.push(self.row_id(it));
                         changes.push(it.members.clone());
-                        chains.push(shortest(&it.impact.draws).unwrap_or_default());
+                        chains.push(self.chain_on(copy, &items, &shown, i, screen, plat).map(<[u32]>::to_vec).unwrap_or_default());
                         continue;
                     }
                     // Declarations in one row can hang on different tests, so each keeps its own chain.
@@ -469,7 +557,8 @@ impl Report<'_> {
                     changes.push(hit.map(|h| vec![a.callers[h.caller].node]).unwrap_or_default());
                     chains.push(hit.map(|h| h.chain.clone()).unwrap_or_default());
                 }
-                match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains) {
+                let copy_text = copy.shown_text(self, &shown, screen, plat, &file_of);
+                match out.iter_mut().find(|o| o.screen == screen && o.changes == changes && o.chains == chains && o.copy_text == copy_text) {
                     Some(o) => o.platforms.push(plat),
                     None => out.push(crate::scenarios::Open {
                         screen,
@@ -477,25 +566,40 @@ impl Report<'_> {
                         covers: ids,
                         changes,
                         chains,
+                        copy_text,
+                        copy: copy.shown_json(self, &shown, screen, plat, &file_of),
+                        callers: copy.callers(&shown, screen, plat, &file_of),
+                        languages: copy.languages(&shown, &file_of),
+                        file_only: shown.file_only.iter().map(|&i| self.row_id(&items[i])).collect(),
                     }),
                 }
             }
         }
         let none = items
             .iter()
-            .filter(|it| it.impact.draws.is_empty() && !replaced(it, actions))
+            .filter(|it| it.impact.draws.is_empty() && !replaced(it, actions) && self.dictionary(copy, it).is_none_or(|d| d.screens() == 0))
             .flat_map(|it| if it.whole_file { vec![self.row_id(it)] } else { it.members.iter().map(|&n| self.decl_id(n)).collect() })
             .chain(actions.gaps(self))
             .collect();
         (out, none)
     }
 
-    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, extra: &crate::report::Extras) {
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, copy: &Copy, extra: &crate::report::Extras) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
         let actions = &extra.actions;
         let items = self.items(&seen, starts, changed, actions);
-        let verify = self.to_verify(&seen, &items, actions);
+        let verify = self.to_verify(&seen, &items, actions, copy);
+        let file_of = |i: usize| self.file(g.node_file[items[i].node as usize]);
+        // What a picked screen says of changed copy.
+        let add_copy = |v: &mut Value, p: &Pick, plat: &str| {
+            if !p.copy.keys.is_empty() {
+                v["copy"] = copy.shown_json(self, &p.copy, p.screen, plat, &file_of);
+            }
+            if !p.copy.file_only.is_empty() {
+                v["file_only"] = json!(p.copy.file_only.iter().map(|&i| self.row_id(&items[i])).collect::<Vec<_>>());
+            }
+        };
         // Why: the shortest chain on the screen picked to check it, so the report shows the path the reviewer opens.
         // The native set first, then web.
         let checked_on = |i: usize| verify.iter().flat_map(|(_, picks)| picks).find(|p| p.covers.contains(&i)).map(|p| p.screen);
@@ -536,6 +640,7 @@ impl Report<'_> {
                 if self.is_broad(it) {
                     row["broad"] = json!(true);
                 }
+                self.add_keys(copy, it, &mut row);
                 row
             };
             let v = json!({
@@ -555,6 +660,7 @@ impl Report<'_> {
                     if !p.splits.is_empty() {
                         v["states"] = self.splits_json(&items, p, true);
                     }
+                    add_copy(&mut v, p, plat);
                     v
                 }).collect()))).collect::<serde_json::Map<String, Value>>(),
                 "verify_same": same_on_all(&verify),
@@ -565,6 +671,9 @@ impl Report<'_> {
                 "skipped": skipped.len(),
             });
             let mut v = v;
+            if copy.is_open() {
+                v["copy_to_verify"] = copy.open_json(self);
+            }
             extra.add_json(self, &mut v, true);
             println!("{}", serde_json::to_string(&v).unwrap());
             return;
@@ -599,6 +708,7 @@ impl Report<'_> {
                     if self.is_broad(it) {
                         row["broad"] = json!(true);
                     }
+                    self.add_keys(copy, it, &mut row);
                     if all {
                         let screens = |hs: &[waterline_core::Hit]| hs.iter().map(|h| self.screen_json(h.screen)).collect::<Vec<_>>();
                         row["screens"] = json!({
@@ -628,6 +738,7 @@ impl Report<'_> {
                             if !p.splits.is_empty() {
                                 v["states"] = self.splits_json(&items, p, false);
                             }
+                            add_copy(&mut v, p, plat);
                             v
                         })
                         .collect();
@@ -660,6 +771,9 @@ impl Report<'_> {
                 "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
             });
             let mut v = v;
+            if copy.is_open() {
+                v["copy_to_verify"] = copy.open_json(self);
+            }
             extra.add_json(self, &mut v, false);
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
             return;
@@ -667,7 +781,8 @@ impl Report<'_> {
 
         println!("{}", self.b(&crate::scope::head(changed.len(), skipped.len(), left, base)));
         let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some("imports or comments only")).collect();
-        let reaches = |it: &Item| !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
+        let asked_on = |it: &Item| self.dictionary(copy, it).map_or(0, |d| d.screens());
+        let reaches = |it: &Item| asked_on(it) > 0 || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
         let none: Vec<&Item> = items.iter().filter(|it| !reaches(it) && it.impact.layouts.is_empty()).collect();
         if !reach.is_empty() {
@@ -698,7 +813,17 @@ impl Report<'_> {
             } else {
                 println!("  {}  {}{}", self.item_name(it.node), self.d(&self.item_at(it.node)), self.broad_tag(it));
             }
+            if r.draws.is_empty() && asked_on(it) > 0 {
+                what[0] = format!("not imported by a screen; calls that may ask for its changed keys are on {}", plural(asked_on(it), "screen"));
+            }
             println!("    {}", what.join(", "));
+            if let Some(d) = self.dictionary(copy, it).filter(|d| d.reason.is_none()) {
+                let mut names: Vec<String> = d.keys.iter().take(8).map(|k| k.name.clone()).collect();
+                if d.keys.len() > 8 {
+                    names.push(format!("+{}", d.keys.len() - 8));
+                }
+                println!("    {}", if names.is_empty() { "no changed text: only its format or order".into() } else { format!("changed keys: {}", names.join(", ")) });
+            }
             if let Some(h) = why(i) {
                 println!("    why: {}  {}", self.screen_label(h.screen), self.d(&self.hops_text(&h.chain)));
             }
@@ -708,7 +833,7 @@ impl Report<'_> {
         }
         if verify.iter().any(|(_, picks)| !picks.is_empty()) {
             // Platforms with the same set share a line.
-            let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone())).collect::<Vec<_>>();
+            let key = |picks: &'_ [Pick]| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone(), p.copy.clone())).collect::<Vec<_>>();
             let mut sets: Vec<(Vec<&str>, &Vec<Pick>)> = Vec::new();
             for (plat, picks) in &verify {
                 match sets.iter_mut().find(|(_, p)| key(p) == key(picks)) {
@@ -721,9 +846,15 @@ impl Report<'_> {
             let states = verify.iter().any(|(_, picks)| picks.iter().any(|p| !p.splits.is_empty()));
             let in_states = if states { ", some in more than one state" } else { "" };
             let what = if actions.has_gaps() { "some of the changes" } else { "the changes that reach a screen" };
-            println!("\n{}", self.b(&format!("What to check: {} {what}{in_states}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
-            for (names, picks) in sets {
-                let label = if names.len() == verify.len() { "all platforms".to_string() } else { names.join(", ") };
+            let unsure = verify.iter().any(|(plat, picks)| picks.iter().any(|p| copy.is_unsure(&p.copy, p.screen, plat, &file_of)));
+            let but = match (copy.is_open(), unsure) {
+                (true, _) => ", but not all changed copy",
+                (_, true) => ", some changed copy only maybe",
+                _ => "",
+            };
+            println!("\n{}", self.b(&format!("What to check: {} {what}{in_states}{but}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
+            for (names_of, picks) in sets {
+                let label = if names_of.len() == verify.len() { "all platforms".to_string() } else { names_of.join(", ") };
                 let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
                 println!("  {label}: {}", screens.join(", "));
                 for p in picks {
@@ -731,6 +862,9 @@ impl Report<'_> {
                     let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", labels[&i], self.broad_tag(&items[i]))).collect();
                     if !names.is_empty() {
                         println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                    }
+                    for line in copy.shown_text(self, &p.copy, p.screen, names_of[0], &file_of) {
+                        println!("      {line}");
                     }
                     for &a in &p.runs {
                         println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));
@@ -755,11 +889,12 @@ impl Report<'_> {
                 }
             }
         }
+        copy.open_text(self);
         if !none.is_empty() || !quiet.is_empty() {
             println!("\n{}", self.b("Reaches no screen"));
             for it in &none {
                 let r = &it.impact;
-                let why = if !r.types.is_empty() { format!("types only, {}", plural(r.types.len(), "screen")) } else { "not used by a screen".into() };
+                let why = if !r.types.is_empty() { format!("types only, {}", plural(r.types.len(), "screen")) } else if self.built.loose.contains(&g.node_file[it.node as usize]) { "nothing imports it: loaded at run time, or not used".into() } else { "not used by a screen".into() };
                 if it.members.len() > 1 && !it.whole_file {
                     let f = self.short(self.file(g.node_file[it.node as usize]));
                     let n = format!("{} declarations: {}", it.members.len(), self.member_names(it));
@@ -785,8 +920,8 @@ fn replaced(it: &Item, actions: &Actions) -> bool {
 
 /// All three platforms list the same screens and none is platform-limited: read one list.
 fn same_on_all(verify: &[(&str, Vec<Pick>)]) -> bool {
-    let key = |picks: &Vec<Pick>| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone())).collect::<Vec<_>>();
-    verify.iter().all(|(_, picks)| key(picks) == key(&verify[0].1) && picks.iter().all(|p| p.platform.is_none()))
+    let same = |a: &[Pick], b: &[Pick]| a.iter().map(Pick::key).eq(b.iter().map(Pick::key));
+    verify.iter().all(|(_, picks)| same(picks, &verify[0].1) && picks.iter().all(|p| p.platform.is_none()))
 }
 
 /// When a row's change runs: `render` when any screen draws it, else `unknown` when one may, else `later`; None when

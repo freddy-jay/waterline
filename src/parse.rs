@@ -495,7 +495,7 @@ pub fn static_string(e: &Expression) -> Option<String> {
     }
 }
 
-fn cooked(q: &TemplateElement) -> String {
+pub fn cooked(q: &TemplateElement) -> String {
     q.value.cooked.map_or_else(|| q.value.raw.to_string(), js)
 }
 
