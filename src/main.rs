@@ -16,6 +16,7 @@ mod init;
 mod lookalikes;
 mod parse;
 mod playwright;
+mod props;
 mod reads_source;
 mod refresh;
 mod report;
@@ -419,6 +420,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         diff_dirs.extend(sys.dirs());
     }
     let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
+    // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
     let (touched, mut left) = match &since {
         Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs)?,
@@ -650,8 +652,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         Default::default()
     };
+    // Which screens pass the props an edit needs: only a diff says what was edited.
+    let props = match &since {
+        Some(mb) if cli.scenarios || cli.review || cli.compact => props::find(&rep, &starts, mb),
+        _ => Default::default(),
+    };
     if cli.scenarios {
-        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref(), &actions, &copy);
+        let (mut opens, uncovered) = rep.to_open(&starts, &changed, cli.on.as_deref(), &actions, &copy, &props);
         if let Some(url) = &cli.on {
             opens = scenarios::only(&rep, url, opens)?;
         }
@@ -694,13 +701,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     if cli.review || cli.compact {
         let base = match &diff_arg {
-            Some(b) => {
-                let m = diff::git(&root, &["merge-base", b, "HEAD"]).unwrap_or_else(|_| b.clone());
-                Some((b.clone(), m))
-            }
+            Some(b) => since.clone().map(|m| (b.clone(), m)),
             None => None,
         };
-        rep.review(&starts, &changed, &skipped, left, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &copy, &extra);
+        rep.review(&starts, &changed, &skipped, left, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &copy, &props, &extra);
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {

@@ -8,6 +8,7 @@ use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, WHOLE, label_has};
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
+use crate::props::{Part, Parts, Props, Sure};
 use crate::report::{BUILD, Changed, Report, SCHEMA, Skipped, VERSION};
 use crate::scope::Left;
 use crate::translations::{Copy, Shown};
@@ -35,16 +36,28 @@ struct Pick {
     splits: Vec<crate::states::Split>,
     /// For changed dictionaries: the changed keys it is picked for (see `translations`).
     copy: Shown,
+    /// For an edit that only some callers show: the item, and what this screen's call says (see `props`).
+    passes: Vec<Passes>,
+}
+
+#[derive(PartialEq)]
+struct Passes {
+    item: usize,
+    component: String,
+    props: Vec<String>,
+    sure: Sure,
+    at: Option<(String, u32)>,
 }
 
 impl Pick {
     /// Two picks with the same key say the same.
-    fn key(&self) -> (u32, &[usize], &[usize], &Shown) {
-        (self.screen, &self.covers, &self.runs, &self.copy)
+    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes]) {
+        (self.screen, &self.covers, &self.runs, &self.copy, &self.passes)
     }
 }
 
-/// One thing a screen must show to cover an item: the item itself, or one changed key of a dictionary.
+/// One thing a screen must show to cover an item: the item itself, one changed key of a dictionary, or one edit that
+/// shows only where a caller passes some prop.
 struct Goal<'a> {
     item: usize,
     key: Option<usize>,
@@ -196,8 +209,10 @@ impl Report<'_> {
     }
 
     /// What to show on a platform: each item, and for a dictionary each changed key a call asks for in its place. A
-    /// dictionary with no such key there stays one goal: any screen that loads it.
-    fn goals<'a>(&self, copy: &'a Copy, items: &'a [Item], actions: &Actions, plat: &str) -> Vec<Goal<'a>> {
+    /// dictionary with no such key there stays one goal: any screen that loads it. An edit that shows only where a caller
+    /// passes some prop is a goal of its own, on the screens that show it best. When a row has no other edit, a screen
+    /// that misses them all does not cover it, as long as another screen may show one.
+    fn goals<'a>(&self, copy: &'a Copy, items: &'a [Item], actions: &Actions, props: &Props, plat: &str) -> Vec<Goal<'a>> {
         let mut out = Vec::new();
         for (item, it) in items.iter().enumerate().filter(|(_, it)| !replaced(it, actions)) {
             let before = out.len();
@@ -209,8 +224,27 @@ impl Report<'_> {
                 }
             }
             if out.len() == before {
-                let on = it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)).map(|h| (h.screen, &h.platform)).collect();
-                out.push(Goal { item, key: None, on, broad: self.is_broad(it) });
+                let mut on: Vec<(u32, &Option<String>)> = it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)).map(|h| (h.screen, &h.platform)).collect();
+                let many = |on: &[(u32, &Option<String>)]| self.many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
+                let of = props_of(props, it);
+                let best: Vec<(Sure, Vec<_>)> = of
+                    .iter()
+                    .flat_map(|p| &p.parts)
+                    .map(|p| (p.best(plat), p))
+                    .filter(|(best, _)| *best > Sure::No)
+                    .map(|(best, p)| (best, on.iter().copied().filter(|h| p.on(h.0, plat).sure == best).collect()))
+                    .collect();
+                let only = of.len() == it.members.len() && of.iter().all(|p| p.only) && best.iter().any(|b| !b.1.is_empty());
+                if only {
+                    on.retain(|h| best.iter().any(|b| b.1.contains(h)));
+                }
+                let broad = if only { many(&on) } else { self.is_broad(it) };
+                out.push(Goal { item, key: None, on, broad });
+                // Not worth a screen of its own when no caller is known to pass it.
+                for (_, on) in best.into_iter().filter(|(sure, on)| *sure >= Sure::Value && !on.is_empty()) {
+                    let broad = many(&on);
+                    out.push(Goal { item, key: None, on, broad });
+                }
             }
         }
         out
@@ -245,11 +279,11 @@ impl Report<'_> {
     /// files never stands in for the other. Each entry: screen, the platform of its hit for the first item it covers,
     /// the items it covers. A store changed only in its actions is covered by no screen that draws it: a screen that
     /// calls each action is picked instead, first of all.
-    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions, copy: &Copy) -> Vec<(&'static str, Vec<Pick>)> {
+    fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions, copy: &Copy, props: &Props) -> Vec<(&'static str, Vec<Pick>)> {
         ["ios", "android", "web"]
             .into_iter()
             .map(|plat| {
-                let goals = self.goals(copy, items, actions, plat);
+                let goals = self.goals(copy, items, actions, props, plat);
                 let broad: Vec<bool> = goals.iter().map(|g| g.broad).collect();
                 let mut covers: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
                 let mut hit_platform: BTreeMap<(u32, usize), Option<String>> = BTreeMap::new();
@@ -259,6 +293,12 @@ impl Report<'_> {
                         hit_platform.insert((screen, i), platform.clone());
                     }
                 }
+                // Props the edits also read, and the screens that pass them: they break ties.
+                let more: Vec<(usize, &Part)> =
+                    items.iter().enumerate().flat_map(|(i, it)| props_of(props, it).into_iter().flat_map(|p| &p.more).map(move |p| (i, p))).collect();
+                let passes_more = |screen: u32, left: &BTreeSet<usize>| {
+                    more.iter().filter(|(i, p)| left.iter().any(|&g| goals[g].item == *i) && p.on(screen, plat).sure >= Sure::Value).count()
+                };
                 // Broad items (many screens show them) do not drive the pick: cover the others first.
                 let mut left: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| !broad[i]).collect();
                 let mut out = self.callers_to_open(actions, plat, &covers, &mut left);
@@ -267,7 +307,7 @@ impl Report<'_> {
                 }
                 while !left.is_empty() {
                     let Some((&s, set)) =
-                        covers.iter().max_by_key(|(s, c)| (c.intersection(&left).count(), std::cmp::Reverse(**s)))
+                        covers.iter().max_by_key(|(s, c)| (c.intersection(&left).count(), passes_more(**s, &left), std::cmp::Reverse(**s)))
                     else {
                         break;
                     };
@@ -279,7 +319,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -293,7 +333,7 @@ impl Report<'_> {
                 }
                 while !rest.is_empty() {
                     let Some((&s, set)) =
-                        covers.iter().max_by_key(|(s, c)| (c.intersection(&rest).count(), std::cmp::Reverse(**s)))
+                        covers.iter().max_by_key(|(s, c)| (c.intersection(&rest).count(), passes_more(**s, &rest), std::cmp::Reverse(**s)))
                     else {
                         break;
                     };
@@ -305,7 +345,7 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
                 }
                 // From goals to the items they stand for.
                 for p in &mut out {
@@ -339,6 +379,18 @@ impl Report<'_> {
                         .collect();
                     p.splits = self.splits(seen, &chains, &[plat]);
                 }
+                // What each pick's calls say of the edits it covers.
+                for p in &mut out {
+                    for &i in &p.covers {
+                        for part in props_of(props, &items[i]).into_iter().flat_map(|x| &x.parts) {
+                            let n = part.on(p.screen, plat);
+                            if n.sure == part.best(plat) {
+                                let at = n.at.map(|(f, l)| (f.to_string(), l));
+                                p.passes.push(Passes { item: i, component: n.component.to_string(), props: n.props.to_vec(), sure: n.sure, at });
+                            }
+                        }
+                    }
+                }
                 (plat, out)
             })
             .collect()
@@ -369,7 +421,7 @@ impl Report<'_> {
             }
             let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
             left.retain(|i| !shows.contains(i));
-            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default() });
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
         }
         out
     }
@@ -412,6 +464,33 @@ impl Report<'_> {
         let side = |v: &[(usize, u32)]| v.iter().map(|&(i, l)| format!("{} ({f}:{l})", labels[&i])).collect::<Vec<_>>().join(", ");
         let test = if s.test.chars().count() > 40 { format!("{}…", s.test.chars().take(39).collect::<String>()) } else { s.test.clone() };
         format!("{} when {test} ({f}:{}); {} otherwise", side(&s.yes), s.line, side(&s.no))
+    }
+
+    /// What a pick's calls pass to the changed components, as JSON.
+    fn passes_json(&self, items: &[Item], p: &Pick) -> Value {
+        Value::Array(
+            p.passes
+                .iter()
+                .map(|n| {
+                    json!({
+                        "id": self.row_id(&items[n.item]), "component": n.component, "with": n.props, "shown": n.sure.name(),
+                        "file": n.at.as_ref().map(|a| &a.0), "line": n.at.as_ref().map(|a| a.1),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// `passes warning to Field (app/profile.tsx:2)`
+    fn passes_text(&self, n: &Passes) -> String {
+        let (c, with) = (&n.component, n.props.join(", "));
+        let at = n.at.as_ref().map(|(f, l)| format!(" ({}:{l})", self.short(f))).unwrap_or_default();
+        match n.sure {
+            Sure::Yes => format!("an edit shows only with {with}: this screen's {c} has it{at}"),
+            Sure::Value => format!("an edit shows only with {with}: this screen's {c} is given it, with a value the source does not tell{at}"),
+            Sure::Unknown => format!("an edit shows only with {with}: not known whether this screen's {c} has it{at}"),
+            Sure::No => format!("an edit shows only with {with}: no screen found whose {c} has it"),
+        }
     }
 
     fn layout_json(&self, l: &LayoutHit) -> Value {
@@ -477,21 +556,22 @@ impl Report<'_> {
 
     /// The screens to open to see a change, for `--scenarios`: the ones the review picks, or only the one at `on`. With
     /// the ids of the changes that no screen draws.
-    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>, actions: &Actions, copy: &Copy) -> (Vec<crate::scenarios::Open>, Vec<String>) {
+    pub(crate) fn to_open(&self, starts: &[u32], changed: &[Changed], on: Option<&str>, actions: &Actions, copy: &Copy, props: &Props) -> (Vec<crate::scenarios::Open>, Vec<String>) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
         let items = self.items(&seen, starts, changed, actions);
         type Open = (u32, Vec<usize>, Vec<usize>, Shown);
         let picks: Vec<(&'static str, Vec<Open>)> = match on {
             None => {
-                let v = self.to_verify(&seen, &items, actions, copy).into_iter();
+                let v = self.to_verify(&seen, &items, actions, copy, props).into_iter();
                 v.map(|(p, v)| (p, v.into_iter().map(|p| (p.screen, p.covers, p.runs, p.copy)).collect())).collect()
             }
             Some(url) => ["ios", "android", "web"]
                 .into_iter()
                 .map(|plat| {
                     let at = |screen: u32| g.screens[screen as usize].url == url || g.screens[screen as usize].id == url;
-                    let mut goals = self.goals(copy, &items, actions, plat);
+                    // The screen is given, so every change it draws counts, whatever its calls pass.
+                    let mut goals = self.goals(copy, &items, actions, &Props::default(), plat);
                     // A dictionary whose keys are asked for elsewhere is still loaded here.
                     for (item, it) in items.iter().enumerate() {
                         if self.only_loads(copy, it) && !goals.iter().any(|x| x.item == item && x.on.iter().any(|h| at(h.0))) {
@@ -584,12 +664,12 @@ impl Report<'_> {
         (out, none)
     }
 
-    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, copy: &Copy, extra: &crate::report::Extras) {
+    pub fn review(&self, starts: &[u32], changed: &[Changed], skipped: &[Skipped], left: Left, base: Option<(&str, &str)>, as_json: bool, all: bool, compact: bool, copy: &Copy, props: &Props, extra: &crate::report::Extras) {
         let g = &self.built.graph;
         let seen = crate::states::Seen::new(self);
         let actions = &extra.actions;
         let items = self.items(&seen, starts, changed, actions);
-        let verify = self.to_verify(&seen, &items, actions, copy);
+        let verify = self.to_verify(&seen, &items, actions, copy, props);
         let file_of = |i: usize| self.file(g.node_file[items[i].node as usize]);
         // What a picked screen says of changed copy.
         let add_copy = |v: &mut Value, p: &Pick, plat: &str| {
@@ -661,6 +741,9 @@ impl Report<'_> {
                         v["states"] = self.splits_json(&items, p, true);
                     }
                     add_copy(&mut v, p, plat);
+                    if !p.passes.is_empty() {
+                        v["passes"] = self.passes_json(&items, p);
+                    }
                     v
                 }).collect()))).collect::<serde_json::Map<String, Value>>(),
                 "verify_same": same_on_all(&verify),
@@ -739,6 +822,9 @@ impl Report<'_> {
                                 v["states"] = self.splits_json(&items, p, false);
                             }
                             add_copy(&mut v, p, plat);
+                            if !p.passes.is_empty() {
+                                v["passes"] = self.passes_json(&items, p);
+                            }
                             v
                         })
                         .collect();
@@ -833,10 +919,9 @@ impl Report<'_> {
         }
         if verify.iter().any(|(_, picks)| !picks.is_empty()) {
             // Platforms with the same set share a line.
-            let key = |picks: &'_ [Pick]| picks.iter().map(|p| (p.screen, p.covers.clone(), p.runs.clone(), p.copy.clone())).collect::<Vec<_>>();
             let mut sets: Vec<(Vec<&str>, &Vec<Pick>)> = Vec::new();
             for (plat, picks) in &verify {
-                match sets.iter_mut().find(|(_, p)| key(p) == key(picks)) {
+                match sets.iter_mut().find(|(_, p)| p.iter().map(Pick::key).eq(picks.iter().map(Pick::key))) {
                     Some((names, _)) => names.push(plat),
                     None => sets.push((vec![plat], picks)),
                 }
@@ -865,6 +950,9 @@ impl Report<'_> {
                     }
                     for line in copy.shown_text(self, &p.copy, p.screen, names_of[0], &file_of) {
                         println!("      {line}");
+                    }
+                    for n in &p.passes {
+                        println!("      {}", self.passes_text(n));
                     }
                     for &a in &p.runs {
                         println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));
@@ -922,6 +1010,11 @@ fn replaced(it: &Item, actions: &Actions) -> bool {
 fn same_on_all(verify: &[(&str, Vec<Pick>)]) -> bool {
     let same = |a: &[Pick], b: &[Pick]| a.iter().map(Pick::key).eq(b.iter().map(Pick::key));
     verify.iter().all(|(_, picks)| same(picks, &verify[0].1) && picks.iter().all(|p| p.platform.is_none()))
+}
+
+/// What is known of the edits to each declaration of a row (see `props`); nothing for a whole file.
+fn props_of<'p>(props: &'p Props, it: &Item) -> Vec<&'p Parts> {
+    if it.whole_file { Vec::new() } else { it.members.iter().filter_map(|&n| props.of(n)).collect() }
 }
 
 /// When a row's change runs: `render` when any screen draws it, else `unknown` when one may, else `later`; None when
