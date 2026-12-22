@@ -240,6 +240,40 @@ fn changes_inherited_from_a_shared_fork_do_not_count() {
     std::fs::remove_dir_all(&main).unwrap();
 }
 
+/// Screens and layouts that only the inherited work draws are not shared by the two branches: neither changed them
+/// after the fork.
+#[test]
+fn inherited_screens_and_layouts_are_not_shared() {
+    let main = temp_repo("conflicts-fork-screens");
+    git(&main, &["checkout", "-q", "-b", "shared"]);
+    // Header is drawn by the root layout, About by its own screen.
+    edit(&main, "src/components/ui/Header.tsx", "return", "void 0;\n  return");
+    edit(&main, "src/screens/About.tsx", "return", "void 0;\n  return");
+    git(&main, &["commit", "-qam", "shared work"]);
+    git(&main, &["checkout", "-q", "main"]);
+    let [x, y] = ["x", "y"].map(|b| {
+        let dir = main.with_extension(b);
+        let _ = std::fs::remove_dir_all(&dir);
+        git(&main, &["worktree", "add", "-q", "-b", b, dir.to_str().unwrap(), "shared"]);
+        // New code nothing draws yet.
+        std::fs::write(dir.join(format!("src/components/{b}.ts")), format!("export const {b} = 1;\n")).unwrap();
+        dir
+    });
+    let (v, _) = run_in(&x, &["--conflicts", "--diff", "main", "--mine"]);
+    assert_eq!(v["sets"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["conflicts"], serde_json::json!([]));
+
+    // Both change About after the fork: that is shared again.
+    edit(&x, "src/screens/About.tsx", "void 0", "void 1");
+    edit(&y, "src/screens/About.tsx", "void 0", "void 2");
+    let (v, _) = run_in(&x, &["--conflicts", "--diff", "main", "--mine"]);
+    assert_eq!(v["conflicts"][0]["kind"], "same", "{v}");
+    for d in [&x, &y] {
+        git(&main, &["worktree", "remove", "--force", d.to_str().unwrap()]);
+    }
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
 /// A component the root layout mounts on web and a screen under that layout are checked together.
 #[test]
 fn a_layout_and_a_screen_it_wraps_share_screens() {
