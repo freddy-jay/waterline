@@ -288,14 +288,17 @@ impl<'a> Builder<'a> {
 
     /// The platforms an import of `spec` that resolved to `target` runs the target on: a platform file named without
     /// its suffix (`./x` to `x.web.tsx`) is for that platform, a plain file with twins is for what they leave. A spec
-    /// that names the platform file (`./x.web`) is no limit: the importer runs it wherever the importer runs. 0: no
-    /// platform (a plain file its twins shadow: types only).
+    /// that names the platform file (`./x.web`) or the exact file (`./x.tsx` to `x.tsx`) is no limit: the importer runs
+    /// it wherever the importer runs. 0: no platform (a plain file its twins shadow: types only).
     fn res_mask(&self, spec: &str, target: &str) -> u8 {
+        let tail = spec.rsplit('/').next().unwrap_or(spec);
+        if target.rsplit('/').next() == Some(tail) {
+            return ALL;
+        }
         if self.shadowed.contains(target) {
             return 0;
         }
         if let Some(p) = platform_of(target) {
-            let tail = spec.rsplit('/').next().unwrap_or(spec);
             let tail = CODE_EXT.iter().find_map(|e| tail.strip_suffix(&format!(".{e}"))).unwrap_or(tail);
             if tail.ends_with(&format!(".{p}")) {
                 return ALL;

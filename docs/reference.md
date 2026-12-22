@@ -1044,7 +1044,8 @@ handles the remaining platforms.
 | `index.ios.tsx` and `index.android.tsx` | Web |
 | `index.native.tsx` and `index.web.tsx` | Types only |
 
-An explicit import like `./x.web` runs wherever the importer runs. Route suffixes restrict the route itself.
+An explicit import like `./x.web` runs wherever the importer runs. An import that names an existing file with its
+extension (`./x.tsx`) loads only that file, also wherever the importer runs. Route suffixes restrict the route itself.
 Waterline recognizes `Platform.select` and simple `Platform.OS` comparisons (including constants) inside
 `if`, ternaries and `&&`. It doesn't infer platform limits from early returns or screen widths.
 

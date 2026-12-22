@@ -14,7 +14,8 @@
 
 ## Boundary tests
 - **missing_local**: `./nope` returns empty and `is_local` is true.
-- **explicit_extension**: `./Foo.tsx` and `./Foo.js` (TS ESM style) both find `Foo.tsx`.
+- **explicit_extension**: `./Foo.tsx` and `./Foo.js` (TS ESM style) both find `Foo.tsx`, and only it when `Foo.web.tsx` is
+  there too and the import names `Foo.tsx`.
 
 ## Behavior tests
 - **tsconfig_paths**: a fixture with `paths: {"@/*": ["./src/*"]}` and an `extends` that does not exist still resolves `@/x`.

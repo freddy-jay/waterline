@@ -123,8 +123,12 @@ impl<'c> Resolver<'c> {
                 let exists = self.files.contains(&base) || self.cfg.root.join(&base).is_file();
                 return if exists { vec![base] } else { Vec::new() };
             }
-            // TS ESM style `./Foo.js` names `Foo.ts`; `./Foo.tsx` names itself.
             if CODE_EXT.contains(&e.as_str()) {
+                // `./Foo.tsx` names that one file, never `Foo.web.tsx`.
+                if self.files.contains(&base) {
+                    return vec![base];
+                }
+                // TS ESM style: `./Foo.js` names `Foo.ts`.
                 base.truncate(base.len() - e.len() - 1);
             }
         }
