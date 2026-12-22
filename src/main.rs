@@ -99,6 +99,7 @@ struct Cli {
     compare: bool,
     /// With --json: minified, no chains: per change its reach, the screens to check per platform, what is not
     /// covered, and ids (`file:name`) that `waterline <id>` takes to show the chains. For --review, --diff or files.
+    /// With --impact: what the change reaches and uses directly, the tests to run, and a count for each part left out.
     #[arg(long, requires = "json", conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "fail_over", "all"])]
     compact: bool,
     /// Compare change sets (one per agent): every git worktree with changes against the base (--diff BASE, default
@@ -160,7 +161,7 @@ struct Cli {
     /// endpoint, webhook or worker, or --diff): what could break, who would notice, how to verify it, and what it
     /// depends on, each marked confirmed, inferred or unknown. Reads the database and entry points in `[system]` of
     /// waterline.toml, or finds them itself when there is none (Supabase, Cloudflare Workers, Netlify). Works with --json and --all.
-    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare"])]
+    #[arg(long, conflicts_with_all = ["review", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare"])]
     impact: bool,
     /// Plan how to check a change: a short list of visits, each a screen, a window width where its layout switches, a
     /// language, a role, a state and extreme values to type, with the source line behind each. Starts nothing. With
@@ -632,13 +633,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
         };
         let imp = system::impact::find(&rep, &starts, guards);
         if cli.json {
+            let changed = serde_json::json!(changed.iter().map(|c| serde_json::json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>());
+            if cli.compact {
+                println!("{}", system::impact::compact::json(&rep, &imp, changed, skipped.len()));
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut v = system::impact::json(&rep, &imp);
             if let Some(a) = actions.json(&rep, false) {
                 v["actions"] = a;
             }
             v["schema"] = serde_json::json!(report::SCHEMA);
             v["waterline"] = serde_json::json!(report::VERSION);
-            v["changed"] = serde_json::json!(changed.iter().map(|c| serde_json::json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>());
+            v["changed"] = changed;
             v["skipped"] = serde_json::json!(skipped.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
         } else {

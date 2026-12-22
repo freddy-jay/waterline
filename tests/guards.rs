@@ -151,5 +151,8 @@ fn impact_runs_the_guard_with_the_configured_command() {
     assert_eq!(v["verify"]["guards"]["matched"][0]["matches"], json!([at("app/about.tsx", 2, "added")]));
     assert_eq!(v["verify"]["tests"], json!([]));
     assert_eq!(v["verify"]["run"], json!([{ "command": "pnpm test test/settings.test.ts", "files": ["test/settings.test.ts"] }]));
+    let (c, _) = run_in(&dir, &["--impact", "--diff", "main", "--compact"]);
+    assert_eq!(c["verify"]["guards"], v["verify"]["guards"]);
+    assert_eq!(c["verify"]["run"], json!([{ "command": "pnpm test test/settings.test.ts" }]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
