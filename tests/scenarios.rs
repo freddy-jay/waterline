@@ -485,3 +485,128 @@ fn maestro_flows_say_which_setting_a_link_needs() {
     assert!(flow.contains("needs-setup") && !said.contains("set scheme"), "{flow}{said}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A visit as a line: `320: A, B if mode === 'loud', !wide`, with `?` for each visit it might share. Then a line per
+/// change without one: `no visit: C`.
+fn apart(tag: &str, platforms: &str, head: &str, body: &str) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("waterline-apart-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+    write("package.json", r#"{"name":"example","dependencies":{"expo-router":"*","react-native":"*"}}"#);
+    write("waterline.toml", &format!("[verify]\nplatforms = {platforms}\n"));
+    write("parts.tsx", &["A", "B", "C", "D"].map(|n| format!("export function {n}() {{ return <b>{n}</b> }}\n")).concat());
+    write(
+        "app/index.tsx",
+        &format!(
+            "import {{ useState }} from 'react';\nimport {{ Platform, useWindowDimensions }} from 'react-native';\nimport {{ useLocalSearchParams }} from 'expo-router';\nimport {{ A, B, C, D }} from '../parts';\nexport default function Home({{ mode, size, count }}) {{\n  {head}\n  {body}\n}}\n"
+        ),
+    );
+    let used: Vec<String> = ["A", "B", "C", "D"].iter().filter(|n| body.contains(&format!("<{n} />"))).map(|n| format!("parts.tsx:{n}")).collect();
+    let mut args = vec!["--scenarios"];
+    args.extend(used.iter().map(String::as_str));
+    let v = run_in(&dir, &args).0;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let name = |c: &Value| c.as_str().unwrap().split(':').nth(1).unwrap().to_string();
+    let mut out: Vec<String> = v["scenarios"].as_array().unwrap_or_else(|| panic!("{v:#}")).iter().map(|s| {
+        let window = s["device"].as_str().map_or_else(|| s["viewport"]["width"].to_string(), |d| {
+            let on: Vec<&str> = s["platforms"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+            format!("{d} {}", on.join("+"))
+        });
+        let mut covers: Vec<String> = s["covers"].as_array().unwrap().iter().map(name).collect();
+        covers.sort();
+        let needs: Vec<String> = s["needs"].as_array().unwrap().iter().map(|n| format!("{}{}", if n["holds"] == json!(true) { "" } else { "!" }, n["test"].as_str().unwrap())).collect();
+        let needs = if needs.is_empty() { String::new() } else { format!(" if {}", needs.join(", ")) };
+        format!("{window}: {}{needs}{}", covers.join(", "), "?".repeat(s["uncertain_with"].as_array().unwrap().len()))
+    }).collect();
+    out.sort();
+    out.extend(v["unplanned"].as_array().unwrap().iter().map(|u| format!("no visit: {}", name(&u["change"]))));
+    out
+}
+
+fn on_web(tag: &str, head: &str, body: &str) -> Vec<String> {
+    apart(tag, r#"["web"]"#, head, body)
+}
+
+#[test]
+fn nested_conditions_that_exclude_each_other_get_a_visit_each() {
+    // The part outside every condition is in all of them.
+    let nested = "if (mode === 'loud') { if (size === 'big') return <i><A /><D /></i>; return <i><B /><D /></i> }\n  return <i><C /><D /></i>;";
+    assert_eq!(
+        on_web("nested", "", nested),
+        ["320: A, D if mode === 'loud', size === 'big'", "320: B, D if mode === 'loud', !size === 'big'", "320: C, D if !mode === 'loud'"]
+    );
+    // `else if` and `else` are behind every test before them, and so is the code after.
+    for (tag, body) in [
+        ("else", "if (mode === 'loud') { return <A /> } else if (mode === 'soft') { return <B /> } else { return <C /> }"),
+        ("after", "if (mode === 'loud') { return <A /> } else if (mode === 'soft') { return <B /> }\n  return <C />;"),
+    ] {
+        assert_eq!(on_web(tag, "", body), ["320: A if mode === 'loud'", "320: B if !mode === 'loud', mode === 'soft'", "320: C if !mode === 'loud', !mode === 'soft'"], "{tag}");
+    }
+    // A change inside tests that exclude each other never draws: no visit, and it says so.
+    assert_eq!(on_web("never", "", "return <i><A />{mode === 'loud' && (mode === 'soft' && <B />)}</i>;"), ["320: A", "no visit: B"]);
+}
+
+#[test]
+fn ternaries_split_only_what_cannot_hold_at_once() {
+    assert_eq!(
+        on_web("chain", "", "return mode === 'loud' ? <A /> : mode === 'soft' ? <B /> : <C />;"),
+        ["320: A if mode === 'loud'", "320: B if !mode === 'loud', mode === 'soft'", "320: C if !mode === 'loud', !mode === 'soft'"]
+    );
+    // Written another way, the same value: `soft` gives `not loud`, and 12 gives `more than 10`.
+    assert_eq!(
+        on_web("alias", "const loud = mode === 'loud';", "return <i>{loud ? <A /> : <B />}{mode === 'soft' && <C />}{mode !== 'loud' && <D />}</i>;"),
+        ["320: A if loud", "320: B, C, D if !loud, mode !== 'loud', mode === 'soft'"]
+    );
+    assert_eq!(
+        on_web("numbers", "", "return <i>{count > 10 ? <A /> : <B />}{count === 12 && <C />}</i>;"),
+        ["320: A, C if count === 12, count > 10", "320: B if !count > 10"]
+    );
+    // Drawn on both sides: nothing to ask for.
+    assert_eq!(on_web("both", "", "return mode ? <A /> : <p><A /></p>;"), ["320: A"]);
+    // One of two uses is enough, and the visit asks for one that fits the rest.
+    assert_eq!(
+        on_web("either", "", "return <i>{mode === 'loud' && <A />}{mode === 'soft' && <A />}{mode === 'soft' && <B />}</i>;"),
+        ["320: A, B if mode === 'soft'"]
+    );
+}
+
+#[test]
+fn what_the_source_does_not_tell_is_apart_and_flagged() {
+    let body = "return <i>{open && <A />}{busy && <B />}</i>;";
+    let state = "const [open] = useState(false); const [busy] = useState(false);";
+    assert_eq!(on_web("state", state, body), ["320: A if open?", "320: B if busy?"]);
+    // The visit chooses the URL, so its parameters go together, unless they exclude each other.
+    assert_eq!(on_web("url", "const { open, busy } = useLocalSearchParams();", body), ["320: A, B if busy, open"]);
+    let url = "const params = useLocalSearchParams();";
+    assert_eq!(
+        on_web("url-apart", url, "return <i>{params.tab === 'a' && <A />}{params.tab === 'b' && <B />}{params.open && <C />}</i>;"),
+        ["320: A, C if params.open, params.tab === 'a'", "320: B if params.tab === 'b'"]
+    );
+    // A call can give anything, but the same call has one answer in one visit.
+    assert_eq!(on_web("call", "", "return <i>{can(mode) ? <A /> : <B />}{can(size) && <C />}</i>;"), ["320: A if can(mode)?", "320: B if !can(mode)?", "320: C if can(size)??"]);
+    // A name that changes in between is not one value.
+    assert_eq!(on_web("changes", "let n = mode;", "const a = n && <A />;\n  n = size;\n  return <i>{a}{!n && <B />}</i>;"), ["320: A if n?", "320: B if !n?"]);
+}
+
+#[test]
+fn a_test_of_the_platform_is_worked_out_per_platform() {
+    let all = r#"["ios", "android", "web"]"#;
+    let web = "const web = Platform.OS === 'web';";
+    assert_eq!(apart("web", all, web, "return web ? <A /> : <B />;"), ["320: A if web", "phone ios+android: B if !web"]);
+    let ios = "const ios = Platform.OS === 'ios';";
+    assert_eq!(
+        apart("ios", all, ios, "return <i>{ios ? <A /> : <B />}{mode === 'loud' ? <C /> : <D />}</i>;"),
+        [
+            "320: B, C if !ios, mode === 'loud'",
+            "320: B, D if !ios, !mode === 'loud'",
+            "phone android: B, C if !ios, mode === 'loud'",
+            "phone android: B, D if !ios, !mode === 'loud'",
+            "phone ios: A, C if ios, mode === 'loud'",
+            "phone ios: A, D if ios, !mode === 'loud'",
+        ]
+    );
+    // The platform and the window together: the wide layout of a phone app is on tablets only.
+    let wide = "const wide = Platform.OS !== 'web' && useWindowDimensions().width >= 600;";
+    assert_eq!(apart("wide", all, wide, "return wide ? <A /> : <B />;"), ["320: B if !wide", "600: B if !wide", "phone ios+android: B if !wide", "tablet ios+android: A if wide"]);
+}

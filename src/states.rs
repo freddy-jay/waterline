@@ -128,8 +128,8 @@ impl Report<'_> {
         v
     }
 
-    /// What must hold for the last declaration of a chain to draw on its screen: the tests that every use of the next
-    /// declaration sits behind, on one side, where no other way leads from the screen to the change.
+    /// What must hold for the last declaration of a chain to draw on its screen, whichever use draws it: the tests that
+    /// every use of the next declaration sits behind, on one side, where no other way leads from the screen to the change.
     pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<Need> {
         let mut out = Vec::new();
         for w in chain.windows(2) {
@@ -141,6 +141,68 @@ impl Report<'_> {
         out
     }
 
+    /// The same for a visit, which has to pick a use: a step per declaration that draws the next one behind a test. A
+    /// step has one way per use: the tests around it, all of which must hold.
+    pub(crate) fn steps(&self, seen: &Seen, chain: &[u32]) -> Vec<crate::scenarios::Step> {
+        let mut out = Vec::new();
+        let mut always = None;
+        for w in chain.windows(2) {
+            let Some(uses) = self.arms_of(seen, w[0], w[1], &along(chain)) else { continue };
+            // An arm without a test is the reference's own line.
+            if uses.iter().any(|u| u.iter().all(|a| a.0.is_empty())) {
+                continue;
+            }
+            let (root, change) = (chain[0], chain[chain.len() - 1]);
+            let only = !self.reaches_without(root, change, (w[0], w[1]));
+            if !only && *always.get_or_insert_with(|| self.drawn_always(seen, root, change)) {
+                continue;
+            }
+            let mut ways: Vec<Vec<Need>> = Vec::new();
+            for u in &uses {
+                let way = u.iter().filter(|a| !a.0.is_empty()).map(|a| self.need(seen, w[0], a)).collect();
+                if !ways.contains(&way) {
+                    ways.push(way);
+                }
+            }
+            out.push(crate::scenarios::Step { ways, only });
+        }
+        out
+    }
+
+    /// True when some way from `from` to `to` has no test on it. Looks at the first declarations only, so false can also
+    /// mean not found.
+    fn drawn_always(&self, seen: &Seen, from: u32, to: u32) -> bool {
+        const MOST: usize = 64;
+        let free = |n: u32, t: u32, on: &dyn Fn(u32) -> Vec<u32>| {
+            self.arms_of(seen, n, t, on).is_some_and(|uses| uses.iter().any(|u| u.iter().all(|a| a.0.is_empty())))
+        };
+        let mut before = HashMap::from([(from, from)]);
+        let mut queue = VecDeque::from([from]);
+        let mut read = 0;
+        while let Some(n) = queue.pop_front() {
+            if n == to {
+                let mut way = vec![to];
+                while way[way.len() - 1] != from {
+                    way.push(before[&way[way.len() - 1]]);
+                }
+                way.reverse();
+                // With the way known, an element that a function returns is looked at where it is used.
+                return way.windows(2).all(|w| free(w[0], w[1], &along(&way)));
+            }
+            if self.engine.is_hub(n) || read >= MOST {
+                continue;
+            }
+            read += 1;
+            for (t, flags) in self.engine.deps(n) {
+                if flags & (TYPE_ONLY | LATER | SIDE_EFFECT | PLATFORM_BITS) == 0 && !before.contains_key(&t) && free(n, t, &|_| Vec::new()) {
+                    before.insert(t, n);
+                    queue.push_back(t);
+                }
+            }
+        }
+        false
+    }
+
     /// The tests that every use of `next` in `site` sits behind, on one side. Empty when there is none, or when the
     /// uses cannot be read. `on` as in `arms_of`.
     pub(crate) fn behind(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>) -> Vec<Need> {
@@ -149,15 +211,19 @@ impl Report<'_> {
         first
             .iter()
             .filter(|a| !a.0.is_empty() && rest.iter().all(|u| u.iter().any(|b| b.0 == a.0 && b.1 == a.1)))
-            .map(|(test, holds, line)| Need {
-                test: test.clone(),
-                holds: *holds,
-                file: self.file(self.built.graph.node_file[site as usize]).to_string(),
-                line: *line,
-                site,
-                flags: seen.flags.borrow().get(&(site, test.clone(), *line)).cloned().unwrap_or_default(),
-            })
+            .map(|a| self.need(seen, site, a))
             .collect()
+    }
+
+    fn need(&self, seen: &Seen, site: u32, (test, holds, line): &Arm) -> Need {
+        Need {
+            test: test.clone(),
+            holds: *holds,
+            file: self.file(self.built.graph.node_file[site as usize]).to_string(),
+            line: *line,
+            site,
+            flags: seen.flags.borrow().get(&(site, test.clone(), *line)).cloned().unwrap_or_default(),
+        }
     }
 
     /// True when `from` still draws `to` with the edge `cut` taken away.
@@ -485,17 +551,25 @@ pub(crate) fn branches(nodes: &AstNodes, at: NodeId, found: &mut dyn FnMut(&Expr
     }
 }
 
-/// The `if (x) return ...` statements before the one at `prev` in a block: the code after one runs only when its
-/// test fails.
+/// What the statements before the one at `prev` in a block say of the code after them: past `if (x) return ...`, `x` has
+/// failed.
 fn returned_before(body: &[Statement], prev: Span, found: &mut dyn FnMut(&Expression, bool)) {
     let Some(i) = body.iter().position(|s| s.span() == prev) else { return };
     for s in &body[..i] {
-        if let Statement::IfStatement(s) = s
-            && s.alternate.is_none()
-            && returns(&s.consequent)
-        {
-            found(&s.test, false);
+        passed(s, found);
+    }
+}
+
+/// What holds once a statement is passed: in `if (a) return ...; else if (b) return ...`, neither test.
+fn passed(s: &Statement, found: &mut dyn FnMut(&Expression, bool)) {
+    let Statement::IfStatement(s) = s else { return };
+    if returns(&s.consequent) {
+        found(&s.test, false);
+        if let Some(a) = &s.alternate {
+            passed(a, found);
         }
+    } else if s.alternate.as_ref().is_some_and(returns) {
+        found(&s.test, true);
     }
 }
 

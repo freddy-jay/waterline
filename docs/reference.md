@@ -282,9 +282,19 @@ Each part comes from the code between the screen and the change, and from what t
 - **Fields** get the longest value they take, from `maxLength` and the keyboard type, also those of the input inside a
   wrapper field. A visit types only in the fields of its platform: one in `Panel.web.tsx` is left out on a phone. iOS and
   Android get a visit each when their fields differ.
-- **`first:`** lists the tests that must hold for the change to draw, where no other way leads to it. When a test reads
-  a build flag through a constant in the same file (`const showBadge = process.env.EXPO_PUBLIC_BADGE === '1'`), the
-  constant and its line follow. Only the source is read, never your environment.
+- **`first:`** lists the tests that must hold for the changes of a visit to draw. Changes are combined only when
+  their tests are known to hold at once:
+  - Changes behind tests that exclude each other (`loud ? <A/> : <B/>`, `mode === 'a'` and `mode === 'b'`) get a visit
+    each. Tests are compared by value, through constants, on the visit's width and platform.
+  - Changes share a visit when what one needs gives what the other needs, or when all of it is read from the URL
+    (`useLocalSearchParams`).
+  - When the source does not tell, as with two separate flags, the visits are apart and each says `not certain`.
+  - A change whose own tests exclude each other gets no visit, and is listed under `No visit`.
+  - One change behind several tests keeps them all, unless they exclude each other: that they can hold is not proven.
+  - A `switch` statement is not read: its cases are not listed.
+  - When a test reads a build flag through a constant in the same file (`const showBadge =
+    process.env.EXPO_PUBLIC_BADGE === '1'`), the constant and its line follow. Only the source is read, never your
+    environment.
 - **Also drawn** lists loading, error, empty, disabled and offline branches of the change.
 - On iOS and Android a visit names a phone, and a tablet when a layout switches between 481 and 1024; again only a device that
   can show the change.

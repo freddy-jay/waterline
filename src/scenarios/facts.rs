@@ -131,6 +131,8 @@ pub(super) struct Raw {
     pub(super) imports: HashMap<String, String>,
     pub(super) bindings: Vec<Binding>,
     pub(super) tests: Vec<Test>,
+    /// Names given a new value after they are declared.
+    pub(super) assigned: HashSet<String>,
     /// What each top-level function returns.
     pub(super) functions: HashMap<String, Ex>,
     line_starts: Vec<u32>,
@@ -413,6 +415,20 @@ impl<'a> Visit<'a> for Reader<'_> {
             }
         }
         walk::walk_binary_expression(self, b);
+    }
+
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(i) = &a.left {
+            self.raw.assigned.insert(i.name.to_string());
+        }
+        walk::walk_assignment_expression(self, a);
+    }
+
+    fn visit_update_expression(&mut self, u: &UpdateExpression<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(i) = &u.argument {
+            self.raw.assigned.insert(i.name.to_string());
+        }
+        walk::walk_update_expression(self, u);
     }
 
     fn visit_conditional_expression(&mut self, c: &ConditionalExpression<'a>) {
