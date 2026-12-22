@@ -7,6 +7,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::scope::Left;
+
 /// Changed files and their touched lines (None: the whole file).
 pub type Touched = BTreeMap<String, Option<Vec<u32>>>;
 
@@ -81,13 +83,19 @@ pub fn merge_base(root: &Path, base: &str) -> String {
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
 /// untracked files that are not the app.
 pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<Touched> {
+    touched_and_left(root, merge_base, sources).map(|(t, _)| t)
+}
+
+/// `touched`, and a count of the changed files it has no entry for.
+pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String]) -> Result<(Touched, Left)> {
     let text = git(
         root,
         &["diff", "-U0", "--no-color", "--no-ext-diff", merge_base],
     )?;
     let mut out = parse_diff(&text);
+    let left = Left::of_diff(&text);
     if sources.is_empty() {
-        return Ok(out);
+        return Ok((out, left));
     }
     let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
     args.extend(sources.iter().map(String::as_str));
@@ -101,7 +109,7 @@ pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<Touc
     {
         out.insert(f.to_string(), None);
     }
-    Ok(out)
+    Ok((out, left))
 }
 
 pub fn parse_diff(text: &str) -> BTreeMap<String, Option<Vec<u32>>> {

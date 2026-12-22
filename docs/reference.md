@@ -90,6 +90,12 @@ A screen with no label has a path on all three platforms.
 to change the scope. Each row gives the affected screen and URL counts and a chain explaining one hit.
 Waterline groups declarations from the same file when they reach the same screens with the same timing.
 
+When some changed files were not reviewed, the first line says so and the counts add up:
+`Review · 4 files changed since main (1a2b3c4) · 2 reviewed · 1 outside the graph · 1 deleted`. `without a text diff`
+counts files that are binary or empty, or only renamed or given another mode. With `--tests`, changed test files are counted
+apart, as they have their own section. New untracked files count only when they are code, asset or SQL files under the
+source directories.
+
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
 that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
 8/16 screens]`): only those screens show it. Waterline picks screens for narrower changes first, then adds a

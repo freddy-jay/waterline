@@ -20,6 +20,7 @@ mod resolve;
 mod review;
 mod routes;
 mod scenarios;
+mod scope;
 mod states;
 mod surfaces;
 mod system;
@@ -407,8 +408,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         diff_dirs.extend(sys.dirs());
     }
     let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
-    let touched = match &diff_arg {
-        Some(base) => diff::touched(&root, &diff::merge_base(&root, base), &diff_dirs)?,
+    let (touched, mut left) = match &diff_arg {
+        Some(base) => diff::touched_and_left(&root, &diff::merge_base(&root, base), &diff_dirs)?,
         None => Default::default(),
     };
 
@@ -635,7 +636,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let (starts, changed) = if cli.tests {
         let is_test = |f: &str| config::is_test_file(f);
         let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
-        (starts, changed.into_iter().filter(|c| !is_test(&c.file)).collect::<Vec<_>>())
+        let all = changed.len();
+        let changed: Vec<Changed> = changed.into_iter().filter(|c| !is_test(&c.file)).collect();
+        left.tests = all - changed.len();
+        (starts, changed)
     } else {
         (starts, changed)
     };
@@ -652,7 +656,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             None => None,
         };
-        rep.review(&starts, &changed, &skipped, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &extra);
+        rep.review(&starts, &changed, &skipped, left, base.as_ref().map(|(b, m)| (b.as_str(), m.as_str())), cli.json, cli.all, cli.compact, &extra);
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
