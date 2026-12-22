@@ -4,5 +4,8 @@
 appId: APP_ID
 ---
 - launchApp
+- assertTrue:
+    condition: ${LINK != ''}
+    label: This visit has a link to open (if not, set scheme in [verify], and path in [[verify.screen]])
 - openLink: ${LINK}
 - waitForAnimationToEnd

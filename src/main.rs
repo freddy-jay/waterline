@@ -669,9 +669,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             eprintln!("Wrote {n} Playwright {} to {}: {}", if n == 1 { "test" } else { "tests" }, dir.display(), wrote.join(", "));
         }
         if let Some(dir) = &cli.maestro {
-            let (n, once) = scenarios::maestro::write(&rep, &plan, dir)?;
+            let scenarios::maestro::Written { flows: n, once, missing } = scenarios::maestro::write(&rep, &plan, dir)?;
             let yours = if once.is_empty() { String::new() } else { format!(". Yours to edit: {}", once.join(", ")) };
             eprintln!("Wrote {n} Maestro {} to {}{yours}", if n == 1 { "flow" } else { "flows" }, dir.display());
+            for (setting, visits) in &missing {
+                eprintln!("warning: {} of {n} cannot open the screen, set {setting}: {}", visits.len(), visits.join(", "));
+            }
         }
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, &uncovered, &copy)).unwrap());

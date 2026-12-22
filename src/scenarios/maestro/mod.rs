@@ -2,6 +2,7 @@
 //! they call, written once and then the app's own: `waterline.open.yaml` opens a screen, `waterline.type.yaml` types.
 //! A flow cannot pick its device or language, so each carries them as tags.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -28,7 +29,43 @@ fn app(rep: &Report) -> (String, Option<String>) {
         (a, b) => a.or(b).map(String::from),
     });
     let scheme = expo["scheme"].as_str().or_else(|| expo["scheme"][0].as_str());
-    (id.unwrap_or_else(|| "${APP_ID}".into()), v.scheme.clone().or(scheme.map(String::from)))
+    let scheme = v.scheme.clone().or(scheme.map(String::from)).filter(|s| !s.is_empty());
+    (id.unwrap_or_else(|| "${APP_ID}".into()), scheme)
+}
+
+/// What the app's `waterline.open.yaml` reads to reach a screen. One that never reads `LINK` works without a scheme.
+struct Opener {
+    link: bool,
+    path: bool,
+}
+
+impl Opener {
+    fn new(text: &str) -> Opener {
+        let reads = |name: &str| text.lines().any(|l| !l.trim_start().starts_with('#') && l.contains(name));
+        Opener { link: reads("LINK"), path: reads("SCREEN_PATH") }
+    }
+
+    /// The settings a visit still needs before this opener can reach its screen.
+    fn missing(&self, s: &Scenario, scheme: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.link && scheme.is_none() {
+            out.push("scheme = \"...\" in [verify]".to_string());
+        }
+        if (self.link || self.path) && s.path.is_none() {
+            out.push(format!("path = \"...\" in [[verify.screen]] with url = {:?}", s.url));
+        }
+        out
+    }
+}
+
+/// What a run wrote.
+pub struct Written {
+    /// How many visits the flows hold.
+    pub flows: usize,
+    /// The files written once now, then the app's own.
+    pub once: Vec<&'static str>,
+    /// Per missing setting: the visits that cannot open their screen without it.
+    pub missing: BTreeMap<String, Vec<String>>,
 }
 
 /// A JSON string is a YAML one.
@@ -36,15 +73,21 @@ fn q(s: &str) -> String {
     json!(s).to_string()
 }
 
-fn flow(s: &Scenario, device: &str, id: &str, scheme: Option<&str>) -> String {
+fn flow(s: &Scenario, device: &str, id: &str, scheme: Option<&str>, missing: &[String]) -> String {
     let mut t = String::from("# Written by `waterline --scenarios --maestro`. Do not edit: the next run writes it again.\n");
     t += &format!("# Shows {}: {}.\n", s.covers_text(), s.why);
     for n in &s.needs {
         t += &format!("# Draws the change {} {}  ({}:{})\n", if n.holds { "when" } else { "unless" }, n.test.replace('\n', " "), n.file, n.line);
     }
+    for m in missing {
+        t += &format!("# Cannot open its screen yet: set {m}\n");
+    }
     t += &format!("appId: {}\nname: {}\ntags:\n  - waterline\n  - {}\n", q(id), q(&s.id), q(device));
     for tag in s.platforms.iter().copied().chain(s.locale.as_deref()) {
         t += &format!("  - {}\n", q(tag));
+    }
+    if !missing.is_empty() {
+        t += "  - needs-setup\n";
     }
     let path = s.path.as_deref().unwrap_or("");
     let link = scheme.filter(|_| s.path.is_some()).map(|c| format!("{c}://{path}")).unwrap_or_default();
@@ -63,8 +106,8 @@ fn flow(s: &Scenario, device: &str, id: &str, scheme: Option<&str>) -> String {
     t
 }
 
-/// Writes the flows and returns how many visits they hold, and the files written once now.
-pub fn write(rep: &Report, plan: &Plan, dir: &Path) -> Result<(usize, Vec<&'static str>)> {
+/// Writes the flows, and the two files they call when they are not there yet.
+pub fn write(rep: &Report, plan: &Plan, dir: &Path) -> Result<Written> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     // Flows of an earlier plan would run beside the new ones. Only files this command wrote are removed.
     for e in std::fs::read_dir(dir)?.flatten() {
@@ -78,10 +121,16 @@ pub fn write(rep: &Report, plan: &Plan, dir: &Path) -> Result<(usize, Vec<&'stat
     }
     let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).with_context(|| format!("writing {}", dir.join(name).display()));
     let (id, scheme) = app(rep);
+    let opener = Opener::new(&std::fs::read_to_string(dir.join("waterline.open.yaml")).unwrap_or_else(|_| OPEN.into()));
     let mut n = 0;
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in &plan.scenarios {
         let Window::Device(device) = s.window else { continue };
-        put(&format!("waterline-{}.yaml", s.id), &flow(s, device, &id, scheme.as_deref()))?;
+        let needs = opener.missing(s, scheme.as_deref());
+        put(&format!("waterline-{}.yaml", s.id), &flow(s, device, &id, scheme.as_deref(), &needs))?;
+        for m in needs {
+            missing.entry(m).or_default().push(s.id.clone());
+        }
         n += 1;
     }
     let mut once = Vec::new();
@@ -91,5 +140,5 @@ pub fn write(rep: &Report, plan: &Plan, dir: &Path) -> Result<(usize, Vec<&'stat
             once.push(name);
         }
     }
-    Ok((n, once))
+    Ok(Written { flows: n, once, missing })
 }
