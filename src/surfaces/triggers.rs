@@ -79,7 +79,7 @@ enum Cond {
 }
 
 /// Attributes that show a component while their value holds.
-const SHOW: [&str; 7] = ["visible", "open", "isOpen", "isVisible", "show", "opened", "presented"];
+pub(crate) const SHOW: [&str; 7] = ["visible", "open", "isOpen", "isVisible", "show", "opened", "presented"];
 /// Attributes that label a control, best first.
 const LABELS: [&str; 6] = ["label", "title", "accessibilityLabel", "aria-label", "text", "name"];
 /// Calls that hold a string but open nothing.
@@ -130,7 +130,7 @@ pub(crate) fn attr_name(a: &JSXAttribute) -> String {
     }
 }
 
-fn attr_expr<'b, 'a>(a: &'b JSXAttribute<'a>) -> Option<&'b Expression<'a>> {
+pub(crate) fn attr_expr<'b, 'a>(a: &'b JSXAttribute<'a>) -> Option<&'b Expression<'a>> {
     match a.value.as_ref()? {
         JSXAttributeValue::ExpressionContainer(c) => c.expression.as_expression(),
         _ => None,

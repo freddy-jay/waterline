@@ -52,6 +52,11 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
             of_node.entry(n).or_insert(i);
         }
     }
+    // The declarations of that name that `n` uses, or that are in its own file.
+    let called = |n: u32, name: &str| -> Vec<u32> {
+        let own = rep.engine.file_nodes[g.node_file[n as usize] as usize].iter().copied();
+        rep.engine.deps(n).map(|(t, _)| t).chain(own).filter(|&t| g.node_name[t as usize] == name).collect()
+    };
     let mut list = Vec::new();
     let mut owners: Vec<&u32> = rep.built.moves.keys().collect();
     owners.sort_unstable();
@@ -66,18 +71,30 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                 }
                 // The popup of that name the declaration uses, or one in its own file; else the primitive it draws
                 // itself (`Workout` showing `<Modal title="Finish?">`). A primitive shown by a named popup's own state
-                // (`FilterMenu` showing its `ActionSheet`) opens that popup.
+                // (`FilterMenu` showing its `ActionSheet`) opens that popup. Last, the popup a transparent wrapper
+                // always draws (`PriceEditor` returning only `<PriceSheet />`), through any number of them.
                 Target::Component(name, title) => {
-                    let fi = g.node_file[n as usize];
-                    let mut cands: Vec<u32> = rep.engine.deps(n).map(|(t, _)| t).collect();
-                    cands.extend(rep.engine.file_nodes[fi as usize].iter().copied());
-                    let named = cands.into_iter().filter(|&t| g.node_name[t as usize] == *name).find_map(|t| of_node.get(&t));
+                    let cands = called(n, name);
+                    let named = cands.iter().find_map(|t| of_node.get(t));
                     let drawn = || {
                         let k = rules.primitive_kind(name)?;
                         by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str())
                     };
                     let own = || rules.primitive_kind(name).and(of_node.get(&n));
-                    named.or_else(drawn).or_else(own).map(|&i| To::Surface(i)).into_iter().collect()
+                    let wrapped = || {
+                        let mut seen: HashSet<u32> = cands.iter().copied().collect();
+                        let mut next = cands.clone();
+                        while let Some(w) = next.pop() {
+                            if let Some(i) = of_node.get(&w) {
+                                return Some(i);
+                            }
+                            if let Some(inner) = rep.built.wraps.get(&w) {
+                                next.extend(called(w, inner).into_iter().filter(|&t| seen.insert(t)));
+                            }
+                        }
+                        None
+                    };
+                    named.or_else(drawn).or_else(own).or_else(wrapped).map(|&i| To::Surface(i)).into_iter().collect()
                 }
             };
             for to in tos {
