@@ -3,7 +3,7 @@
 //! A declaration's references come from `oxc_semantic`: only references that resolve to a top-level binding
 //! (an import or another top-level declaration) count, so a local variable that shadows an import is not an edge.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -15,6 +15,8 @@ use oxc_ast::AstKind;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_str::JSStr;
 use waterline_core::{ALL, PLATFORMS, mask_of_name};
+
+use crate::whole::Whole;
 
 /// Top-level code that is not a declaration (it runs on import). In a route file it also stands for the screen.
 pub const INIT: &str = "(module)";
@@ -82,6 +84,8 @@ pub struct Decl {
     pub ty: bool,
     /// Calls into another system (`.rpc('x')`, `.from('t')`, `.functions.invoke('f')`), with their lines.
     pub boundary: Vec<crate::system::calls::Call>,
+    /// In a `hubs` file, for a function: the names every call of it uses (see `whole`).
+    pub whole: Vec<String>,
     /// For a declaration with a `boundary` call: the short names in its strings, which may be columns.
     pub strings: Vec<String>,
 }
@@ -641,7 +645,8 @@ pub fn link_of(s: &str) -> Option<String> {
     Some(p.to_string())
 }
 
-pub fn parse(path: &Path, text: &str) -> Module {
+/// `hub`: the file is shared state, so also note what each function always uses (`Decl::whole`, `Call::whole`).
+pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     let alloc = Allocator::default();
     let st = SourceType::from_path(path).unwrap_or_default();
     let ret = Parser::new(&alloc, text, st).parse();
@@ -718,6 +723,7 @@ pub fn parse(path: &Path, text: &str) -> Module {
             let later = dfr.when_ref(reference.node_id());
             let module_call = module_call(nodes, reference.node_id());
             let plat = guard_of(nodes, reference.node_id(), &aliases);
+            let whole = hub && reference.is_value() && Whole { dfr: &dfr }.reference(reference.node_id());
             let mut sites = Vec::new();
             if later == When::Maybe {
                 dfr.maybe_sites(reference.node_id(), &mut sites, &mut Vec::new());
@@ -727,6 +733,9 @@ pub fn parse(path: &Path, text: &str) -> Module {
             }
             for d in b.owners(pos).to_vec() {
                 refs[d].push((name, !reference.is_value(), later, plat, module_call));
+                if whole {
+                    b.m.decls[d].whole.push(name.to_string());
+                }
                 b.m.decls[d].sites.extend(sites.iter().map(|s| (name.to_string(), s.clone())));
             }
         }
@@ -792,8 +801,20 @@ pub fn parse(path: &Path, text: &str) -> Module {
     }
     let mut sys = crate::system::calls::Calls::default();
     sys.visit_program(program);
+    // Where a call or a string that every call of its function meets starts.
+    let mut whole: HashSet<u32> = HashSet::new();
+    if hub && !sys.calls.is_empty() {
+        whole.extend(
+            nodes
+                .iter()
+                .filter(|n| matches!(n.kind(), AstKind::CallExpression(_) | AstKind::StringLiteral(_) | AstKind::TemplateLiteral(_)))
+                .filter(|n| Whole { dfr: &dfr }.runs(n.id()))
+                .map(|n| n.span().start),
+        );
+    }
     for (pos, mut c) in sys.calls {
         c.line = b.line(pos);
+        c.whole = whole.contains(&pos);
         for d in owners(pos) {
             b.m.decls[d].boundary.push(c.clone());
         }
@@ -869,9 +890,9 @@ fn module_call(nodes: &AstNodes, r: NodeId) -> bool {
         && matches!(nodes.parent_kind(nodes.parent_id(call)), AstKind::Program(_))
 }
 
-struct Deferral<'a, 'b> {
-    nodes: &'b AstNodes<'a>,
-    scoping: &'b Scoping,
+pub struct Deferral<'a, 'b> {
+    pub nodes: &'b AstNodes<'a>,
+    pub scoping: &'b Scoping,
     jsx: &'b [u32],
     memo: HashMap<NodeId, bool>,
     maybe_memo: HashMap<NodeId, bool>,
@@ -921,7 +942,7 @@ impl Deferral<'_, '_> {
 
     /// The symbol of a local function: a function declaration, or a variable that holds the function (alone or in
     /// `useCallback`). None for a top-level declaration, which is a graph node of its own.
-    fn local_symbol(&self, f: NodeId) -> Option<SymbolId> {
+    pub fn local_symbol(&self, f: NodeId) -> Option<SymbolId> {
         let nodes = self.nodes;
         let span = nodes.get_node(f).span();
         let mut p = nodes.parent_id(f);
@@ -1155,7 +1176,7 @@ impl Deferral<'_, '_> {
 
     /// The node and span that stand for the value of `n` after looking through parentheses, `a ? n : b`, `a && n`,
     /// `a || n` and `a ?? n`.
-    fn value_of(&self, n: NodeId, mut span: Span) -> (NodeId, Span) {
+    pub fn value_of(&self, n: NodeId, mut span: Span) -> (NodeId, Span) {
         let nodes = self.nodes;
         let mut p = nodes.parent_id(n);
         loop {

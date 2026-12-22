@@ -174,6 +174,8 @@ pub struct SystemBuilt {
     /// Edges only a call to an endpoint makes (`.functions.invoke('x')`, its URL), from code to the entry's file: a
     /// request to another deployment, not an import.
     pub requests: HashSet<(u32, u32)>,
+    /// Edges from a function in a `hubs` file to what every call of it reaches, as `Built::whole`.
+    pub whole: HashSet<(u32, u32)>,
     /// Per node: what it could not follow.
     pub unknown: Vec<(u32, String)>,
     /// The node of each SQL test file.
@@ -525,6 +527,9 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 }
             }
             for (t, inferred) in targets {
+                if c.whole {
+                    out.whole.insert((x.node, t));
+                }
                 if edge(x.node, t, 0) && matches!(c.target, Target::Endpoint) {
                     out.requests.insert((x.node, t));
                 }
@@ -538,12 +543,16 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         tables.dedup();
         let names: HashSet<&String> = x.strings.iter().collect();
         for t in &tables {
+            let whole = x.calls.iter().any(|c| c.whole && c.target == Target::Table && c.name.as_deref().is_some_and(|n| sql::norm(n) == *t));
             for c in schema.columns.get(t).into_iter().flatten() {
                 if names.contains(c)
                     && let Some(&id) = by_key.get(&(Kind::Column, format!("{t}.{c}")))
                 {
                     edge(x.node, id, 0);
                     out.inferred.insert((x.node, id));
+                    if whole {
+                        out.whole.insert((x.node, id));
+                    }
                 }
             }
         }

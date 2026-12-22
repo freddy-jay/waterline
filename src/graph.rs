@@ -32,6 +32,9 @@ pub struct Built {
     pub state_files: Vec<String>,
     /// Nodes that are re-exports (`export { a } from`, or a name met through `export *`), not declarations.
     pub reexports: HashSet<u32>,
+    /// Edges out of a `hubs` file that whoever uses their start always takes: what a function there uses on every call
+    /// (`whole`), and what a re-export names. `--impact` follows them through the hub.
+    pub whole: HashSet<(u32, u32)>,
     /// Declarations initialised by `createContext(...)`.
     pub context: HashSet<u32>,
     /// Declarations that are only types (`type Props`, `interface Props`): nothing of them runs or draws.
@@ -580,7 +583,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let parsed: Vec<Module> = files
         .par_iter()
         .map(|f| match fs::read_to_string(cfg.root.join(f)) {
-            Ok(text) => parse::parse(std::path::Path::new(f), &text),
+            Ok(text) => parse::parse(std::path::Path::new(f), &text, cfg.is_hub(f)),
             Err(e) => Module {
                 parse_error: Some(e.to_string()),
                 ..Default::default()
@@ -648,6 +651,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut called: HashMap<(u32, String), Vec<u32>> = HashMap::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
+    let mut whole: HashSet<(u32, u32)> = HashSet::new();
     let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
         let t = b.resolve(file, spec);
         if t.is_empty() && resolver.is_local(spec) {
@@ -658,6 +662,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
 
     for (file, m) in files.iter().zip(&parsed) {
         let is_route = route_files.contains(file.as_str());
+        let hub = cfg.is_hub(file);
         let init = if m.has(INIT) || is_route {
             Some(b.node(file, INIT))
         } else {
@@ -726,9 +731,13 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     When::Maybe => MAYBE_LATER,
                     When::Render => 0,
                 } | if *run { SIDE_EFFECT } else { 0 } | platform_flag(plat.as_deref());
+                let always = d.whole.contains(r);
                 if r != &d.name && m.has(r) {
                     let to = b.node(file, r);
                     add_edge(&mut deps, id, to, ty_flag(*r_ty) | later);
+                    if always {
+                        whole.insert((id, to));
+                    }
                 }
                 let Some(bd) = m.bindings.get(r) else {
                     continue;
@@ -747,6 +756,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     };
                     for (n, mk) in targets {
                         add_edge(&mut deps, id, n, with_platform(ty_flag(bd.type_only || *r_ty) | later, narrow(hop, mk)));
+                        if always && bd.imported != "*" {
+                            whole.insert((id, n));
+                        }
                     }
                 }
             }
@@ -786,6 +798,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 };
                 for (n, mk) in targets {
                     add_edge(&mut deps, id, n, with_platform(ty_flag(r.type_only), narrow(hop, mk)));
+                    if hub && r.imported != "*" {
+                        whole.insert((id, n));
+                    }
                 }
             }
         }
@@ -1049,6 +1064,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         file_index: b.file_ids.clone(),
         state_files,
         reexports: b.rex.clone(),
+        whole,
         context,
         types,
         loads,

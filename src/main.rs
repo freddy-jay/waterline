@@ -32,6 +32,7 @@ mod surfaces;
 mod system;
 mod test_reach;
 mod translations;
+mod whole;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

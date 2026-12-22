@@ -16,7 +16,8 @@ use crate::system::sql::Kind;
 pub enum Sure {
     Confirmed,
     Inferred,
-    /// Reached only through shared state (a `hubs` file, such as a store): whoever uses it may use another part of it.
+    /// Reached only through shared state (a value in a `hubs` file, such as a store): whoever uses it may use another
+    /// part of it.
     Shared,
     /// Reached through type imports only: a type check covers it, nothing runs differently.
     Types,
@@ -131,6 +132,15 @@ impl Reach {
     }
 }
 
+/// Whether a walk may go on over the edge `from -> to` when `from` is not its start. Not out of shared state (a hub
+/// such as a store): any user of it would look like a user of all of it. A function there that uses `to` on every call
+/// is no such state: its caller uses `to` too.
+fn open(rep: &Report, from: u32, to: u32) -> bool {
+    !rep.engine.is_hub(from)
+        || rep.built.whole.contains(&(from, to))
+        || rep.built.system.as_ref().is_some_and(|s| s.whole.contains(&(from, to)))
+}
+
 struct Graph<'a> {
     rep: &'a Report<'a>,
     /// Reverse edges: (from, flags) per target.
@@ -152,22 +162,23 @@ impl<'a> Graph<'a> {
 
     /// Back from `starts` to what depends on them. `types`: also over type-only edges. `strict`: not over inferred edges.
     fn reach(&self, starts: &[u32], types: bool, strict: bool) -> Reach {
-        // Not on through shared state (a hub such as a store): any user of it would look like a user of all of it.
-        let hub = |n: u32| self.rep.engine.is_hub(n);
-        Reach::new(|on| self.walk_until(starts, true, types, strict, on, &hub))
+        Reach::new(|on| self.walk_until(starts, true, types, strict, on, true, &|_| false))
     }
 
     /// As `reach`, through shared state too.
     fn reach_all(&self, starts: &[u32]) -> Reach {
-        Reach::new(|on| self.walk_until(starts, true, false, false, on, &|_| false))
+        Reach::new(|on| self.walk_until(starts, true, false, false, on, false, &|_| false))
     }
 
     /// `back`: walk to what depends on the starts (else what they depend on). `types`: also over type-only edges.
-    /// `strict`: not over inferred edges. `on`: only over edges that run on a platform of this mask. Nodes for which
-    /// `stop` holds are reached and not walked on from.
-    fn walk_until(&self, starts: &[u32], back: bool, types: bool, strict: bool, on: u8, stop: &dyn Fn(u32) -> bool) -> Walk {
+    /// `strict`: not over inferred edges. `on`: only over edges that run on a platform of this mask. `hubs`: not on
+    /// through shared state (see `open`). Nodes for which `stop` holds are reached and not walked on from.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_until(&self, starts: &[u32], back: bool, types: bool, strict: bool, on: u8, hubs: bool, stop: &dyn Fn(u32) -> bool) -> Walk {
         let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
         let mut q: VecDeque<u32> = VecDeque::new();
+        // Walking back: the nodes reached only over an edge that is not `open`, so not walked on from.
+        let mut closed: HashSet<u32> = HashSet::new();
         for &s in starts {
             if w.parent.insert(s, u32::MAX).is_none() {
                 w.order.push(s);
@@ -175,7 +186,8 @@ impl<'a> Graph<'a> {
             }
         }
         while let Some(cur) = q.pop_front() {
-            if w.parent[&cur] != u32::MAX && stop(cur) {
+            let start = w.parent[&cur] == u32::MAX;
+            if !start && (stop(cur) || closed.contains(&cur)) {
                 continue;
             }
             let next: Vec<(u32, u32)> = if back {
@@ -199,8 +211,24 @@ impl<'a> Graph<'a> {
                         continue;
                     }
                 }
-                if w.parent.contains_key(&n) {
+                let seen = w.parent.contains_key(&n);
+                if seen && !closed.contains(&n) {
                     continue;
+                }
+                let open = !hubs || open(self.rep, e.0, e.1);
+                if seen {
+                    // Reached before over a closed edge. An open one leads on; nothing hangs from the node yet.
+                    if open {
+                        closed.remove(&n);
+                        w.parent.insert(n, cur);
+                        q.push_back(n);
+                    }
+                    continue;
+                }
+                if !open && back {
+                    closed.insert(n);
+                } else if !open && !start {
+                    continue; // a start in the store itself does reach what the store does
                 }
                 w.parent.insert(n, cur);
                 w.order.push(n);
@@ -213,7 +241,7 @@ impl<'a> Graph<'a> {
 
 impl Graph<'_> {
     /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked`; with `lazy`, not over
-    /// those edges (dynamic imports) or inferred ones; with `hubs`, not into shared state that is not the goal.
+    /// those edges (dynamic imports) or inferred ones; with `hubs`, not on through shared state (see `open`).
     fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&HashSet<(u32, u32)>>, hubs: bool) -> Option<Vec<u32>> {
         let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
         let mut q: VecDeque<u32> = VecDeque::new();
@@ -235,7 +263,7 @@ impl Graph<'_> {
                 if lazy.is_some_and(|l| l.contains(&(cur, n)) || self.inferred.contains(&(cur, n))) {
                     continue;
                 }
-                if hubs && !goal.contains(&n) && self.rep.engine.is_hub(n) {
+                if hubs && w.parent[&cur] != u32::MAX && !open(self.rep, cur, n) {
                     continue;
                 }
                 w.parent.insert(n, cur);
@@ -290,10 +318,9 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
         })
     };
     // Not on through shared state either: a user of one value in a store does not depend on all the store reaches.
-    let stop = |n: u32| leaf(n) || rep.engine.is_hub(n);
-    let fwd_strict = g.walk_until(starts, false, false, true, ALL, &stop);
-    let fwd = g.walk_until(starts, false, false, false, ALL, &stop);
-    let fwd_shared = g.walk_until(starts, false, false, false, ALL, &leaf);
+    let fwd_strict = g.walk_until(starts, false, false, true, ALL, true, &leaf);
+    let fwd = g.walk_until(starts, false, false, false, ALL, true, &leaf);
+    let fwd_shared = g.walk_until(starts, false, false, false, ALL, false, &leaf);
     let start_set: HashSet<u32> = starts.iter().copied().collect();
     let entry_nodes: HashSet<u32> = rep.built.system.iter().flat_map(|s| s.entries.iter().map(|e| e.node)).collect();
     let mut depends: Vec<Dep> = fwd_shared
@@ -485,9 +512,11 @@ fn node_text(rep: &Report, n: u32) -> String {
     }
 }
 
-/// The shared state a chain goes through: `via lib/store.ts:useStore`.
+/// The shared state a chain goes through: `via lib/store.ts:useStore`. Not a function there that always leads on.
 fn via_hub(rep: &Report, chain: &[u32]) -> String {
-    format!("via {}", chain.iter().find(|&&n| rep.engine.is_hub(n)).map_or(String::new(), |&n| rep.decl_id(n)))
+    let state = chain.windows(2).skip(1).find(|e| !open(rep, e[0], e[1])).map(|e| e[0]);
+    let hub = state.or_else(|| chain.iter().copied().find(|&n| rep.engine.is_hub(n)));
+    format!("via {}", hub.map_or(String::new(), |n| rep.decl_id(n)))
 }
 
 /// The commands for tests that reach the change: `[system.run]`, and Playwright's own for its specs. (command, files

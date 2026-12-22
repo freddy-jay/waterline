@@ -517,9 +517,11 @@ Every answer says how sure it is:
   `.functions.invoke('strava')`, `perform public.strava_forget(...)`), or a statement that names its object.
 - **inferred**: some link was found by name only: a column named in a `select('id, name')` string or a function body,
   a name in dynamic SQL, an edge function URL in a string, a trigger on a table the code may only read, an index.
-- **through shared state**: the entry point reaches it only through a `hubs` file, such as a store. Counted, and listed
+- **through shared state**: the entry point reaches it only through a value in a `hubs` file, such as a store. Counted, and listed
   with `--all`. The same holds for what the change depends on: using one value of a store is not depending on all the
   store reaches. A change to the store itself depends on what it reaches.
+  A function in a `hubs` file is not state: when every call of it uses the change (`undo` calls `apply`), its callers
+  count as confirmed. An action inside a store, or one of several in an object a hook returns, stays here.
 - **types only**: only type imports reach it, the generated database types for one. A type check covers it.
 - **unknown**: a call the readers could not follow: `.rpc(name)` with a name built at runtime, a function no migration
   defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns near the change are listed as
