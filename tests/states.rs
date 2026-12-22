@@ -121,3 +121,52 @@ fn state_keys_are_documented() {
         assert!(doc.contains(&format!("`{k}`")), "docs/json.md names `{k}`");
     }
 }
+
+/// The states of the one screen that draws the two declarations of `src/app/<file>.tsx`.
+fn states_of(file: &str, a: &str, b: &str) -> Value {
+    let id = |n: &str| format!("src/app/{file}.tsx:{n}");
+    let v = review(&[&id(a), &id(b)]);
+    let picks = v["verify"]["web"].as_array().unwrap();
+    assert_eq!(picks.len(), 1, "{file}: {picks:?}");
+    picks[0]["states"].clone()
+}
+
+#[test]
+fn an_element_stored_before_the_test_is_split() {
+    // The element is made above `if (wide)` and drawn only below it (#114).
+    for file in ["stored", "stored-object", "stored-hook", "stored-hook-member", "stored-hook-chain"] {
+        let s = states_of(file, "Table", "Compact");
+        assert_eq!(s.as_array().map(Vec::len), Some(1), "{file}: {s}");
+        assert_eq!(s[0]["test"], "wide", "{file}");
+        assert_eq!(s[0]["when_true"][0]["id"], format!("src/app/{file}.tsx:Table"));
+        assert_eq!(s[0]["otherwise"][0]["id"], format!("src/app/{file}.tsx:Compact"));
+    }
+}
+
+#[test]
+fn an_element_from_a_hook_in_another_file_is_split() {
+    let (badge, row) = ("src/components/Badge.tsx:Badge", "src/components/Panes.tsx:RowB");
+    let v = review(&[badge, row]);
+    let picks = v["verify"]["web"].as_array().unwrap();
+    let pick = picks.iter().find(|p| p["screen"]["url"] == "/stored-import").unwrap();
+    let s = &pick["states"];
+    assert_eq!(s.as_array().map(Vec::len), Some(1), "{s}");
+    assert_eq!(s[0]["when_true"][0]["id"], badge);
+    assert_eq!(s[0]["otherwise"][0]["id"], row);
+}
+
+#[test]
+fn a_stored_element_drawn_in_both_states_is_shared() {
+    for file in ["stored", "stored-hook"] {
+        assert!(states_of(file, "Table", "Shared").is_null(), "{file}");
+        assert!(states_of(file, "Compact", "Shared").is_null(), "{file}");
+    }
+}
+
+#[test]
+fn a_stored_value_that_cannot_be_followed_is_not_split() {
+    // Reassigned, handed to a call, or drawn by the hook's own caller through a callback.
+    for b in ["Reassigned", "Passed", "InCallback"] {
+        assert!(states_of("stored-unknown", "Table", b).is_null(), "{b}");
+    }
+}
