@@ -1,0 +1,158 @@
+//! The repo's default branch, as a ref to diff against. `base` in waterline.toml wins; then what the clone records
+//! (`origin/HEAD`), then `main` or `master`. A clone with none of these (a cloud session's, a single-branch one) asks
+//! the remote for its default branch, once: the answer is kept in the git common directory, for every worktree.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+
+use crate::diff::{common_dir, git};
+
+/// Where the default branch came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// `base` in waterline.toml.
+    Config,
+    /// The clone or its remote.
+    Repo,
+}
+
+/// Whether to ask a remote that did not answer a moment ago.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// A command run by hand: the person may have just fixed the connection.
+    Always,
+    /// A hook: not again for `RETRY`, so an unreachable remote does not slow every event.
+    Spaced,
+}
+
+/// The longest wait for the remote.
+const LIMIT: Duration = Duration::from_secs(4);
+const RETRY: Duration = Duration::from_secs(600);
+const KEPT: &str = "default-branch";
+const TRIED: &str = "default-branch-tried";
+
+/// The default branch as a ref that exists here, and where it came from. `config`: the file given with `--config`.
+pub fn find(root: &Path, config: Option<&Path>, ask: Ask) -> Result<(String, From)> {
+    if let Some(name) = crate::config::base(root, config)? {
+        return match local(root, &name) {
+            Some(r) => Ok((r, From::Config)),
+            None => bail!("base = {name:?} in waterline.toml: {}", not_here(&name)),
+        };
+    }
+    if let Ok(r) = git(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        return Ok((r, From::Repo));
+    }
+    if let Some(r) = ["origin/main", "origin/master", "main", "master"].into_iter().find(|r| exists(root, r)) {
+        return Ok((r.to_string(), From::Repo));
+    }
+    let state = common_dir(root)?.join("waterline");
+    // A kept name whose branch is gone from here may be out of date: ask again.
+    if let Some(r) = std::fs::read_to_string(state.join(KEPT)).ok().and_then(|n| local(root, n.trim())) {
+        return Ok((r, From::Repo));
+    }
+    match ask_once(root, &state, ask) {
+        Some(name) => match local(root, &name) {
+            Some(r) => Ok((r, From::Repo)),
+            None => bail!("the default branch is {name}: {}", not_here(&name)),
+        },
+        None => bail!("no default branch found; pass one: --diff <base>, or set base = \"<branch>\" in waterline.toml"),
+    }
+}
+
+fn not_here(name: &str) -> String {
+    let name = name.strip_prefix("origin/").unwrap_or(name);
+    format!("no such branch in this clone; get it with `git fetch origin {name}:refs/remotes/origin/{name}`")
+}
+
+fn exists(root: &Path, rev: &str) -> bool {
+    git(root, &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).is_ok()
+}
+
+/// `name` as a ref here: the remote's copy first, which a stale local branch does not hide.
+fn local(root: &Path, name: &str) -> Option<String> {
+    if !crate::base::is_revision(name) {
+        return None;
+    }
+    [format!("origin/{name}"), name.to_string()].into_iter().find(|r| exists(root, r))
+}
+
+/// The remote's default branch, kept in `state` once known. A state directory that cannot be written costs only the
+/// memory of it.
+fn ask_once(root: &Path, state: &Path, ask: Ask) -> Option<String> {
+    let tried = state.join(TRIED);
+    let recent = || {
+        let at = std::fs::metadata(&tried).and_then(|m| m.modified()).ok()?;
+        at.elapsed().ok().map(|a| a < RETRY)
+    };
+    if ask == Ask::Spaced && recent() == Some(true) {
+        return None;
+    }
+    // Nothing to ask: no remote.
+    git(root, &["config", "--get", "remote.origin.url"]).ok()?;
+    // Marked before asking, so a hook killed meanwhile counts as a try. The mark stays after an answer: when the
+    // branch itself is not in the clone, hooks do not ask on every event.
+    let _ = std::fs::create_dir_all(state);
+    let _ = std::fs::write(&tried, "");
+    let name = remote_head(root)?;
+    let tmp: PathBuf = state.join(format!("{KEPT}.{}", std::process::id()));
+    if std::fs::write(&tmp, format!("{name}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, state.join(KEPT));
+    }
+    Some(name)
+}
+
+/// `git ls-remote --symref origin HEAD`, stopped after `LIMIT`. It never asks for a password: a prompt would hang a
+/// hook, so a remote that needs one counts as unreachable.
+fn remote_head(root: &Path) -> Option<String> {
+    let mut child = Command::new("git")
+        .args(["ls-remote", "--symref", "origin", "HEAD"])
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_ASKPASS", "false")
+        .env("SSH_ASKPASS", "false")
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let t0 = Instant::now();
+    // The answer is two short lines, so it fits the pipe: read it after git ends.
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if t0.elapsed() < LIMIT => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut text).ok()?;
+    if ok { parse(&text) } else { None }
+}
+
+/// The branch in `ref: refs/heads/trunk\tHEAD`.
+fn parse(text: &str) -> Option<String> {
+    let name = text.lines().find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))?;
+    crate::base::is_revision(name).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_symref_line() {
+        assert_eq!(parse("ref: refs/heads/team/trunk\tHEAD\n0a1b\tHEAD\n").as_deref(), Some("team/trunk"));
+        // A detached remote HEAD, or a server too old to say: no name.
+        assert_eq!(parse("0a1b\tHEAD\n"), None);
+        assert_eq!(parse("ref: refs/heads/--output=x\tHEAD\n"), None);
+    }
+}

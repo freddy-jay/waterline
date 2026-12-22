@@ -14,6 +14,10 @@ pub const CONFIG_FILE: &str = "waterline.toml";
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileConfig {
+    /// The branch changes are checked against, when the clone's default branch is not it or not known (see
+    /// `default_branch`, which reads it with `base`).
+    #[allow(dead_code)]
+    pub base: Option<String>,
     pub adapter: Option<String>,
     /// The app package directory (where its package.json is). Detected from the framework dependency.
     pub app: Option<String>,
@@ -43,6 +47,21 @@ pub struct FileConfig {
     pub verify: Option<crate::scenarios::config::Verify>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
     pub translations: Option<crate::translations::RulesFile>,
+}
+
+/// `base` alone, without the detection `Config::load` does: the hooks and `--conflicts` need it before any config.
+pub fn base(root: &Path, explicit: Option<&Path>) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Only {
+        base: Option<String>,
+    }
+    let path = explicit.map(Path::to_path_buf).unwrap_or_else(|| root.join(CONFIG_FILE));
+    let Ok(text) = fs::read_to_string(&path) else { return Ok(None) };
+    let only: Only = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+    match only.base {
+        Some(b) if !crate::base::is_revision(&b) => bail!("base = {b:?} in {}: write a branch name", path.display()),
+        b => Ok(b),
+    }
 }
 
 #[derive(Debug, Clone)]

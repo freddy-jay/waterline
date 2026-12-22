@@ -17,8 +17,11 @@ waterline reads a repository's source files and git history on your machine and 
 - the file you name with `--html`,
 - a temporary directory for `--architecture --diff`, removed when it ends.
 
-It makes no network requests. The HTML map (`--html`) is a single self-contained file. Reports about waterline running
-code from the analysed repository, writing outside these places, or leaking file contents are in scope.
+It never sends source code or results anywhere. It contacts the network in one case: when a clone does not record its
+default branch and waterline needs it, it runs `git ls-remote --symref origin HEAD` against the clone's own `origin`,
+once per clone. Set `base` in `waterline.toml` to avoid it. The HTML map (`--html`) is a single self-contained file.
+Reports about waterline running code from the analysed repository, writing outside these places, or leaking file
+contents are in scope.
 
 ## Supported versions
 

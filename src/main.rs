@@ -8,6 +8,7 @@ mod cache;
 mod compare;
 mod config;
 mod conflicts;
+mod default_branch;
 mod deletions;
 mod diff;
 mod erased;
@@ -47,6 +48,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use waterline_core::{Engine, INIT};
 
 use crate::config::Config;
+use crate::default_branch::Ask;
 use crate::report::{Changed, Report, Skipped};
 
 #[derive(Parser, Debug)]
@@ -316,7 +318,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Some(Cmd::Base { rev, clear }) => {
-            base::run(&root, rev.as_deref(), clear)?;
+            base::run(&root, cli.config.as_deref(), rev.as_deref(), clear)?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Cmd::Init { no_hook }) => {
@@ -426,7 +428,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else if let Some(sys) = &cfg.system {
         diff_dirs.extend(sys.dirs());
     }
-    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b)).transpose()?;
+    let ask = if hook.is_some() { Ask::Spaced } else { Ask::Always };
+    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b, cli.config.as_deref(), ask)).transpose()?;
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
     let (touched, mut left) = match &since {
@@ -491,7 +494,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         let mut arch = architecture::run(&rep, true)?;
         if let Some(d) = &cli.diff {
-            let rev = base::or_resolved(&root, d)?;
+            let rev = base::or_resolved(&root, d, cli.config.as_deref(), ask)?;
             arch_against(&root, cli.config.as_deref(), &mut arch, rev)?;
         }
         if cli.json { arch.json(&rep, cli.all) } else { arch.text(&rep, cli.all) }
