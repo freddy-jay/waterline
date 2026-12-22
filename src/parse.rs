@@ -78,6 +78,8 @@ pub struct Decl {
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
     /// The app paths it returns, when it is a function that does (`playlistHref`), or holds (`const BASKET = '/basket'`).
     pub returns: Vec<String>,
+    /// Where it navigates when it is called, with no handler between (`resumeOrder() { router.push('/basket') }`).
+    pub navigates: Vec<(&'static str, crate::surfaces::triggers::Target)>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
     /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
@@ -781,6 +783,12 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     let mut trig = crate::surfaces::triggers::Triggers::new(titles);
     trig.visit_program(program);
     for (pos, m) in trig.moves() {
+        // Only an import can name a function of another file.
+        if let crate::surfaces::triggers::Target::Made(name) = &m.to
+            && !b.m.bindings.contains_key(name.split('.').next().unwrap_or(name))
+        {
+            continue;
+        }
         let line = b.line(pos);
         for d in owners(pos) {
             b.m.decls[d].moves.push((line, m.clone()));
@@ -788,6 +796,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     }
     for d in &mut b.m.decls {
         d.returns = trig.paths(&d.name);
+        d.navigates = trig.navigates(&d.name);
     }
     for (name, inner) in crate::surfaces::wrappers::wrappers(program) {
         if let Some(&d) = b.m.decl_index.get(&name) {

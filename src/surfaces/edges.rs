@@ -1,6 +1,7 @@
 //! Edges with triggers: each move a declaration makes (`push`, `replace`, `link`, `opens`) resolved to a screen or a
 //! surface, with the control that makes it. A move belongs to the screens that draw its declaration, and to the
-//! surface its declaration is part of (a sheet's button moves from the sheet).
+//! surface its declaration is part of (a sheet's button moves from the sheet). A navigation in an imported function also
+//! belongs to each declaration whose handler calls it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -63,7 +64,7 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     for &n in owners {
         for e in &rep.built.moves[&n] {
             let tos: Vec<To> = match &e.mv.to {
-                Target::Link(_) | Target::Returned(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
+                Target::Link(_) | Target::Returned(_) | Target::Made(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
                 Target::Call(callee, title) => {
                     let Some(k) = rules.call_kind(callee) else { continue };
                     let id = id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref());

@@ -3,6 +3,7 @@
 //! `<FinishSheet visible={open} />` after `setOpen(true)`). Its trigger is the JSX element whose handler makes it,
 //! directly or through a function of the file, labelled from `label`, `title`, `accessibilityLabel` or its text; or an
 //! object with a handler passed to an element (`items={[{ label: 'Add', onPress: add }]}`, see `items`).
+//! A handler that calls a function of another file makes the navigations of that function too, which `graph` looks up.
 //! A move with no handler around it (a redirect in an effect) keeps no trigger. Positions only: `parse` gives each
 //! edge to the declaration that holds it, and `graph` resolves its target.
 
@@ -39,6 +40,9 @@ pub enum Target {
     /// The paths a function returns, or a `const` holds, by its name as written: `playlistHref`, or
     /// `nav.playlistHref`. Kept only for one of another file, which the graph resolves.
     Returned(String),
+    /// Wherever a function of another file navigates, by its name as called (`resumeOrder`, `orders.resume`). The graph
+    /// puts the function's own navigations in its place.
+    Made(String),
     /// A component the file shows by state, with its `title`.
     Component(String, Option<String>),
     /// A call that may open a popup: (callee as written, title).
@@ -53,7 +57,7 @@ pub struct Move {
     pub trigger: Option<Trigger>,
 }
 
-/// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens.
+/// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens. No `Made` is left.
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub line: u32,
@@ -427,21 +431,38 @@ impl Triggers {
         ends.filter_map(|t| if let Target::Link(l) = t { Some(l) } else { None }).collect()
     }
 
+    /// Where a function of the file navigates, itself or through others of the file, for the files that import it.
+    pub fn navigates(&self, name: &str) -> Vec<(&'static str, Target)> {
+        let mut flat = Vec::new();
+        if let Some(acts) = self.named.get(name) {
+            self.flatten(acts, &mut HashSet::from([name.to_string()]), &mut flat);
+        }
+        let mut out: Vec<(&'static str, Target)> = Vec::new();
+        for (at, a) in flat {
+            let Act::Nav(via, to) = a else { continue };
+            out.extend(self.arrive(at, to).into_iter().map(|to| (via, to)));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     fn collect<F: FnOnce(&mut Self)>(&mut self, f: F) -> Vec<(u32, Act)> {
         self.stack.push(Vec::new());
         f(self);
         self.stack.pop().unwrap_or_default()
     }
 
-    /// What a list of acts does in the end, through the named functions it calls.
+    /// What a list of acts does in the end, through the named functions it calls. A function of another file stays.
     fn flatten(&self, acts: &[(u32, Act)], seen: &mut HashSet<String>, out: &mut Vec<(u32, Act)>) {
         for (pos, a) in acts {
             match a {
                 Act::Fn(name) => {
-                    if seen.insert(name.clone())
-                        && let Some(inner) = self.named.get(name)
-                    {
-                        self.flatten(inner, seen, out);
+                    if seen.insert(name.clone()) {
+                        match self.named.get(name) {
+                            Some(inner) => self.flatten(inner, seen, out),
+                            None => out.push((*pos, a.clone())),
+                        }
                     }
                 }
                 a => out.push((*pos, a.clone())),
@@ -482,6 +503,7 @@ impl Triggers {
                 let to = match a {
                     Act::Nav(via, to) => self.arrive(at, to).into_iter().map(|to| (via, to)).collect(),
                     Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
+                    Act::Fn(name) => vec![("push", Target::Made(name))],
                     Act::Set(setter, v) if v != Value::Off => self
                         .shows
                         .iter()
@@ -495,7 +517,7 @@ impl Triggers {
                         })
                         .map(|(name, title, _)| ("opens", Target::Component(name.clone(), title.clone())))
                         .collect(),
-                    _ => vec![],
+                    Act::Set(..) => vec![],
                 };
                 for (via, to) in to {
                     used.insert(at);
@@ -654,9 +676,7 @@ impl<'a> Visit<'a> for Triggers {
                 if title.is_some() || name.contains('.') {
                     self.act(pos, Act::Call(name.clone(), title));
                 }
-                if !name.contains('.') {
-                    self.act(pos, Act::Fn(name));
-                }
+                self.act(pos, Act::Fn(name));
             }
         }
         walk::walk_call_expression(self, it);
@@ -754,6 +774,8 @@ mod tests {
         let mut out: Vec<_> = t
             .moves()
             .into_iter()
+            // `parse` keeps the calls of imported names only, and these sources import nothing.
+            .filter(|(_, m)| !matches!(m.to, Target::Made(_)))
             .map(|(_, m)| {
                 let label = m.trigger.map(|t| match t.label {
                     Some(Label::Text(s)) => format!("{} {s:?}", t.element),
