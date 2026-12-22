@@ -1813,6 +1813,53 @@ fn a_static_route_link_does_not_open_its_dynamic_sibling() {
 }
 
 #[test]
+fn a_link_to_a_dynamic_route_does_not_open_its_static_siblings() {
+    // #157: `pathname: '/recipe/[id]'` names `recipe/[id].tsx` itself, never `recipe/new.tsx`.
+    let dir = std::env::temp_dir().join(format!("waterline-own-pattern-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
+        (
+            "app/home.tsx",
+            "import { router } from 'expo-router';\nexport default function Home({ id }) {\n  return <>\n    <Button title=\"Open\" onPress={() => router.push({ pathname: '/recipe/[id]', params: { id } })} />\n    <Button title=\"New\" onPress={() => router.push('/recipe/new')} />\n    <Button title=\"Any\" onPress={() => router.push(`/recipe/${id}`)} />\n  </>;\n}\n",
+        ),
+        ("app/recipe/picker.tsx", "export default function Picker() { return null; }\n"),
+        ("app/recipe/new.tsx", "export default function New() { return null; }\n"),
+        ("app/(tabs)/recipe/[id].tsx", "export default function Recipe() { return null; }\n"),
+    ];
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+
+    let (v, code) = run_in(&dir, &["--screen", "/home"]);
+    assert_eq!(code, 0, "{v}");
+    let mut opens: Vec<String> = v["screens"][0]["opens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| format!("{} {}", e["trigger"]["label"].as_str().unwrap(), e["to"].as_str().unwrap()))
+        .collect();
+    opens.sort();
+    // The template link may open any of them; the link that names a route's pattern opens only that route.
+    assert_eq!(
+        opens,
+        [
+            "Any screen:/recipe/[id]",
+            "Any screen:/recipe/new",
+            "Any screen:/recipe/picker",
+            "New screen:/recipe/new",
+            "Open screen:/recipe/[id]",
+        ],
+        "{v}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_notice_card_held_in_a_local_connects_its_screen_to_where_the_card_goes() {
     let dir = std::env::temp_dir().join(format!("waterline-notice-local-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -125,10 +125,16 @@ fn rank(seg: &str) -> u8 {
 
 /// The routes a link opens, of those it matches: the router takes the most specific, segment by segment (a static
 /// segment before a dynamic one, a dynamic one before a catch-all), so `/track/new` opens `track/new` and not its
-/// sibling `track/[id]`. A link that is not literal (a template hole `*`, or a bracket) may open any of them.
+/// sibling `track/[id]`. A link written as a route's own pattern (`/track/[id]`) opens that route only. Any other link
+/// that is not literal (a template hole `*`, or a bracket) may open any of them.
 pub fn most_specific<T: Copy, S: AsRef<str>>(link: &str, matched: Vec<T>, url: impl Fn(T) -> S) -> Vec<T> {
-    if matched.len() < 2 || link.contains('*') || link.contains('[') || link.contains(':') {
+    if matched.len() < 2 || link.contains('*') {
         return matched;
+    }
+    if link.contains('[') || link.contains(':') {
+        let own = segments(link);
+        let exact: Vec<T> = matched.iter().copied().filter(|&t| segments(url(t).as_ref()) == own).collect();
+        return if exact.is_empty() { matched } else { exact };
     }
     let score = |t: T| -> Vec<u8> { segments(url(t).as_ref()).iter().map(|s| rank(s)).collect() };
     let best = matched.iter().map(|&t| score(t)).max().unwrap_or_default();
@@ -173,5 +179,19 @@ mod tests {
         assert_eq!(pick("/track/a/b"), ["/track/[...rest]"]);
         // Not literal: it may open any of them.
         assert_eq!(pick("/track/*").len(), 4);
+    }
+
+    #[test]
+    fn a_link_naming_a_routes_own_pattern_opens_that_route() {
+        let urls = ["/track/[id]", "/track/new", "/track/[...rest]", "/(tabs)/track/[id]"];
+        let pick = |link: &str| {
+            let all: Vec<usize> = (0..urls.len()).filter(|&i| bracket_match(link, urls[i])).collect();
+            most_specific(link, all, |i| urls[i]).into_iter().map(|i| urls[i]).collect::<Vec<_>>()
+        };
+        assert_eq!(pick("/track/[id]"), ["/track/[id]", "/(tabs)/track/[id]"]);
+        assert_eq!(pick("/(tabs)/track/[id]"), ["/track/[id]", "/(tabs)/track/[id]"]);
+        assert_eq!(pick("/track/[...rest]"), ["/track/[...rest]"]);
+        // No route has this pattern, so it may open any it matches.
+        assert_eq!(pick("/track/[slug]").len(), 4);
     }
 }
