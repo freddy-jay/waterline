@@ -4,6 +4,11 @@ version = "0.1.11"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/freddy-jay/waterline"
+description = "Shows which React and React Native screens a code change reaches, and what to test."
+keywords = ["react", "react-native", "impact-analysis", "testing", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+# What the crates.io package holds: only what the build needs.
+include = ["/src", "/assets", "/build.rs", "/README.md", "/LICENSE-*"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -18,7 +23,8 @@ oxc_semantic = "0.163"
 oxc_span = "0.163"
 oxc_str = "0.163"
 rayon = "1.12.0"
-waterline-core = { version = "0.1.0", path = "core" }
+# Released together: an exact version, so an installed CLI never gets another release's engine.
+waterline-core = { version = "=0.1.11", path = "core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"

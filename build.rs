@@ -1,6 +1,18 @@
 //! Records the commit waterline was built from, for the `build` field of its JSON output.
 
+/// The commit a crates.io package was made from: it has no git of its own, and may be unpacked inside another repository.
+fn packaged() -> Option<String> {
+    let info = std::fs::read_to_string(".cargo_vcs_info.json").ok()?;
+    let sha = info.split("\"sha1\"").nth(1)?.split('"').nth(1)?;
+    Some(sha.get(..9)?.to_string())
+}
+
 fn main() {
+    if std::path::Path::new(".cargo_vcs_info.json").exists() {
+        println!("cargo:rustc-env=WATERLINE_BUILD={}", packaged().unwrap_or_else(|| "unknown".into()));
+        println!("cargo:rerun-if-changed=.cargo_vcs_info.json");
+        return;
+    }
     let sha = std::process::Command::new("git")
         .args(["rev-parse", "--short=9", "HEAD"])
         .output()

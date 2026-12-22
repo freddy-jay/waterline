@@ -73,3 +73,44 @@ jobs:
         run: |
           sha256sum waterline-*.tar.gz > SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Static binaries for Linux (x86_64, aarch64) and macOS (Apple silicon). Check them against SHA256SUMS, or with: gh attestation verify FILE --repo $GITHUB_REPOSITORY" waterline-*.tar.gz SHA256SUMS
+
+  # After the binaries, so nothing here can hold them back. A rerun publishes only what is still missing.
+  crates:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which crates to publish
+        id: crates
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          todo=""
+          for crate in waterline-core waterline; do
+            code=$(curl -sS --retry 3 -o index.txt -w '%{http_code}' "https://index.crates.io/wa/te/$crate")
+            case "$code" in
+              200) grep -qF "\"vers\":\"${TAG#v}\"" index.txt || todo="$todo -p $crate" ;;
+              404) echo "::notice::$crate is not on crates.io yet: publish it by hand first (RELEASING.md)"; todo=""; break ;;
+              *) echo "crates.io index answered $code for $crate"; exit 1 ;;
+            esac
+          done
+          echo "todo=$todo" >> "$GITHUB_OUTPUT"
+      - if: steps.crates.outputs.todo
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Built before there is a token, so no dependency's build script can read it.
+      - if: steps.crates.outputs.todo
+        run: cargo package --workspace --locked
+      - if: steps.crates.outputs.todo
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - if: steps.crates.outputs.todo
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          TODO: ${{ steps.crates.outputs.todo }}
+        # Unquoted on purpose: a list of `-p NAME`.
+        run: cargo publish --locked --no-verify $TODO
