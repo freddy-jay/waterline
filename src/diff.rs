@@ -1,5 +1,5 @@
-//! A git diff to changed declarations: hunks are mapped onto declaration line ranges, untracked files count whole,
-//! and a hunk that touches only imports or comments reaches nothing.
+//! A git diff to changed declarations: hunks are mapped onto declaration line ranges, a new file (staged
+//! or not) is every declaration in it, and a hunk that touches only imports or comments reaches nothing.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::scope::Left;
 
-/// Changed files and their touched lines (None: the whole file).
+/// Changed files and their touched lines (None: a new file, staged or not).
 pub type Touched = BTreeMap<String, Option<Vec<u32>>>;
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -79,7 +79,7 @@ pub fn merge_base(root: &Path, base: &str) -> String {
     git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string())
 }
 
-/// Changed files since `merge_base` and their touched lines (`None`: the whole file, as for a new untracked file).
+/// Changed files since `merge_base` and their touched lines (`None`: a new file, staged or not).
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
 /// untracked files that are not the app.
 pub fn touched(root: &Path, merge_base: &str, sources: &[String]) -> Result<Touched> {
@@ -115,12 +115,16 @@ pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String]) -> Re
 pub fn parse_diff(text: &str) -> BTreeMap<String, Option<Vec<u32>>> {
     let mut out: BTreeMap<String, Option<Vec<u32>>> = BTreeMap::new();
     let mut cur: Option<String> = None;
+    let mut new = false;
     for ln in text.lines() {
-        if let Some(rest) = ln.strip_prefix("+++ ") {
+        if ln == "--- /dev/null" {
+            new = true;
+        } else if let Some(rest) = ln.strip_prefix("+++ ") {
             cur = rest.strip_prefix("b/").map(String::from);
             if let Some(c) = &cur {
-                out.entry(c.clone()).or_insert_with(|| Some(Vec::new()));
+                out.entry(c.clone()).or_insert_with(|| (!new).then(Vec::new));
             }
+            new = false;
         } else if ln.starts_with("@@") {
             let (Some(c), Some(plus)) = (&cur, ln.split(' ').find(|p| p.starts_with('+'))) else {
                 continue;
@@ -150,5 +154,13 @@ mod tests {
         let t = parse_diff(d);
         assert_eq!(t["a.ts"], Some(vec![4, 5, 6, 7]));
         assert_eq!(t.len(), 1);
+    }
+
+    #[test]
+    fn a_staged_new_file_has_no_lines() {
+        let d = "--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1,2 @@\n+x\n+y\n--- a/old.ts\n+++ b/old.ts\n@@ -1 +1 @@\n-x\n+y\n";
+        let t = parse_diff(d);
+        assert_eq!(t["new.ts"], None);
+        assert_eq!(t["old.ts"], Some(vec![1]));
     }
 }

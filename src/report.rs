@@ -236,7 +236,7 @@ impl Report<'_> {
         let f = self.short(&c.file);
         let base = match &c.names {
             Some(n) if !n.is_empty() => {
-                let mut shown: Vec<String> = n.iter().take(3).cloned().collect();
+                let mut shown: Vec<String> = n.iter().take(3).map(|x| if x == waterline_core::INIT { "top-level code".into() } else { x.clone() }).collect();
                 if n.len() > 3 {
                     shown.push(format!("+{}", n.len() - 3));
                 }

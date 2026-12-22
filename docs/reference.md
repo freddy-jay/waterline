@@ -43,6 +43,7 @@ Use `--doctor` to troubleshoot.
 `--diff` uses the merge base of `HEAD` and the selected ref, including uncommitted changes and untracked
 code or assets under the sources. The default ref comes from `origin/HEAD`, then `origin/main`, `origin/master`,
 `main` or `master`. In CI, fetch the base ref and enough history to find the merge base.
+A new source file counts as every declaration in it, whether or not it is staged; a changed test file counts whole.
 
 `--screen` lists direct components, logic, state, context, shared UI and layouts with file and line numbers.
 It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.

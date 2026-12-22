@@ -932,7 +932,20 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> 
             continue;
         }
         // A test's body is top-level code (`it(...)`): any change to a test file runs the whole file.
-        let lines = if built.tests.contains(&fi) { None } else { lines };
+        let is_test = built.tests.contains(&fi);
+        let new = lines.is_none() && !is_test;
+        if new && !engine.file_nodes[fi as usize].is_empty() {
+            // Each declaration of a new file is its own change: a screen that draws one need not draw the others.
+            let nodes = &engine.file_nodes[fi as usize];
+            starts.extend(nodes.iter().copied());
+            changed.push(Changed {
+                file: f,
+                names: Some(nodes.iter().map(|&nd| g.node_name[nd as usize].clone()).collect()),
+                note: Some("new file".into()),
+            });
+            continue;
+        }
+        let lines = if is_test { None } else { lines };
         let names: Option<Vec<String>> = lines.map(|lines| {
             built.ranges[&f]
                 .iter()
