@@ -110,7 +110,8 @@ that use the same declaration. It can't tell you whether the UI actually worked.
 
 When a screen draws two of the changes in branches that never render together (`if (wide) return <Table/>` before
 `return <Compact/>`, `wide ? <A/> : <B/>`, `{wide && <A/>}` beside `{!wide && <B/>}`), the screen is listed with
-`2 states:` and the test and line of each side: open it in both states. If any one state can draw both
+`2 states:` and the test and line of each side: open it in both states. An element stored in a variable
+first, or returned by a hook (`const { panel } = usePanel()`), counts where it is used. If any one state can draw both
 changes, there is no split. Tests are read from the code where the two
 chains part; which value a hook or a width gives on each platform is not inferred. Literal `Platform.OS` checks
 already split the lists by platform.

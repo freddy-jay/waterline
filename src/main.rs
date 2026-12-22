@@ -26,6 +26,7 @@ mod routes;
 mod scenarios;
 mod scope;
 mod states;
+mod stored;
 mod surfaces;
 mod system;
 mod test_reach;

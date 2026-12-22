@@ -9,6 +9,8 @@
 //! states when every reference to one sits on one side of a test and every reference to the other on the other side.
 //! A chain is only one path, though: before a split is reported, every other drawn path from the screen is checked too,
 //! and one place that draws both changes (`Compact` draws the shared part as well) means one state is enough.
+//! An element stored first (`const panel = <Compact/>`, or a property of what a hook returns) counts where it is used, not
+//! where it is made (see `stored`).
 //! Tests are matched by their text, with `!` read as the other side. Which value a platform or a width gives is not
 //! known: the review does not say which state a platform shows. Literal platform checks (`Platform.OS`) already split
 //! the verify lists by platform.
@@ -27,6 +29,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use waterline_core::{INIT, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, mask_of_name};
 
 use crate::report::Report;
+use crate::stored::KeyPath;
 
 /// One test that splits the changes a screen covers into two states.
 pub struct Split {
@@ -45,9 +48,19 @@ pub struct Split {
 /// A branch a reference sits in: (test text, the side, the test's line).
 type Arm = (String, bool, u32);
 
-/// For each reference to a name in a declaration: the arms it sits in.
+/// One place in a declaration that uses a name, or the element made from it.
+#[derive(Clone)]
+struct Use {
+    arms: Vec<Arm>,
+    /// The name is called there: what it returns may hold an element that is drawn elsewhere.
+    called: bool,
+    /// Where the element is in the value the declaration returns, when it is returned.
+    returned: Option<KeyPath>,
+}
+
+/// For each name a declaration refers to: the places that use it.
 struct Refs {
-    by_name: HashMap<String, Vec<Vec<Arm>>>,
+    by_name: HashMap<String, Vec<Use>>,
     /// Local name to (specifier, imported name), for imports.
     imports: HashMap<String, (String, String)>,
 }
@@ -56,7 +69,8 @@ struct Refs {
 #[derive(Default)]
 pub struct Seen {
     files: HashSet<String>,
-    refs: RefCell<HashMap<u32, Option<Rc<Refs>>>>,
+    /// By declaration, and by where the functions it calls return an element (None: not looked at).
+    refs: RefCell<HashMap<(u32, Option<KeyPath>), Option<Rc<Refs>>>>,
     resolved: RefCell<HashMap<(String, String), Vec<String>>>,
     /// (screen node, change, change, platform bit) to whether one state draws both.
     together: RefCell<HashMap<(u32, u32, u32, u8), bool>>,
@@ -81,8 +95,7 @@ impl Report<'_> {
                 }
                 let site = ca[common - 1];
                 let (na, nb) = (ca[common], cb[common]);
-                let Some(refs) = self.refs_of(seen, site) else { continue };
-                let (Some(ra), Some(rb)) = (self.arms_of(seen, &refs, site, na), self.arms_of(seen, &refs, site, nb)) else {
+                let (Some(ra), Some(rb)) = (self.arms_of(seen, site, na, &along(ca)), self.arms_of(seen, site, nb, &along(cb))) else {
                     continue;
                 };
                 let Some((test, side, line)) = opposed(&ra, &rb) else { continue };
@@ -117,7 +130,7 @@ impl Report<'_> {
     pub(crate) fn needs(&self, seen: &Seen, chain: &[u32]) -> Vec<crate::scenarios::Need> {
         let mut out = Vec::new();
         for w in chain.windows(2) {
-            let Some(uses) = self.refs_of(seen, w[0]).and_then(|r| self.arms_of(seen, &r, w[0], w[1])) else { continue };
+            let Some(uses) = self.arms_of(seen, w[0], w[1], &along(chain)) else { continue };
             let Some((first, rest)) = uses.split_first() else { continue };
             if first.len() < 2 || self.reaches_without(chain[0], chain[chain.len() - 1], (w[0], w[1])) {
                 continue;
@@ -152,8 +165,8 @@ impl Report<'_> {
         false
     }
 
-    fn refs_of(&self, seen: &Seen, site: u32) -> Option<Rc<Refs>> {
-        seen.refs.borrow_mut().entry(site).or_insert_with(|| self.refs_in(site).map(Rc::new)).clone()
+    fn refs_of(&self, seen: &Seen, site: u32, path: Option<&KeyPath>) -> Option<Rc<Refs>> {
+        seen.refs.borrow_mut().entry((site, path.cloned())).or_insert_with(|| self.refs_in(site, path).map(Rc::new)).clone()
     }
 
     /// True when one state of the screen at `root` can draw both `a` and `b` on a platform (its bit): some declaration
@@ -206,6 +219,9 @@ impl Report<'_> {
         if !to_a.contains(&root) || !to_b.contains(&root) {
             return false;
         }
+        let next = |n: u32, set: &HashSet<u32>| -> BTreeSet<u32> {
+            self.engine.deps(n).map(|(to, _)| to).filter(|to| set.contains(to) && users[to].contains(&n)).collect()
+        };
         // Down from the screen, through the declarations that lead to both.
         let mut visited = HashSet::from([root]);
         let mut queue = VecDeque::from([root]);
@@ -213,15 +229,14 @@ impl Report<'_> {
             if n == a || n == b {
                 return true;
             }
-            let next = |set: &HashSet<u32>| -> BTreeSet<u32> {
-                self.engine.deps(n).map(|(to, _)| to).filter(|to| set.contains(to) && users[to].contains(&n)).collect()
+            let (na, nb) = (next(n, &to_a), next(n, &to_b));
+            let arms = |to: u32, set: &HashSet<u32>, target: u32| {
+                let on = |m: u32| if m == target { Vec::new() } else { next(m, set).into_iter().collect() };
+                self.arms_of(seen, n, to, &on).unwrap_or_else(|| vec![Vec::new()])
             };
-            let (na, nb) = (next(&to_a), next(&to_b));
-            let refs = self.refs_of(seen, n);
-            let arms = |to: u32| refs.as_ref().and_then(|r| self.arms_of(seen, r, n, to)).unwrap_or_else(|| vec![Vec::new()]);
-            let arms_b: Vec<(u32, Vec<Vec<Arm>>)> = nb.iter().map(|&y| (y, arms(y))).collect();
+            let arms_b: Vec<(u32, Vec<Vec<Arm>>)> = nb.iter().map(|&y| (y, arms(y, &to_b, b))).collect();
             for &x in &na {
-                let ax = arms(x);
+                let ax = arms(x, &to_a, a);
                 for (_, ay) in arms_b.iter().filter(|(y, _)| *y != x) {
                     if ax.iter().any(|p| ay.iter().any(|q| opposed(std::slice::from_ref(p), std::slice::from_ref(q)).is_none())) {
                         return true;
@@ -233,14 +248,48 @@ impl Report<'_> {
         false
     }
 
-    /// The arms of every reference in `site` to the next node of a chain, or None when none is found.
-    fn arms_of(&self, seen: &Seen, refs: &Refs, site: u32, next: u32) -> Option<Vec<Vec<Arm>>> {
+    /// The arms of every use in `site` of the next node of a chain, or None when none is found. `on` gives the nodes
+    /// that lead on from a node to the change.
+    fn arms_of(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>) -> Option<Vec<Vec<Arm>>> {
+        Some(self.uses_of(seen, site, next, on, MAX_CALLS)?.into_iter().map(|u| u.arms).collect())
+    }
+
+    /// The uses in `site` of `next`. When `next` is a function called there that only returns the elements on the way
+    /// to the change, these are the uses of those elements.
+    fn uses_of(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>, calls: u32) -> Option<Vec<Use>> {
+        let uses = self.named(seen, &*self.refs_of(seen, site, None)?, site, next)?;
+        if calls == 0 || !uses.iter().any(|u| u.called) {
+            return Some(uses);
+        }
+        let mut paths = BTreeSet::new();
+        for to in on(next) {
+            let Some(inner) = self.uses_of(seen, next, to, on, calls - 1) else { return Some(uses) };
+            for u in inner {
+                match u.returned {
+                    Some(p) => paths.insert(p),
+                    // Used in the function itself: calling it is what matters.
+                    None => return Some(uses),
+                };
+            }
+        }
+        if paths.is_empty() {
+            return Some(uses);
+        }
+        let mut out = Vec::new();
+        for p in &paths {
+            out.extend(self.named(seen, &*self.refs_of(seen, site, Some(p))?, site, next)?);
+        }
+        Some(out)
+    }
+
+    /// The uses in `refs` (of `site`) of the names that stand for `next`.
+    fn named(&self, seen: &Seen, refs: &Refs, site: u32, next: u32) -> Option<Vec<Use>> {
         let g = &self.built.graph;
         let (sf, nf) = (g.node_file[site as usize], g.node_file[next as usize]);
         let name = &g.node_name[next as usize];
         let from = self.file(sf);
-        let mut found: Vec<Vec<Arm>> = Vec::new();
-        for (local, arms) in &refs.by_name {
+        let mut found: Vec<Use> = Vec::new();
+        for (local, uses) in &refs.by_name {
             let hit = match refs.imports.get(local) {
                 Some((spec, imported)) => {
                     (imported == name || imported == "default" || imported == "*")
@@ -255,14 +304,15 @@ impl Report<'_> {
                 None => sf == nf && local == name,
             };
             if hit {
-                found.extend(arms.iter().cloned());
+                found.extend(uses.iter().cloned());
             }
         }
         (!found.is_empty()).then_some(found)
     }
 
-    /// Parse the file of `site` and collect, per top-level name, the arms of each reference inside the declaration.
-    fn refs_in(&self, site: u32) -> Option<Refs> {
+    /// Parse the file of `site` and collect, per top-level name, its uses inside the declaration. `path` is where the
+    /// functions it calls return an element.
+    fn refs_in(&self, site: u32, path: Option<&KeyPath>) -> Option<Refs> {
         let g = &self.built.graph;
         let file = self.file(g.node_file[site as usize]);
         let text = std::fs::read_to_string(self.cfg.root.join(file)).ok()?;
@@ -293,7 +343,7 @@ impl Report<'_> {
                 }
             }
         }
-        let mut by_name: HashMap<String, Vec<Vec<Arm>>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<Use>> = HashMap::new();
         for sym in scoping.iter_bindings_in(scoping.root_scope_id()) {
             for &rid in scoping.get_resolved_reference_ids(sym) {
                 let at = scoping.get_reference(rid).node_id();
@@ -302,14 +352,25 @@ impl Report<'_> {
                 if lines.is_some_and(|(a, b)| l < a || l > b) {
                     continue;
                 }
-                let mut arms = arms(nodes, at, &text, &line);
-                // The reference's own line, last: `splits` reads it from there.
-                arms.push((String::new(), true, l));
-                by_name.entry(scoping.symbol_name(sym).to_string()).or_default().push(arms);
+                let uses = by_name.entry(scoping.symbol_name(sym).to_string()).or_default();
+                for place in crate::stored::places(nodes, scoping, at, path) {
+                    let mut arms: Vec<Arm> = place.nodes.iter().flat_map(|&n| arms(nodes, n, &text, &line)).collect();
+                    // The reference's own line, last: `splits` reads it from there.
+                    arms.push((String::new(), true, l));
+                    uses.push(Use { arms, called: crate::stored::is_called(nodes, at), returned: place.returned });
+                }
             }
         }
         Some(Refs { by_name, imports })
     }
+}
+
+/// Functions followed one through the other to where an element they return is used.
+const MAX_CALLS: u32 = 4;
+
+/// The way on along one chain: from each node, the one after it.
+fn along(chain: &[u32]) -> impl Fn(u32) -> Vec<u32> + '_ {
+    |n| chain.windows(2).find(|w| w[0] == n).map(|w| vec![w[1]]).unwrap_or_default()
 }
 
 /// A test that every reference of `a` sits on one side of and every reference of `b` on the other: (test, the side
