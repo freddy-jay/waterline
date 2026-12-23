@@ -11,6 +11,9 @@ use oxc_span::GetSpan;
 use super::read::{File, Func, Member, func_of, identifier, key_of, with_file};
 use crate::parse::js_text;
 
+/// After a key that is read by calling it: `s.open()`.
+pub const CALLED: &str = "()";
+
 /// Some keys of a store's state, or any of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StateKeys {
@@ -116,6 +119,24 @@ pub fn action_writes(path: &str, text: &str, name: &str, action: &Member) -> Opt
     })?
 }
 
+/// The keys a function of the store reads to give its value: `open: () => get().orders.filter(...)`. `name`: the store
+/// or slice that holds it.
+pub fn action_reads(path: &str, text: &str, name: &str, action: &Member) -> StateKeys {
+    let read = |f: &File| {
+        let mut keys = StateKeys::default();
+        for r in f.creator(name).iter().flat_map(|c| &c.get).flat_map(|&s| f.refs(s)) {
+            let at = f.nodes.kind(r).span();
+            let call = f.nodes.parent_id(r);
+            let inside = action.spans.iter().any(|&(a, b)| at.start >= a && at.start < b);
+            if inside && matches!(f.nodes.kind(call), AstKind::CallExpression(c) if c.callee.span() == at) {
+                value(f, call, &mut keys);
+            }
+        }
+        keys
+    };
+    with_file(path, text, read).unwrap_or_default()
+}
+
 /// `x.name(...)`, for a reference to `x`.
 fn member_call<'a, 'b>(f: &File<'a, 'b>, r: NodeId, name: &str) -> Option<&'b CallExpression<'a>> {
     let m = f.nodes.parent_id(r);
@@ -199,7 +220,11 @@ fn value(f: &File, n: NodeId, keys: &mut StateKeys) {
         let p = f.nodes.parent_id(n);
         match f.nodes.kind(p) {
             AstKind::ParenthesizedExpression(_) | AstKind::TSAsExpression(_) | AstKind::TSNonNullExpression(_) | AstKind::ChainExpression(_) => n = p,
-            AstKind::StaticMemberExpression(m) => return keys.key(Some(m.property.name.to_string())),
+            AstKind::StaticMemberExpression(m) => {
+                // `s.open()` gives what the function reads.
+                let called = matches!(f.nodes.parent_kind(p), AstKind::CallExpression(c) if c.callee.span() == m.span);
+                return keys.key(Some(format!("{}{}", m.property.name, if called { CALLED } else { "" })));
+            }
             AstKind::VariableDeclarator(d) => return pattern(f, &d.id, keys),
             AstKind::ExpressionStatement(_) => return,
             _ => {

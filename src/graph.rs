@@ -116,6 +116,14 @@ impl Built {
         self.unlinked.as_ref().is_some_and(|(_, u)| u.types.contains(&nd) || u.crossings.iter().any(|c| c.node == nd))
     }
 
+    /// Not linked yet, and this declaration saves to a table or calls a database function that may: one whose name
+    /// does not say that it reads.
+    pub fn may_save(&self, nd: u32) -> bool {
+        use crate::system::calls::Target;
+        let saves = |c: &crate::system::calls::Call| c.target == Target::Rpc && !c.name.as_deref().is_some_and(crate::test_plan::reads) || c.target == Target::Table && c.ops & crate::system::sql::op::SAVE != 0;
+        self.unlinked.as_ref().is_some_and(|(_, u)| u.crossings.iter().any(|c| c.node == nd && c.calls.iter().any(saves)))
+    }
+
     /// Add a file nothing imports, as one node with no edges, so a review can hold it.
     pub fn add_loose(&mut self, file: &str) {
         let g = &mut self.graph;

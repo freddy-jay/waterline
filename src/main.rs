@@ -1021,7 +1021,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
             Err(_) => return false,
         }
     }
-    need::impact(rep, &starts)
+    need::impact(rep, &starts) || cli.review && need::saves(rep, &starts)
 }
 
 /// Mark what `arch` adds against `rev`: the base is the merge base, read with the same config, so both sides use one

@@ -1,6 +1,7 @@
 //! Reads one source file for `query_cache`: the queries its declarations read, and the ones they refresh or write.
 //! React Query (`useQuery`, `invalidateQueries`, ...) and SWR (`useSWR`, `mutate`).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -8,7 +9,7 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_parser::Parser;
 use oxc_semantic::{NodeId, SemanticBuilder};
-use oxc_span::SourceType;
+use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::parse::{INIT, js_text};
 use crate::values::{Expr, Lower};
@@ -48,6 +49,8 @@ pub enum Named {
 #[derive(Debug, Clone)]
 pub struct Use {
     pub decl: String,
+    /// Where the call starts, as a byte position and a line.
+    pub at: u32,
     pub line: u32,
     pub lib: Lib,
     pub named: Named,
@@ -121,10 +124,62 @@ pub fn uses(path: &str, text: &str) -> Vec<Use> {
         if let Some((named, reads, exact)) = found {
             let lib = called.map_or(Lib::ReactQuery, |c| c.0);
             let line = starts.partition_point(|&s| s <= c.span.start) as u32;
-            out.push(Use { decl: decl_of(nodes, n.id()), line, lib, named, reads, exact });
+            out.push(Use { decl: decl_of(nodes, n.id()), at: c.span.start, line, lib, named, reads, exact });
         }
     }
     out
+}
+
+/// The code of one save in a declaration: the span of a `useMutation(...)` call or of a function, and the names in it.
+pub struct Group {
+    pub span: Span,
+    pub names: HashSet<String>,
+}
+
+/// The places in `decl` that use `name`, with what stands beside it. `onSuccess` of a mutation belongs to its
+/// `mutationFn`; the next mutation of the same component does not.
+pub fn beside(path: &str, text: &str, decl: &str, name: &str) -> Vec<Group> {
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
+    if ret.fatal_error {
+        return Vec::new();
+    }
+    let sem = SemanticBuilder::new().with_build_nodes(true).build(&ret.program).semantic;
+    let nodes = sem.nodes();
+    let named = |n: &oxc_semantic::AstNode| matches!(n.kind(), AstKind::IdentifierReference(i) if i.name == name);
+    let mut spans: Vec<Span> = Vec::new();
+    for n in nodes.iter().filter(|n| named(n) && decl_of(nodes, n.id()) == decl) {
+        let mut around = None;
+        for a in nodes.ancestors(n.id()) {
+            match a.kind() {
+                AstKind::CallExpression(c) if c.callee_name().is_some_and(|n| n.contains("Mutation")) => {
+                    around = Some(c.span);
+                    break;
+                }
+                AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
+                    around = Some(a.kind().span());
+                    // A callback runs as part of the function around the call: `save().then(() => refresh())`.
+                    let callback = matches!(nodes.parent_kind(a.id()), AstKind::CallExpression(c) if c.callee.span() != a.kind().span());
+                    let property = matches!(nodes.parent_kind(a.id()), AstKind::ObjectProperty(_));
+                    if !callback && !property {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        spans.extend(around.filter(|s| !spans.contains(s)));
+    }
+    spans
+        .into_iter()
+        .map(|s| {
+            let names = nodes.iter().filter_map(|n| match n.kind() {
+                AstKind::IdentifierReference(i) if s.start <= i.span.start && i.span.end <= s.end => Some(i.name.to_string()),
+                _ => None,
+            });
+            Group { span: s, names: names.collect() }
+        })
+        .collect()
 }
 
 /// `useSWR(() => id ? ['orders', id] : null)`: a function gives the key.

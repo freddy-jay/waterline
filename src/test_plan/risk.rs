@@ -80,9 +80,22 @@ pub struct Risk {
 }
 
 /// A name that says a function reads: `get_orders`, `isMember`.
-fn reads(name: &str) -> bool {
+pub fn reads(name: &str) -> bool {
     let n = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
     ["get", "list", "read", "fetch", "search", "find", "is_", "has_", "can_", "count", "load", "check", "lookup", "my_"].iter().any(|p| n.starts_with(p))
+}
+
+/// Whether a declaration saves, sends or deletes data itself, as far as its calls tell.
+pub fn saves_itself(rep: &Report, node: u32) -> bool {
+    let path = rep.file(rep.built.graph.node_file[node as usize]);
+    let lines = super::ask(rep, node).ranges.into_iter().flat_map(|(a, b)| a..=b).collect();
+    let facts = std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| saves::read(path, &t));
+    facts.is_some_and(|f| {
+        f.saves(&lines).any(|s| match &s.how {
+            How::Rpc(n) | How::Invoke(n) => !reads(n),
+            _ => true,
+        })
+    })
 }
 
 /// What reading the source again for this needs.

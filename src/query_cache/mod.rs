@@ -17,7 +17,8 @@ use serde_json::{Value as Json, json};
 use waterline_core::{Hit, TYPE_ONLY, Timing};
 
 pub use key::Key;
-use read::{Lib, Named, Use};
+pub use read::{Group, Lib};
+use read::{Named, Use};
 
 use crate::report::Report;
 use crate::values::{Expr, Value, Values};
@@ -39,6 +40,8 @@ pub enum What {
 #[derive(Debug, Clone)]
 pub struct Write {
     pub node: u32,
+    /// Its position in the file.
+    pub at: u32,
     pub line: u32,
     pub lib: Lib,
     pub what: What,
@@ -123,7 +126,7 @@ impl<'r> QueryCache<'r> {
         if self.done.insert(file) {
             for (node, u, what) in self.read(&[file], &read::WRITES, false) {
                 let of = self.writes.entry(node).or_default();
-                of.extend(what.into_iter().map(|what| Write { node, line: u.line, lib: u.lib, what }));
+                of.extend(what.into_iter().map(|what| Write { node, at: u.at, line: u.line, lib: u.lib, what }));
             }
         }
         self.writes.get(&node).map_or(&[], Vec::as_slice)
@@ -155,6 +158,13 @@ impl<'r> QueryCache<'r> {
             }
         }
         out
+    }
+
+    /// What a declaration does beside its uses of `name`: see `read::beside`.
+    pub fn beside(&self, node: u32, name: &str) -> Vec<Group> {
+        let g = &self.rep.built.graph;
+        let path = self.rep.file(g.node_file[node as usize]);
+        std::fs::read_to_string(self.rep.cfg.root.join(path)).map(|t| read::beside(path, &t, &g.node_name[node as usize], name)).unwrap_or_default()
     }
 
     /// The declarations with a query of this library whose key could not be read.
@@ -249,7 +259,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Refreshes {
 }
 
 impl What {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self {
             What::Key(k, _) => k.to_string(),
             _ => "every query".into(),

@@ -232,8 +232,9 @@ Changed store actions: a visit checks that the action runs, not what it changes 
 
 ### Screens that show the result
 
-A changed sync draws nothing itself: some screens start it, and others show what it wrote. When a changed function or
-store action writes to a Zustand store and no suggested screen shows what it wrote, the review names the screens that do:
+A changed save draws nothing itself: some screens start it, and others show what it wrote. When a changed function or
+store action writes to a Zustand store, refreshes the query cache or saves to a table, and no suggested screen shows
+that, the review names the screens that do:
 
 ```text
 What to check: 1 screen covers the changes that reach a screen
@@ -245,14 +246,20 @@ What to check: 1 screen covers the changes that reach a screen
 
 - It is **inferred** from the keys: `sync` writes `records`, and `/history` reads `records` through the store's hook.
   A screen that reads only another key is not named.
-- A write is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
+- Through the query cache: `/orders, which reads ['orders'] in the query cache, refreshed by useSave`
+  ([how keys are followed](#across-the-system---impact)). Through a table, itself or in a database function:
+  `/report, which reads table orders, saved by sendOrder`. A table that at least half of the screens read points at none
+  of them, so it is left out. The migrations are read only for a change that saves to the database.
+- When the changed function saves and its *caller* writes the store or refreshes the query after it, that counts:
+  `written by sendOrders, which calls sendOrder`. In a hook with two mutations, only the one with the changed function.
+- When the change saves and nothing shows it, the review says `no screen found that shows what it saves`.
+- A write to a store is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
 - Only each change's nearest writes are printed, and the rest are counted: `--all` prints them, and JSON has them all.
 - A called function that writes to more than three stores, itself or in the functions it calls, is not followed: a
   sync that can clear every store says nothing about the screens that read them. When it is the changed function, it is.
 - The first line is given for any change a screen runs only on an event or effect, with or without a store.
-- Not covered: a value the store derives (`visible: () => get().records.filter(...)`), a changed function whose *caller*
-  does the write, and other state libraries, databases and caches.
+- Not covered: other state libraries, databases and caches.
 
 ### Changed translations
 

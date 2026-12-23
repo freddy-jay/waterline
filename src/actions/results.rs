@@ -5,28 +5,43 @@
 //! A sync may also call a function that touches many stores at once, such as one that clears the local data on sign
 //! out. That says little about the change, so such a function is not followed, and the nearest writes come first.
 //!
-//! Inferred, not proven: the function writes a key of a Zustand store, itself or through functions it calls, and a
-//! component reads that key through the store's hook. A changed component gets no answer, since the edit is often to
-//! what it draws.
+//! What is written is a key of a Zustand store, a query in the query cache, or a table. Often the changed function only
+//! sends the data, and the one that calls it writes the store or refreshes the query after, so the writes of its callers
+//! count too when it saves something itself.
+//!
+//! Inferred, not proven: the function writes a key, itself or through functions it calls, and a component reads that key.
+//! A changed component gets no answer, since the edit is often to what it draws.
+
+mod tables;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+use oxc_span::Span;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::{Hit, Timing, label_has};
 
 use super::read::{self, Ask, Keys, Source};
-use super::state::{self, StateKeys, Touches};
+use super::state::{self, CALLED, StateKeys, Touches};
 use super::{Actions, Finder, makes_store};
+use crate::query_cache::{Lib, QueryCache, What, Write};
 use crate::report::Report;
 
 /// How many calls away from the changed function a write is looked for.
-const DEPTH: u32 = 3;
+pub const DEPTH: u32 = 3;
 /// A called function that writes to more stores than this, itself or in the functions it calls, is not followed.
 const WIDE: usize = 3;
 const FIRST: usize = 3;
 const FIRST_COMPACT: usize = 10;
+
+/// Where a change writes to. Its keys: of the store's state, of the cached queries, or the names of the tables.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+enum Place {
+    Store(u32),
+    Cache(Lib),
+    Tables,
+}
 
 /// What changed and may write to a store.
 #[derive(Clone, Copy)]
@@ -36,13 +51,24 @@ pub enum Writer {
     Action(usize),
 }
 
-/// One store a pick's changes write to, and the screens that read what they write.
+/// What a pick's changes write, and the screens that show it.
+#[derive(PartialEq, Default)]
+pub struct Found {
+    pub list: Vec<Shown>,
+    /// A picked screen shows some of it.
+    pub on_pick: bool,
+    /// They write or send something, and no screen was found that shows it.
+    pub none: bool,
+}
+
+/// One place a pick's changes write to, and the screens that read what they write.
 #[derive(PartialEq)]
 pub struct Shown {
-    store: u32,
+    place: Place,
     keys: StateKeys,
-    /// Ids and names of the changes that write it.
-    by: Vec<(String, String)>,
+    /// Ids and names of the changes that write it, and what writes it for them when they do not: the function that
+    /// calls them.
+    by: Vec<(String, String, Option<u32>)>,
     /// Each screen with the declaration that reads the store on it, the best first.
     screens: Vec<(u32, u32)>,
     /// How many calls away the nearest write is: 0 in the changed function itself.
@@ -52,9 +78,12 @@ pub struct Shown {
 }
 
 /// Written keys, and how many calls away the nearest write is.
+#[derive(Default)]
 struct Written {
     keys: StateKeys,
     calls: u32,
+    /// The function that writes it after it calls the change.
+    caller: Option<u32>,
 }
 
 /// A change that writes to a store: its id, its name and what it writes. `nearest`: it writes nothing nearer.
@@ -64,6 +93,7 @@ struct By {
     keys: StateKeys,
     calls: u32,
     nearest: bool,
+    caller: Option<u32>,
 }
 
 /// Who writes and who reads the state of one store.
@@ -78,15 +108,30 @@ pub struct Results<'r> {
     actions: &'r Actions,
     fd: Finder<'r>,
     uses: HashMap<u32, Rc<Uses>>,
-    /// Store and key (None: any), with the hits of what reads it.
-    hits: HashMap<(u32, Option<String>), Rc<Vec<Hit>>>,
+    /// The query cache, when the app has one, and the keys its writes were given.
+    cache: Option<QueryCache<'r>>,
+    refreshed: HashMap<(Lib, String), Vec<Write>>,
+    /// The tables by name.
+    tables: HashMap<String, u32>,
+    saves: HashMap<u32, bool>,
+    /// Place and key (None: any), with the hits of what reads it.
+    hits: HashMap<(Place, Option<String>), Rc<Vec<Hit>>>,
 }
 
 impl<'r> Results<'r> {
-    /// None when the app has no store waterline can read.
-    pub fn new(rep: &'r Report<'r>, actions: &'r Actions) -> Option<Results<'r>> {
+    pub fn new(rep: &'r Report<'r>, actions: &'r Actions, files: &'r HashSet<String>) -> Results<'r> {
         let stores: Vec<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(rep, n)).collect();
-        (!stores.is_empty()).then(|| Results { rep, actions, fd: Finder::new(rep, stores), uses: HashMap::new(), hits: HashMap::new() })
+        Results {
+            rep,
+            actions,
+            fd: Finder::new(rep, stores),
+            uses: HashMap::new(),
+            cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
+            refreshed: HashMap::new(),
+            tables: HashMap::new(),
+            saves: HashMap::new(),
+            hits: HashMap::new(),
+        }
     }
 
     /// The keys an action of a store writes, itself or through other actions.
@@ -105,6 +150,27 @@ impl<'r> Results<'r> {
             }
         }
         out
+    }
+
+    /// What a value the store derives is made from: `open()` gives `orders` for `open: () => get().orders.filter(...)`.
+    fn derived(&mut self, store: u32, keys: &mut StateKeys) {
+        let parts: Vec<u32> = std::iter::once(store).chain(self.fd.parts(store)).collect();
+        let mut todo: Vec<String> = keys.named.iter().filter_map(|k| k.strip_suffix(CALLED)).map(String::from).collect();
+        let mut seen = HashSet::new();
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            for &p in &parts {
+                let Some(def) = self.fd.def(p) else { continue };
+                let Some(m) = def.actions().find(|m| m.path == [name.clone()]) else { continue };
+                let (file, of) = (self.fd.file(p), self.fd.name(p));
+                let Some(text) = self.fd.text(file) else { continue };
+                let read = state::action_reads(file, &text, of, m);
+                todo.extend(read.named.iter().filter_map(|k| k.strip_suffix(CALLED)).map(String::from));
+                keys.add(&read);
+            }
+        }
     }
 
     fn uses(&mut self, store: u32) -> Rc<Uses> {
@@ -162,6 +228,9 @@ impl<'r> Results<'r> {
                 }
             }
         }
+        for i in 0..out.reads.len() {
+            self.derived(store, &mut out.reads[i].1);
+        }
         let out = Rc::new(out);
         self.uses.insert(store, out.clone());
         out
@@ -174,35 +243,99 @@ impl<'r> Results<'r> {
     }
 
     /// What a function writes itself, and the functions it calls.
-    fn step(&mut self, n: u32) -> (Vec<(u32, StateKeys)>, Vec<u32>) {
+    fn step(&mut self, n: u32) -> (Vec<(Place, StateKeys)>, Vec<u32>) {
         let (mut writes, mut calls) = (Vec::new(), Vec::new());
         for u in self.fd.uses(n) {
             if self.fd.stores.contains(&u) {
-                writes.extend(self.uses(u).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (u, k.clone())));
+                writes.extend(self.uses(u).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (Place::Store(u), k.clone())));
             } else if self.calls(u) {
                 calls.push(u);
             }
         }
+        writes.extend(self.refreshes(n, None));
+        let tables = tables::saved(self.rep, n);
+        if !tables.is_empty() {
+            let mut keys = StateKeys::default();
+            for t in tables {
+                let name = self.rep.built.system.as_ref().map_or_else(String::new, |s| s.info[&t].key.clone());
+                keys.named.insert(name.clone());
+                self.tables.insert(name, t);
+            }
+            writes.push((Place::Tables, keys));
+        }
         (writes, calls)
+    }
+
+    /// The queries a declaration refreshes itself, inside `span`.
+    fn refreshes(&mut self, n: u32, span: Option<Span>) -> Vec<(Place, StateKeys)> {
+        let mut out: BTreeMap<Place, StateKeys> = BTreeMap::new();
+        for w in self.cache.iter_mut().flat_map(|c| c.writes(n)).filter(|w| span.is_none_or(|s| s.start <= w.at && w.at < s.end)) {
+            let keys = out.entry(Place::Cache(w.lib)).or_default();
+            match &w.what {
+                What::Unread => {}
+                What::All => keys.any = true,
+                What::Key(k, _) => {
+                    keys.named.insert(k.to_string());
+                    // The same key may be refreshed alone (`exact`) or with all that start with it.
+                    let of = self.refreshed.entry((w.lib, k.to_string())).or_default();
+                    if !of.iter().any(|x| x.what == w.what) {
+                        of.push(w.clone());
+                    }
+                }
+            }
+        }
+        out.into_iter().filter(|(_, k)| !k.is_empty()).collect()
+    }
+
+    /// Whether a declaration saves or sends something itself.
+    fn saves(&mut self, n: u32) -> bool {
+        let rep = self.rep;
+        *self.saves.entry(n).or_insert_with(|| crate::test_plan::saves_itself(rep, n))
+    }
+
+    /// What the functions that call `n` write once it is done: `await sendOrder(order); markSent(order.id)`, or
+    /// `useMutation({ mutationFn: sendOrder, onSuccess: () => refresh() })`.
+    fn after(&mut self, n: u32) -> Vec<(u32, Place, StateKeys)> {
+        let name = self.fd.name(n);
+        let (_, stand) = self.fd.names(n);
+        let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
+        let mut out = Vec::new();
+        for c in callers {
+            if c == n || self.rep.built.reexports.contains(&c) || crate::config::is_test_file(self.fd.file(c)) {
+                continue;
+            }
+            for g in self.cache.as_ref().map_or(Vec::new(), |q| q.beside(c, name)) {
+                out.extend(self.refreshes(c, Some(g.span)).into_iter().map(|(p, k)| (c, p, k)));
+                for helper in self.fd.uses(c).into_iter().filter(|&h| h != n && g.names.contains(self.fd.name(h)) && self.calls(h)).collect::<Vec<_>>() {
+                    out.extend(self.refreshes(helper, None).into_iter().map(|(p, k)| (c, p, k)));
+                }
+            }
+            // A component also writes what has nothing to do with this save.
+            if self.calls(c) && !self.is_wide(c) {
+                out.extend(self.step(c).0.into_iter().filter(|w| matches!(w.0, Place::Store(_))).map(|(p, k)| (c, p, k)));
+            }
+        }
+        out
     }
 
     /// It writes to many stores, itself or in the functions it calls. A function that only calls such a one is not
     /// wide for it.
     fn is_wide(&mut self, n: u32) -> bool {
         let (writes, calls) = self.step(n);
-        let mut stores: BTreeSet<u32> = writes.into_iter().map(|w| w.0).collect();
+        let of = |w: (Place, StateKeys)| if let Place::Store(s) = w.0 { Some(s) } else { None };
+        let mut stores: BTreeSet<u32> = writes.into_iter().filter_map(of).collect();
         for c in calls.into_iter().filter(|&c| c != n) {
-            let own = self.step(c).0;
+            let own: Vec<u32> = self.step(c).0.into_iter().filter_map(of).collect();
             if own.len() <= WIDE {
-                stores.extend(own.into_iter().map(|w| w.0));
+                stores.extend(own);
             }
         }
         stores.len() > WIDE
     }
 
-    /// The stores a change writes to.
-    fn written(&mut self, w: Writer) -> BTreeMap<u32, Written> {
-        let mut out: BTreeMap<u32, Written> = BTreeMap::new();
+    /// The places a change writes to.
+    fn written(&mut self, w: Writer) -> BTreeMap<Place, Written> {
+        let mut out: BTreeMap<Place, Written> = BTreeMap::new();
         let start = match w {
             Writer::Action(a) => {
                 let a = &self.actions.list[a];
@@ -210,7 +343,7 @@ impl<'r> Results<'r> {
                 for s in self.fd.stores_of(a.node) {
                     let keys = self.action_keys(s, &path);
                     if !keys.is_empty() {
-                        out.insert(s, Written { keys, calls: 0 });
+                        out.insert(Place::Store(s), Written { keys, ..Default::default() });
                     }
                 }
                 return out;
@@ -226,62 +359,90 @@ impl<'r> Results<'r> {
                 continue;
             }
             let (writes, calls) = self.step(n);
-            for (store, keys) in writes {
+            for (place, keys) in writes {
                 // Breadth first: the first write found is the nearest.
-                out.entry(store).or_insert_with(|| Written { keys: StateKeys::default(), calls: depth }).keys.add(&keys);
+                out.entry(place).or_insert_with(|| Written { calls: depth, ..Default::default() }).keys.add(&keys);
             }
             if depth < DEPTH {
                 todo.extend(calls.into_iter().filter(|&c| seen.insert(c)).map(|c| (c, depth + 1)));
             }
         }
+        if self.saves(start) {
+            for (c, place, keys) in self.after(start) {
+                let w = out.entry(place).or_insert_with(|| Written { calls: 1, caller: Some(c), ..Default::default() });
+                if w.caller.is_some() {
+                    w.keys.add(&keys);
+                }
+            }
+        }
         out
     }
 
-    /// The screens that draw what reads a key of a store.
-    fn readers(&mut self, store: u32, key: Option<&String>) -> Rc<Vec<Hit>> {
-        let at = (store, key.cloned());
+    /// The screens that draw what reads a key of a place.
+    fn readers(&mut self, place: Place, key: Option<&String>) -> Rc<Vec<Hit>> {
+        let at = (place, key.cloned());
         if let Some(h) = self.hits.get(&at) {
             return h.clone();
         }
-        let uses = self.uses(store);
-        let nodes: Vec<u32> = uses.reads.iter().filter(|(_, k)| k.any || key.is_none_or(|key| k.named.contains(key))).map(|r| r.0).collect();
+        let nodes: Vec<u32> = match (place, key) {
+            (Place::Store(store), _) => {
+                let uses = self.uses(store);
+                uses.reads.iter().filter(|(_, k)| k.any || key.is_none_or(|key| k.named.contains(key))).map(|r| r.0).collect()
+            }
+            (Place::Cache(lib), _) => {
+                let writes = key.map_or(vec![Write { node: 0, at: 0, line: 0, lib, what: What::All }], |k| self.refreshed[&(lib, k.clone())].clone());
+                let read: BTreeSet<u32> = self.cache.iter_mut().flat_map(|c| writes.iter().flat_map(|w| c.readers_of(w)).collect::<Vec<_>>()).map(|r| r.0).collect();
+                read.into_iter().collect()
+            }
+            (Place::Tables, Some(t)) => tables::readers(self.rep, self.tables[t], &self.fd.users),
+            (Place::Tables, None) => Vec::new(),
+        };
         let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(&nodes).draws };
         let hits = Rc::new(hits.into_iter().filter(|h| h.timing != Timing::Later).collect::<Vec<_>>());
         self.hits.insert(at, hits.clone());
         hits
     }
 
-    /// What `writers` write that some screen shows and none of the `picked` ones does. The flag: a picked screen shows
-    /// some of it.
-    pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> (Vec<Shown>, bool) {
-        let mut by_store: BTreeMap<u32, (StateKeys, Vec<By>)> = BTreeMap::new();
+    /// What `writers` write that some screen shows and none of the `picked` ones does.
+    pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> Found {
+        let mut by_place: BTreeMap<Place, (StateKeys, Vec<By>)> = BTreeMap::new();
+        let mut writes = false;
         for &w in writers {
             let written = self.written(w);
-            let mut near = None;
-            for (&store, x) in &written {
+            writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if self.calls(n) && self.saves(n));
+            // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a store.
+            let mut near: [Option<u32>; 2] = [None; 2];
+            let of = |p: Place| usize::from(p == Place::Tables);
+            for (&place, x) in &written {
                 let keys: Vec<Option<&String>> = x.keys.named.iter().map(Some).chain(x.keys.any.then_some(None)).collect();
-                if keys.into_iter().any(|k| self.readers(store, k).iter().any(|h| label_has(h.platform.as_deref(), plat))) {
-                    near = Some(near.map_or(x.calls, |n: u32| n.min(x.calls)));
+                if keys.into_iter().any(|k| self.readers(place, k).iter().any(|h| label_has(h.platform.as_deref(), plat))) {
+                    let n = &mut near[of(place)];
+                    *n = Some(n.map_or(x.calls, |n| n.min(x.calls)));
                 }
             }
-            for (store, Written { keys, calls }) in written {
+            for (place, Written { keys, calls, caller }) in written {
                 let (id, name) = match w {
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
                     Writer::Action(a) => (self.actions.list[a].id(self.rep), self.actions.list[a].label(self.rep)),
                 };
-                let e = by_store.entry(store).or_default();
+                let e = by_place.entry(place).or_default();
                 e.0.add(&keys);
-                e.1.push(By { id, name, keys, calls, nearest: near == Some(calls) });
+                e.1.push(By { id, name, keys, calls, nearest: near[of(place)] == Some(calls), caller });
             }
         }
-        let (mut out, mut on_pick) = (Vec::new(), false);
-        for (store, (all, by)) in by_store {
+        let (mut out, mut on_pick, mut everywhere) = (Vec::new(), false, false);
+        for (place, (all, by)) in by_place {
             let mut keys = StateKeys::default();
             // Screen to: how many keys it shows, the length of its chain, the reader.
             let mut screens: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
             for key in all.named.iter().map(Some).chain(all.any.then_some(None)) {
-                let hits = self.readers(store, key);
+                let hits = self.readers(place, key);
                 let hits: Vec<&Hit> = hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)).collect();
+                // A table that half of the app reads points at no screen, nor does it say that none shows it.
+                if place == Place::Tables && self.rep.is_many(hits.iter().map(|h| h.screen).collect::<HashSet<_>>().len()) {
+                    everywhere = true;
+                    continue;
+                }
                 if hits.iter().any(|h| picked.contains(&h.screen)) {
                     on_pick = true;
                     continue;
@@ -310,11 +471,12 @@ impl<'r> Results<'r> {
             let by: Vec<By> = by.into_iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
             let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
             let nearest = by.iter().any(|b| b.nearest);
-            let by = by.into_iter().map(|b| (b.id, b.name)).collect();
-            out.push(Shown { store, keys, by, calls, nearest, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
+            let by = by.into_iter().map(|b| (b.id, b.name, b.caller)).collect();
+            out.push(Shown { place, keys, by, calls, nearest, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
         }
-        out.sort_by_key(|s| (!s.nearest, s.calls, s.store));
-        (out, on_pick)
+        out.sort_by_key(|s| (!s.nearest, s.calls, s.place));
+        let none = writes && !on_pick && !everywhere && out.is_empty();
+        Found { list: out, on_pick, none }
     }
 }
 
@@ -329,11 +491,17 @@ pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
             }
         };
         json!({
-            "store": rep.decl_id(s.store),
+            "kind": match s.place {
+                Place::Store(_) => "store",
+                Place::Cache(_) => "query cache",
+                Place::Tables => "tables",
+            },
+            "store": if let Place::Store(n) = s.place { json!(rep.decl_id(n)) } else { Value::Null },
             "keys": s.keys.named,
             "any_key": s.keys.any,
             "calls": s.calls,
             "written_by": s.by.iter().map(|b| &b.0).collect::<Vec<_>>(),
+            "after": s.by.iter().filter_map(|b| b.2).map(|c| rep.decl_id(c)).collect::<BTreeSet<_>>(),
             "screens": s.screens.iter().take(first).map(screen).collect::<Vec<_>>(),
             "screens_more": s.screens.len().saturating_sub(first),
         })
@@ -357,7 +525,7 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
         .filter(|s| all || s.nearest)
         .take(first)
         .map(|s| {
-            let store = &rep.built.graph.node_name[s.store as usize];
+            let name = |n: u32| &rep.built.graph.node_name[n as usize];
             let mut urls: Vec<String> = Vec::new();
             for u in s.screens.iter().map(|x| rep.screen_label(x.0)) {
                 if !urls.contains(&u) {
@@ -365,14 +533,31 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
                 }
             }
             let reads = if urls.len() == 1 { "which reads" } else { "which read" };
-            let what = if s.keys.any { store.clone() } else { format!("{} of {store}", some(s.keys.named.iter().cloned().collect())) };
-            let by = some(s.by.iter().map(|b| b.1.clone()).collect());
-            format!("shows the result (inferred): {}, {reads} {what}, written by {by}", some(urls))
+            let keys = some(s.keys.named.iter().cloned().collect());
+            let what = match s.place {
+                Place::Store(n) if s.keys.any => name(n).clone(),
+                Place::Store(n) => format!("{keys} of {}", name(n)),
+                Place::Cache(_) if s.keys.any => "the query cache".into(),
+                Place::Cache(_) => format!("{keys} in the query cache"),
+                Place::Tables => format!("table{} {keys}", if s.keys.named.len() > 1 { "s" } else { "" }),
+            };
+            let did = match s.place {
+                Place::Store(_) => "written",
+                Place::Cache(_) => "refreshed",
+                Place::Tables => "saved",
+            };
+            let by = some(s.by.iter().map(|b| b.2.map_or_else(|| b.1.clone(), |c| format!("{}, which calls {}", name(c), b.1))).collect());
+            format!("shows the result (inferred): {}, {reads} {what}, {did} by {by}", some(urls))
         })
         .collect();
     let more = list.len() - out.len();
     if more > 0 {
-        let stores = if more == 1 { "store" } else { "stores" };
+        let stores = match (list.iter().all(|s| matches!(s.place, Place::Store(_))), more) {
+            (true, 1) => "store",
+            (true, _) => "stores",
+            (false, 1) => "place it writes to",
+            (false, _) => "places it writes to",
+        };
         // With no line above: a suggested screen shows the nearest result, and only distant writes are left.
         out.push(if out.is_empty() {
             format!("may also show on screens that read {more} other {stores} (--all lists them)")
