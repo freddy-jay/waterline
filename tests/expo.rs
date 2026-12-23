@@ -1595,7 +1595,8 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
     let journeys = r#"{ "lifter": [
         { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish this workout?"] },
         { "name": "Back home", "steps": ["screen:/workout", "screen:/"] },
-        { "name": "Gone", "steps": ["screen:/", "sheet:Nope"] }
+        { "name": "Gone", "steps": ["screen:/", "sheet:Nope"] },
+        { "name": "A card", "steps": ["screen:/", "notice:unpaid"] }
     ] }"#;
     let files = [
         ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
@@ -1623,6 +1624,10 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
     assert_eq!(finish["steps"][2]["edge"]["trigger"]["label"], "Finish");
     assert_eq!(j("Back home")["steps"][1]["problem"], "no edge from screen:/workout");
     assert_eq!(j("Gone")["steps"][1]["problem"], "names no screen or popup");
+    assert_eq!(
+        j("A card")["steps"][1]["problem"],
+        "no notices are configured; name them with `notices` under `[surfaces]`"
+    );
 
     // Only the journeys that connect: exit 0. A named file is read from the repo root.
     std::fs::write(dir.join("flows.json"), r#"{ "lifter": [ { "name": "Start", "steps": ["screen:/", "screen:/workout"] } ] }"#).unwrap();

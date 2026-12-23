@@ -64,7 +64,7 @@ fn node(rep: &Report, s: &Surfaces, id: &str) -> Result<String, String> {
     }
     match s.named(id).as_slice() {
         [one] => Ok(one.id.clone()),
-        [] => Err(none()),
+        [] => Err(rep.cfg.surfaces.missing(id).unwrap_or_else(none)),
         many => Err(format!("names {} popups: {}", many.len(), many.iter().map(|x| x.id.as_str()).collect::<Vec<_>>().join(", "))),
     }
 }

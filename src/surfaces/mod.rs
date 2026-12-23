@@ -116,6 +116,20 @@ impl Rules {
         self.calls.iter().find(|(_, names)| names.iter().any(|n| n == callee)).map(|(k, _)| k.as_str())
     }
 
+    /// What to configure before a popup of that id can exist: its kind has no notices, or no primitives and no calls.
+    pub fn missing(&self, id: &str) -> Option<String> {
+        let (kind, _) = id.split_once(':')?;
+        if !KINDS.contains(&kind) {
+            return None;
+        }
+        if kind == "notice" {
+            return self.notices.is_empty().then(|| "no notices are configured; name them with `notices` under `[surfaces]`".into());
+        }
+        let has = |t: &[(String, Vec<String>)]| t.iter().any(|(k, names)| k == kind && !names.is_empty());
+        (!has(&self.primitives) && !has(&self.calls))
+            .then(|| format!("no {kind} is configured; name its components in `primitives` or its calls in `calls` under `[surfaces]`"))
+    }
+
     /// The surface name a component stands for (`FinishSheetContent` is `FinishSheet`) and its suffix, when its
     /// name ends in one.
     fn named<'n>(&self, name: &'n str) -> Option<(&'n str, &str)> {
@@ -771,6 +785,27 @@ mod tests {
         assert_eq!(r.named("Header"), None);
         assert_eq!(r.primitive_kind("BottomSheet"), Some("sheet"));
         assert_eq!(r.call_kind("Alert.alert"), Some("alert"));
+    }
+
+    #[test]
+    fn an_id_of_a_kind_with_nothing_configured_says_what_to_configure() {
+        let r = Rules::from_file(None).unwrap();
+        assert!(r.missing("notice:unpaid").unwrap().starts_with("no notices are configured"));
+        for id in ["toast:Home", "alert:Home", "sheet:Nope", "screen:/", "nope:Home", "Home"] {
+            assert_eq!(r.missing(id), None, "{id}");
+        }
+        let only = |kind: &str, name: &str| Some([(kind.to_string(), vec![name.to_string()])].into_iter().collect());
+        let f = RulesFile {
+            primitives: only("sheet", "Sheet"),
+            calls: only("alert", "Alert.alert"),
+            notices: Some(vec!["src/cards.tsx:CARDS".into()]),
+            ..Default::default()
+        };
+        let r = Rules::from_file(Some(f)).unwrap();
+        assert!(r.missing("toast:Home").unwrap().starts_with("no toast is configured"));
+        for id in ["notice:unpaid", "alert:Home", "sheet:Nope"] {
+            assert_eq!(r.missing(id), None, "{id}");
+        }
     }
 
     #[test]
