@@ -99,7 +99,7 @@ pub fn saves_itself(rep: &Report, node: u32) -> bool {
 }
 
 /// What reading the source again for this needs.
-struct Source<'r> {
+pub(super) struct Source<'r> {
     rep: &'r Report<'r>,
     files: HashMap<u32, Option<Facts>>,
     /// Database functions by name, with whether their body writes.
@@ -107,7 +107,7 @@ struct Source<'r> {
 }
 
 impl<'r> Source<'r> {
-    fn new(rep: &'r Report<'r>) -> Self {
+    pub fn new(rep: &'r Report<'r>) -> Self {
         let g = &rep.built.graph;
         let mut functions: HashMap<String, bool> = HashMap::new();
         let mut texts: HashMap<u32, String> = HashMap::new();
@@ -123,7 +123,12 @@ impl<'r> Source<'r> {
         Source { rep, files: HashMap::new(), functions }
     }
 
-    fn facts(&mut self, file: u32) -> Option<&Facts> {
+    /// Whether the body of a database function writes. None when no migration defines it.
+    pub fn writes(&self, function: &str) -> Option<bool> {
+        self.functions.get(function).copied()
+    }
+
+    pub fn facts(&mut self, file: u32) -> Option<&Facts> {
         let rep = self.rep;
         let path = rep.file(file);
         let read = || std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| saves::read(path, &t));
@@ -185,7 +190,7 @@ fn ranges_words(rep: &Report, file: u32, lines: &BTreeSet<u32>) -> HashSet<Strin
 }
 
 /// A function of the repo that the change can call and that is no component or hook: those run when they are drawn.
-fn is_function(name: &str) -> bool {
+pub(super) fn is_function(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_uppercase()) && !name.strip_prefix("use").is_some_and(|r| r.starts_with(|c: char| c.is_uppercase()))
 }
 
@@ -362,9 +367,8 @@ fn gap(rep: &Report, it: &Item, users: &[Vec<u32>], said: &HashSet<String>, data
     (!out.is_empty()).then(|| Gap::Mocked(every().len(), out.into_iter().collect()))
 }
 
-pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&Touched>) -> Risk {
+pub(super) fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], users: &[Vec<u32>], touched: Option<&Touched>) -> Risk {
     let g = &rep.built.graph;
-    let mut src = Source::new(rep);
     let runs = |it: &Item| !matches!(it.form, None | Some(Form::Value | Form::Data));
     let mut found: Vec<(usize, Option<Data>, HashSet<String>)> = Vec::new();
     for (i, it) in items.iter().enumerate().filter(|(_, it)| runs(it)) {
@@ -377,7 +381,7 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
             continue;
         }
         let said = ranges_words(rep, file, &lines);
-        found.push((i, data(&mut src, it, &lines, &said), said));
+        found.push((i, data(src, it, &lines, &said), said));
     }
     let mut reasons: Vec<Reason> = found
         .into_par_iter()
