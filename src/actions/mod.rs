@@ -4,11 +4,13 @@
 //! so when it finds none.
 //!
 //! What a pick proves is only that the screen can run the action. Which screens show what the action wrote is another
-//! question, not answered here. The reach of the store itself is reported as before.
+//! question: `results` answers it. The reach of the store itself is reported as before.
 //!
 //! Source files are read again only for a change to a store, so other runs pay nothing.
 
 mod read;
+pub mod results;
+mod state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;

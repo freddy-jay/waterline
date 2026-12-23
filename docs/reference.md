@@ -170,7 +170,8 @@ Changed store actions: a visit checks that the action runs, not what it changes 
     called by Edit (app/update.tsx:1)
 ```
 
-- The visit checks **invocation only**. The screens that show what the action wrote are not listed yet.
+- The visit checks **invocation only**. The screens that show what the action wrote are named apart
+  ([Screens that show the result](#screens-that-show-the-result)).
 - The changed lines pick the actions. A change to state (`color: 'green'`) keeps the screens that read the store.
 - You can name an action as a target: `waterline --review store.ts:useBag.add`, or `useBag.actions.add` for a nested one.
 - A call is followed through `useBag((s) => s.add)`, `useBag()`, `useBag.getState()`, destructuring, `useShallow`,
@@ -180,6 +181,27 @@ Changed store actions: a visit checks that the action runs, not what it changes 
   action or the whole store and hand it on (`<Row add={add} />`, `save(useBag.getState())`) are listed as not followed.
 - Not covered: an action removed from the store, a helper that an action calls (it is reviewed as any declaration), and
   other state libraries.
+
+### Screens that show the result
+
+A changed sync draws nothing itself: some screens start it, and others show what it wrote. When a changed function or
+store action writes to a Zustand store and no suggested screen shows what it wrote, the review names the screens that do:
+
+```text
+What to check: 1 screen covers the changes that reach a screen
+  all platforms: /refresh
+    /refresh  covers sync
+      runs the change only on an event or effect: opening the screen may not show it
+      shows the result (inferred): /history, which reads records of useRecords, written by sync
+```
+
+- It is **inferred** from the keys: `sync` writes `records`, and `/history` reads `records` through the store's hook.
+  A screen that reads only another key is not named.
+- A write is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
+  calls away. A key that cannot be read (`setState(patch)`) counts as any key.
+- The first line is given for any change a screen runs only on an event or effect, with or without a store.
+- Not covered: a value the store derives (`visible: () => get().records.filter(...)`), a changed function whose *caller*
+  does the write, and other state libraries, databases and caches.
 
 ### Changed translations
 

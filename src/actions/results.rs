@@ -1,0 +1,304 @@
+//! The screens that show what a changed function writes. A change to a sync is run by the screens that start it, and
+//! seen on the screens that read the store it writes to. The review picks from the first, so it also names the second
+//! when no screen it picked is one of them.
+//!
+//! Inferred, not proven: the function writes a key of a Zustand store, itself or through functions it calls, and a
+//! component reads that key through the store's hook. A changed component gets no answer, since the edit is often to
+//! what it draws.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use rayon::prelude::*;
+use serde_json::{Value, json};
+use waterline_core::{Hit, Timing, label_has};
+
+use super::read::{self, Ask, Keys, Source};
+use super::state::{self, StateKeys, Touches};
+use super::{Actions, Finder, makes_store};
+use crate::report::Report;
+
+/// How many calls away from the changed function a write is looked for.
+const DEPTH: u32 = 3;
+const FIRST: usize = 3;
+const FIRST_COMPACT: usize = 10;
+
+/// What changed and may write to a store.
+#[derive(Clone, Copy)]
+pub enum Writer {
+    Decl(u32),
+    /// A changed action, by its place in `Actions::list`.
+    Action(usize),
+}
+
+/// One store a pick's changes write to, and the screens that read what they write.
+#[derive(PartialEq)]
+pub struct Shown {
+    store: u32,
+    keys: StateKeys,
+    /// Ids and names of the changes that write it.
+    by: Vec<(String, String)>,
+    /// Each screen with the declaration that reads the store on it, the best first.
+    screens: Vec<(u32, u32)>,
+}
+
+/// Who writes and who reads the state of one store.
+#[derive(Default)]
+struct Uses {
+    writes: HashMap<u32, StateKeys>,
+    reads: Vec<(u32, StateKeys)>,
+}
+
+pub struct Results<'r> {
+    rep: &'r Report<'r>,
+    actions: &'r Actions,
+    fd: Finder<'r>,
+    uses: HashMap<u32, Rc<Uses>>,
+    /// Store and key (None: any), with the hits of what reads it.
+    hits: HashMap<(u32, Option<String>), Rc<Vec<Hit>>>,
+}
+
+impl<'r> Results<'r> {
+    /// None when the app has no store waterline can read.
+    pub fn new(rep: &'r Report<'r>, actions: &'r Actions) -> Option<Results<'r>> {
+        let stores: Vec<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(rep, n)).collect();
+        (!stores.is_empty()).then(|| Results { rep, actions, fd: Finder::new(rep, stores), uses: HashMap::new(), hits: HashMap::new() })
+    }
+
+    /// The keys an action of a store writes, itself or through other actions.
+    fn action_keys(&mut self, store: u32, path: &Keys) -> StateKeys {
+        let parts: Vec<u32> = std::iter::once(store).chain(self.fd.parts(store)).collect();
+        let mut out = StateKeys::default();
+        let (mut seen, mut todo) = (HashSet::from([path.clone()]), vec![path.clone()]);
+        while let Some(path) = todo.pop() {
+            for &p in &parts {
+                let Some(def) = self.fd.def(p) else { continue };
+                let Some(m) = def.actions().find(|m| m.path == path) else { continue };
+                let (file, name) = (self.fd.file(p), self.fd.name(p));
+                let Some((keys, runs)) = self.fd.text(file).and_then(|t| state::action_writes(file, &t, name, m)) else { continue };
+                out.add(&keys);
+                todo.extend(runs.into_iter().filter(|r| seen.insert(r.clone())));
+            }
+        }
+        out
+    }
+
+    fn uses(&mut self, store: u32) -> Rc<Uses> {
+        if let Some(u) = self.uses.get(&store) {
+            return u.clone();
+        }
+        let rep = self.rep;
+        let mut paths: Vec<Keys> = Vec::new();
+        for p in std::iter::once(store).chain(self.fd.parts(store)) {
+            paths.extend(self.fd.def(p).iter().flat_map(|d| d.actions()).map(|m| m.path.clone()));
+        }
+        let (names, stand) = self.fd.names(store);
+        let own_file = self.fd.file(store);
+        let files: BTreeSet<&str> = stand
+            .iter()
+            .flat_map(|&t| &self.fd.users[t as usize])
+            .map(|&u| self.fd.file(u))
+            .chain([own_file])
+            .filter(|f| !crate::config::is_test_file(f))
+            .collect();
+        let resolver = crate::resolve::Resolver::new(rep.cfg, &self.fd.files);
+        let (store_name, paths_ref) = (self.fd.name(store), &paths);
+        let read: Vec<(&str, Touches, Vec<(String, usize)>)> = files
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .filter_map(|file| {
+                let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
+                let import = |spec: &str, imported: &str| -> Vec<String> {
+                    let to = resolver.resolve(file, spec);
+                    names.iter().filter(|(f, n)| (imported == "*" || n == imported) && to.contains(f)).map(|(_, n)| n.clone()).collect()
+                };
+                let own = (file == own_file).then_some(store_name);
+                let touches = state::touches(file, &text, own, &|s, i| !import(s, i).is_empty()).unwrap_or_default();
+                let ask = Ask { source: Source::Store, paths: paths_ref, own, import: &import, parts: &[] };
+                let runs = read::uses(file, &text, &ask).unwrap_or_default().uses.into_iter().map(|(i, p)| (p.decl, i)).collect();
+                Some((file, touches, runs))
+            })
+            .collect();
+        let mut out = Uses::default();
+        let mut of_action: HashMap<usize, StateKeys> = HashMap::new();
+        for (file, touches, runs) in read {
+            let nodes = &rep.engine.file_nodes[rep.built.file_index[file] as usize];
+            let named = |name: &str| nodes.iter().copied().find(|&n| rep.built.graph.node_name[n as usize] == name);
+            for (decl, keys) in touches.writes {
+                if let Some(n) = named(&decl) {
+                    out.writes.entry(n).or_default().add(&keys);
+                }
+            }
+            out.reads.extend(touches.reads.into_iter().filter_map(|(decl, keys)| Some((named(&decl)?, keys))));
+            for (decl, i) in runs {
+                if let Some(n) = named(&decl) {
+                    let keys = of_action.entry(i).or_insert_with(|| self.action_keys(store, &paths[i]));
+                    out.writes.entry(n).or_default().add(keys);
+                }
+            }
+        }
+        let out = Rc::new(out);
+        self.uses.insert(store, out.clone());
+        out
+    }
+
+    /// The stores a change writes to, and the keys.
+    fn written(&mut self, w: Writer) -> BTreeMap<u32, StateKeys> {
+        let mut out: BTreeMap<u32, StateKeys> = BTreeMap::new();
+        let start = match w {
+            Writer::Action(a) => {
+                let a = &self.actions.list[a];
+                let path: Keys = a.name.split('.').map(String::from).collect();
+                for s in self.fd.stores_of(a.node) {
+                    out.insert(s, self.action_keys(s, &path));
+                }
+                return out;
+            }
+            Writer::Decl(n) => n,
+        };
+        let calls = |fd: &Finder, n: u32| {
+            fd.name(n) != "default" && fd.name(n).starts_with(|c: char| c.is_lowercase()) && !fd.stores.contains(&n)
+        };
+        if !calls(&self.fd, start) {
+            return out;
+        }
+        let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
+        while let Some((n, depth)) = todo.pop_front() {
+            for u in self.fd.uses(n) {
+                if self.fd.stores.contains(&u) {
+                    if let Some(keys) = self.uses(u).writes.get(&n) {
+                        out.entry(u).or_default().add(keys);
+                    }
+                } else if depth < DEPTH && calls(&self.fd, u) && seen.insert(u) {
+                    todo.push_back((u, depth + 1));
+                }
+            }
+        }
+        out
+    }
+
+    /// The screens that draw what reads a key of a store.
+    fn readers(&mut self, store: u32, key: Option<&String>) -> Rc<Vec<Hit>> {
+        let at = (store, key.cloned());
+        if let Some(h) = self.hits.get(&at) {
+            return h.clone();
+        }
+        let uses = self.uses(store);
+        let nodes: Vec<u32> = uses.reads.iter().filter(|(_, k)| k.any || key.is_none_or(|key| k.named.contains(key))).map(|r| r.0).collect();
+        let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(&nodes).draws };
+        let hits = Rc::new(hits.into_iter().filter(|h| h.timing != Timing::Later).collect::<Vec<_>>());
+        self.hits.insert(at, hits.clone());
+        hits
+    }
+
+    /// What `writers` write that some screen shows and none of the `picked` ones does. The flag: a picked screen shows
+    /// some of it.
+    pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> (Vec<Shown>, bool) {
+        let mut by_store: BTreeMap<u32, (StateKeys, Vec<(String, String, StateKeys)>)> = BTreeMap::new();
+        for &w in writers {
+            for (store, keys) in self.written(w).into_iter().filter(|(_, k)| !k.is_empty()) {
+                let (id, name) = match w {
+                    Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
+                    Writer::Action(a) => (self.actions.list[a].id(self.rep), self.actions.list[a].label(self.rep)),
+                };
+                let e = by_store.entry(store).or_default();
+                e.0.add(&keys);
+                e.1.push((id, name, keys));
+            }
+        }
+        let (mut out, mut on_pick) = (Vec::new(), false);
+        for (store, (all, by)) in by_store {
+            let mut keys = StateKeys::default();
+            // Screen to: how many keys it shows, the length of its chain, the reader.
+            let mut screens: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
+            for key in all.named.iter().map(Some).chain(all.any.then_some(None)) {
+                let hits = self.readers(store, key);
+                let hits: Vec<&Hit> = hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)).collect();
+                if hits.iter().any(|h| picked.contains(&h.screen)) {
+                    on_pick = true;
+                    continue;
+                }
+                if hits.is_empty() {
+                    continue;
+                }
+                match key {
+                    Some(k) => drop(keys.named.insert(k.clone())),
+                    None => keys.any = true,
+                }
+                for h in hits {
+                    let Some(&reader) = h.chain.last() else { continue };
+                    let e = screens.entry(h.screen).or_insert((0, h.chain.len(), reader));
+                    e.0 += 1;
+                    if h.chain.len() < e.1 {
+                        (e.1, e.2) = (h.chain.len(), reader);
+                    }
+                }
+            }
+            if screens.is_empty() {
+                continue;
+            }
+            let mut screens: Vec<_> = screens.into_iter().collect();
+            screens.sort_by_key(|&(s, (n, len, _))| (std::cmp::Reverse(n), len, s));
+            let by = by.into_iter().filter(|(_, _, k)| (k.any && keys.any) || !k.named.is_disjoint(&keys.named)).map(|(id, name, _)| (id, name)).collect();
+            out.push(Shown { store, keys, by, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
+        }
+        (out, on_pick)
+    }
+}
+
+pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
+    let one = |s: &Shown| {
+        let first = if compact { FIRST_COMPACT } else { usize::MAX };
+        let screen = |&(si, reader): &(u32, u32)| {
+            if compact {
+                json!({ "url": rep.built.graph.screens[si as usize].url, "reader": rep.decl_id(reader) })
+            } else {
+                json!({ "screen": rep.screen_json(si), "reader": rep.decl_id(reader) })
+            }
+        };
+        json!({
+            "store": rep.decl_id(s.store),
+            "keys": s.keys.named,
+            "any_key": s.keys.any,
+            "written_by": s.by.iter().map(|b| &b.0).collect::<Vec<_>>(),
+            "screens": s.screens.iter().take(first).map(screen).collect::<Vec<_>>(),
+            "screens_more": s.screens.len().saturating_sub(first),
+        })
+    };
+    json!(list.iter().map(one).collect::<Vec<_>>())
+}
+
+/// `shows the result (inferred): /history, which reads records of useRecords, written by sync`
+pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
+    let first = if all { usize::MAX } else { FIRST };
+    let some = |names: Vec<String>| {
+        let more = names.len().saturating_sub(first);
+        let mut out = names.into_iter().take(first).collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            out += &format!(" +{more} more");
+        }
+        out
+    };
+    let mut out: Vec<String> = list
+        .iter()
+        .take(first)
+        .map(|s| {
+            let store = &rep.built.graph.node_name[s.store as usize];
+            let mut urls: Vec<String> = Vec::new();
+            for u in s.screens.iter().map(|x| rep.screen_label(x.0)) {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+            let reads = if urls.len() == 1 { "which reads" } else { "which read" };
+            let what = if s.keys.any { store.clone() } else { format!("{} of {store}", some(s.keys.named.iter().cloned().collect())) };
+            let by = some(s.by.iter().map(|b| b.1.clone()).collect());
+            format!("shows the result (inferred): {}, {reads} {what}, written by {by}", some(urls))
+        })
+        .collect();
+    if list.len() > first {
+        out.push(format!("shows the result: +{} more stores (--all lists them)", list.len() - first));
+    }
+    out
+}
