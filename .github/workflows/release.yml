@@ -58,7 +58,7 @@ jobs:
           name: ${{ matrix.target }}
           path: waterline-*.tar.gz
 
-  # The crates build on their own, as crates.io would get them. Apart from `crates`, which builds nothing.
+  # Checks that the crates build on their own, as crates.io would get them. `crates` publishes them without building.
   package:
     runs-on: ubuntu-latest
     steps:
