@@ -1,5 +1,5 @@
 //! Calls in JS and TS code that cross into another system: `.rpc('name')` (a database function), `.from('table')`
-//! (a table), `.functions.invoke('name')` and `fetch('.../functions/v1/name')` (an edge function), plus the short
+//! (a table), `.on('postgres_changes', { table })` (its saves), `.functions.invoke('name')` and `fetch('.../functions/v1/name')` (an edge function), plus the short
 //! strings beside them, which may name columns.
 
 use std::collections::HashMap;
@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::joins::{self, Select};
 use super::sql::op;
 use crate::parse::static_string;
 use crate::values::{Expr, Lower};
@@ -28,6 +29,11 @@ pub struct Call {
     pub name: Option<String>,
     /// What the code writes in place of a string: a constant, a parameter. `names` follows it.
     pub say: Option<Expr>,
+    /// What the select of its chain reads: the tables it joins, and the columns when it is no plain string (those of a
+    /// plain one are among the `strings` of the declaration).
+    pub select: Select,
+    /// A select that is not written as a string. `names` follows it.
+    pub select_say: Option<Expr>,
     /// Found in a URL template, not a plain name.
     pub inferred: bool,
     /// In a `hubs` file: every call of its function makes it (see `crate::whole`).
@@ -41,6 +47,12 @@ pub struct Call {
     pub args: Option<Vec<String>>,
 }
 
+impl Call {
+    fn of(target: Target, name: Option<String>) -> Call {
+        Call { target, name, say: None, select: Select::default(), select_say: None, inferred: false, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }
+    }
+}
+
 pub struct Calls<'a, 'b> {
     lower: Lower<'a, 'b>,
     /// (position, call).
@@ -49,6 +61,8 @@ pub struct Calls<'a, 'b> {
     pub strings: Vec<(u32, String)>,
     /// What a chain does with its table, by the end of its `.from('t')` call.
     chained: HashMap<u32, u8>,
+    /// What a chain selects, by the end of the call it starts with.
+    selects: HashMap<u32, Expr>,
 }
 
 /// The method name of a call's callee: `x.rpc(...)` is `rpc`, `x.rpc<T>(...)` too.
@@ -74,7 +88,8 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
                 _ => 0,
             };
             if ops != 0 {
-                self.chain(obj, ops);
+                let select = first.filter(|_| m == "select").map(|e| self.lower.expr(e));
+                self.chain(obj, ops, select);
             }
             let target = match m {
                 "rpc" => Some(Target::Rpc),
@@ -95,11 +110,22 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
                 let say = if name.is_none() { first.map(|e| self.lower.expr(e)) } else { None };
                 let args = if target == Target::Rpc { rpc_args(it.arguments.get(1)) } else { Some(Vec::new()) };
                 let ops = if target == Target::Table { self.chained.get(&it.span.end).copied().unwrap_or(op::READ | op::SAVE) } else { 0 };
-                self.calls.push((pos, Call { target, name: name.clone(), say, inferred: false, whole: false, line: 0, ops, args }));
+                let mut call = Call { say, ops, args, ..Call::of(target, name.clone()) };
+                match self.selects.remove(&it.span.end) {
+                    // The columns stay with the strings.
+                    Some(Expr::Text(t)) => call.select.joins = joins::read(&t).joins,
+                    e => call.select_say = e,
+                }
+                self.calls.push((pos, call));
             }
         }
+        if let Some(table) = listens(it) {
+            let name = table.and_then(static_string);
+            let say = table.filter(|_| name.is_none()).map(|e| self.lower.expr(e));
+            self.calls.push((pos, Call { say, ops: op::READ, ..Call::of(Target::Table, name) }));
+        }
         if deletes_user(it) {
-            self.calls.push((pos, Call { target: Target::Table, name: Some("auth.users".into()), say: None, inferred: false, whole: false, line: 0, ops: op::DELETE, args: Some(Vec::new()) }));
+            self.calls.push((pos, Call { ops: op::DELETE, ..Call::of(Target::Table, Some("auth.users".into())) }));
         }
         walk::walk_call_expression(self, it);
     }
@@ -112,7 +138,7 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         let text: String = it.quasis.iter().map(|q| q.value.raw.to_string()).collect::<Vec<_>>().join("*");
         if let Some(n) = crate::system::sql::endpoint_in(&text) {
-            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), say: None, inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
+            self.calls.push((it.span.start, Call { inferred: true, ..Call::of(Target::Endpoint, Some(n)) }));
         }
         walk::walk_template_literal(self, it);
     }
@@ -120,16 +146,19 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
 
 impl<'a, 'b> Calls<'a, 'b> {
     pub fn new(lower: Lower<'a, 'b>) -> Self {
-        Calls { lower, calls: Vec::new(), strings: Vec::new(), chained: HashMap::new() }
+        Calls { lower, calls: Vec::new(), strings: Vec::new(), chained: HashMap::new(), selects: HashMap::new() }
     }
 
     /// `.insert(row)` on `on`: note it for the `.from('t')` the chain starts with. A select after a save returns the
     /// saved rows, so the save, which comes first in the chain, wins.
-    fn chain(&mut self, mut on: &Expression, ops: u8) {
+    fn chain(&mut self, mut on: &Expression, ops: u8, select: Option<Expr>) {
         while let Expression::CallExpression(c) = on.without_parentheses() {
             let Some((m, obj)) = method(c) else { return };
-            if m == "from" {
+            if m == "from" || m == "rpc" {
                 self.chained.insert(c.span.end, ops);
+                if let Some(e) = select {
+                    self.selects.insert(c.span.end, e);
+                }
                 return;
             }
             on = obj;
@@ -138,7 +167,7 @@ impl<'a, 'b> Calls<'a, 'b> {
 
     fn string(&mut self, pos: u32, s: &str) {
         if let Some(n) = crate::system::sql::endpoint_in(s) {
-            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), say: None, inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
+            self.calls.push((pos, Call { inferred: true, ..Call::of(Target::Endpoint, Some(n)) }));
             return;
         }
         if s.len() > 400 {
@@ -151,6 +180,20 @@ impl<'a, 'b> Calls<'a, 'b> {
             }
         }
     }
+}
+
+/// `channel.on('postgres_changes', { table: 'orders' }, reload)` runs on every save of the table; Some(None): of any.
+fn listens<'a, 'b>(c: &'b CallExpression<'a>) -> Option<Option<&'b Expression<'a>>> {
+    let ("on", _) = method(c)? else { return None };
+    if c.arguments.first()?.as_expression().and_then(static_string)? != "postgres_changes" {
+        return None;
+    }
+    let Expression::ObjectExpression(o) = c.arguments.get(1)?.as_expression()?.get_inner_expression() else { return Some(None) };
+    let named = |p: &'b ObjectPropertyKind<'a>| match p {
+        ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|n| n.as_str() == Some("table")) => Some(&p.value),
+        _ => None,
+    };
+    Some(o.properties.iter().find_map(named))
 }
 
 /// `db.auth.admin.deleteUser(id)`: Supabase deletes the row in `auth.users`, and what references it.

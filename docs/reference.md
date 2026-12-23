@@ -1129,6 +1129,10 @@ followed to the constant, the object or the enum, across files. In `const call =
 reaches nothing itself: `call('list_orders')` counts as a call of `list_orders` in the code that writes it, through
 three such functions at most. A choice between two names links both as inferred.
 
+A select reads the tables it joins: `.from('orders').select('id, lines(price), buyer:people(name)')` reads `lines` and
+`people` too, with the columns named there. The select may be a constant, or have one in it. A live channel,
+`.on('postgres_changes', { table: 'orders' }, reload)`, counts as a read of its table.
+
 A `.rpc('f', { p_id, p_day })` call runs the overload whose parameter names fit its argument names (parameters with a
 default may be left out), the way PostgREST picks one. When one overload fits, the link is confirmed. When several
 fit, none does, or the arguments are a variable or a spread, every candidate is linked as inferred and the call is
