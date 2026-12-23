@@ -123,7 +123,7 @@ def data_disagreements(binary, repo, config, pool, sample):
     """`--data` of what the app keeps: a screen that shows it is one that draws the declaration that reads it."""
     names = set()
     for row in ask(binary, repo, config, "--data").get("list", []):
-        names.add({"store": row["id"], "context": row["id"], "query": row["name"]}.get(row["kind"], "db:" + row["name"]))
+        names.add({"store": row["id"], "context": row["id"], "query": row["name"], "device": row["name"]}.get(row["kind"], "db:" + row["name"]))
     names = sorted(names)
     if sample and len(names) > sample:
         names = names[:: -(-len(names) // sample)]

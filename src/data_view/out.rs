@@ -65,13 +65,14 @@ impl Data {
             Data::Store(_) => "store",
             Data::Query(_) => "query",
             Data::Context(_) => "context",
+            Data::Device(..) => "device",
         }
     }
 
     fn node(&self) -> Option<u32> {
         match self {
             &Data::Table(n) | &Data::Store(n) | &Data::Context(n) => Some(n),
-            Data::Query(_) => None,
+            Data::Query(_) | Data::Device(..) => None,
         }
     }
 
@@ -80,6 +81,7 @@ impl Data {
             Data::Table(n) => rep.built.system.as_ref().map_or_else(String::new, |s| s.info[n].key.clone()),
             Data::Store(n) | Data::Context(n) => name(rep, *n).to_string(),
             Data::Query(k) => k.clone(),
+            Data::Device(s, k) => format!("{} {k}", s.name()),
         }
     }
 }
@@ -229,7 +231,7 @@ pub fn list_json(rep: &Report, rows: &[Row]) -> Value {
 }
 
 pub fn list_text(rep: &Report, rows: &[Row]) {
-    for (kind, title) in [("table", "Tables"), ("view", "Views"), ("store", "Stores"), ("context", "Contexts"), ("query", "Query cache")] {
+    for (kind, title) in [("table", "Tables"), ("view", "Views"), ("store", "Stores"), ("context", "Contexts"), ("query", "Query cache"), ("device", "On the device")] {
         let rows: Vec<&Row> = rows.iter().filter(|r| r.kind == kind).collect();
         if rows.is_empty() {
             continue;

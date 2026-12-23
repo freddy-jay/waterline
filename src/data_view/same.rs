@@ -7,10 +7,11 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
-use super::out::{name, on, place, plural, some, urls};
+use super::out::{name, on, place, some, urls};
 use super::{Data, Screens, Views};
 use crate::actions::Actions;
 use crate::actions::state::StateKeys;
+use crate::device_storage::Does;
 use crate::report::Report;
 use crate::system::sql::op;
 
@@ -50,7 +51,7 @@ fn words(ops: u8) -> Vec<&'static str> {
 
 /// What deletes comes first: what is gone surprises the most.
 fn rank(does: &[&str]) -> usize {
-    if does.contains(&"delete") { 0 } else { 1 }
+    if does.contains(&"delete") || does.contains(&"remove") { 0 } else { 1 }
 }
 
 fn past(does: &[&str]) -> String {
@@ -58,6 +59,7 @@ fn past(does: &[&str]) -> String {
         "insert" => "inserted",
         "update" => "updated",
         "delete" => "deleted",
+        "remove" => "removed",
         _ => "written",
     };
     does.iter().map(one).collect::<Vec<_>>().join(", ")
@@ -109,6 +111,16 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
             saved.entry(Data::Store(s)).or_default().push((i, 0, keys));
         }
     }
+    if crate::device_storage::may_save(rep, changes.iter().filter(|c| c.action.is_none()).map(|c| c.node)) {
+        for u in views.device().iter().filter(|u| u.does != Does::Read) {
+            for i in changes.iter().enumerate().filter(|(_, c)| c.action.is_none() && c.node == u.node).map(|c| c.0) {
+                let by = saved.entry(Data::Device(u.shelf, u.key.clone())).or_default();
+                if by.iter().all(|b| b.0 != i) {
+                    by.push((i, 0, StateKeys::default()));
+                }
+            }
+        }
+    }
     let first = if all { usize::MAX } else { FIRST };
     let (mut out, mut owners): (Vec<Same>, Vec<BTreeSet<u32>>) = Default::default();
     for (data, by) in saved {
@@ -131,6 +143,13 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
                 let savers = used.writes.iter().filter(|w| !w.keys.is_empty() && meets(&w.keys) && !runs(w)).map(|w| (w.node, vec!["write"])).collect();
                 (savers, used.reads.iter().filter(|r| meets(&r.keys)).map(|r| r.node).collect())
             }
+            Data::Device(shelf, ref key) => {
+                let mut savers: BTreeMap<u32, BTreeSet<Does>> = BTreeMap::new();
+                for u in views.device_uses(shelf, key, true) {
+                    savers.entry(u.node).or_default().insert(u.does);
+                }
+                (savers.into_iter().map(|(n, does)| (n, does.into_iter().map(Does::word).collect())).collect(), views.device_uses(shelf, key, false).iter().map(|u| u.node).collect())
+            }
             Data::Query(_) | Data::Context(_) => continue,
         };
         let mut savers: Vec<_> = savers.into_iter().filter(|(n, _)| !own.contains(n) && !views.is_test(*n)).collect();
@@ -150,8 +169,13 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
             .iter()
             .map(|(i, ops, _)| {
                 let c = &changes[*i];
+                let does = match &data {
+                    Data::Device(s, k) => views.device_uses(*s, k, true).iter().filter(|u| u.node == c.node).map(|u| u.does).collect::<BTreeSet<_>>().into_iter().map(Does::word).collect(),
+                    Data::Store(_) => vec!["write"],
+                    _ => words(*ops),
+                };
                 let action = c.action.map_or(String::new(), |a| format!(".{a}"));
-                (format!("{}{action}", rep.decl_id(c.node)), format!("{}{action}", name(rep, c.node)), if *ops == 0 { vec!["write"] } else { words(*ops) })
+                (format!("{}{action}", rep.decl_id(c.node)), format!("{}{action}", name(rep, c.node)), does)
             })
             .collect();
         let keys = if keys.any { BTreeSet::from(["*".to_string()]) } else { keys.named };
@@ -210,7 +234,7 @@ pub fn text(rep: &Report, list: &[Same], all: bool) {
         }
     }
     if list.len() > first {
-        println!("  {}", rep.d(&format!("+{} more (--all lists them)", plural(list.len() - first, "table or store").replace("table or stores", "tables or stores"))));
+        println!("  {}", rep.d(&format!("+{} more (--all lists them)", list.len() - first)));
     }
 }
 

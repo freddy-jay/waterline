@@ -35,6 +35,23 @@ pub enum Shelf {
     Session,
 }
 
+impl Use {
+    /// The key is known well enough to tell it from another.
+    pub fn is_known(&self) -> bool {
+        known(&self.key)
+    }
+}
+
+impl Does {
+    pub fn word(self) -> &'static str {
+        match self {
+            Does::Read => "read",
+            Does::Write => "write",
+            Does::Remove => "remove",
+        }
+    }
+}
+
 impl Shelf {
     pub fn name(self) -> &'static str {
         match self {
@@ -188,6 +205,13 @@ fn read(path: &str, text: &str) -> Vec<Raw> {
 /// Whether a file may have one of the calls: reading the source is slow.
 fn may_use(text: &str) -> bool {
     ["etItem", "Many(", "multi", "useAsyncStorage", "mergeItem", "removeItem", "deleteItemAsync"].iter().any(|w| text.contains(w))
+}
+
+/// Whether these declarations, or the functions they call, may save something on the device.
+pub fn may_save(rep: &Report, nodes: impl Iterator<Item = u32>) -> bool {
+    let g = &rep.built.graph;
+    let files: BTreeSet<u32> = nodes.flat_map(|n| rep.engine.deps(n).map(|d| d.0).chain([n]).collect::<Vec<_>>()).map(|n| g.node_file[n as usize]).collect();
+    files.iter().any(|&f| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).is_ok_and(|t| may_use(&t)))
 }
 
 /// Every place in the app that reads or saves a key, outside the tests.

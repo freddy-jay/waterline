@@ -330,7 +330,7 @@ With `--compact` the rows have no `chain`.
   - `unclear[]`: address checks in Playwright specs that may be on one of those: `file`, `line`, `url` as written, `fits[]`:
     the screens it fits, empty when it can't be read
   - `missing[]`: paths in `[tests]` that are not there
-- `same_data[]`: each table or store the change saves that other code uses too: `kind` (`table`, `store`), `name`, `keys[]`
+- `same_data[]`: each table, store or key on the device the change saves that other code uses too: `kind` (`table`, `store`, `device`), `name`, `keys[]`
   (what the change writes in a store, `*` for any), `changed[]` (`id`, `does[]`), `saved_by[]` (`id`, `line`, `does[]`:
   `insert`, `update`, `delete` or `write`, `screens[]`: URLs, `tests_with_both`: the test files that run it together with
   the change, neither mocked, or `null` when not looked up without `--all`) and `read_by[]` (`id`, `line`, `screens[]`)
@@ -513,13 +513,14 @@ not in the locale file), `declaration`, `file`, `line`
 
 ## Data: `waterline --data [NAME]`
 
-Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store`, `context` or `query`), `name`, `id` (null for
-a query key), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it).
+Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store`, `context`, `query` or
+`device`), `name`, `id` (null for a query key and a key on the device), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it).
 
 With a name: `data[]`, one for each kind that has it:
 
-- `kind` (`table`, `store`, `context` or `query`), `name`, `id`, `line`
-- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query, `give` for the provider of a context),
+- `kind` (`table`, `store`, `context`, `query` or `device`), `name`, `id`, `line`
+- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query, `give` for the provider of a context,
+  `write` and `remove` for a key on the device),
   `keys[]` (of the store, `*` for any, or of the query cache; empty for a table), `started_by[]`
 - `started_by[]`: `kind` (`control`, `effect`, `entry`, `load` for code that runs when its file loads, `unknown` when no
   control was found), `id`, `line`, `element`, `prop`, `label` and `key` (as in the `trigger` of an edge), `entry`

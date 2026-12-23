@@ -160,7 +160,7 @@ fn the_list_and_the_text() {
     assert!(t.contains("      started by  job nightly  ") && t.contains("      started by  when Stats opens  app/stats.tsx:5  on /stats\n"), "{t}");
     assert!(t.contains("  Read by 2 declarations\n    Orders  app/orders.tsx:4  on /orders\n"), "{t}");
     let (t, ok) = app.text(&["--data", "nothing"]);
-    assert!(!ok && t.contains("no table, store or query key nothing: `waterline --data` lists them"), "{t}");
+    assert!(!ok && t.contains("no table, store, key or context nothing: `waterline --data` lists them"), "{t}");
 }
 
 /// `head name screens` of each saver and reader of one piece of data in the test plan.

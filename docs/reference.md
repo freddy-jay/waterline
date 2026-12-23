@@ -803,10 +803,10 @@ Here the edges of the range and the empty list are worth a look, and no test run
   database, and code that a test mocks. It says which tests replace it with `vi.mock` or `jest.mock` and which leave it
   real. For the database and endpoints it lists the tests that use them directly instead.
 - **reached by** lists the nearest tests that run it through other code, ten at most. `--all` looks at every test.
-- **Same data** is for a change that saves. It lists the other code that saves the same table or the same keys of a store,
-  what deletes first, and the code that reads it. It also names the savers that no test runs together with the change:
-  each may be tested, and the pair not. `--all` lists them all, and [`--data`](#follow-one-piece-of-data---data) shows
-  what starts each.
+- **Same data** is for a change that saves. It lists the other code that saves the same table, keys of a store or key on
+  the device, what deletes first, and the code that reads it. It also names the savers that no test runs together with
+  the change: each may be tested, and the pair not. `--all` lists them all, and
+  [`--data`](#follow-one-piece-of-data---data) shows what starts each.
 
   ```text
   Same data
@@ -1174,7 +1174,8 @@ some), an endpoint's callers in the code, a webhook's `who`, and for a job, that
 ### Follow one piece of data: `--data`
 
 `--impact` starts from a change. `--data` starts from the data: who saves it, what starts that save, and which screens
-show it. The data is a table, a store (Zustand), a context or a key of the query cache (React Query, SWR).
+show it. The data is a table, a store (Zustand), a context, a key of the query cache (React Query, SWR) or a key on
+the device (AsyncStorage, SecureStore, `localStorage`, `sessionStorage`).
 
 ```sh
 waterline --data                                  # everything the app keeps, with how many save and read it
@@ -1182,6 +1183,7 @@ waterline --data orders                           # each table, store and query 
 waterline --data db:orders                        # the table alone
 waterline --data store/cart.ts:useCart            # a store
 waterline --data "['orders', 'open']"             # a key, as the list prints it
+waterline --data "AsyncStorage 'draft'"           # a key on the device; `draft` finds it too
 ```
 
 ```text
