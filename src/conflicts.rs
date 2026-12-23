@@ -897,24 +897,9 @@ pub fn parse_since(s: &str) -> Result<u64, String> {
     n.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)).ok_or_else(|| format!("{s}: write hours (24h) or days (7d)"))
 }
 
-/// The planned sets, each with its targets. One target per `--set`, split at the first `=` only: paths may hold commas.
-fn planned(sets: &[String]) -> Result<Vec<(String, Vec<String>)>> {
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
-    for d in sets {
-        let Some((name, target)) = d.split_once('=').filter(|(n, t)| !n.is_empty() && !t.is_empty()) else {
-            bail!("--set {d}: write NAME=FILE[:SYMBOL], one target per --set");
-        };
-        match out.iter_mut().find(|(n, _)| n == name) {
-            Some((_, ts)) => ts.push(target.to_string()),
-            None => out.push((name.to_string(), vec![target.to_string()])),
-        }
-    }
-    Ok(out)
-}
-
 /// Builds the selected sets and compares them.
 pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select) -> Result<Run> {
-    let planned = planned(pick.sets)?;
+    let planned = crate::plan::planned(pick.sets)?;
     if let Some(f) = pick.focus
         && !planned.iter().any(|(n, _)| n == f)
     {

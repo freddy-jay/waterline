@@ -38,6 +38,7 @@ Use `--doctor` to troubleshoot.
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
 | Which screens and popups does a list of drawings or test cases leave out? | `waterline --covers FILE` ([how](#check-that-a-list-is-complete)) |
+| How far does each step of a plan reach, and which file is the wide one? | `waterline --set NAME=FILE ...` ([how](#measure-a-plan)) |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
 | Which pages of a static or generated site changed between two builds? | `waterline --built OLD NEW` ([how](#compare-two-builds)) |
@@ -53,6 +54,32 @@ A new source file counts as every declaration in it, whether or not it is staged
 It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.
 Add `--all` for the full list of files. JSON includes incoming URLs in `opened_from` and, with `--all`, files in `built_from`.
 It also lists the popups and cards the screen can show (see [Popups and cards](#popups-and-cards)).
+
+### Measure a plan
+
+Before splitting a large change into steps, name the files of each step with `--set NAME=FILE[:SYMBOL]`. Repeat a name
+to add a target to that step:
+
+```text
+$ waterline --set history=ui/HistoryList.tsx --set history=ui/Calendar.tsx --set row=ui/ClientRow.tsx
+history  2 targets, draws on 34 screens
+  widest: ui/Calendar.tsx 33 · ui/HistoryList.tsx 2
+  only ui/Calendar.tsx brings 32: /club/[id], /friends, /goals +29
+  only ui/HistoryList.tsx brings 1: /history
+row      1 target, draws on 4 screens
+  screens: /clients, /clients/[id], /inbox +1
+```
+
+- The first line counts the screens that any target of the set draws on. A `layout` line says that a target is drawn
+  in a layout, around every screen it wraps. Those screens are not in the count.
+- **`widest`** gives each target's own count, the widest first.
+- **`only … brings`** lists the screens no other target of the set draws on: what the step would no longer reach
+  without that file.
+
+Lines stop at three names; `--all` gives every one, and `--json` always does. To keep the plan in the repository and
+measure it again, write it in a file, `{ "history": ["ui/HistoryList.tsx", "ui/Calendar.tsx"], "row": "ui/ClientRow.tsx" }`,
+and pass `--sets FILE`. A file that does not exist yet is an error, so leave new files out. With
+[`--conflicts`](#conflicts-between-agents) the same sets are compared with each other instead.
 
 ### The default branch
 
@@ -1213,7 +1240,8 @@ waterline --conflicts --prs
   Detached worktrees use the directory name. Deleted, moved and renamed declarations count as `removed` using
   the base version of the file. A worktree with only changes outside the graph is listed as skipped.
 - **`--set NAME=FILE[:SYMBOL]`** uses the current checkout. Repeat a name to add another target to that set.
-  Only the first `=` separates the name from the target, so paths with commas work.
+  Only the first `=` separates the name from the target, so paths with commas work. `--sets FILE` reads them from a
+  JSON file ([Measure a plan](#measure-a-plan)).
 - **`--all-worktrees`** compares worktrees with changes. Add `--since` to restrict the activity window.
 - **`--mine`** compares the current worktree with each other recently active worktree and omits pairs between
   the others. This option is available on `main` after v0.1.1. It compares the edits already in this checkout: all
