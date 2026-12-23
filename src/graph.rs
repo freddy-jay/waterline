@@ -688,7 +688,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut moves: Vec<(u32, Vec<(u32, Move)>)> = Vec::new();
     let mut returns: HashMap<u32, Vec<String>> = HashMap::new();
     let mut navigates: HashMap<u32, Vec<(&'static str, Target)>> = HashMap::new();
-    let mut called: HashMap<(u32, String), Vec<u32>> = HashMap::new();
+    let mut field_paths: HashMap<u32, HashMap<String, Vec<String>>> = HashMap::new();
+    // What a name a declaration uses stands for in another file: the declarations, and the field of them it reads.
+    let mut called: HashMap<(u32, String), (Vec<u32>, Option<String>)> = HashMap::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
     let mut whole: HashSet<(u32, u32)> = HashSet::new();
@@ -743,6 +745,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             if !d.returns.is_empty() {
                 returns.insert(id, d.returns.clone());
             }
+            if !d.field_paths.is_empty() {
+                field_paths.insert(id, d.field_paths.iter().cloned().collect());
+            }
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
             }
@@ -755,16 +760,19 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 let (Target::Returned(name) | Target::Made(name)) = to else { continue };
                 let (head, member) = name.split_once('.').map_or((name.as_str(), None), |(h, m)| (h, Some(m)));
                 let Some(bd) = m.bindings.get(head) else { continue };
-                let wanted = match member {
-                    Some(m) if bd.imported == "*" => m,
-                    None => bd.imported.as_str(),
-                    _ => continue,
+                let (wanted, field) = match member {
+                    Some(m) if bd.imported == "*" => m.split_once('.').map_or((m, None), |(m, f)| (m, Some(f))),
+                    m => (bd.imported.as_str(), m),
                 };
+                // `orders.resume()` on an imported object: its functions are not read.
+                if field.is_some() && matches!(to, Target::Made(_)) {
+                    continue;
+                }
                 if called.contains_key(&(id, name.clone())) {
                     continue;
                 }
                 let fns = b.resolve(file, &bd.spec).iter().flat_map(|t| b.resolve_name(t, wanted)).collect();
-                called.insert((id, name.clone()), fns);
+                called.insert((id, name.clone()), (fns, field.map(String::from)));
             }
             if m.has(INIT) && d.name != INIT {
                 add_edge(&mut deps, id, init.unwrap(), 0); // importing anything from the file runs its top level
@@ -941,7 +949,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         add_edge(&mut deps, from, to, flags);
     }
     // A function called through a barrel is the one behind it.
-    for fns in called.values_mut() {
+    for (fns, _) in called.values_mut() {
         let mut seen: HashSet<u32> = fns.iter().copied().collect();
         let mut i = 0;
         while i < fns.len() {
@@ -1029,8 +1037,12 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         let links: Vec<&String> = match to {
             Target::Link(l) => vec![l],
             Target::Returned(name) => {
-                let fns = called.get(&(nd, name.clone())).into_iter().flatten();
-                fns.filter_map(|f| returns.get(f)).flatten().collect()
+                let (fns, field) = called.get(&(nd, name.clone())).map_or((&[][..], None), |(f, field)| (f.as_slice(), field.as_ref()));
+                let paths = |f: &u32| match field {
+                    Some(field) => field_paths.get(f).and_then(|m| m.get(field)),
+                    None => returns.get(f),
+                };
+                fns.iter().filter_map(paths).flatten().collect()
             }
             _ => Vec::new(),
         };
@@ -1051,7 +1063,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 };
                 // The handler calls an imported function: its navigations, with this control.
                 let from = list.len();
-                for &f in called.get(&(nd, name.clone())).into_iter().flatten() {
+                for &f in called.get(&(nd, name.clone())).into_iter().flat_map(|(fns, _)| fns) {
                     for (via, to) in navigates.get(&f).into_iter().flatten() {
                         let mv = Move { via, to: to.clone(), trigger: mv.trigger.clone() };
                         // Platform files of one function often go to the same place.

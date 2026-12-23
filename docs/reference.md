@@ -1262,7 +1262,12 @@ Opens: 4
   returns a path or an object with `pathname` (`router.push(playlistHref(id))`, one hop through imports). Each path
   it can return is an edge, with the trigger a literal would get. The name of a `const` that holds one of these
   (`router.push(BASKET)`, or `paths.BASKET` through `import * as paths`) is read the same way, in the same file or one
-  hop through imports.
+  hop through imports. So is a field of an object or a member of an enum, at any depth (`ROUTES.shop.basket`,
+  `ROUTES['basket']`, `Route.Basket`).
+- A query or hash after the path doesn't matter (`BASKET + '?from=home'`, `` `${BASKET}?from=${from}` ``). The router's
+  methods can be taken out by name (`const { push } = useRouter()`).
+- Not followed: a path handed to a component of your own (`<Nav to="/basket" />`), a field picked at run time
+  (`ROUTES[name]`), links in a list that `map` draws, spread props, and a `let`.
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the

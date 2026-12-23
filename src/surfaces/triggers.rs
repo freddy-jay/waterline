@@ -13,6 +13,7 @@ use std::rc::Rc;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::fields;
 use super::items::{self, Held};
 use super::scope::{Locals, Scope};
 use super::titles::Titles;
@@ -106,10 +107,12 @@ pub struct Triggers {
     named: HashMap<String, Vec<(u32, Act)>>,
     /// Named functions of the file that return app paths (`const playlistHref = (id) => ({ pathname: ... })`).
     returns: HashMap<String, Vec<String>>,
-    /// Where each `const` that holds an href goes (`const BASKET = '/basket' as Href`).
+    /// Where each `const`, field of one or enum member that holds an href goes (`const BASKET = '/basket' as Href`).
     hrefs: Locals<Vec<Target>>,
     /// `const [open, setOpen] = useState(...)`: state to setter.
     states: HashMap<String, String>,
+    /// The router's methods taken out by name: `const { push, replace: swap } = useRouter()`.
+    methods: HashMap<String, String>,
     /// Elements with a handler: (position, trigger, what the handler does).
     handlers: Vec<Handler>,
     /// Objects with an `on...` property, by position: the label, and what the handlers do.
@@ -239,7 +242,8 @@ fn label_of(el: &JSXElement) -> Option<Label> {
 
 /// Where an href goes: `'/x'`, `{ pathname: '/x' }`, each branch of `a ? '/x' : '/y'` or `x ?? '/y'`, the call of a
 /// function that returns one of these (`playlistHref(id)`), and the name of a `const` that holds one (`BASKET`, or
-/// `paths.BASKET` through a namespace import).
+/// `paths.BASKET` through a namespace import), or a field that does (`ROUTES.basket`). What follows a `?` or `#` in a path
+/// put together from parts doesn't matter (`BASKET + '?from=home'`).
 fn paths_of(e: &Expression) -> Vec<Target> {
     match e.without_parentheses() {
         Expression::ObjectExpression(o) => o
@@ -259,7 +263,19 @@ fn paths_of(e: &Expression) -> Vec<Target> {
         Expression::TSNonNullExpression(x) => paths_of(&x.expression),
         Expression::CallExpression(c) => crate::surfaces::scan::callee(&c.callee).map(Target::Returned).into_iter().collect(),
         e @ (Expression::Identifier(_) | Expression::StaticMemberExpression(_)) => {
-            crate::surfaces::scan::callee(e).map(Target::Returned).into_iter().collect()
+            fields::dotted(e).map(Target::Returned).into_iter().collect()
+        }
+        e @ Expression::ComputedMemberExpression(_) => fields::dotted(e).map(Target::Returned).into_iter().collect(),
+        Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+            if static_string(&b.right).is_some_and(|s| s.starts_with(['?', '#'])) {
+                return paths_of(&b.left);
+            }
+            joined(e).and_then(|s| href_of(&s)).map(Target::Link).into_iter().collect()
+        }
+        Expression::TemplateLiteral(t)
+            if t.quasis.first().is_some_and(|q| q.value.raw.is_empty()) && t.quasis.get(1).is_some_and(|q| q.value.raw.starts_with(['?', '#'])) =>
+        {
+            paths_of(&t.expressions[0])
         }
         e => {
             let s = static_string(e).or_else(|| match e {
@@ -270,6 +286,16 @@ fn paths_of(e: &Expression) -> Vec<Target> {
             });
             s.and_then(|s| href_of(&s)).map(Target::Link).into_iter().collect()
         }
+    }
+}
+
+/// `'/cart/' + id` as a template would be read: `/cart/*`. None when it does not start with a text.
+fn joined(e: &Expression) -> Option<String> {
+    match e.without_parentheses() {
+        Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+            Some(joined(&b.left)? + static_string(&b.right).as_deref().unwrap_or("*"))
+        }
+        e => static_string(e),
     }
 }
 
@@ -442,6 +468,21 @@ impl Triggers {
         ends.filter_map(|t| if let Target::Link(l) = t { Some(l) } else { None }).collect()
     }
 
+    /// The app paths in the fields of a declaration, for the files that import it: `("shop.cart", ["/cart"])`.
+    pub fn field_paths(&self, name: &str) -> Vec<(String, Vec<String>)> {
+        let own = format!("{name}.");
+        let at = self.scope.key(self.scope.pos(name), name).0;
+        let mut out: Vec<(String, Vec<String>)> = self
+            .hrefs
+            .keys()
+            .filter(|(st, n)| *st == at && n.starts_with(&own))
+            .map(|(_, n)| (n[own.len()..].to_string(), self.paths(n)))
+            .filter(|(_, paths)| !paths.is_empty())
+            .collect();
+        out.sort();
+        out
+    }
+
     /// Where a function of the file navigates, itself or through others of the file, for the files that import it.
     pub fn navigates(&self, name: &str) -> Vec<(&'static str, Target)> {
         let mut flat = Vec::new();
@@ -456,6 +497,15 @@ impl Triggers {
         out.sort();
         out.dedup();
         out
+    }
+
+    fn hold(&mut self, at: u32, fields: Vec<(String, &Expression)>) {
+        for (name, e) in fields {
+            let to = paths_of(e);
+            if !to.is_empty() {
+                self.hrefs.insert(self.scope.key(at, &name), to);
+            }
+        }
     }
 
     fn collect<F: FnOnce(&mut Self)>(&mut self, f: F) -> Vec<(u32, Act)> {
@@ -608,9 +658,15 @@ impl<'a> Visit<'a> for Triggers {
                 if !to.is_empty() {
                     self.hrefs.insert(self.scope.key(d.span.start, &id.name), to);
                 }
+                self.hold(d.span.start, fields::of_object(&id.name, init));
             }
         }
         walk::walk_variable_declaration(self, it);
+    }
+
+    fn visit_ts_enum_declaration(&mut self, it: &TSEnumDeclaration<'a>) {
+        self.hold(it.span.start, fields::of_enum(it));
+        walk::walk_ts_enum_declaration(self, it);
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
@@ -621,6 +677,16 @@ impl<'a> Visit<'a> for Triggers {
                 p.elements.as_slice()
         {
             self.states.insert(v.name.to_string(), s.name.to_string());
+        }
+        if let (BindingPattern::ObjectPattern(p), Some(init)) = (&it.id, &it.init)
+            && let Expression::CallExpression(c) = init.without_parentheses()
+            && crate::surfaces::scan::callee(&c.callee).is_some_and(|n| n == "useRouter" || n == "useNavigation")
+        {
+            for p in &p.properties {
+                if let (Some(method), BindingPattern::BindingIdentifier(id)) = (p.key.static_name(), &p.value) {
+                    self.methods.insert(id.name.to_string(), format!("router.{}", method.as_str().unwrap_or("")));
+                }
+            }
         }
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
             let held = items::held(init);
@@ -663,7 +729,7 @@ impl<'a> Visit<'a> for Triggers {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let pos = it.span.start;
-        if let Some(name) = crate::surfaces::scan::callee(&it.callee) {
+        if let Some(name) = crate::surfaces::scan::callee(&it.callee).map(|n| self.methods.get(&n).cloned().unwrap_or(n)) {
             let first = it.arguments.first().and_then(|a| a.as_expression());
             let method = name.rsplit('.').next().unwrap_or("");
             let nav = match method {
