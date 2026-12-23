@@ -129,6 +129,17 @@ that reaches at least half the screens and at least eight screens is marked `bro
 screen for a broad change only if necessary. If a screen covers two changes with the same name from different
 files, such as a moved function and its re-export, each name also gets its file (`greeting.ts:greet`).
 
+When a changed function or hook is used by several declarations and the suggested screens show only some of them,
+the others are named, each with a screen that shows it. They can call it at another moment, so check them too:
+
+```text
+  all platforms: /orders
+    /orders  covers startAt
+      not covered: StartPicker (parts/StartPicker.tsx:2) also uses startAt, on /home
+```
+
+Three are listed; `--all` lists the rest. Changed components, stores and broad changes get no such line.
+
 If a change reaches only a layout, a selected screen under that layout can cover it on the applicable platforms.
 Review the remaining layout changes under “Not covered by these screens”. The checklist can omit other routes
 that use the same declaration. It can't tell you whether the UI actually worked.

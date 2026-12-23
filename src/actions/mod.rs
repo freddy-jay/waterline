@@ -146,7 +146,7 @@ struct Finder<'r> {
 }
 
 /// Zustand's own functions that make a store. A default import goes by its local name.
-fn makes_store(rep: &Report, n: u32) -> bool {
+pub(crate) fn makes_store(rep: &Report, n: u32) -> bool {
     rep.built.packages.get(&n).into_iter().flatten().any(|(spec, name)| {
         (spec == "zustand" || spec.starts_with("zustand/")) && matches!(name.as_str(), "create" | "createStore" | "createWithEqualityFn")
     })
