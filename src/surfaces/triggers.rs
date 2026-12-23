@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
 
 use super::fields;
 use super::items::{self, Held};
@@ -56,8 +57,8 @@ pub struct Move {
     pub via: &'static str,
     pub to: Target,
     pub trigger: Option<Trigger>,
-    /// For a component drawn only while it is shown: the elements around the control, and itself. One that is the same popup is open
-    /// already when the control can be pressed (a sheet with a button that changes its page).
+    /// For a component drawn in place of what has the control: the elements around the control, and itself. One that is
+    /// the same popup is open already when the control can be pressed (a sheet with a button that changes its page).
     pub inside: Vec<Element>,
 }
 
@@ -68,8 +69,18 @@ pub type Element = (String, Option<String>);
 struct Show {
     of: Element,
     when: Cond,
-    /// Drawn only while the condition holds (`{open && <A />}`), not told to show itself (`<A visible={open} />`).
-    mounts: bool,
+    how: Shown,
+}
+
+/// How a condition shows a component.
+#[derive(Clone, Copy)]
+enum Shown {
+    /// It is always drawn, and told to show itself: `<A visible={open} />`.
+    Told,
+    /// Drawn beside the rest while the condition holds, at this place: `{open && <A />}`.
+    Beside(Span),
+    /// Drawn in place of the rest: `if (open) return <A />`, `open ? <A /> : <B />`.
+    Instead,
 }
 
 /// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens. No `Made` is left.
@@ -629,7 +640,13 @@ impl Triggers {
                     for s in self.shown_by(setter, v) {
                         used.insert(at);
                         let (name, title) = s.of.clone();
-                        let inside = if s.mounts { inside.clone() } else { vec![] };
+                        // Beside the popup with the control it is another one, on top, even if both go by one id.
+                        let same = match s.how {
+                            Shown::Told => false,
+                            Shown::Beside(at) => at.contains_inclusive(Span::empty(*pos)),
+                            Shown::Instead => true,
+                        };
+                        let inside = if same { inside.clone() } else { vec![] };
                         out.push((*pos, Move { via: "opens", to: Target::Component(name, title), trigger: Some(trigger.clone()), inside }));
                     }
                 };
@@ -838,7 +855,7 @@ impl<'a> Visit<'a> for Triggers {
         if it.operator == LogicalOperator::And
             && let (Some(of), Some(when)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
         {
-            self.shows.push(Show { of, when, mounts: true });
+            self.shows.push(Show { of, when, how: Shown::Beside(it.right.span()) });
         }
         walk::walk_logical_expression(self, it);
     }
@@ -846,14 +863,17 @@ impl<'a> Visit<'a> for Triggers {
     /// `if (open) return <FinishSheet />;`
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         if let (Some(of), Some(when)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push(Show { of, when, mounts: true });
+            self.shows.push(Show { of, when, how: Shown::Instead });
         }
         walk::walk_if_statement(self, it);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
         if let (Some(of), Some(when)) = (jsx_name(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push(Show { of, when, mounts: true });
+            // `open ? <A /> : null` stands beside the rest, as `open && <A />` does; `open ? <A /> : <B />` takes its place.
+            let instead = matches!(it.alternate.without_parentheses(), Expression::JSXElement(_) | Expression::JSXFragment(_));
+            let how = if instead { Shown::Instead } else { Shown::Beside(it.consequent.span()) };
+            self.shows.push(Show { of, when, how });
         }
         walk::walk_conditional_expression(self, it);
     }
@@ -898,7 +918,7 @@ impl<'a> Visit<'a> for Triggers {
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
                 && let Some(when) = cond_of(e)
             {
-                self.shows.push(Show { of: (n.clone(), self.titles.element(&it.opening_element)), when, mounts: false });
+                self.shows.push(Show { of: (n.clone(), self.titles.element(&it.opening_element)), when, how: Shown::Told });
             }
             if let (Some(_), Some(e)) = (&name, attr_expr(a)) {
                 let held = items::held(e);

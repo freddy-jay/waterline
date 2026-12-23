@@ -5,7 +5,7 @@ mod common;
 use common::run_in;
 use std::process::Command;
 
-const FILES: [(&str, &str); 12] = [
+const FILES: [(&str, &str); 14] = [
     ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*","zustand":"*"}}"#),
     ("waterline.toml", "hubs = [\"store/\"]\n[surfaces]\nprimitives = { sheet = [\"Sheet\"] }\n"),
     ("ui/AddSheet.tsx", "import { Sheet } from 'ui-kit';\nexport function AddSheet({ visible }) { return <Sheet visible={visible} />; }\n"),
@@ -16,6 +16,9 @@ const FILES: [(&str, &str); 12] = [
     ("ui/SizeSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function SizeSheet({ onClose }) {\n  const [page, setPage] = useState('list');\n  if (page !== 'list') return (<Sheet onClose={onClose}><Row label=\"Back\" onPress={() => setPage('list')} /></Sheet>);\n  return (<Sheet onClose={onClose} footer={<Row label=\"Foot\" onPress={() => setPage('foot')} />}><Row label=\"Bar\" onPress={() => setPage('bar')} /></Sheet>);\n}\n"),
     ("ui/NoteSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function NoteSheet() {\n  const [adding, setAdding] = useState(false);\n  if (adding) return <Sheet><Row label=\"Done\" onPress={() => setAdding(false)} /></Sheet>;\n  return <Sheet><Row label=\"Add\" onPress={() => setAdding(true)} /></Sheet>;\n}\n"),
     ("ui/TagSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function TagSheet() {\n  const [adding, setAdding] = useState(false);\n  return adding ? <Sheet><Row label=\"Done\" onPress={() => setAdding(false)} /></Sheet> : <Sheet><Row label=\"New\" onPress={() => setAdding(true)} /></Sheet>;\n}\n"),
+    // A sheet that opens a second one on top, whose title is not known: both go by one id, but the step is real.
+    ("ui/Rows.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function Rows({ a, b }) {\n  const [day, setDay] = useState(null);\n  return <><Sheet title={a}><Row label=\"Day\" onPress={() => setDay('mon')} /></Sheet>{day ? <Sheet title={b}><Row label=\"Other day\" onPress={() => setDay('tue')} /></Sheet> : null}</>;\n}\n"),
+    ("ui/Cards.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function Cards({ a, b }) {\n  const [on, setOn] = useState(false);\n  return <><Sheet title={a}><Row label=\"More\" onPress={() => setOn(true)} /></Sheet>{on && <Sheet title={b}><Row label=\"Again\" onPress={() => setOn(true)} /></Sheet>}</>;\n}\n"),
     // One that opens another popup, one with its own button outside it, and two sheets that take turns.
     ("ui/PlanSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { AddSheet } from './AddSheet';\nimport { Row } from './Button';\nexport function PlanSheet() {\n  const [picking, setPicking] = useState(false);\n  if (picking) return <AddSheet />;\n  return <Sheet><Row label=\"Pick\" onPress={() => setPicking(true)} /></Sheet>;\n}\n"),
     ("ui/FilterSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function FilterSheet() {\n  const [open, setOpen] = useState(false);\n  return <><Row label=\"Filter\" onPress={() => setOpen(true)} />{open && <Sheet />}</>;\n}\n"),
@@ -108,7 +111,7 @@ fn a_button_that_does_not_open_it_has_no_edge() {
 fn a_control_inside_a_popup_does_not_open_that_popup() {
     let dir = std::env::temp_dir().join(format!("waterline-popups-inside-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let popups = ["SizeSheet", "NoteSheet", "TagSheet", "PlanSheet", "FilterSheet", "Turns"];
+    let popups = ["SizeSheet", "NoteSheet", "TagSheet", "PlanSheet", "FilterSheet", "Turns", "Rows", "Cards"];
     let imports: String = popups.iter().map(|p| format!("import {{ {p} }} from '../ui/{p}';\n")).collect();
     let drawn: String = popups.iter().map(|p| format!("<{p} />")).collect();
     let home = format!("{imports}export default function Home() {{ return <>{drawn}</>; }}\n");
@@ -124,7 +127,7 @@ fn a_control_inside_a_popup_does_not_open_that_popup() {
     let mut opens: Vec<String> =
         v["edges"].as_array().unwrap().iter().map(|e| format!("{} -> {}", e["trigger"]["label"].as_str().unwrap_or("?"), e["to"].as_str().unwrap())).collect();
     opens.sort();
-    assert_eq!(opens, ["Filter -> sheet:FilterSheet", "Next -> sheet:Turns/Two", "Pick -> sheet:AddSheet"]);
+    assert_eq!(opens, ["Day -> sheet:Rows", "Filter -> sheet:FilterSheet", "More -> sheet:Cards", "Next -> sheet:Turns/Two", "Pick -> sheet:AddSheet"]);
     let unknown = d["no_known_opener"]["popups_without_opener"].as_array().unwrap();
     for id in ["sheet:SizeSheet", "sheet:NoteSheet", "sheet:TagSheet"] {
         assert!(unknown.iter().any(|x| x == id), "{id}: {unknown:?}");
