@@ -116,7 +116,7 @@ pub fn is_group(seg: &str) -> bool {
 }
 
 /// How specific a route segment is: static 2, dynamic (`[id]`, `:id`) 1, catch-all 0.
-fn rank(seg: &str) -> u8 {
+pub fn rank(seg: &str) -> u8 {
     if seg == "*" || seg.starts_with("[...") || seg.starts_with("[[...") {
         0
     } else if (seg.starts_with('[') && seg.ends_with(']')) || seg.starts_with(':') {

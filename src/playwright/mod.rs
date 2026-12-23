@@ -2,13 +2,15 @@
 //! it, so `test_reach` cannot see it. These are suggestions, never counted with the tests that run the change:
 //!
 //! - **inferred**: the spec opens an affected screen's URL, written in a `goto('/session')`; a
-//!   value known only at runtime (`/post/${id}`) opens the dynamic route;
+//!   value known only at runtime (`/post/${id}`) opens the dynamic route. A spec that arrives by a click counts when it
+//!   checks the address (`toHaveURL`, `waitForURL`) and that fits one route only (see `address`);
 //! - **configured**: `[[playwright]]` in `waterline.toml` maps the spec to a route or journey the change reaches.
 //!
 //! Neither proves that the spec meets the change: a visit can stop at sign-in, or never show the changed part. A spec
 //! that imports the change is **confirmed**, and stays with the other tests. A spec whose visits are all skipped
 //! (`test.skip`, see `skips`) is listed apart and left out of the command: a default run is not known to take them.
 
+mod address;
 mod read;
 mod run;
 mod skips;
@@ -28,6 +30,7 @@ use crate::test_reach::Run;
 
 pub use read::app_path;
 pub use run::commands;
+use address::Address;
 use skips::{Skip, skipped};
 
 /// One `[[playwright]]` table: a spec and what it walks.
@@ -77,8 +80,10 @@ impl Coverage {
     }
 }
 
-/// A `goto` of an affected screen, its URL written in place.
+/// A `goto` of an affected screen, its URL written in place, or a check that the spec is on it.
 pub struct Visit {
+    /// Not a `goto`: the spec comes there by a click or a redirect, and checks the address.
+    pub checked: bool,
     pub line: u32,
     /// As the spec writes it.
     pub url: String,
@@ -113,6 +118,16 @@ impl Suggestion {
     }
 }
 
+/// An address check that does not say which screen the spec is on.
+pub struct Unclear {
+    pub file: String,
+    pub line: u32,
+    /// As the spec writes it.
+    pub url: String,
+    /// The screens it fits, an affected one among them. None when it can't be read.
+    pub fits: Vec<u32>,
+}
+
 /// Something a `[[playwright]]` entry names that is not there.
 pub struct Unresolved {
     pub spec: String,
@@ -128,6 +143,7 @@ pub struct Suggestions {
     pub skipped: Vec<Suggestion>,
     /// Affected screens that a spec which is not skipped opens or is mapped to, the confirmed specs too.
     pub opened: HashSet<u32>,
+    pub unclear: Vec<Unclear>,
     pub unresolved: Vec<Unresolved>,
     pub run: Vec<Run>,
 }
@@ -198,6 +214,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
     let mut found: BTreeMap<String, Suggestion> = BTreeMap::new();
     let mut unresolved = Vec::new();
     let mut reached: HashSet<u32> = HashSet::new();
+    let mut unclear = Vec::new();
     let blank = |file: &str, coverage| Suggestion { file: file.to_string(), coverage, visits: vec![], routes: vec![], journeys: vec![], skips: vec![], distance: usize::MAX };
 
     let journeys = maps.iter().any(|m| !m.journeys.is_empty()).then(|| (crate::refresh::journey_steps(rep), near(rep, starts)));
@@ -256,13 +273,15 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             .into_par_iter()
             .filter_map(|f| {
                 let text = std::fs::read_to_string(rep.cfg.root.join(&f)).ok()?;
-                if !text.contains("goto") {
+                if !["goto", "toHaveURL", "waitForURL"].iter().any(|w| text.contains(w)) {
                     return None;
                 }
                 let s = read::spec(&f, &text);
-                (!s.gotos.is_empty()).then_some((f, s))
+                (!s.gotos.is_empty() || !s.checks.is_empty()).then_some((f, s))
             })
             .collect();
+        let all: Vec<Vec<&str>> = g.screens.iter().map(|s| routes::segments(&s.url)).collect();
+        let mut known: HashMap<Address, Vec<u32>> = HashMap::new();
         let mut specs = read::Specs::new(rep.cfg);
         for (file, spec) in visits {
             let mut gotos = spec.gotos;
@@ -277,9 +296,39 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
                         return None;
                     }
                     let hit: Vec<u32> = opened(rep, adapter.as_ref(), path).into_iter().filter(|s| screens.contains_key(s)).collect();
-                    (!hit.is_empty()).then_some(Visit { line, url, screens: hit, skips })
+                    (!hit.is_empty()).then_some(Visit { line, url, screens: hit, skips, checked: false })
                 })
                 .collect();
+            let mut vague = Vec::new();
+            let mut checks = spec.checks;
+            checks.sort_by_key(|c| skipped(&c.skips));
+            for read::Check { line, url, address, skips } in checks {
+                let unread = address == Address::Unread;
+                // Many specs check the same few pages.
+                let fits = known.entry(address).or_insert_with_key(|a| match a {
+                    Address::Path(p) => read::app_path(p).map_or(Vec::new(), |p| opened(rep, adapter.as_ref(), p)),
+                    Address::Pattern(p) => p.fits(&all).into_iter().map(|i| i as u32).collect(),
+                    Address::Unread => Vec::new(),
+                });
+                let hit: Vec<u32> = fits.iter().copied().filter(|s| screens.contains_key(s)).collect();
+                if hit.is_empty() && !unread {
+                    continue;
+                }
+                let one = fits.first().is_some_and(|&a| fits.iter().all(|&b| all[a as usize] == all[b as usize]));
+                if !one {
+                    if !skipped(&skips) {
+                        vague.push(Unclear { file: file.clone(), line, url, fits: fits.clone() });
+                    }
+                // A visit that is known already, and runs if this does.
+                } else if !visits.iter().any(|v| (skipped(&skips) || !skipped(&v.skips)) && hit.iter().all(|s| v.screens.contains(s))) {
+                    visits.push(Visit { line, url, screens: hit, skips, checked: true });
+                }
+            }
+            // The config says where this one goes.
+            if !maps.iter().any(|m| m.spec == file) && !vague.is_empty() && specs.is_spec(&file) {
+                vague.sort_by_key(|u| u.line);
+                unclear.extend(vague);
+            }
             visits.sort_by_key(|v| v.line);
             let Some(d) = visits.iter().flat_map(|v| &v.screens).map(|s| screens[s]).min() else { continue };
             if !specs.is_spec(&file) {
@@ -300,7 +349,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
     list.sort_by(|a, b| (a.coverage, a.distance, &a.file).cmp(&(b.coverage, b.distance, &b.file)));
     let (skipped, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Suggestion::skipped);
     let run = commands(rep.cfg, &list.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
-    Suggestions { list, skipped, opened: reached, unresolved, run }
+    Suggestions { list, skipped, opened: reached, unclear, unresolved, run }
 }
 
 /// Test files in two: those Playwright runs, and the rest.
@@ -318,7 +367,8 @@ impl Suggestions {
         let runs = !s.skipped();
         out.extend(s.visits.iter().map(|v| {
             let skips = if runs { v.skips.iter().map(|s| format!(", {}", s.text())).collect() } else { String::new() };
-            format!("opens {} at line {}{skips}", v.url, v.line)
+            let how = if v.checked { "checks the address" } else { "opens" };
+            format!("{how} {} at line {}{skips}", v.url, v.line)
         }));
         let limit = if all { usize::MAX } else { 3 };
         let more = out.len().saturating_sub(limit);
@@ -371,6 +421,7 @@ impl Suggestions {
                 "visits": s.visits.iter().map(|v| json!({
                     "line": v.line,
                     "url": v.url,
+                    "by": if v.checked { "address" } else { "goto" },
                     "screens": v.screens.iter().map(|&i| rep.built.graph.screens[i as usize].url.as_str()).collect::<Vec<_>>(),
                     "skipped": skipped(&v.skips),
                 })).collect::<Vec<_>>(),

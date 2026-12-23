@@ -74,7 +74,7 @@ fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
     assert_eq!(names(&p), ["e2e/post.spec.ts", "e2e/session.spec.ts"]);
     let s = &p["suggested"][1];
     assert_eq!(s["coverage"], "inferred");
-    assert_eq!(s["visits"], json!([{ "line": 3, "url": "/session?tab=1", "screens": ["/session"], "skipped": false }]));
+    assert_eq!(s["visits"], json!([{ "line": 3, "url": "/session?tab=1", "by": "goto", "screens": ["/session"], "skipped": false }]));
     assert_eq!(p["run"], json!([{
         "dir": "",
         "runner": "npx playwright test",
@@ -112,11 +112,62 @@ fn a_url_with_a_runtime_value_opens_the_dynamic_route() {
     );
     let p = suggested(&dir, "ui/Picker.tsx:Picker");
     // Not its literal sibling.
-    assert_eq!(p["suggested"][0]["visits"], json!([{ "line": 3, "url": "/post/${post.id}?tab=${tab}", "screens": ["/post/[id]"], "skipped": false }]));
+    assert_eq!(p["suggested"][0]["visits"], json!([{ "line": 3, "url": "/post/${post.id}?tab=${tab}", "by": "goto", "screens": ["/post/[id]"], "skipped": false }]));
     let (v, _) = run_in(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
     let mut none: Vec<&str> = v["end_to_end"]["unopened"].as_array().unwrap().iter().map(|u| u.as_str().unwrap()).collect();
     none.sort();
     assert_eq!(none, ["/post/draft", "/session"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_page_reached_by_a_click_counts_when_its_address_is_checked() {
+    let page = |up: &str| format!("import {{ Picker }} from '{up}/ui/Picker';\nexport default function Page() {{ return <Picker />; }}\n");
+    let click = |more: &str| spec(&format!("await page.goto('/post/new'); await page.click('a'); {more}"));
+    let dir = app(
+        "clicks",
+        &[
+            ("app/(tabs)/cart.tsx", &page("../..")),
+            ("app/orders/index.tsx", &page("../..")),
+            ("app/orders/[id].tsx", &page("../..")),
+            ("app/help.tsx", &page("..")),
+            ("e2e/cart.spec.ts", &click("await expect(page).toHaveURL(/\\/cart$/);")),
+            ("e2e/post.spec.ts", &click("await page.waitForURL('**/post/*');")),
+            // Its `goto` says it already.
+            ("e2e/session.spec.ts", &spec("await page.goto('/session'); await expect(page).toHaveURL('/session');")),
+            // Not on it, or on one of two.
+            ("e2e/not.spec.ts", &click("await expect(page).not.toHaveURL('/help');")),
+            ("e2e/orders.spec.ts", &click("await expect(page).toHaveURL(/\\/orders/);")),
+            ("e2e/unread.spec.ts", &click("await page.waitForURL((u) => u.pathname === '/help');")),
+            ("e2e/off.spec.ts", &format!("{}test.skip(!process.env.OFF);\n", click("await expect(page).toHaveURL('/help');"))),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    let mut files = names(&p);
+    files.sort();
+    assert_eq!(files, ["e2e/cart.spec.ts", "e2e/post.spec.ts", "e2e/session.spec.ts"]);
+    let visits = |f: &str| p["suggested"].as_array().unwrap().iter().find(|s| s["file"] == f).unwrap()["visits"].clone();
+    let cart = visits("e2e/cart.spec.ts");
+    assert_eq!(cart, json!([{ "line": 3, "url": "/\\/cart$/", "by": "address", "screens": [cart[0]["screens"][0]], "skipped": false }]));
+    assert!(cart[0]["screens"][0].as_str().unwrap().ends_with("/cart"));
+    assert_eq!(visits("e2e/session.spec.ts").as_array().unwrap().len(), 1);
+    assert_eq!(p["skipped"][0]["file"], "e2e/off.spec.ts");
+
+    let (v, _) = run_in(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
+    let e = &v["end_to_end"];
+    let sorted = |v: &Value| {
+        let mut l: Vec<String> = v.as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_string()).collect();
+        l.sort();
+        l
+    };
+    assert_eq!(sorted(&e["unopened"]), ["/help", "/orders", "/orders/[id]"]);
+    assert_eq!(e["unclear"].as_array().unwrap().len(), 2, "{e}");
+    assert_eq!((&e["unclear"][0]["file"], sorted(&e["unclear"][0]["fits"])), (&json!("e2e/orders.spec.ts"), vec!["/orders".to_string(), "/orders/[id]".into()]));
+    assert_eq!((&e["unclear"][1]["file"], &e["unclear"][1]["fits"]), (&json!("e2e/unread.spec.ts"), &json!([])));
+    let t = text(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
+    assert!(t.contains("e2e/cart.spec.ts  inferred: checks the address /\\/cart$/ at line 3"), "{t}");
+    assert!(t.contains("a click may: e2e/orders.spec.ts:3 checks the address /\\/orders/, which fits /orders"), "{t}");
+    assert!(t.contains("a click may: 1 address check not read, at e2e/unread.spec.ts:3"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

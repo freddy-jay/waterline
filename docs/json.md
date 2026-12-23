@@ -245,8 +245,8 @@ With `--tests`, the impact and review answers get a `tests` key:
 - `playwright`: existing Playwright specs that may visit what the change reaches. Suggestions: they are in no other key
   and no count.
   - `suggested[]`: `file`, `coverage` (`inferred`: it opens the URL of an affected screen; `configured`: a
-    `[[playwright]]` entry maps it), `visits[]` (`line`, `url` as the spec writes it, `screens`: the affected screens it
-    opens), `routes[]` and `journeys[]` (`journey`, `step`): the mapped ones the change reaches, as written, with the first
+    `[[playwright]]` entry maps it), `visits[]` (`line`, `url` as the spec writes it, `by`: `goto`, or `address` when the
+    spec checks the address after a click or a redirect, `screens`: the affected screens it opens), `routes[]` and `journeys[]` (`journey`, `step`): the mapped ones the change reaches, as written, with the first
     step it reaches. A configured spec can have `visits` too. A visit's `skipped` says whether a `test.skip` or
     `test.fixme` leaves it out. `skips[]`: those on the file and its visits: `line`, `when` (the condition as written,
     `null` for always), `reason`, `covers` (`file`, `describe`, `test`), `sometimes` (decided per browser or while the
@@ -304,6 +304,8 @@ With `--compact` the rows have no `chain`.
     `screens`)
   - `manual[]`: rows of the files in `[tests] manual`: `file`, `line`, `text`, `screens`
   - `unopened[]`: URLs of `screens[]` that no Playwright spec, flow or row is seen to open
+  - `unclear[]`: address checks in Playwright specs that may be on one of those: `file`, `line`, `url` as written, `fits[]`:
+    the screens it fits, empty when it can't be read
   - `missing[]`: paths in `[tests]` that are not there
 - `risk`: `level` (`low`, `medium`, `high`: the worst of the declarations) and `reasons[]`, one per declaration above
   low: `id`, `level`, and

@@ -79,6 +79,8 @@ pub struct EndToEnd {
     pub missing: Vec<String>,
     /// Reached screens that no spec, flow or row was found to open.
     pub unopened: Vec<u32>,
+    /// Address checks of Playwright specs that may be on one of those, as file, line, the check and the screens it fits.
+    pub unclear: Vec<(String, u32, String, Vec<u32>)>,
 }
 
 /// The app path of a link: `shop:///s7` and `shop://s7` open `/s7`. None for a web address elsewhere, or for the scheme
@@ -121,7 +123,7 @@ impl Router<'_> {
 /// `screens`: those the change reaches. `suggested`: the Playwright specs, which open some of them.
 pub fn find(rep: &Report, starts: &[u32], screens: &[u32], suggested: &playwright::Suggestions) -> EndToEnd {
     let rules = &rep.cfg.end_to_end;
-    let mut out = EndToEnd { flows: Vec::new(), rows: Vec::new(), missing: Vec::new(), unopened: Vec::new() };
+    let mut out = EndToEnd { flows: Vec::new(), rows: Vec::new(), missing: Vec::new(), unopened: Vec::new(), unclear: Vec::new() };
     let there = |p: &&String| rep.cfg.root.join(p).exists();
     out.missing.extend(rules.maestro.iter().flatten().chain(&rules.manual).filter(|p| !there(p)).cloned());
     let Ok(adapter) = routes::adapter(rep.cfg) else { return out };
@@ -147,6 +149,8 @@ pub fn find(rep: &Report, starts: &[u32], screens: &[u32], suggested: &playwrigh
     }
     let opened: HashSet<u32> = out.flows.iter().flat_map(|f| &f.visits).flat_map(|v| &v.screens).chain(out.rows.iter().flat_map(|r| &r.screens)).copied().collect();
     out.unopened = screens.iter().copied().filter(|s| !opened.contains(s) && !suggested.opened.contains(s)).collect();
+    let may = |fits: &[u32]| if fits.is_empty() { !out.unopened.is_empty() } else { fits.iter().any(|s| out.unopened.contains(s)) };
+    out.unclear = suggested.unclear.iter().filter(|u| may(&u.fits)).map(|u| (u.file.clone(), u.line, u.url.clone(), u.fits.clone())).collect();
     out
 }
 
@@ -175,6 +179,13 @@ fn flows(router: &mut Router, schemes: &[String], affected: &HashMap<u32, usize>
 
 fn urls(rep: &Report, screens: &[u32]) -> Vec<String> {
     screens.iter().map(|&s| rep.built.graph.screens[s as usize].url.clone()).collect()
+}
+
+/// The first `limit`, and how many more there are.
+fn first(list: &[String], limit: usize) -> String {
+    let more = list.len().saturating_sub(limit);
+    let shown = list[..list.len() - more].join(", ");
+    if more > 0 { format!("{shown}, +{more} more") } else { shown }
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -213,12 +224,20 @@ impl EndToEnd {
         }
         if !self.unopened.is_empty() {
             let list = urls(rep, &self.unopened);
-            let mut shown = list.iter().take(limit(20)).cloned().collect::<Vec<_>>().join(", ");
-            if list.len() > limit(20) {
-                shown += &format!(", +{} more", list.len() - 20);
-            }
+            let shown = first(&list, limit(20));
             let head = format!("No spec, flow or manual check found that opens {} of {}", list.len(), plural(reached, "screen"));
             println!("  {}: {shown}", rep.b(&head));
+            let (unread, fit): (Vec<_>, Vec<_>) = self.unclear.iter().partition(|u| u.3.is_empty());
+            for (file, line, url, fits) in fit.iter().take(limit(3)) {
+                println!("    {}", rep.d(&format!("a click may: {file}:{line} checks the address {url}, which fits {}", first(&urls(rep, fits), limit(4)))));
+            }
+            if fit.len() > limit(3) {
+                println!("    {}", rep.d(&format!("+{} more (--all lists them)", fit.len() - 3)));
+            }
+            if !unread.is_empty() {
+                let at: Vec<String> = unread.iter().map(|(file, line, ..)| format!("{file}:{line}")).collect();
+                println!("    {}", rep.d(&format!("a click may: {} not read, at {}", plural(at.len(), "address check"), first(&at, limit(3)))));
+            }
         }
         for m in &self.missing {
             println!("  {}", rep.d(&format!("[tests] {m} is not there; fix it in waterline.toml")));
@@ -240,6 +259,7 @@ impl EndToEnd {
             })).collect::<Vec<_>>(),
             "manual": self.rows.iter().map(|r| json!({ "file": r.file, "line": r.line, "text": r.text, "screens": urls(rep, &r.screens) })).collect::<Vec<_>>(),
             "unopened": urls(rep, &self.unopened),
+            "unclear": self.unclear.iter().map(|(file, line, url, fits)| json!({ "file": file, "line": line, "url": url, "fits": urls(rep, fits) })).collect::<Vec<_>>(),
             "missing": self.missing,
         })
     }
