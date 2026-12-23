@@ -314,7 +314,8 @@ is not known. When no screen has it, the line says so: opening the screen does n
 - `--brief` summarizes counts, screens and shared layouts in at most three lines, and adds one for
   [changed translations](#changed-translations). On its own it checks the branch
   and names the base on the first line (`Waterline ⚠ · vs origin/main · 3 files changed · 20 screens draw it`); a
-  broad change says so on that line too. It can stay silent when nothing reaches a screen.
+  broad change says so on that line too. It can stay silent when nothing reaches a screen, and does so before
+  the repo's first commit.
 - `--review --json` includes `changed`, `verify`, `verify_same`, `uncovered` and `skipped`. Add `--all` for
   full screen lists. A row includes up to ten URLs and the count of additional URLs in `urls_more`.
 - `--review --json --compact` produces one minified line without chains. `verify` maps each platform to

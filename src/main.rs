@@ -506,7 +506,11 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let mut base_from = None;
     let diff_arg = match diff_arg {
         Some(b) if b.is_empty() => {
-            let (b, from) = base::resolve(&root, cli.config.as_deref(), ask)?;
+            let (b, from) = match base::resolve(&root, cli.config.as_deref(), ask) {
+                // Before the first commit there is no change to sum up.
+                Err(e) if cli.brief && e.is::<default_branch::NoCommits>() => return Ok(ExitCode::SUCCESS),
+                found => found?,
+            };
             base_from = Some(from);
             Some(b)
         }
