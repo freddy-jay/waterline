@@ -1,6 +1,6 @@
 //! Changed texts in the brief and the agent hook. A dictionary of `[translations]` reaches every screen that loads it,
 //! so counting it with the code would call nearly every new text broad. It is counted apart: the screens with a call
-//! that names a changed key, and the keys no such call was found for.
+//! that names a changed key, the shared layouts with one, and the keys no such call was found for.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,18 +43,19 @@ fn text_of(file: &str) -> String {
 
 fn said(rep: &Report, touched: &Touched, changed: &[Changed], since: Option<&str>) -> Option<String> {
     let copy = translations::find(rep, touched, changed, since);
-    // Each text, and whether a call that names it is on a screen.
+    // Each text, and whether a call that names it is on a screen or in a layout.
     let mut texts: BTreeMap<(String, &str), bool> = BTreeMap::new();
     let mut screens: BTreeSet<u32> = BTreeSet::new();
+    let mut layouts: BTreeSet<u32> = BTreeSet::new();
     let mut unread: Vec<String> = Vec::new();
     for (file, d) in copy.configured(rep) {
         if let Some(r) = &d.reason {
             unread.push(format!("{}: {r}", rep.short(file)));
         }
         for k in &d.keys {
-            let on: Vec<u32> = k.named_on().collect();
-            *texts.entry((text_of(file), &k.name)).or_default() |= !on.is_empty();
-            screens.extend(on);
+            *texts.entry((text_of(file), &k.name)).or_default() |= k.named_on().chain(k.named_in()).next().is_some();
+            screens.extend(k.named_on());
+            layouts.extend(k.named_in());
         }
     }
     let mut out = Vec::new();
@@ -66,6 +67,11 @@ fn said(rep: &Report, touched: &Touched, changed: &[Changed], since: Option<&str
         urls.sort_unstable();
         urls.dedup();
         out.push(format!("asked for on {} {}: {}", screens.len(), if screens.len() == 1 { "screen" } else { "screens" }, crate::report::first_urls(&urls)));
+    }
+    if !layouts.is_empty() {
+        let list: Vec<String> = layouts.iter().map(|&l| rep.wraps_text(l)).collect();
+        let shown: Vec<&str> = list.iter().map(String::as_str).collect();
+        out.push(format!("asked for in {} shared {}: {}", list.len(), if list.len() == 1 { "layout" } else { "layouts" }, crate::report::first_urls(&shown)));
     }
     match texts.values().filter(|on| !**on).count() {
         0 => {}

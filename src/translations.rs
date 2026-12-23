@@ -386,17 +386,32 @@ pub struct Show {
     text: String,
 }
 
+/// The screens that draw a call themselves, and the shared layouts that draw one. A text in a layout is around every
+/// screen the layout wraps, so those are not counted as screens that ask for it.
+#[derive(Default)]
+struct Drawn {
+    screens: BTreeSet<(Sure, u32)>,
+    layouts: BTreeSet<(Sure, u32)>,
+}
+
 pub struct Key {
     pub name: String,
     pub shows: Vec<Show>,
+    /// Where the calls are drawn, by how sure they are.
+    drawn: Drawn,
     /// A call that asks for it, on no screen.
     off: Option<(u32, u32)>,
 }
 
 impl Key {
-    /// The screens with a call that names it, and may not mean another key.
+    /// The screens that draw a call that names it, and may not mean another key.
     pub fn named_on(&self) -> impl Iterator<Item = u32> {
-        self.shows.iter().filter(|s| s.sure == Sure::Literal).map(|s| s.screen)
+        self.drawn.screens.iter().filter(|(s, _)| *s == Sure::Literal).map(|(_, screen)| *screen)
+    }
+
+    /// The shared layouts that draw such a call.
+    pub fn named_in(&self) -> impl Iterator<Item = u32> {
+        self.drawn.layouts.iter().filter(|(s, _)| *s == Sure::Literal).map(|(_, layout)| *layout)
     }
 
     /// The best places to see it on a platform: calls that name it before calls that may, drawn at once before drawn
@@ -428,8 +443,10 @@ impl Dictionary {
         self.keys.is_empty() && self.reason.is_none()
     }
 
-    pub fn screens(&self) -> usize {
-        self.keys.iter().flat_map(|k| &k.shows).map(|s| s.screen).collect::<BTreeSet<_>>().len()
+    /// How many screens, and how many shared layouts, draw a call that may ask for a changed key.
+    pub fn asked_on(&self) -> (usize, usize) {
+        let count = |of: fn(&Drawn) -> &BTreeSet<(Sure, u32)>| self.keys.iter().flat_map(|k| of(&k.drawn)).map(|(_, at)| *at).collect::<BTreeSet<_>>().len();
+        (count(|d| &d.screens), count(|d| &d.layouts))
     }
 }
 
@@ -513,11 +530,11 @@ pub fn find(rep: &Report, touched: &Touched, changed: &[Changed], old: Option<&s
             // A call that may take any key is no reason to open its screen for this one.
             let run_time = by.remove(&Sure::Any).unwrap_or_default();
             let off = by.iter().find(|(s, _)| **s < Sure::Named).map(|(_, f)| (f[0].0.node, f[0].0.line));
-            let shows = shows(rep, &by, &mut reach);
+            let (shows, drawn) = shows(rep, &by, &mut reach);
             if shows.is_empty() {
                 any = run_time.iter().map(|(c, _)| (c.node, c.line, c.text.clone())).collect();
             }
-            keys.push(Key { name, shows, off });
+            keys.push(Key { name, shows, drawn, off });
         }
         out.insert(file.to_string(), Dictionary { keys, reason: None, any });
     }
@@ -525,8 +542,9 @@ pub fn find(rep: &Report, touched: &Touched, changed: &[Changed], old: Option<&s
 }
 
 /// The screens that draw the calls, the surest kind first; a less sure kind only while a platform has no screen.
-fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, reach: &mut HashMap<u32, Impact>) -> Vec<Show> {
+fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, reach: &mut HashMap<u32, Impact>) -> (Vec<Show>, Drawn) {
     let mut out: Vec<Show> = Vec::new();
+    let mut drawn = Drawn::default();
     for (&sure, calls) in by {
         if ["ios", "android", "web"].iter().all(|p| out.iter().any(|s| label_has(s.platform.as_deref(), p))) {
             break;
@@ -537,6 +555,8 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
         // One declaration at a time: a hit's platform and timing are then those of this call.
         for &(call, why) in calls.iter().filter(|(c, _)| done.insert(c.node)) {
             let r = reach.entry(call.node).or_insert_with(|| rep.engine.impact(&[call.node]));
+            drawn.screens.extend(r.draws.iter().map(|h| (sure, h.screen)));
+            drawn.layouts.extend(r.layouts.iter().filter(|l| l.tier == Tier::Draws && !rep.built.graph.layouts[l.layout as usize].wraps.is_empty()).map(|l| (sure, l.layout)));
             let own = r.draws.iter().map(|h| (h.screen, &h.platform, h.timing, h.chain.as_slice()));
             let around = r.layouts.iter().filter(|l| l.tier == Tier::Draws).flat_map(|l| {
                 rep.built.graph.layouts[l.layout as usize].wraps.iter().map(move |&s| (s, &l.platform, l.timing, [].as_slice()))
@@ -549,7 +569,7 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
             }
         }
     }
-    out
+    (out, drawn)
 }
 
 /// Every configured dictionary with its keys (as a flat object): the ones git tracks and the new ones.

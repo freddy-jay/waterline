@@ -296,6 +296,52 @@ fn the_brief_counts_the_screens_that_ask_for_a_changed_text() {
 }
 
 #[test]
+fn a_text_in_the_frame_around_the_tabs_does_not_count_every_tab_screen() {
+    let bodies: Vec<(String, String)> = (0..12).map(|i| (format!("(tabs)/page{i}"), if i < 2 { "t('search')".into() } else { format!("t('page{i}')") })).collect();
+    let mut screens: Vec<(&str, &str)> = bodies.iter().map(|(n, b)| (n.as_str(), b.as_str())).collect();
+    screens.push(("help", "t('help')"));
+    let more = [
+        ("app/(tabs)/_layout.tsx", "import { Bar } from '../../bar';\nexport default function Tabs() {\n  return <Bar />;\n}\n"),
+        ("bar.tsx", "import { t } from './strings';\nexport function Bar() {\n  return <Text>{t('search')}{t('menu')}</Text>;\n}\n"),
+    ];
+    let dir = app("frame", CONFIG, &screens, &more);
+    let brief = |changed: &[(&str, &str)]| {
+        put(&dir, "locales/en.json", &dictionary(changed));
+        git(&dir, &["add", "-A"]);
+        text(&dir, &["--brief", "--diff", "HEAD"])
+    };
+    put(&dir, "locales/en.json", &dictionary(&[]));
+    git(&dir, &["commit", "-qam", "texts"]);
+    // The screens that ask for it themselves, and the frame on its own.
+    assert_eq!(
+        brief(&[("search", "Find")]),
+        "Waterline · vs HEAD · 1 text changed · asked for on 2 screens: /page0, /page1 · asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 12)\n"
+    );
+    // Only the frame asks: known, and no screen is counted.
+    assert_eq!(brief(&[("menu", "Menu")]), "Waterline · vs HEAD · 1 text changed · asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 12)\n");
+    assert_eq!(hook(&dir, "commit", "a"), "");
+    // The review still opens one screen under the frame.
+    let v = review(&dir);
+    assert_eq!(picked(&v).len(), 1, "{v}");
+    assert_eq!(v["verify"]["web"][0]["copy"][0]["file"], "bar.tsx");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_dictionary_loaded_at_run_time_names_the_frame_apart() {
+    let strings = "export async function load(l) { return (await import(`./locales/${l}.json`)).default; }\nexport const t = (k) => k;\n";
+    let more = [
+        ("app/(tabs)/_layout.tsx", "import { t } from '../../strings';\nexport default function Tabs() {\n  return <Bar title={t('contacts')} />;\n}\n"),
+        ("strings.ts", strings),
+    ];
+    let dir = app("frame-loose", CONFIG, &[("(tabs)/one", "t('contacts')"), ("(tabs)/two", "t('home')"), ("(tabs)/three", "t('home')")], &more);
+    put(&dir, "locales/en.json", r#"{"home":"Welcome","contacts":"People","status":{"open":"Open","done":"Done"}}"#);
+    let out = text(&dir, &["--review", "--diff", "HEAD"]);
+    assert!(out.contains("calls that may ask for its changed keys are on 1 screen and in 1 shared layout"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_brief_keeps_the_reach_of_code_changed_with_a_text() {
     let dir = twelve("brief-code", CONFIG);
     put(&dir, "locales/en.json", &dictionary(&[("page3", "New")]));

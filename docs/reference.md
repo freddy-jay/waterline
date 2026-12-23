@@ -275,8 +275,10 @@ broad:
 Waterline · vs origin/main · 3 texts changed · asked for on 1 screen: /contacts · 2 changed keys not matched to a screen for certain
 ```
 
-A screen counts there only when a call names the key; everything above that is not certain is in the second count. A
-key changed in several languages is one text. Without `[translations]`, a changed JSON file that is broad on its own
+A screen counts there only when it draws a call that names the key; everything above that is not certain is in the second
+count. A call in a shared layout, such as the frame around the tabs, is named apart (`asked for in 1 shared layout:
+app/(tabs)/_layout.tsx (wraps 12)`), and the screens it wraps are not counted. A key changed in several languages is one
+text. Without `[translations]`, a changed JSON file that is broad on its own
 gets a line that names the setting (in the hook, once per session).
 
 The file's reach under “What could change” stays as wide as before. A dictionary that nothing imports by name
