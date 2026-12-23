@@ -1,6 +1,6 @@
 //! The screens that show what a changed function writes. A change to a sync is run by the screens that start it, and
 //! seen on the screens that read the store it writes to. The review picks from the first, so it also names the second
-//! when no screen it picked is one of them.
+//! when no screen it picked is one of them, and says where else it shows when one is.
 //!
 //! A sync may also call a function that touches many stores at once, such as one that clears the local data on sign
 //! out. That says little about the change, so such a function is not followed, and the nearest writes come first.
@@ -8,6 +8,8 @@
 //! What is written is a key of a Zustand store, a query in the query cache, or a table. Often the changed function only
 //! sends the data, and the one that calls it writes the store or refreshes the query after, so the writes of its callers
 //! count too when it saves something itself.
+//!
+//! The value of a helper may also be what is written: `setState({ orders: sorted(rows) })` (`fills`).
 //!
 //! Inferred, not proven: the function writes a key, itself or through functions it calls, and a component reads that key.
 //! A changed component gets no answer, since the edit is often to what it draws.
@@ -67,15 +69,17 @@ pub struct Found {
 pub struct Shown {
     place: Place,
     keys: StateKeys,
-    /// Ids and names of the changes that write it, and what writes it for them when they do not: the function that
-    /// calls them.
-    by: Vec<(String, String, Option<u32>)>,
+    /// Ids and names of the changes that write it, and what writes it for them when they do not: a function that uses
+    /// them, and how many calls away it is.
+    by: Vec<(String, String, Option<(u32, u32)>)>,
     /// Each screen with the declaration that reads the store on it, the best first.
     screens: Vec<(u32, u32)>,
     /// How many calls away the nearest write is: 0 in the changed function itself.
     calls: u32,
     /// Some change has no nearer write that a screen shows.
     nearest: bool,
+    /// A picked screen shows these keys too. It may only use them for a detail, so the others are named as well.
+    on_pick: bool,
 }
 
 /// Written keys, and how many calls away the nearest write is.
@@ -463,6 +467,12 @@ impl<'r> Results<'r> {
                 }
             }
         }
+        for f in self.fills(start) {
+            let w = out.entry(Place::Store(f.store)).or_insert_with(|| Written { calls: f.calls, caller: Some(f.by), ..Default::default() });
+            if w.caller.is_some() {
+                w.keys.add(&f.keys);
+            }
+        }
         out
     }
 
@@ -495,23 +505,35 @@ impl<'r> Results<'r> {
         hits
     }
 
-    /// What `writers` write that some screen shows and none of the `picked` ones does.
+    /// The screens of one platform that draw what reads a key, and whether that is at least half of the app.
+    fn shown(&mut self, place: Place, key: Option<&String>, plat: &str) -> (Vec<Hit>, bool) {
+        let hits: Vec<Hit> = self.readers(place, key).iter().filter(|h| label_has(h.platform.as_deref(), plat)).cloned().collect();
+        let many = self.rep.is_many(hits.iter().map(|h| h.screen).collect::<HashSet<_>>().len());
+        (hits, many)
+    }
+
+    /// What `writers` write that some screen shows which is none of the `picked` ones.
     pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> Found {
         let mut by_place: BTreeMap<Place, (StateKeys, Vec<By>)> = BTreeMap::new();
         let mut writes = false;
+        // Something is written that points at some screens, not at half of the app.
+        let mut narrow = false;
         for &w in writers {
             let written = self.written(w);
             writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if self.calls(n) && self.saves(n));
-            // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a store.
-            let mut near: [Option<u32>; 2] = [None; 2];
-            let of = |p: Place| usize::from(p == Place::Tables);
+            // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a
+            // store. A store that half of the app reads (is it busy?) does not hide another one either.
+            let mut near: [Option<u32>; 3] = [None; 3];
             for (&place, x) in &written {
-                let keys: Vec<Option<&String>> = x.keys.named.iter().map(Some).chain(x.keys.any.then_some(None)).collect();
-                if keys.into_iter().any(|k| self.readers(place, k).iter().any(|h| label_has(h.platform.as_deref(), plat))) {
-                    let n = &mut near[of(place)];
-                    *n = Some(n.map_or(x.calls, |n| n.min(x.calls)));
+                for k in each(&x.keys) {
+                    let (hits, many) = self.shown(place, k, plat);
+                    if !hits.is_empty() {
+                        let n = &mut near[if place == Place::Tables { 0 } else { 1 + usize::from(many) }];
+                        *n = Some(n.map_or(x.calls, |n| n.min(x.calls)));
+                    }
                 }
             }
+            narrow |= near[1].is_some();
             for (place, Written { keys, calls, caller }) in written {
                 let (id, name) = match w {
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
@@ -519,34 +541,35 @@ impl<'r> Results<'r> {
                 };
                 let e = by_place.entry(place).or_default();
                 e.0.add(&keys);
-                e.1.push(By { id, name, keys, calls, nearest: near[of(place)] == Some(calls), caller });
+                let nearest = if place == Place::Tables { near[0] } else { near[1].or(near[2]) };
+                e.1.push(By { id, name, keys, calls, nearest: nearest == Some(calls), caller });
             }
         }
         let (mut out, mut on_pick, mut everywhere) = (Vec::new(), false, false);
         for (place, (all, by)) in by_place {
-            let mut keys = StateKeys::default();
-            // Screen to: how many keys it shows, the length of its chain, the reader.
-            let mut screens: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
-            for key in all.named.iter().map(Some).chain(all.any.then_some(None)) {
-                let hits = self.readers(place, key);
-                let hits: Vec<&Hit> = hits.iter().filter(|h| label_has(h.platform.as_deref(), plat)).collect();
-                // A table that half of the app reads points at no screen, nor does it say that none shows it.
-                if place == Place::Tables && self.rep.is_many(hits.iter().map(|h| h.screen).collect::<HashSet<_>>().len()) {
-                    everywhere = true;
-                    continue;
-                }
-                if hits.iter().any(|h| picked.contains(&h.screen)) {
-                    on_pick = true;
-                    continue;
-                }
+            // By what a picked screen shows, and what half of the app does: the keys, and each screen to how many keys it
+            // shows, the length of its chain, the reader.
+            let mut groups: BTreeMap<(bool, bool), (StateKeys, BTreeMap<u32, (usize, usize, u32)>)> = BTreeMap::new();
+            for key in each(&all) {
+                let (hits, many) = self.shown(place, key, plat);
                 if hits.is_empty() {
                     continue;
                 }
+                // A table that half of the app reads points at no screen, nor does it say that none shows it.
+                if place == Place::Tables && many {
+                    everywhere = true;
+                    continue;
+                }
+                let picks = hits.iter().any(|h| picked.contains(&h.screen));
+                // A mark in a header is not the result when there is another one.
+                let aside = many && narrow;
+                on_pick |= picks && !aside;
+                let (keys, screens) = groups.entry((picks, aside)).or_default();
                 match key {
                     Some(k) => drop(keys.named.insert(k.clone())),
                     None => keys.any = true,
                 }
-                for h in hits {
+                for h in hits.iter().filter(|h| !picked.contains(&h.screen)) {
                     let Some(&reader) = h.chain.last() else { continue };
                     let e = screens.entry(h.screen).or_insert((0, h.chain.len(), reader));
                     e.0 += 1;
@@ -555,21 +578,33 @@ impl<'r> Results<'r> {
                     }
                 }
             }
-            if screens.is_empty() {
-                continue;
+            for ((picks, aside), (keys, screens)) in groups {
+                if screens.is_empty() {
+                    continue;
+                }
+                let mut screens: Vec<_> = screens.into_iter().collect();
+                screens.sort_by_key(|&(s, (n, len, _))| (std::cmp::Reverse(n), len, s));
+                let mut by: Vec<&By> = by.iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
+                // A changed function that writes says enough: what else changed that it calls is not told.
+                let own: HashSet<&str> = by.iter().filter(|b| b.caller.is_none()).map(|b| b.id.as_str()).collect();
+                by.retain(|b| b.caller.is_none_or(|c| !own.contains(self.rep.decl_id(c).as_str())));
+                // Where a suggested screen shows it as well, a quarter of the app and the readers of a table say little more.
+                let quiet = aside || (picks && (place == Place::Tables || self.rep.is_many(screens.len() * 2)));
+                let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
+                let nearest = !quiet && by.iter().any(|b| b.nearest);
+                let by = by.into_iter().map(|b| (b.id.clone(), b.name.clone(), b.caller.map(|c| (c, b.calls)))).collect();
+                out.push(Shown { place, keys, by, calls, nearest, on_pick: picks, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
             }
-            let mut screens: Vec<_> = screens.into_iter().collect();
-            screens.sort_by_key(|&(s, (n, len, _))| (std::cmp::Reverse(n), len, s));
-            let by: Vec<By> = by.into_iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
-            let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
-            let nearest = by.iter().any(|b| b.nearest);
-            let by = by.into_iter().map(|b| (b.id, b.name, b.caller)).collect();
-            out.push(Shown { place, keys, by, calls, nearest, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
         }
-        out.sort_by_key(|s| (!s.nearest, s.calls, s.place));
+        out.sort_by_key(|s| (!s.nearest, s.calls, s.on_pick, s.place));
         let none = writes && !on_pick && !everywhere && out.is_empty();
         Found { list: out, on_pick, none }
     }
+}
+
+/// Each named key, then None for any key.
+fn each(keys: &StateKeys) -> impl Iterator<Item = Option<&String>> {
+    keys.named.iter().map(Some).chain(keys.any.then_some(None))
 }
 
 pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
@@ -592,8 +627,9 @@ pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
             "keys": s.keys.named,
             "any_key": s.keys.any,
             "calls": s.calls,
+            "on_suggested": s.on_pick,
             "written_by": s.by.iter().map(|b| &b.0).collect::<Vec<_>>(),
-            "after": s.by.iter().filter_map(|b| b.2).map(|c| rep.decl_id(c)).collect::<BTreeSet<_>>(),
+            "after": s.by.iter().filter_map(|b| b.2).map(|c| rep.decl_id(c.0)).collect::<BTreeSet<_>>(),
             "screens": s.screens.iter().take(first).map(screen).collect::<Vec<_>>(),
             "screens_more": s.screens.len().saturating_sub(first),
         })
@@ -638,8 +674,14 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
                 Place::Cache(_) => "refreshed",
                 Place::Tables => "saved",
             };
-            let by = some(s.by.iter().map(|b| b.2.map_or_else(|| b.1.clone(), |c| format!("{}, which calls {}", name(c), b.1))).collect());
-            format!("shows the result (inferred): {}, {reads} {what}, {did} by {by}", some(urls))
+            let writer = |(_, own, other): &(String, String, Option<(u32, u32)>)| match other {
+                None => own.clone(),
+                Some((c, 1)) => format!("{}, which calls {own}", name(*c)),
+                Some((c, _)) => format!("{} from what {own} gives", name(*c)),
+            };
+            let by = some(s.by.iter().map(writer).collect());
+            let how = if s.on_pick { "also shows" } else { "shows" };
+            format!("{how} the result (inferred): {}, {reads} {what}, {did} by {by}", some(urls))
         })
         .collect();
     let more = list.len() - out.len();

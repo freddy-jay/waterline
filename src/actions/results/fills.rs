@@ -1,11 +1,13 @@
 //! The keys of a store that a declaration fills with what a function or a table gives it (`carry`).
 
+use std::collections::{BTreeSet, HashSet};
+
 use rayon::prelude::*;
 
 use super::super::carry::{self, Carried, Word};
 use super::super::read::Keys;
 use super::super::state::StateKeys;
-use super::Results;
+use super::{DEPTH, Results, WIDE};
 
 /// What one declaration does with the data.
 #[derive(Default)]
@@ -16,7 +18,43 @@ pub struct Filled {
     pub returned: bool,
 }
 
+/// A store that a caller fills with what a function gives it, and how many calls away the caller is.
+pub(super) struct Fill {
+    pub store: u32,
+    pub keys: StateKeys,
+    pub by: u32,
+    pub calls: u32,
+}
+
 impl Results<'_> {
+    /// The stores that get what `n` gives back: `useBag.setState({ orders: sorted(rows) })`. None for a helper whose
+    /// value goes to many stores, such as one that makes ids.
+    pub(super) fn fills(&mut self, n: u32) -> Vec<Fill> {
+        let mut out: Vec<Fill> = Vec::new();
+        if self.fd.stores.is_empty() {
+            return out;
+        }
+        let (mut seen, mut from) = (HashSet::from([n]), vec![n]);
+        for calls in 1..=DEPTH {
+            let mut code: Vec<(u32, Word)> = Vec::new();
+            for f in from {
+                let (_, stand) = self.fd.names(f);
+                let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
+                let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && seen.insert(c));
+                code.extend(used.map(|c| (c, Word::Name(self.fd.name(f).to_string()))));
+            }
+            let filled = self.all_filled(&code);
+            from = Vec::new();
+            for ((c, _), f) in code.into_iter().zip(filled) {
+                out.extend(f.keys.into_iter().map(|(store, _, keys)| Fill { store, keys, by: c, calls }));
+                if f.returned && self.calls(c) {
+                    from.push(c);
+                }
+            }
+        }
+        if out.iter().map(|f| f.store).collect::<BTreeSet<_>>().len() > WIDE { Vec::new() } else { out }
+    }
+
     /// `filled` for each of `list`: the files are read at the same time.
     pub fn all_filled(&mut self, list: &[(u32, Word)]) -> Vec<Filled> {
         let (rep, stores) = (self.rep, &self.fd.stores);

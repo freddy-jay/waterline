@@ -294,6 +294,14 @@ What to check: 1 screen covers the changes that reach a screen
   sees one save there. The migrations are read only for a change that saves to the database.
 - When the changed function saves and its *caller* writes the store or refreshes the query after it, that counts:
   `written by sendOrders, which calls sendOrder`. In a hook with two mutations, only the one with the changed function.
+- A suggested screen that reads the same keys does not hide the others: `also shows the result (inferred): /orders`. It
+  may only use them to disable a button. Tables, and what at least a quarter of the screens read, are then only
+  counted (`+1 more store`, and `--all` lists them).
+- A changed helper counts when what it gives is written to a store: `setState({ orders: sorted(rows) })` names the
+  screens that read `orders`, `written by pull, which calls sorted`. The value is followed as in
+  [`--impact`](#across-the-system---impact), three calls away at most.
+- A key that at least half of the screens read, such as `busy` in a header, is only counted (`+1 more store`) when
+  something else is written that fewer screens read.
 - When the change saves and nothing shows it, the review says `no screen found that shows what it saves`.
 - A write to a store is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
