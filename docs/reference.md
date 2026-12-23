@@ -1472,7 +1472,9 @@ Opens: 4
   - a store in the style of Zustand (`create((set) => ({ ... }))`), written by `useAsk.setState({ text })`, by a function
     that does it (`ask('Sure?')`) or by an action of the store, and read by the component that shows the popup
     (`useAsk((s) => s.text)`), such as one host in the layout. A call is followed through four functions, and one that
-    closes it (`ask(null)`) is told apart.
+    closes it (`ask(null)`) is told apart. A store's field counts only when it alone decides that the popup shows, not
+    when it is data: beside another field in the condition, around a popup with its own `visible`, in a component that
+    takes `visible` or `onClose`, or written with a value that may leave it as it was.
 - Not followed: `useReducer`, a hook that gives only the state (`<AddSheet visible={open} />` with `open` from
   `useSheet()`), a context, and a ref (`sheet.current.present()`).
 - When a named popup shows its own primitive this way (`FilterMenu` with a button and the

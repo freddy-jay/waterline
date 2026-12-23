@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::*;
 
-use super::triggers::{Element, Target, Value};
+use super::triggers::{Element, SHOW, Target, Value};
 use crate::parse::static_string;
 
 /// What a local name stands for: a field of what a hook or a store gives. With no field, all of it.
@@ -140,6 +140,37 @@ pub fn param(params: &FormalParameters) -> Option<String> {
 
 pub fn param_of(e: &Expression) -> Option<String> {
     param(function(e)?.0)
+}
+
+/// Whether a component's props name what shows or closes it (`{ visible, onClose }`): the code that draws it decides.
+pub fn told(params: &FormalParameters) -> bool {
+    let Some(BindingPattern::ObjectPattern(p)) = params.items.first().map(|p| &p.pattern) else { return false };
+    p.properties.iter().filter_map(|p| p.key.static_name()).any(|k| {
+        k.as_str().is_some_and(|k| SHOW.contains(&k) || matches!(k, "onClose" | "onDismiss" | "onCancel" | "onHide" | "onRequestClose" | "onOpenChange"))
+    })
+}
+
+pub fn told_of(e: &Expression) -> bool {
+    function(e).is_some_and(|(params, ..)| told(params))
+}
+
+/// Whether a value written to a field says that it is set. One that may leave the field as it was or empty
+/// (`fresh.length ? fresh : s.pending`) does not.
+pub fn certain(e: &Expression) -> bool {
+    match e.without_parentheses() {
+        Expression::ConditionalExpression(c) => plain(&c.consequent) && plain(&c.alternate),
+        Expression::LogicalExpression(l) => l.operator != LogicalOperator::And && plain(&l.right),
+        _ => true,
+    }
+}
+
+/// A text or an object, written in place.
+fn plain(e: &Expression) -> bool {
+    match e.without_parentheses() {
+        Expression::ObjectExpression(_) | Expression::TemplateLiteral(_) => true,
+        Expression::BooleanLiteral(b) => b.value,
+        e => static_string(e).is_some_and(|s| !s.is_empty()),
+    }
 }
 
 /// Where the object or the array that a value is starts, through `useMemo`.
