@@ -43,6 +43,7 @@ mod resolve;
 mod review;
 mod route_params;
 mod routes;
+mod rust;
 mod same_code;
 mod scenarios;
 mod scope;
@@ -484,6 +485,10 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
     }
     let mut cfg = Config::load(&root, cli.config.as_deref())?;
+    if hook.is_none() && asks_only_targets(&cli) && cli.targets.iter().all(|t| rust::is_target(t)) {
+        rust::callers(&cfg, &cli.targets, cli.json, cli.all)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
     }
@@ -1001,6 +1006,12 @@ fn stacked_on(root: &Path, base: &str, from: base::Source) -> Option<stacked::St
 }
 
 /// A `--covers` file as typed, from the current directory; else from the repo root, as a journeys file is.
+/// `waterline TARGET...` with no option that asks for another report.
+fn asks_only_targets(cli: &Cli) -> bool {
+    let other = cli.diff.is_some() || cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.impact || cli.scenarios || cli.test_plan || cli.architecture || cli.html.is_some() || cli.fail_over.is_some() || cli.top.is_some() || cli.doctor;
+    !cli.targets.is_empty() && !other
+}
+
 fn covers_path(root: &Path, path: &Path) -> PathBuf {
     if path.exists() { path.to_path_buf() } else { root.join(path) }
 }

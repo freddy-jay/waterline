@@ -1,0 +1,8 @@
+[package]
+name = "shop-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+orders = { path = "../orders" }
+pricing.workspace = true

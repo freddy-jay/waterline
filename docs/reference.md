@@ -178,6 +178,36 @@ Use `--all` to expand the data and type counts in text output. Each drawing hit 
 The displayed chain gives one example. The platform label accounts for *all* paths from the screen to the change.
 A screen with no label has a path on all three platforms.
 
+### Rust code
+
+```sh
+waterline crates/pricing/src/lib.rs:total     # or a path as code writes it: pricing::total
+```
+
+```text
+pricing::total  fn  crates/pricing/src/lib.rs:24
+
+Used directly by 3
+    orders::cart::Cart::total  crates/orders/src/cart.rs:23
+    orders::sum  crates/orders/src/lib.rs:14
+    pricing::tests::adds_every_line  crates/pricing/src/lib.rs:43
+
+Through them, 9 more (orders 7, shop-cli 2)
+    shop_cli::main  via shop_cli::quote
+```
+
+A target that is Rust code lists what uses it, across every Cargo package in the repository, also one outside the
+workspace. It reads `Cargo.toml` and the source alone: no build, no cargo. Code behind a feature or for another platform
+counts too, which a build on your machine would not show. Methods are followed by type: through struct fields, `Option`,
+iterators and closures.
+
+- **confirmed** (no mark in the text): the source names it, or calls it on a value of a known type.
+- **inferred**: a call through a trait (`dyn Discount`), which may run another implementation; a call matched by its name
+  alone; or an outside trait such as `Display` or `Drop`, which the standard library calls for whoever uses the type.
+- **Not known** lists calls with the same name on a value whose type waterline could not tell.
+
+Not seen: code that procedural macros and build scripts write.
+
 ## Review
 
 `waterline --review` reviews the branch by default. Pass files, declaration IDs or an explicit `--diff BASE`
