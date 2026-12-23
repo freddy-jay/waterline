@@ -1,5 +1,6 @@
 //! `--architecture`: the graph seen through the feature map in `[features]`. Report only: dependencies between
-//! features (value and type-only apart), the ones the map does not allow, files no feature owns, and runtime import
+//! features (value and type-only apart), the ones the map does not allow, imports that go around a feature's entry
+//! files (`entries`), files no feature owns, and runtime import
 //! cycles between files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -9,6 +10,7 @@ use waterline_core::TYPE_ONLY;
 use serde_json::{Value, json};
 
 use crate::diff;
+use crate::entries::{self, Bypass};
 use crate::report::{self, Report};
 
 /// The layer every feature may use, and that may use no feature.
@@ -38,6 +40,8 @@ pub struct Arch {
     files: usize,
     unowned: Vec<String>,
     pairs: Vec<Pair>,
+    /// Imports between features that go around the entry files of the one they enter.
+    bypasses: Vec<Bypass>,
     /// Each a set of files that import each other at runtime, with one shortest cycle through them.
     cycles: Vec<Cycle>,
     /// With --diff: the base and its merge base.
@@ -444,6 +448,7 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
         files,
         unowned,
         pairs,
+        bypasses: entries::bypasses(rep, &own, strict)?,
         cycles: list,
         base: None,
         fan,
@@ -551,6 +556,11 @@ fn dirs(files: &[String]) -> Vec<(String, usize)> {
     v
 }
 
+/// A feature's entry files, for a line of text.
+fn entry_files(rep: &Report, feature: &str) -> String {
+    rep.cfg.entry.iter().find(|(n, _)| n == feature).map_or(String::new(), |(_, f)| f.join(", "))
+}
+
 impl Arch {
     /// Marks what is not in the base: edges by their two files, cycles whose files no base cycle holds.
     pub fn against(&mut self, base: &Arch, rev: String, merge_base: String) {
@@ -559,6 +569,10 @@ impl Arch {
             for e in &mut p.edges {
                 e.new = !edges.contains(&e.files);
             }
+        }
+        let around: HashSet<&(String, String)> = base.bypasses.iter().map(|b| &b.files).collect();
+        for b in &mut self.bypasses {
+            b.new = !around.contains(&b.files);
         }
         for c in &mut self.cycles {
             c.new = !base.cycles.iter().any(|b| b.lazy == c.lazy && c.files.is_subset(&b.files));
@@ -578,7 +592,14 @@ impl Arch {
         v
     }
 
-    /// For the commit hook: new dependencies the map does not allow and new load-time cycles, at most three lines.
+    /// The first declaration pair behind an import, else the two files (a side-effect import, `export *`).
+    fn ends(&self, rep: &Report, b: &Bypass) -> (String, String) {
+        let edge = self.pairs.iter().filter(|p| (p.from, p.to) == (b.from, b.to)).flat_map(|p| &p.edges).find(|e| e.files == b.files);
+        edge.map_or_else(|| b.files.clone(), |e| (rep.decl_id(e.from), rep.decl_id(e.to)))
+    }
+
+    /// For the commit hook: new dependencies the map does not allow, new imports around an entry file and new load-time
+    /// cycles, at most three lines.
     pub fn hook_text(&self, rep: &Report) -> Option<String> {
         let name = |i: usize| &self.features[i].0;
         let mut lines: Vec<String> = Vec::new();
@@ -586,6 +607,13 @@ impl Arch {
             for e in p.edges.iter().filter(|e| e.new) {
                 lines.push(format!("{} -> {}: {} uses {}", name(p.from), name(p.to), rep.decl_id(e.from), rep.decl_id(e.to)));
             }
+        }
+        // One line per import: where the map does not allow the pair at all, that is the line.
+        let allowed = |b: &Bypass| !self.pairs.iter().any(|p| (p.from, p.to) == (b.from, b.to) && !p.allowed);
+        for b in self.bypasses.iter().filter(|b| b.new && allowed(b)) {
+            let (from, to) = self.ends(rep, b);
+            let entry = entry_files(rep, name(b.to));
+            lines.push(format!("{} -> {}: {from} uses {to}, not the entry {entry}", name(b.from), name(b.to)));
         }
         for c in self.cycles.iter().filter(|c| c.new && !c.lazy) {
             lines.push(format!("new import cycle: {}", c.path.join(" > ")));
@@ -650,6 +678,20 @@ impl Arch {
             for p in ok {
                 let (v, t) = Self::counts(p);
                 println!("  {} -> {}   {v} / {t}", name(p.from), name(p.to));
+            }
+        }
+        if !rep.cfg.entry.is_empty() {
+            let shown: Vec<&Bypass> = self.bypasses.iter().filter(|b| self.listed(all, b.new)).collect();
+            let new = self.base.as_ref().map_or(String::new(), |_| format!(" ({} new)", self.bypasses.iter().filter(|b| b.new).count()));
+            println!("\nImports that bypass a feature's entry: {}{new}", self.bypasses.len());
+            let cap = if all || self.base.is_some() { shown.len() } else { 20 };
+            for b in shown.iter().take(cap) {
+                let (from, to) = self.ends(rep, b);
+                let mark = if self.base.is_some() && b.new { "new  " } else { "" };
+                println!("  {mark}{} -> {}   {from} > {to}   (entry: {})", name(b.from), name(b.to), entry_files(rep, name(b.to)));
+            }
+            if shown.len() > cap {
+                println!("  (+{} more; --all lists them)", shown.len() - cap);
             }
         }
         let lazy = self.cycles.iter().filter(|c| c.lazy).count();
@@ -747,6 +789,15 @@ impl Arch {
             .filter(|c| self.listed(all, c.new))
             .map(|c| json!({ "files": c.files.len(), "path": c.path, "lazy": c.lazy, "new": self.base.as_ref().map(|_| c.new) }))
             .collect();
+        let bypasses: Vec<Value> = self
+            .bypasses
+            .iter()
+            .filter(|b| self.listed(all, b.new))
+            .map(|b| {
+                let ends = self.ends(rep, b);
+                json!({ "from": name(b.from), "to": name(b.to), "edge": { "from": ends.0, "to": ends.1 }, "new": self.base.as_ref().map(|_| b.new) })
+            })
+            .collect();
         let v = json!({
             "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD,
             "base": self.base.as_ref().map(|b| b.0.clone()),
@@ -759,6 +810,8 @@ impl Arch {
                 "files": if all { json!(self.unowned) } else { Value::Null },
             },
             "pairs": pairs,
+            "entry_bypass_count": self.bypasses.len(),
+            "entry_bypasses": bypasses,
             "unused": {
                 "entries": self.unused.entries,
                 // With --diff, unused code is not compared to the base: counts only, lists with --all.

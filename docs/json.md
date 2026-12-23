@@ -536,6 +536,10 @@ With sets picked:
   edges of each kind), `new` (with `--diff`, edges not in the base; else `null`) and `edges`, each `from` and `to`
   (declaration ids), `types_only` and `new`. `edges` lists a pair that is not allowed (with `--diff`, only its new
   edges), and every pair with `--all`.
+- `entry_bypass_count`: every import that goes around the entry files of the feature it enters (`[features.entry]`);
+  0 with no entry files. `entry_bypasses`: each `from` and `to` (features), `edge` (its `from` and `to`: declaration
+  ids, or files when no declaration makes the import) and `new` (with `--diff`; else `null`). With `--diff` and no
+  `--all`, only new ones are listed.
 - `unused`: code nothing reaches from the entry points (every file under the routes directory, screens and
   layouts); candidates to review, never to delete. `entries` (entry files), `files` (each `file`, `feature` and
   `reason`: `no_incoming`, `unreachable` (only unused code references it), `test_only` (a test file imports a path ending in its name),
