@@ -1072,6 +1072,20 @@ Who uses the context value it gives (inferred)
 A provider with a fixed value (`value={true}`) is left out, and so is one that a screen draws itself: that screen is
 listed anyway. A context made by a helper of a library, not by `createContext`, is not seen.
 
+A store takes data to other screens too: `pull()` loads the orders on one screen, puts them in a store, and another
+screen shows the store. For a change to a table or to code that loads, `--impact` names the stores that get its value:
+
+```text
+Who shows what it puts in a store (inferred)
+  useBag: orders  from lib/pull.ts:pull
+    shown on /orders
+```
+
+The value is followed from the call to the key it is written to, through local names, `.then(...)`, an action of the store
+(`setOrders(rows)`) and functions that give it back, three calls away at most. What is only written after the call
+(`await loadOrders(); setState({ ready: true })`) is left out. A value handed to another function that writes the store
+is not followed.
+
 A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
 functions it calls, `--impact` names the screens that read them:
 
