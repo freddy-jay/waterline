@@ -493,16 +493,19 @@ impl Report<'_> {
         } else {
             let list = drawing
                 .iter()
-                .map(|l| {
-                    let lay = &g.layouts[l.layout as usize];
-                    format!("{} (wraps {})", self.short(self.file(lay.file)), lay.wraps.len())
-                })
+                .map(|l| self.wraps_text(l.layout))
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push(format!("Shared layouts draw it: {list}."));
         }
         out.extend(change.texts.clone());
         Some((out.join("\n"), broad))
+    }
+
+    /// `app/(tabs)/_layout.tsx (wraps 12)`
+    pub fn wraps_text(&self, layout: u32) -> String {
+        let lay = &self.built.graph.layouts[layout as usize];
+        format!("{} (wraps {})", self.short(self.file(lay.file)), lay.wraps.len())
     }
 
     pub fn text_skipped(&self, skipped: &[Skipped]) {

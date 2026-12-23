@@ -62,9 +62,9 @@ impl Report<'_> {
         if it.whole_file || it.members.len() > 1 { self.label(it) } else { format!("{} {}", self.item_name(it.node), self.d(&format!("({})", self.item_at(it.node)))) }
     }
 
-    /// The screens that ask for a changed key of a row that is a dictionary.
-    pub(super) fn asked_on(&self, copy: &Copy, it: &Item) -> usize {
-        self.dictionary(copy, it).map_or(0, |d| d.screens())
+    /// How many screens, and how many shared layouts, may ask for a changed key of a row that is a dictionary.
+    pub(super) fn asked_on(&self, copy: &Copy, it: &Item) -> (usize, usize) {
+        self.dictionary(copy, it).map_or((0, 0), |d| d.asked_on())
     }
 
     /// `draws on 2 screens (2 URLs), 1 of them only on an event or effect`
@@ -84,8 +84,10 @@ impl Report<'_> {
         if !r.data.is_empty() {
             what.push(format!("{} get it as data", r.data.len()));
         }
-        if r.draws.is_empty() && self.asked_on(copy, it) > 0 {
-            what[0] = format!("not imported by a screen; calls that may ask for its changed keys are on {}", plural(self.asked_on(copy, it), "screen"));
+        let (screens, layouts) = self.asked_on(copy, it);
+        if r.draws.is_empty() && screens + layouts > 0 {
+            let at: Vec<String> = [(screens, "on", "screen"), (layouts, "in", "shared layout")].iter().filter(|a| a.0 > 0).map(|(n, at, what)| format!("{at} {}", plural(*n, what))).collect();
+            what[0] = format!("not imported by a screen; calls that may ask for its changed keys are {}", at.join(" and "));
         }
         what.join(", ")
     }

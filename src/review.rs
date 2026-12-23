@@ -707,7 +707,7 @@ impl Report<'_> {
         }
         let none = items
             .iter()
-            .filter(|it| it.impact.draws.is_empty() && !replaced(it, actions) && self.dictionary(copy, it).is_none_or(|d| d.screens() == 0))
+            .filter(|it| it.impact.draws.is_empty() && !replaced(it, actions) && self.dictionary(copy, it).is_none_or(|d| d.asked_on() == (0, 0)))
             .flat_map(|it| if it.whole_file { vec![self.row_id(it)] } else { it.members.iter().map(|&n| self.decl_id(n)).collect() })
             .chain(actions.gaps(self))
             .collect();
@@ -941,7 +941,7 @@ impl Report<'_> {
         }
         let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some(crate::report::QUIET)).collect();
         let asked_on = |it: &Item| self.asked_on(copy, it);
-        let reaches = |it: &Item| asked_on(it) > 0 || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
+        let reaches = |it: &Item| asked_on(it) != (0, 0) || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
         let none: Vec<&Item> = items.iter().filter(|it| !reaches(it) && it.impact.layouts.is_empty()).collect();
         if verify.iter().any(|(_, picks)| !picks.is_empty()) {
