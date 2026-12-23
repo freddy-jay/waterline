@@ -1594,6 +1594,7 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
     let _ = std::fs::remove_dir_all(&dir);
     let journeys = r#"{ "lifter": [
         { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish this workout?"] },
+        { "name": "Settings, then home", "steps": ["screen:/settings", "screen:/"] },
         { "name": "Back home", "steps": ["screen:/workout", "screen:/"] },
         { "name": "Gone", "steps": ["screen:/", "sheet:Nope"] }
     ] }"#;
@@ -1601,6 +1602,7 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
         ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
         ("waterline.journeys.json", journeys),
         ("app/index.tsx", "import { Link } from 'expo-router';\nexport default function Home() { return <Link href=\"/workout\">Start</Link>; }\n"),
+        ("app/settings.tsx", "import { Link } from 'expo-router';\nexport default function Settings() { return <Link href=\"/\">Home</Link>; }\n"),
         (
             "app/workout.tsx",
             "import { Alert } from 'react-native';\nexport default function Workout() {\n  return <Button title=\"Finish\" onPress={() => Alert.alert('Finish this workout?')} />;\n}\n",
@@ -1621,6 +1623,7 @@ fn journeys_break_when_a_step_or_its_edge_is_gone() {
     let finish = j("Finish a workout");
     assert_eq!(finish["ok"], true, "{v}");
     assert_eq!(finish["steps"][2]["edge"]["trigger"]["label"], "Finish");
+    assert_eq!(j("Settings, then home")["ok"], true, "{v}");
     assert_eq!(j("Back home")["steps"][1]["problem"], "no edge from screen:/workout");
     assert_eq!(j("Gone")["steps"][1]["problem"], "names no screen or popup");
 

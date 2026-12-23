@@ -145,13 +145,11 @@ pub fn most_specific<T: Copy, S: AsRef<str>>(link: &str, matched: Vec<T>, url: i
 }
 
 /// Bracket-style matching shared by expo-router and Next.js: `[id]` matches one segment, `[...rest]` and
-/// `[[...rest]]` match the rest; a `*` in the link (a template hole) matches any one segment.
+/// `[[...rest]]` match the rest; a `*` in the link (a template hole) matches any one segment. A link with no segments
+/// (`/`, `/(tabs)`) is the home screen's.
 pub fn bracket_match(link: &str, url: &str) -> bool {
     let a = segments(link);
     let b = segments(url);
-    if a.is_empty() {
-        return false;
-    }
     let catch_all = |s: &str| s.starts_with("[...") || s.starts_with("[[...");
     let dynamic = |s: &str| s.starts_with('[') && s.ends_with(']');
     for (i, seg) in b.iter().enumerate() {
@@ -182,6 +180,19 @@ mod tests {
         assert_eq!(pick("/track/a/b"), ["/track/[...rest]"]);
         // Not literal: it may open any of them.
         assert_eq!(pick("/track/*").len(), 4);
+    }
+
+    #[test]
+    fn a_link_to_the_root_opens_the_home_screen() {
+        for link in ["/", "/(tabs)"] {
+            assert!(bracket_match(link, "/"), "{link}");
+            assert!(bracket_match(link, "/[[...rest]]"), "{link}");
+            for url in ["/track", "/[id]", "/[...rest]", "/+not-found"] {
+                assert!(!bracket_match(link, url), "{link} {url}");
+            }
+        }
+        assert!(!bracket_match("/track", "/"));
+        assert!(!bracket_match("/*", "/"));
     }
 
     #[test]

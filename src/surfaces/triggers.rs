@@ -16,7 +16,7 @@ use oxc_ast_visit::{Visit, walk};
 use super::items::{self, Held};
 use super::scope::{Locals, Scope};
 use super::titles::Titles;
-use crate::parse::{is_handler_name, link_of, static_string};
+use crate::parse::{href_of, is_handler_name, static_string};
 
 /// A label as written: plain text, or a translation key that a locale file may resolve.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,6 +121,8 @@ pub struct Triggers {
     scope: Scope,
     /// Components shown by state: (component name, its title, condition).
     shows: Vec<(String, Option<String>, Cond)>,
+    /// Navigations whose receiver does not look like a router (`parts.push('/')`): a `/` there is a separator.
+    unsure: HashSet<u32>,
     /// Every navigation and call, to keep the ones no handler makes.
     all: Vec<(u32, Act)>,
     titles: Rc<Titles>,
@@ -266,7 +268,7 @@ fn paths_of(e: &Expression) -> Vec<Target> {
                 }
                 _ => None,
             });
-            s.and_then(|s| if s == "/" { Some(s) } else { link_of(&s) }).map(Target::Link).into_iter().collect()
+            s.and_then(|s| href_of(&s)).map(Target::Link).into_iter().collect()
         }
     }
 }
@@ -373,6 +375,12 @@ fn jsx_name(e: &Expression, titles: &Titles) -> Option<(String, Option<String>)>
     }
 }
 
+/// `router.push`, `navigation.replace`, `history.push`: a receiver named after what navigates.
+fn is_router(callee: &str) -> bool {
+    let receiver = callee.split('.').next().unwrap_or("").to_ascii_lowercase();
+    ["rout", "nav", "history"].iter().any(|w| receiver.contains(w))
+}
+
 fn is_setter(name: &str) -> bool {
     name.strip_prefix("set").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
@@ -417,6 +425,9 @@ impl Triggers {
             } else {
                 out.push(to);
             }
+        }
+        if self.unsure.contains(&pos) {
+            out.retain(|t| !matches!(t, Target::Link(l) if l == "/"));
         }
         out
     }
@@ -665,6 +676,9 @@ impl<'a> Visit<'a> for Triggers {
             let written = to.iter().any(|t| matches!(t, Target::Link(_)))
                 || !to.is_empty() && first.is_some_and(|e| matches!(e.without_parentheses(), Expression::CallExpression(_)));
             if let Some(via) = nav {
+                if matches!(method, "push" | "replace") && !is_router(&name) {
+                    self.unsure.insert(pos);
+                }
                 for t in to {
                     self.act(pos, Act::Nav(via, t));
                 }
@@ -723,9 +737,7 @@ impl<'a> Visit<'a> for Triggers {
             if an == "href" {
                 let to: Vec<Target> = match a.value.as_ref() {
                     Some(JSXAttributeValue::StringLiteral(s)) => {
-                        let s = s.value.as_str().unwrap_or("");
-                        let l = if s == "/" { Some(s.to_string()) } else { link_of(s) };
-                        l.map(Target::Link).into_iter().collect()
+                        href_of(s.value.as_str().unwrap_or("")).map(Target::Link).into_iter().collect()
                     }
                     _ => attr_expr(a).map(paths_of).unwrap_or_default(),
                 };
@@ -874,6 +886,38 @@ mod tests {
         );
         // A push of something that is not a written path may still be a configured call.
         assert!(got.contains(&(s("Button \"Note\""), "opens", Target::Call("toast.push".into(), None))), "{got:?}");
+    }
+
+    #[test]
+    fn a_slash_is_the_home_screen_only_where_a_router_goes_there() {
+        let got = moves(
+            r#"
+            const HOME = '/';
+            export function Done() {
+              return <>
+                <Link href="/">Link</Link>
+                <Link href={{ pathname: '/' }}>Object</Link>
+                <Link href="/?tab=new">Query</Link>
+                <Button title="Replace" onPress={() => router.replace('/')} />
+                <Button title="Const" onPress={() => navigation.navigate(HOME)} />
+                <Button title="Text" onPress={() => save(path.replace('/', '-'), path.replace(HOME, '-'))} />
+                <Button title="List" onPress={() => parts.push('/')} />
+              </>;
+            }
+            "#,
+        );
+        let nav: Vec<_> = got.iter().filter(|(_, via, _)| *via != "opens").map(|(t, via, to)| (t.as_deref().unwrap(), *via, to)).collect();
+        let home = Target::Link("/".into());
+        assert_eq!(
+            nav,
+            [
+                ("Button \"Const\"", "push", &home),
+                ("Button \"Replace\"", "replace", &home),
+                ("Link \"Link\"", "link", &home),
+                ("Link \"Object\"", "link", &home),
+                ("Link \"Query\"", "link", &home),
+            ]
+        );
     }
 
     #[test]

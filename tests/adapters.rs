@@ -100,6 +100,22 @@ fn react_router_config() {
 }
 
 #[test]
+fn react_router_links_to_the_home_screen() {
+    let dir = std::env::temp_dir().join(format!("waterline-rr-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    common::copy_dir(&common::fixture("react-router"), &dir);
+    let write = |f: &str, body: &str| std::fs::write(dir.join("app/routes").join(f), format!("export default function Page() {{ {body} }}\n")).unwrap();
+    write("about.tsx", "return <NavLink to=\"/\">Home</NavLink>;");
+    write("settings.tsx", "const navigate = useNavigate(); return <Button onClick={() => navigate('/')} />;");
+    // Negative control: a separator.
+    write("concerts.tsx", "return <Crumbs parts={path.split('/')} separator=\"/\" />;");
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    let (v, _) = common::run_in(&dir, &["app/routes/home.tsx"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(urls(&serde_json::json!({ "x": v["opened_from"][0]["from"] }), "x"), ["/about", "/dashboard/settings"], "{v}");
+}
+
+#[test]
 fn react_router_flat_routes() {
     let v = run("react-router-flat", &["app/routes/concerts.$city/Map.tsx"]);
     assert_eq!(urls(&v, "draws"), ["/concerts/:city"]);

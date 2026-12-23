@@ -1032,7 +1032,8 @@ Opens: 4
 - A literal link opens the route the router picks: the most specific one, segment by segment, so `/track/new` opens
   `track/new.tsx` and not `track/[id].tsx`. A link that names a route's own pattern (`pathname: '/track/[id]'`)
   opens only that route. A link built from a template (`/track/${id}`) may open any route it matches. "Opened from"
-  counts the same way.
+  counts the same way. A `"/"` is a link to the home screen only in an href or a navigation (`router.replace('/')`), not
+  in `path.replace('/', '-')` or `parts.push('/')`.
 - A move comes from the screens that draw its declaration, from the popup it is part of (a sheet's button), and from
   the notice whose card draws it.
 

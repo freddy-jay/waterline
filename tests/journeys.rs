@@ -161,3 +161,46 @@ fn a_move_through_an_imported_function_leaves_from_the_card_or_sheet_that_calls_
         ]
     );
 }
+
+#[test]
+fn a_link_to_the_home_screen_is_an_edge_and_counts_as_opening_it() {
+    let dir = std::env::temp_dir().join(format!("waterline-home-links-{}", std::process::id()));
+    let screen = |body: &str| format!("import {{ Link, useRouter }} from 'expo-router';\nimport {{ HOME }} from '../lib/paths';\nexport default function Screen() {{ const router = useRouter(); return {body}; }}\n");
+    let button = |act: &str| screen(&format!("<Button label=\"Done\" onPress={{() => {act}}} />"));
+    let files = [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*"}}"#.to_string()),
+        ("lib/paths.ts", "export const HOME = '/';\n".to_string()),
+        // The home screen inside route groups.
+        ("app/(tabs)/(home)/index.tsx", screen("<Link href=\"/link\">Link</Link>")),
+        ("app/link.tsx", screen("<Link href=\"/\">Home</Link>")),
+        ("app/replace.tsx", button("router.replace('/')")),
+        ("app/held.tsx", button("router.push(HOME)")),
+        ("app/group.tsx", button("router.push('/(tabs)')")),
+        // Negative controls: text and a list, and a template that has a segment.
+        ("app/text.tsx", button("save(path.replace('/', '-'), parts.push('/'), path.split('/'))")),
+        ("app/other.tsx", button("router.push(`/${name}`)")),
+    ];
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in &files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    for args in [&["init", "-q"][..], &["add", "-A"]] {
+        assert!(Command::new("git").args(args).current_dir(&dir).status().unwrap().success());
+    }
+    let (v, _) = run_in(&dir, &["--surfaces"]);
+    let mut from: Vec<&str> = v["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["to"] == "screen:/")
+        .flat_map(|e| e["from"].as_array().unwrap())
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    from.sort_unstable();
+    assert_eq!(from, ["screen:/group", "screen:/held", "screen:/link", "screen:/replace"], "{v}");
+    let (v, _) = run_in(&dir, &["--screen", "/"]);
+    assert_eq!(v["screens"][0]["opened_from"], json!(["/group", "/held", "/link", "/replace"]), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
