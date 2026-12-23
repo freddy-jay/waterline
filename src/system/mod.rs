@@ -417,13 +417,13 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
     let mut cascades: HashMap<&str, u32> = HashMap::new();
     for c in schema.cascades.iter() {
         if let Some(d) = schema.defs.get(&(Kind::Table, c.from.clone())) {
-            cascades.entry(&c.to).or_insert_with(|| node(&d.file, &unique(&d.file, format!("cascade of a delete on {}", c.to))));
+            cascades.entry(&c.to).or_insert_with(|| node(&d.file, &unique(&d.file, format!("foreign key effects of a delete on {}", c.to))));
         }
     }
     // A trigger on a table no migration makes has no table to hang on.
     for (k, d) in schema.defs.iter().filter(|(_, d)| d.kind == Kind::Trigger && d.ops & op::DELETE != 0) {
         if let Some(t) = d.table.as_ref().filter(|t| !by_key.contains_key(&(Kind::Table, (*t).clone()))) {
-            let all = *cascades.entry(t).or_insert_with(|| node(&d.file, &unique(&d.file, format!("cascade of a delete on {t}"))));
+            let all = *cascades.entry(t).or_insert_with(|| node(&d.file, &unique(&d.file, format!("foreign key effects of a delete on {t}"))));
             out.link(all, by_key[k], d.sometimes, edge);
         }
     }
