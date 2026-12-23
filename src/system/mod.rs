@@ -727,7 +727,7 @@ pub fn doctor_text(rep: &crate::report::Report) {
     let list = |m: Vec<(String, usize)>| m.into_iter().map(|(k, n)| format!("{n} {}", plural(&k))).collect::<Vec<_>>().join(", ");
     println!("\n{}", rep.b("System"));
     if let Some(s) = rep.cfg.system.as_ref().filter(|s| !s.detected.is_empty()) {
-        println!("  detected   {} (for --impact; a [system] table in waterline.toml replaces it)", s.detected.join(", "));
+        println!("  detected   {} (for --impact, --data and --test-plan; a [system] table in waterline.toml replaces it)", s.detected.join(", "));
     }
     println!("  migrations {files} files: {}", list(defs.into_iter().map(|(k, n)| (k.to_string(), n)).collect()));
     println!("  entries    {}", if entries.is_empty() { "none (add [[system.entry]] rules)".to_string() } else { list(entries.into_iter().collect()) });
