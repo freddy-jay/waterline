@@ -41,6 +41,7 @@ mod refresh;
 mod report;
 mod resolve;
 mod review;
+mod route_params;
 mod routes;
 mod same_code;
 mod scenarios;
