@@ -887,7 +887,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let tests = cli.tests.then(|| test_reach::find(&rep, &starts, guards));
     let (starts, changed) = if cli.tests {
         let is_test = |f: &str| config::is_test_file(f);
-        let (changed_tests, starts): (Vec<u32>, Vec<u32>) = starts.into_iter().partition(|&n| is_test(&built.graph.files[built.graph.node_file[n as usize] as usize]));
+        let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
         let all = changed.len();
         let changed: Vec<Changed> = changed.into_iter().filter(|c| !is_test(&c.file)).collect();
         left.tests = all - changed.len();
