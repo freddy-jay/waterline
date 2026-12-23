@@ -383,6 +383,16 @@ not in the locale file), `declaration`, `file`, `line`
   step and a broken one), `problem` (null, `names no screen or popup`, `names <n> popups: ...` or
   `no edge from <id>`)
 
+## Covers: `waterline --covers FILE`
+
+- `ok`: nothing is missing and `problems` is empty (with `--fail-uncovered` the exit code is 2 when not)
+- `screens`, `popups`: `count`, `covered`, `skipped`, `missing`
+- `missing[]`: `id`, `file`, `line` (null for a screen), `opened_from` (ids of screens and popups), `shown_on` (the
+  screens that show a popup; null for a screen)
+- `covered[]`: `id`, `by` (the names of the entries); `skipped[]`: `id`, `why`
+- `problems[]`: `entry` (its name, or `skip`), `id` (as written), `problem` (`names no screen or popup`,
+  `names <n> popups: ...` or `is also covered by ...`)
+
 ## Top: `waterline --top`
 
 - `graph`

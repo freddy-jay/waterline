@@ -56,7 +56,7 @@ impl Checked<'_, '_> {
 
 /// A node id as the edges write it, when it names one: `screen:<url>` (or a screen's id), or a surface by its id or an
 /// alias. Else why not.
-fn node(rep: &Report, s: &Surfaces, id: &str) -> Result<String, String> {
+pub(super) fn node(rep: &Report, s: &Surfaces, id: &str) -> Result<String, String> {
     let none = || "names no screen or popup".to_string();
     if let Some(url) = id.strip_prefix("screen:") {
         let g = &rep.built.graph;
