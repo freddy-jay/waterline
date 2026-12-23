@@ -477,7 +477,11 @@ impl<'r> Results<'r> {
                 let read: BTreeSet<u32> = self.cache.iter_mut().flat_map(|c| writes.iter().flat_map(|w| c.readers_of(w)).collect::<Vec<_>>()).map(|r| r.0).collect();
                 read.into_iter().collect()
             }
-            (Place::Tables, Some(t)) => tables::readers(self.rep, self.tables[t], &self.fd.users),
+            (Place::Tables, Some(t)) => {
+                let mut read = tables::readers(self.rep, self.tables[t], &self.fd.users);
+                read.retain(|&n| !tables::reads_most(self.rep, n));
+                read
+            }
             (Place::Tables, None) => Vec::new(),
         };
         let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(&nodes).draws };

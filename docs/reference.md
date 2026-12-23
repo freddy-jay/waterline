@@ -249,7 +249,8 @@ What to check: 1 screen covers the changes that reach a screen
 - Through the query cache: `/orders, which reads ['orders'] in the query cache, refreshed by useSave`
   ([how keys are followed](#across-the-system---impact)). Through a table, itself or in a database function:
   `/report, which reads table orders, saved by sendOrder`. A table that at least half of the screens read points at none
-  of them, so it is left out. The migrations are read only for a change that saves to the database.
+  of them, so it is left out. So is code that reads a third of all tables, 12 at least, such as a data export: nobody
+  sees one save there. The migrations are read only for a change that saves to the database.
 - When the changed function saves and its *caller* writes the store or refreshes the query after it, that counts:
   `written by sendOrders, which calls sendOrder`. In a hook with two mutations, only the one with the changed function.
 - When the change saves and nothing shows it, the review says `no screen found that shows what it saves`.

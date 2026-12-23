@@ -8,6 +8,8 @@ use crate::system::{Role, SystemBuilt};
 
 /// How many database functions may stand between the code and a table.
 const DEPTH: u32 = 3;
+/// Fewer tables than this are what one screen may show.
+const MANY: usize = 12;
 
 fn kind(s: &SystemBuilt, n: u32) -> Option<Kind> {
     s.info.get(&n).filter(|i| i.role == Role::Def).map(|i| i.kind)
@@ -42,6 +44,24 @@ fn walk(rep: &Report, n: u32) -> (BTreeMap<u32, u8>, HashSet<u32>) {
         }
     }
     (out, seen)
+}
+
+/// Whether a declaration reads a third of all tables, and at least `MANY`: an export or a backup. It shows no save.
+pub fn reads_most(rep: &Report, n: u32) -> bool {
+    let Some(s) = &rep.built.system else { return false };
+    let (mut seen, mut todo, mut tables) = (HashSet::from([n]), vec![n], 0);
+    while let Some(n) = todo.pop() {
+        for (to, _) in rep.engine.deps(n) {
+            let read = s.access.get(&(n, to)).is_none_or(|a| a & op::READ != 0);
+            match kind(s, to) {
+                Some(Kind::Table) if read && seen.insert(to) => tables += 1,
+                Some(Kind::Function | Kind::View) if read && seen.insert(to) => todo.push(to),
+                _ => {}
+            }
+        }
+    }
+    let all = || s.info.values().filter(|i| i.role == Role::Def && i.kind == Kind::Table).count();
+    tables >= MANY && tables * 3 >= all()
 }
 
 /// The code that reads a table, itself or through a view or a database function. `users`: who uses each node.
