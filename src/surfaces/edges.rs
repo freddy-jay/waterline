@@ -59,6 +59,33 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
         let own = rep.engine.file_nodes[g.node_file[n as usize] as usize].iter().copied();
         rep.engine.deps(n).map(|(t, _)| t).chain(own).filter(|&t| g.node_name[t as usize] == name).collect()
     };
+    // The popups that an element is, in the code of a declaration: the popup of that name the declaration uses, or one in its own file; else the primitive it draws
+    // itself (`Workout` showing `<Modal title="Finish?">`). A primitive shown by a named popup's own state
+    // (`FilterMenu` showing its `ActionSheet`) opens that popup. Last, the popup a transparent wrapper
+    // always draws (`PriceEditor` returning only `<PriceSheet />`), through any number of them.
+    let popups = |n: u32, name: &str, title: &Option<String>| -> Vec<usize> {
+        let cands = called(n, name);
+        let named = cands.iter().find_map(|t| of_node.get(t)).cloned();
+        let drawn = || {
+            let k = rules.primitive_kind(name)?;
+            by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str()).map(|&i| vec![i])
+        };
+        let own = || rules.primitive_kind(name).and(of_node.get(&n)).cloned();
+        let wrapped = || {
+            let mut seen: HashSet<u32> = cands.iter().copied().collect();
+            let mut next = cands.clone();
+            while let Some(w) = next.pop() {
+                if let Some(of) = of_node.get(&w) {
+                    return Some(of.clone());
+                }
+                if let Some(inner) = rep.built.wraps.get(&w) {
+                    next.extend(called(w, inner).into_iter().filter(|&t| seen.insert(t)));
+                }
+            }
+            None
+        };
+        named.or_else(drawn).or_else(own).or_else(wrapped).unwrap_or_default()
+    };
     let mut list = Vec::new();
     let mut owners: Vec<&u32> = rep.built.moves.keys().collect();
     owners.sort_unstable();
@@ -71,32 +98,10 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                     let id = id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref());
                     by_id.get(id.as_str()).map(|&i| To::Surface(i)).into_iter().collect()
                 }
-                // The popup of that name the declaration uses, or one in its own file; else the primitive it draws
-                // itself (`Workout` showing `<Modal title="Finish?">`). A primitive shown by a named popup's own state
-                // (`FilterMenu` showing its `ActionSheet`) opens that popup. Last, the popup a transparent wrapper
-                // always draws (`PriceEditor` returning only `<PriceSheet />`), through any number of them.
                 Target::Component(name, title) => {
-                    let cands = called(n, name);
-                    let named = cands.iter().find_map(|t| of_node.get(t)).cloned();
-                    let drawn = || {
-                        let k = rules.primitive_kind(name)?;
-                        by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str()).map(|&i| vec![i])
-                    };
-                    let own = || rules.primitive_kind(name).and(of_node.get(&n)).cloned();
-                    let wrapped = || {
-                        let mut seen: HashSet<u32> = cands.iter().copied().collect();
-                        let mut next = cands.clone();
-                        while let Some(w) = next.pop() {
-                            if let Some(of) = of_node.get(&w) {
-                                return Some(of.clone());
-                            }
-                            if let Some(inner) = rep.built.wraps.get(&w) {
-                                next.extend(called(w, inner).into_iter().filter(|&t| seen.insert(t)));
-                            }
-                        }
-                        None
-                    };
-                    named.or_else(drawn).or_else(own).or_else(wrapped).unwrap_or_default().into_iter().map(To::Surface).collect()
+                    // A control inside a popup does not open it: it is open already, and shows another page.
+                    let open: HashSet<usize> = e.mv.inside.iter().flat_map(|(name, title)| popups(n, name, title)).collect();
+                    popups(n, name, title).into_iter().filter(|i| !open.contains(i)).map(To::Surface).collect()
                 }
             };
             for to in tos {

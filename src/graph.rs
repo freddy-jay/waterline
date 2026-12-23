@@ -1065,7 +1065,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 let from = list.len();
                 for &f in called.get(&(nd, name.clone())).into_iter().flat_map(|(fns, _)| fns) {
                     for (via, to) in navigates.get(&f).into_iter().flatten() {
-                        let mv = Move { via, to: to.clone(), trigger: mv.trigger.clone() };
+                        let mv = Move { via, to: to.clone(), trigger: mv.trigger.clone(), inside: vec![] };
                         // Platform files of one function often go to the same place.
                         if !list[from..].iter().any(|e| e.mv == mv) {
                             list.push(Edge { line, screens: screens_of(f, to), mv });
