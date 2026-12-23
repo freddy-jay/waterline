@@ -960,6 +960,10 @@ Opening a screen shows what it reads. What it saves needs the action that saves 
 its policies for that kind of save; a read runs neither, so a screen that only reads `orders` is not listed for what a
 trigger on `orders` changes. A query kept in a variable (`const q = db.from('orders')`) counts as both.
 
+A delete goes on through foreign keys: with `on delete cascade` it also deletes the rows that point at it, and with
+`on delete set null` it updates them, table by table, and their triggers run. This starts at `auth.users` too, which no
+migration makes: `delete from auth.users` in SQL, or `auth.admin.deleteUser(id)` in code.
+
 A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
 functions it calls, `--impact` names the screens that read them:
 

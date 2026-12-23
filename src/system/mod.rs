@@ -9,6 +9,7 @@
 //! built at runtime). An unknown is reported as missing evidence, never as a break.
 
 pub mod calls;
+mod cascade;
 pub mod detect;
 pub mod impact;
 pub mod need;
@@ -409,11 +410,38 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         }
     }
     let save_nodes = save_nodes;
+    // Per table that foreign keys point at: the node of what goes with a deleted row. Its triggers run there, but not
+    // its policies: the database itself makes these changes. The table may be one no migration makes (`auth.users`).
+    let mut cascades: HashMap<&str, u32> = HashMap::new();
+    for c in schema.cascades.iter() {
+        if let Some(d) = schema.defs.get(&(Kind::Table, c.from.clone())) {
+            cascades.entry(&c.to).or_insert_with(|| node(&d.file, &unique(&d.file, format!("cascade of a delete on {}", c.to))));
+        }
+    }
+    // A trigger on a table no migration makes has no table to hang on.
+    for (k, d) in schema.defs.iter().filter(|(_, d)| d.kind == Kind::Trigger && d.ops & op::DELETE != 0) {
+        if let Some(t) = d.table.as_ref().filter(|t| !by_key.contains_key(&(Kind::Table, (*t).clone()))) {
+            let all = *cascades.entry(t).or_insert_with(|| node(&d.file, &unique(&d.file, format!("cascade of a delete on {t}"))));
+            out.link(all, by_key[k], d.sometimes, edge);
+        }
+    }
+    for c in schema.cascades.iter() {
+        let (Some(&all), Some(&table)) = (cascades.get(c.to.as_str()), by_key.get(&(Kind::Table, c.from.clone()))) else { continue };
+        *out.access.entry((all, table)).or_default() |= c.op;
+        out.link(all, table, false, edge);
+        for (k, d) in schema.defs.iter().filter(|(_, d)| d.kind == Kind::Trigger && d.ops & c.op != 0 && d.table.as_ref() == Some(&c.from)) {
+            out.link(all, by_key[k], d.sometimes, edge);
+        }
+        if let Some(&next) = cascades.get(c.from.as_str()).filter(|&&n| c.op == op::DELETE && n != all) {
+            out.link(all, next, false, edge);
+        }
+    }
     // `from` saves to a table: it depends on what each save runs. Of two saves at once only the first is sure.
-    let link_saves = |from: u32, table: u32, ops: u8, inferred: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32) -> bool| {
+    let link_saves = |from: u32, name: &str, table: Option<u32>, ops: u8, inferred: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32) -> bool| {
         let first = op::SAVES.into_iter().find(|(o, _)| ops & o != 0).map(|(o, _)| o);
         for (o, _) in op::SAVES.into_iter().filter(|(o, _)| ops & o != 0) {
-            if let Some(&n) = save_nodes.get(&(table, o)) {
+            let runs = table.and_then(|t| save_nodes.get(&(t, o)));
+            for &n in runs.into_iter().chain(cascades.get(name).filter(|_| o == op::DELETE)) {
                 out.link(from, n, inferred || Some(o) != first || ops & op::READ != 0, edge);
             }
         }
@@ -427,9 +455,11 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 Use::Save(n, ops) => (n, *ops),
                 _ => continue,
             };
-            let Some(&t) = by_key.get(&(Kind::Table, name.clone())).or_else(|| by_key.get(&(Kind::View, name.clone()))) else { continue };
-            *out.access.entry((from, t)).or_default() |= ops;
-            link_saves(from, t, ops, *inf, out, edge);
+            let t = by_key.get(&(Kind::Table, name.clone())).or_else(|| by_key.get(&(Kind::View, name.clone()))).copied();
+            if let Some(t) = t {
+                *out.access.entry((from, t)).or_default() |= ops;
+            }
+            link_saves(from, name, t, ops, *inf, out, edge);
         }
         for (u, inf) in uses {
             if skip_own && matches!(u, Use::Table(t) if Some(t) == own) {
@@ -563,10 +593,10 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 Target::Table => {
                     let n = sql::norm(name);
                     let t = by_key.get(&(Kind::Table, n.clone())).or_else(|| by_key.get(&(Kind::View, n.clone()))).copied();
+                    link_saves(x.node, &n, t, c.ops, c.inferred, &mut out, edge);
                     if let Some(t) = t {
                         tables.push((n, c.ops));
                         *out.access.entry((x.node, t)).or_default() |= c.ops;
-                        link_saves(x.node, t, c.ops, c.inferred, &mut out, edge);
                     }
                     t.map(|t| (t, c.inferred)).into_iter().collect()
                 }

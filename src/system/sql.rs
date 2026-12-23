@@ -5,6 +5,7 @@
 //! statement kinds a schema is made of, and finds references by name. Migrations are read in file name order, so
 //! the latest definition of a function wins, as it does on the database.
 
+use super::cascade::{self, Cascades};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One lexical token, with the line it starts on.
@@ -289,6 +290,8 @@ pub struct Schema {
     pub changes: Vec<Change>,
     /// Column names per table key.
     pub columns: HashMap<String, Vec<String>>,
+    /// Foreign keys that pass a delete on to their table.
+    pub cascades: Cascades,
 }
 
 const TABLE_WORDS: [&str; 5] = ["from", "join", "table", "only", "exists"];
@@ -433,6 +436,7 @@ impl Schema {
                         for n in names_at_depth0(t, j) {
                             let key = norm(&n);
                             self.drop_def(Kind::Table, &key);
+                            self.cascades.drop_table(&key);
                             let cols: Vec<String> = self.defs.keys().filter(|(k, c)| *k == Kind::Column && c.starts_with(&format!("{key}."))).map(|(_, c)| c.clone()).collect();
                             for c in cols {
                                 self.drop_def(Kind::Column, &c);
@@ -601,6 +605,16 @@ impl Schema {
                         self.column(file, (x.line, x.line), &key, c);
                     }
                 }
+            }
+        }
+        if let Some(list) = t.get(at + 1..).filter(|l| l.first().is_some_and(|x| x.tok == Tok::Punct('('))) {
+            let mut depth = 0;
+            let end = list.iter().position(|x| {
+                depth += i32::from(x.tok == Tok::Punct('(')) - i32::from(x.tok == Tok::Punct(')'));
+                depth == 0
+            });
+            for item in cascade::items(&list[1..end.unwrap_or(list.len())]) {
+                self.cascades.add(cascade::read(&key, item));
             }
         }
         if t.iter().any(|x| x.tok == Tok::Ident("partition".into()))
@@ -789,6 +803,7 @@ impl Schema {
                     let i = skip_ine(if aw(1) == "column" { 2 } else { 1 });
                     if let Some(c) = name_at(a, i) {
                         self.column(file, (line, lines.1), &tb, &c);
+                        self.cascades.add(cascade::read(&tb, &a[i..]));
                     }
                 }
                 "drop" if aw(1) == "column" || !matches!(aw(1), "constraint" | "") => {
@@ -797,6 +812,7 @@ impl Schema {
                         let key = format!("{tb}.{c}");
                         self.change(file, lines, Kind::Column, &key, "drop column", Vec::new());
                         self.drop_def(Kind::Column, &key);
+                        self.cascades.drop_column(&tb, &c);
                     }
                 }
                 "alter" => {
@@ -812,6 +828,7 @@ impl Schema {
                             d.key = new.clone();
                             self.define(d);
                         }
+                        self.cascades.rename(&tb, &new);
                         let cols: Vec<(Kind, String)> = self.defs.keys().filter(|(k, c)| *k == Kind::Column && c.starts_with(&format!("{tb}."))).cloned().collect();
                         for k in cols {
                             if let Some(mut d) = self.defs.remove(&k) {
@@ -833,6 +850,16 @@ impl Schema {
                         }
                         self.change(file, lines, Kind::Column, &nk, "rename column", Vec::new());
                     }
+                }
+                "add" => {
+                    self.cascades.add(cascade::read(&tb, &a[1..]));
+                    table_changed = true;
+                }
+                "drop" => {
+                    if let Some(c) = name_at(a, skip_ine(2)) {
+                        self.cascades.drop_name(&tb, &c);
+                    }
+                    table_changed = true;
                 }
                 _ => table_changed = true,
             }
@@ -1092,7 +1119,7 @@ fn save_at(t: &[Token], k: usize) -> Option<u8> {
 }
 
 /// The name at token `i` (skipping `if not exists`, `if exists`, `only`), if it is a name.
-fn name_at(t: &[Token], mut i: usize) -> Option<String> {
+pub fn name_at(t: &[Token], mut i: usize) -> Option<String> {
     let w = |i: usize| match t.get(i).map(|x| &x.tok) {
         Some(Tok::Ident(s)) => Some(s.as_str()),
         _ => None,
