@@ -9,30 +9,30 @@ use crate::report::{BUILD, Report, SCHEMA, VERSION};
 const FIRST: usize = 8;
 const FIRST_URLS: usize = 5;
 
-fn urls(rep: &Report, list: &[u32]) -> Vec<String> {
+pub(super) fn urls(rep: &Report, list: &[u32]) -> Vec<String> {
     let mut out: Vec<String> = list.iter().map(|&s| rep.built.graph.screens[s as usize].url.clone()).collect();
     out.sort();
     out.dedup();
     out
 }
 
-fn some(list: Vec<String>, first: usize) -> String {
+pub(super) fn some(list: Vec<String>, first: usize) -> String {
     let more = list.len().saturating_sub(first);
     let shown = list.into_iter().take(first).collect::<Vec<_>>().join(", ");
     if more > 0 { format!("{shown} +{more} more") } else { shown }
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(super) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 /// `file:line` of a declaration.
-fn place(rep: &Report, n: u32, line: Option<u32>) -> String {
+pub(super) fn place(rep: &Report, n: u32, line: Option<u32>) -> String {
     let file = rep.short(rep.file(rep.built.graph.node_file[n as usize]));
     line.map_or_else(|| file.to_string(), |l| format!("{file}:{l}"))
 }
 
-fn name<'a>(rep: &'a Report, n: u32) -> &'a str {
+pub(super) fn name<'a>(rep: &'a Report, n: u32) -> &'a str {
     match rep.built.graph.node_name[n as usize].as_str() {
         waterline_core::INIT | waterline_core::WHOLE => "top-level code",
         x => x,
@@ -43,7 +43,7 @@ fn entry(rep: &Report, i: usize) -> String {
     rep.built.system.as_ref().map_or_else(String::new, |s| format!("{} {}", s.entries[i].kind, s.entries[i].name))
 }
 
-fn on(rep: &Report, s: &Screens, first: usize) -> String {
+pub(super) fn on(rep: &Report, s: &Screens, first: usize) -> String {
     let now: Vec<u32> = s.list.iter().copied().filter(|x| !s.later.contains(x)).collect();
     let mut out = Vec::new();
     if !now.is_empty() {
@@ -59,7 +59,7 @@ fn on(rep: &Report, s: &Screens, first: usize) -> String {
 }
 
 impl Data {
-    fn kind(&self) -> &'static str {
+    pub(super) fn kind(&self) -> &'static str {
         match self {
             Data::Table(_) => "table",
             Data::Store(_) => "store",
@@ -74,7 +74,7 @@ impl Data {
         }
     }
 
-    fn name(&self, rep: &Report) -> String {
+    pub(super) fn name(&self, rep: &Report) -> String {
         match self {
             Data::Table(n) => rep.built.system.as_ref().map_or_else(String::new, |s| s.info[n].key.clone()),
             Data::Store(n) => name(rep, *n).to_string(),

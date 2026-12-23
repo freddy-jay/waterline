@@ -153,3 +153,51 @@ fn the_list_and_the_text() {
     let (t, ok) = app.text(&["--data", "nothing"]);
     assert!(!ok && t.contains("no table, store or query key nothing: `waterline --data` lists them"), "{t}");
 }
+
+/// `head name screens` of each saver and reader of one piece of data in the test plan.
+fn same(app: &App, target: &str) -> Vec<String> {
+    let v = run_in(&app.0, &["--test-plan", target]).0;
+    let name = |x: &Value| x["id"].as_str().unwrap().rsplit(':').next().unwrap().to_string();
+    let mut out = Vec::new();
+    for d in v["same_data"].as_array().unwrap() {
+        out.push(format!("{} {} {}", d["kind"].as_str().unwrap(), d["name"].as_str().unwrap(), list(&d["keys"])).trim().to_string());
+        for s in d["saved_by"].as_array().unwrap() {
+            out.push(format!("  {} {} {} [{}]", list(&s["does"]), name(s), list(&s["screens"]), list(&s["tests_with_both"])));
+        }
+        out.extend(d["read_by"].as_array().unwrap().iter().map(|r| format!("  read {} {}", name(r), list(&r["screens"]))));
+    }
+    out
+}
+
+#[test]
+fn the_test_plan_names_what_shares_the_data() {
+    let app = App::new("same");
+    let write = |f: &str, t: &str| {
+        std::fs::create_dir_all(app.0.join(f).parent().unwrap()).unwrap();
+        std::fs::write(app.0.join(f), t).unwrap();
+    };
+    write("test/both.test.ts", "import { sendOrder, closeDay } from '../lib/orders';\nit('a', async () => { await sendOrder({}); await closeDay(); });\n");
+    write("test/one.test.ts", "import { sendOrder } from '../lib/orders';\nit('b', () => sendOrder({}));\n");
+    assert_eq!(
+        same(&app, "lib/orders.ts:sendOrder"),
+        [
+            "table orders",
+            "  delete reopenOrder /orders []",
+            "  delete cascade of a delete on shops /admin []",
+            "  update close_day() /stats [test/both.test.ts]",
+            "  read Orders /orders",
+            "  read countOrders /stats",
+        ]
+    );
+    let (t, _) = app.text(&["--test-plan", "lib/orders.ts:sendOrder"]);
+    assert!(t.contains("\nSame data\n  table orders  sendOrder inserts\n    deleted by  reopenOrder  lib/orders.ts:3  on /orders (on an event)\n"), "{t}");
+    assert!(t.contains("    no test runs sendOrder together with reopenOrder, cascade of a delete on shops\n"), "{t}");
+    // The function it saves through is part of the change.
+    let day = same(&app, "lib/orders.ts:closeDay");
+    assert!(day.contains(&"  insert sendOrder /cart /new /stats [test/both.test.ts]".to_string()) && !day.iter().any(|l| l.contains("close_day")), "{day:?}");
+    // One action of a store: the others that write the same key, not what runs this one.
+    write("lib/refill.ts", "import { useCart } from '../store/cart';\nexport const refill = () => useCart.getState().add(1);\nexport const wipe = () => useCart.setState({ items: [] });\nexport const tint = () => useCart.setState({ theme: 'a' });\n");
+    assert_eq!(same(&app, "store/cart.ts:useCart.add"), ["store useCart items", "  write Cart /cart []", "  write wipe  []", "  read Cart /cart", "  read Stats /stats"]);
+    // It saves nothing.
+    assert!(same(&app, "lib/orders.ts:countOrders").is_empty());
+}

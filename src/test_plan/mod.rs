@@ -21,6 +21,7 @@ mod paths;
 mod risk;
 mod saves;
 
+use crate::data_view::same;
 pub use risk::{reads, saves_itself};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -143,6 +144,8 @@ pub struct Plan {
     /// Packages the change uses that its tests mock.
     pub packages: Vec<packages::Package>,
     pub risk: risk::Risk,
+    /// What else touches the data the change saves.
+    pub same_data: Vec<same::Same>,
     /// What only a phone or tablet can show.
     pub device: Vec<device::Check>,
     pub covered: Option<Covered>,
@@ -283,7 +286,9 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let packages = packages::find(rep, &items, &said);
     let device = device::find(rep, &items, &said);
     let risk = risk::find(rep, &items, &users, touched);
-    Plan { items, packages, device, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
+    let same_data = same::find(rep, &changes, all);
+    Plan { items, same_data, packages, device, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest
