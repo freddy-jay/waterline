@@ -154,6 +154,18 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
         };
         let mut savers: Vec<_> = savers.into_iter().filter(|(n, _)| !own.contains(n) && !views.is_test(*n)).collect();
         savers.sort_by_key(|(n, does)| (rank(does), views.is_sql(*n)));
+        // A store has many savers, and none deletes. Those that run without a tap are the ones nobody thinks of.
+        if let Data::Store(s) = data
+            && savers.len() > FIRST
+        {
+            let mut alone: HashSet<u32> = HashSet::new();
+            for w in views.results.of_store(s).writes.iter().filter(|w| savers.iter().any(|(n, _)| *n == w.node)) {
+                if alone.len() < FIRST && views.store_starts(s, w, true).iter().any(|s| s.cause.is_alone()) {
+                    alone.insert(w.node);
+                }
+            }
+            savers.sort_by_key(|(n, _)| !alone.contains(n));
+        }
         let mut readers: Vec<u32> = readers.into_iter().filter(|n| !own.contains(n) && !views.is_test(*n)).collect();
         readers.sort_unstable();
         readers.dedup();

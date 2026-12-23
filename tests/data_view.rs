@@ -217,3 +217,17 @@ fn the_test_plan_names_what_shares_the_data() {
     // It saves nothing.
     assert!(same(&app, "lib/orders.ts:countOrders").is_empty());
 }
+
+#[test]
+fn savers_of_a_store_that_run_without_a_tap_come_first() {
+    let app = App::new("alone");
+    let write = |f: &str, t: &str| std::fs::write(app.0.join(f), t).unwrap();
+    for i in 0..6 {
+        write(&format!("app/b{i}.tsx"), "import { useCart } from '../store/cart';\nexport default function Tap() { return <Button title=\"Go\" onPress={() => useCart.setState({ items: [] })} />; }\n");
+    }
+    write("lib/zip.ts", "import { useCart } from '../store/cart';\nexport const zip = () => useCart.setState({ items: [1] });\n");
+    write("app/quiet.tsx", "import { zip } from '../lib/zip';\nexport default function Quiet() { useEffect(() => { zip(); }, []); return <Text>hi</Text>; }\n");
+    let v = run_in(&app.0, &["--test-plan", "store/cart.ts:useCart.add"]).0;
+    let by: Vec<&str> = v["same_data"][0]["saved_by"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!((by.len(), by[0], by[1]), (8, "lib/zip.ts:zip", "app/b0.tsx:Tap"), "{by:?}");
+}
