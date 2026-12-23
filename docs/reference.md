@@ -36,6 +36,7 @@ Use `--doctor` to troubleshoot.
 | Which guides or pages outside the app need refreshing? | `waterline --review` with [`[[refresh]]`](#refresh-after-release) entries |
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
+| Which words does a screen or popup show, and from where? | `waterline --screen URL --texts`, `waterline --surface ID --texts` ([how](#the-words-on-a-screen)) |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
 | Which screens and popups does a list of drawings or test cases leave out? | `waterline --covers FILE` ([how](#check-that-a-list-is-complete)) |
 | How far does each step of a plan reach, and which file is the wide one? | `waterline --set NAME=FILE ...` ([how](#measure-a-plan)) |
@@ -1171,6 +1172,40 @@ locale = "src/locales/en.json"
 
 The kinds are `sheet`, `menu`, `modal`, `alert`, `toast` and `notice`. A name that is itself a primitive (`Sheet`)
 is not a surface.
+
+### The words on a screen
+
+`waterline --screen URL --texts` lists what a screen says, each text under the popup that shows it and the screen's own
+first. `--surface ID --texts` lists those of one popup. Use it to check that a new design drops nothing, to review
+copy, to see where a translated text appears, or to find the labels a test can look for.
+
+```text
+/settings  4 texts, 1 not read
+  settings.title  "Settings"                Header  app/settings.tsx:8
+  export.open     "Export data"             Button  app/settings.tsx:9
+  -               not read: t(`tab.${tab}`)  Text    app/settings.tsx:10
+  -               "Close"                   Button  ui/Close.tsx:2
+sheet:ExportSheet  2 texts
+  export.csv      "As CSV"                  MenuItem  ui/ExportSheet.tsx:5
+  -               "Close"                   Button    ui/Close.tsx:2
+```
+
+The columns are the key, the text, the control or else the element that holds it, and the place. The keys and their
+text come from the functions and dictionaries of [`[translations]`](#changed-translations). Without them, `t`,
+`i18n.t` and `translate` are taken as the functions, with the `locale` file of `[surfaces]`.
+
+- What counts as text: a key in a call, `i18nKey="..."`, or a key of a dictionary written as a value
+  (`{ label: 'cart.title' }`); the words between tags (`Hi {name}` is `Hi {…}`); and attributes and object keys
+  that end in `label`, `title`, `subtitle`, `text`, `placeholder`, `hint`, `message`, `description`, `heading`,
+  `caption`, `alt` or `tooltip`.
+- A key made at run time is listed as **`not read`** with its call, so the list says what it leaves open. A shared
+  component that translates a prop (`t(props.tx)`) is one too: the keys its callers write are listed at the callers.
+- A text belongs to the popup it is written inside: the arguments of `Alert.alert`, the children of `<Modal>`, the props
+  given to `<FinishSheet title="Done?">`. A component that both the screen and a popup draw is listed under both.
+- The command shows one language: the `locale` file of `[surfaces]`, else English, else the first dictionary. `--json`
+  has the text in each. Plural forms are joined with ` | `.
+- Not listed: the texts of the layouts around the screen, words the server sends, and plain strings a function passes on
+  (`setError('Too short')`).
 
 ### Journeys
 
