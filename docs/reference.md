@@ -206,7 +206,34 @@ iterators and closures.
   alone; or an outside trait such as `Display` or `Drop`, which the standard library calls for whoever uses the type.
 - **Not known** lists calls with the same name on a value whose type waterline could not tell.
 
-Not seen: code that procedural macros and build scripts write.
+Not seen: code that procedural macros and build scripts write. Directories named `fixtures` or `testdata` are left out:
+the packages there are what tests read.
+
+#### Review a Rust change
+
+In a Rust repository, `waterline --review` starts where the compiler stops. The code compiles, so what does the usual check
+not say?
+
+```text
+Rust review · 1 declaration changed since origin/main (1a2b3c4)
+  pricing::total  pricing/src/lib.rs:24
+
+`cargo test` does not build all the code that uses the change. Run too:
+  cargo check -p orders --features export --benches
+    checkout::main  orders/benches/checkout.rs:5  uses orders::cart::Cart::total
+    orders::export::csv  orders/src/export.rs:4  uses orders::cart::Cart::total
+  cargo check --manifest-path importer/Cargo.toml
+    importer::main  importer/src/main.rs:3  uses pricing::total
+```
+
+`cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a
+feature that is off, for another platform, in a benchmark, in a member that is not a default one or in a package outside
+the workspace is skipped without a word. Such a build is listed only when code that only it has uses the change, directly
+or through others.
+
+What changed is found by comparing the code of both versions, so a comment, the layout, or a function moved word for word
+is no change. Name files or declarations to ask before an edit: `waterline --review pricing::total`. In a repository with
+an app and Rust code, the Rust review follows the app's when Rust code changed.
 
 ## Review
 

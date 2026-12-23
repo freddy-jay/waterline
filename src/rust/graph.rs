@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, mpsc};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 
 use super::body::{self, Out, Sure, Unsure, Use};
 use super::cfg::Cfg;
@@ -74,7 +74,7 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
             let t = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, move || {
                 let mut kept = Vec::new();
                 for &i in part {
-                    match read::read(&texts[i]) {
+                    match read::read(&texts[i], false) {
                         Ok((src, bodies)) => {
                             kept.push((i, bodies));
                             let _ = tx.send((i, Ok(src)));
@@ -153,6 +153,19 @@ impl Graph {
         self.users[nd as usize].iter().map(|&i| &self.uses[i as usize])
     }
 
+    /// What a declaration uses.
+    pub fn uses_of(&self, nd: u32) -> &[Use] {
+        let from = self.uses.partition_point(|u| u.from < nd);
+        let to = self.uses.partition_point(|u| u.from <= nd);
+        &self.uses[from..to]
+    }
+
+    /// The package a declaration is in: the first that loads its file. None: no crate loads it.
+    pub fn package(&self, nd: u32) -> Option<usize> {
+        let n = &self.names;
+        n.of_file[n.node_file[nd as usize] as usize].first().map(|&m| n.crates[n.modules[m].krate].package)
+    }
+
     /// Everything that uses `starts`, directly or through others. Confirmed ways come first: a declaration is inferred only
     /// when no confirmed way leads to it.
     pub fn reach(&self, starts: &[u32]) -> Reach {
@@ -185,6 +198,25 @@ impl Graph {
     fn index(&self, u: &Use) -> u32 {
         // The uses are one list: the place in it is the id.
         ((u as *const Use as usize - self.uses.as_ptr() as usize) / std::mem::size_of::<Use>()) as u32
+    }
+
+    /// The declarations that `targets` name, sorted. An error when one names nothing.
+    pub fn targets(&self, targets: &[String]) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        for t in targets {
+            let found = self.find(t);
+            if found.is_empty() {
+                let file = t.find(".rs").map_or(t.as_str(), |i| &t[..i + 3]);
+                if let Some((_, why)) = self.errors.iter().find(|(f, _)| f == file) {
+                    bail!("{file} did not parse: {why}");
+                }
+                bail!("{t}: no such Rust declaration. Write path/file.rs, path/file.rs:name, path/file.rs:Type::name or crate::module::name");
+            }
+            out.extend(found);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
     }
 
     /// The declarations a target names: `path/file.rs`, `path/file.rs:name`, `path/file.rs:Type::name` or

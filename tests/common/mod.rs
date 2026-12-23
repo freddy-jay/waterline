@@ -66,9 +66,14 @@ pub fn chain(hit: &Value) -> Vec<String> {
 
 /// A git repo holding the expo fixture, committed once.
 pub fn temp_repo(tag: &str) -> std::path::PathBuf {
+    git_repo("expo", tag)
+}
+
+/// A git repo holding a fixture, committed once.
+pub fn git_repo(name: &str, tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("waterline-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    copy_dir(&fixture("expo"), &dir);
+    copy_dir(&fixture(name), &dir);
     let git = |args: &[&str]| {
         let ok = Command::new("git")
             .args(args)

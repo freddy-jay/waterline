@@ -47,7 +47,6 @@ pub struct Decl {
     /// As shown and as asked for: `tests::rounds`, `Cart::total`, `<Cart as Show>::show`.
     pub path: String,
     pub first: u32,
-    pub last: u32,
     pub cfg: Cfg,
     pub public: bool,
     /// Has a test attribute: `cargo test` runs it.
@@ -72,6 +71,8 @@ pub struct Decl {
     pub derived: Vec<(String, u32)>,
     /// The derive a `#[proc_macro_derive(Name)]` function makes.
     pub derives: Option<String>,
+    /// Its code without comments and layout, when `read` is asked to keep it: two versions with the same text run the same.
+    pub code: String,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +93,6 @@ pub struct Module {
     /// `#[path = "..."]`.
     pub path: Option<String>,
     pub inline: bool,
-    pub public: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -101,7 +101,6 @@ pub struct Import {
     pub path: Vec<String>,
     /// None: everything in it (`*`).
     pub name: Option<String>,
-    pub public: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -122,17 +121,50 @@ pub enum Body {
 }
 
 struct Reader {
+    keep: bool,
     out: Source,
     bodies: Vec<(usize, Body)>,
     within: Vec<String>,
     cfgs: Vec<Cfg>,
 }
 
-pub fn read(text: &str) -> Result<(Source, Vec<(usize, Body)>), String> {
+/// `keep`: fill in `Decl::code`.
+pub fn read(text: &str, keep: bool) -> Result<(Source, Vec<(usize, Body)>), String> {
     let file = syn::parse_file(text).map_err(|e| format!("{e} at line {}", line(e.span())))?;
-    let mut r = Reader { out: Source { cfg: Cfg::of(&file.attrs), ..Source::default() }, bodies: Vec::new(), within: Vec::new(), cfgs: Vec::new() };
+    let mut r = Reader { keep, out: Source { cfg: Cfg::of(&file.attrs), ..Source::default() }, bodies: Vec::new(), within: Vec::new(), cfgs: Vec::new() };
     r.items(file.items);
     Ok((r.out, r.bodies))
+}
+
+/// The text of some code, without doc comments.
+fn plain(tokens: TokenStream, out: &mut String) {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(t) = tokens.next() {
+        match t {
+            TokenTree::Punct(p) if p.as_char() == '#' && matches!(tokens.peek(), Some(TokenTree::Group(g)) if g.stream().into_iter().next().is_some_and(|t| t.to_string() == "doc")) => {
+                tokens.next();
+            }
+            TokenTree::Group(g) => {
+                let (open, close) = match g.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ("(", ")"),
+                    proc_macro2::Delimiter::Brace => ("{", "}"),
+                    proc_macro2::Delimiter::Bracket => ("[", "]"),
+                    proc_macro2::Delimiter::None => ("", ""),
+                };
+                out.push_str(open);
+                // `f(a, b,)` is `f(a, b)`.
+                plain(g.stream(), out);
+                if out.ends_with(", ") {
+                    out.truncate(out.len() - 2);
+                }
+                out.push_str(close);
+            }
+            t => {
+                out.push_str(&t.to_string());
+                out.push(' ');
+            }
+        }
+    }
 }
 
 /// `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]` and the like.
@@ -173,8 +205,8 @@ impl Reader {
         }
         let path = self.within.iter().cloned().chain([name.clone()]).collect::<Vec<_>>().join("::");
         // Doc comments are attributes too: a change to one is no change to the code, but its lines are the item's.
-        let (first, last) = (line(whole), whole.end().line as u32);
-        Decl { what: Some(what), within: self.within.clone(), name, path, first, last, cfg, public: vis.is_some_and(public), test: is_test(attrs), mentions, derived, ..Decl::default() }
+        let first = line(whole);
+        Decl { what: Some(what), within: self.within.clone(), name, path, first, cfg, public: vis.is_some_and(public), test: is_test(attrs), mentions, derived, ..Decl::default() }
     }
 
     fn add(&mut self, d: Decl, body: Option<Body>) -> usize {
@@ -184,8 +216,28 @@ impl Reader {
         i
     }
 
+    fn code(&self, t: &impl ToTokens) -> String {
+        let mut s = String::new();
+        if self.keep {
+            plain(t.to_token_stream(), &mut s);
+        }
+        s
+    }
+
     fn item(&mut self, item: Item) {
         let span = item.span();
+        let before = self.out.decls.len();
+        // A trait and an `impl` are read by their parts, a module by its items.
+        let code = if matches!(item, Item::Trait(_) | Item::Impl(_) | Item::Mod(_)) { String::new() } else { self.code(&item) };
+        self.item_of(item, span);
+        if let [d] = &mut self.out.decls[before..]
+            && !code.is_empty()
+        {
+            d.code = code;
+        }
+    }
+
+    fn item_of(&mut self, item: Item, span: proc_macro2::Span) {
         match item {
             Item::Fn(f) => {
                 let mut d = self.decl(What::Fn, ident(&f.sig.ident), span, &f.attrs, Some(&f.vis));
@@ -249,7 +301,7 @@ impl Reader {
                     _ => None,
                 });
                 let name = ident(&m.ident);
-                self.out.modules.push(Module { within: self.within.clone(), name: name.clone(), cfg: cfg.clone(), path, inline: m.content.is_some(), public: public(&m.vis) });
+                self.out.modules.push(Module { within: self.within.clone(), name: name.clone(), cfg: cfg.clone(), path, inline: m.content.is_some() });
                 if let Some((_, items)) = m.content {
                     self.within.push(name);
                     self.cfgs.push(cfg);
@@ -262,11 +314,11 @@ impl Reader {
                 let mut found = Vec::new();
                 let at = if u.leading_colon.is_some() { vec![String::new()] } else { Vec::new() };
                 imports(&u.tree, at, &mut found);
-                self.out.imports.extend(found.into_iter().map(|(path, name)| Import { within: self.within.clone(), path, name, public: !matches!(u.vis, Visibility::Inherited) }));
+                self.out.imports.extend(found.into_iter().map(|(path, name)| Import { within: self.within.clone(), path, name }));
             }
             Item::ExternCrate(e) => {
                 if let Some((_, name)) = &e.rename {
-                    self.out.imports.push(Import { within: self.within.clone(), path: vec![String::new(), ident(&e.ident)], name: Some(ident(name)), public: public(&e.vis) });
+                    self.out.imports.push(Import { within: self.within.clone(), path: vec![String::new(), ident(&e.ident)], name: Some(ident(name)) });
                 }
             }
             Item::Macro(m) => match &m.ident {
@@ -297,10 +349,15 @@ impl Reader {
         let mut d = self.decl(What::Trait, ident(&t.ident), span, &t.attrs, Some(&t.vis));
         d.generics = params(&t.generics);
         d.supers = bounds(&t.supertraits);
+        d.code = self.code(&t.generics) + &self.code(&t.supertraits);
+        for i in t.items.iter().filter(|i| !matches!(i, TraitItem::Fn(_) | TraitItem::Const(_))) {
+            d.code += &self.code(i);
+        }
         let (owner, cfg, open) = (d.path.clone(), d.cfg.clone(), d.public);
         let at = self.add(d, None);
         for i in t.items {
             let span = i.span();
+            let code = self.code(&i);
             let (mut d, body) = match i {
                 TraitItem::Fn(f) => {
                     let mut d = self.decl(What::Fn, ident(&f.sig.ident), span, &f.attrs, None);
@@ -312,6 +369,7 @@ impl Reader {
                     let mut d = self.decl(What::Const, ident(&c.ident), span, &c.attrs, None);
                     d.ty = Written::of(&c.ty);
                     d.default = c.default.is_some();
+                    d.code = code.clone();
                     let Some((_, e)) = c.default else {
                         (d.path, d.in_trait, d.public) = (format!("{owner}::{}", d.name), Some(at), open);
                         self.add(d, None);
@@ -323,6 +381,7 @@ impl Reader {
             };
             (d.path, d.in_trait, d.public) = (format!("{owner}::{}", d.name), Some(at), open);
             d.cfg = cfg.clone().and(d.cfg);
+            d.code = code;
             self.add(d, Some(body));
         }
     }
@@ -349,15 +408,18 @@ impl Reader {
         let mut decls = Vec::new();
         for it in i.items {
             let span = it.span();
+            let code = self.code(&it);
             match it {
                 ImplItem::Fn(f) => {
                     let mut d = self.decl(What::Fn, ident(&f.sig.ident), span, &f.attrs, Some(&f.vis));
                     signature(&mut d, &f.sig);
+                    d.code = code;
                     decls.push((d, Body::Fn(Box::new(f.sig), Some(Box::new(f.block)))));
                 }
                 ImplItem::Const(c) => {
                     let mut d = self.decl(What::Const, ident(&c.ident), span, &c.attrs, Some(&c.vis));
                     d.ty = Written::of(&c.ty);
+                    d.code = code;
                     decls.push((d, Body::Value(Box::new(c.expr))));
                 }
                 ImplItem::Type(t) => im.types.push((ident(&t.ident), Written::of(&t.ty))),

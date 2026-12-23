@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{fixture, run, run_in};
+use common::{fixture, git_repo, run, run_in};
 use serde_json::Value;
 
 /// `path sure` of what uses a declaration directly.
@@ -66,4 +66,83 @@ fn a_whole_file_and_an_unknown_name() {
     let (v, code) = run_in(&fixture("rust"), &["pricing/src/lib.rs:nothing"]);
     assert_eq!(code, 1);
     assert!(v["error"].as_str().unwrap().contains("no such Rust declaration"), "{v}");
+}
+
+fn builds(v: &Value) -> Vec<String> {
+    v["rust"]["builds_skipped"].as_array().unwrap().iter().map(|b| b["command"].as_str().unwrap().to_string()).collect()
+}
+
+/// The fixture in a git repo, with one edit after its first commit.
+fn edited(tag: &str, file: &str, from: &str, to: &str) -> std::path::PathBuf {
+    let dir = git_repo("rust", tag);
+    let at = dir.join(file);
+    let text = std::fs::read_to_string(&at).unwrap();
+    assert!(text.contains(from), "{file}: {from}");
+    std::fs::write(at, text.replacen(from, to, 1)).unwrap();
+    dir
+}
+
+#[test]
+fn review_names_the_builds_that_the_usual_check_skips() {
+    let dir = edited("rust-builds", "pricing/src/lib.rs", "fold(Money(0)", "fold(Money(5)");
+    let v = run_in(&dir, &["--review"]).0;
+    assert_eq!(v["rust"]["changed"][0]["path"], "pricing::total");
+    assert_eq!(v["rust"]["changed"].as_array().unwrap().len(), 1, "{:#}", v["rust"]["changed"]);
+    assert_eq!(v["rust"]["usual_check"], "cargo test");
+    let b = builds(&v);
+    // Outside the workspace; behind a feature, with the benchmark in one command.
+    assert_eq!(b[..2], ["cargo check --manifest-path importer/Cargo.toml", "cargo check -p orders --features export --benches"]);
+    let export = &v["rust"]["builds_skipped"][1];
+    let holds: Vec<&str> = export["holds"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect();
+    assert_eq!(holds, ["orders/benches/checkout.rs:main", "orders/src/export.rs:csv"]);
+    // For another platform, with what to install.
+    if !cfg!(windows) {
+        assert_eq!(b[2..], ["cargo check -p orders --target x86_64-pc-windows-msvc"]);
+        assert!(v["rust"]["builds_skipped"][2]["note"].as_str().unwrap().contains("rustup target add"));
+    }
+}
+
+#[test]
+fn no_build_is_named_when_the_usual_check_has_them_all() {
+    let v = run("rust", &["--review", "pricing::unused"]);
+    assert_eq!(builds(&v), Vec::<String>::new());
+}
+
+#[test]
+fn a_comment_the_layout_and_moved_code_change_nothing() {
+    let dir = edited("rust-quiet", "pricing/src/lib.rs", "    lines.iter()", "    // Every line.\n    lines\n        .iter()");
+    // `round` moves to another file, word for word.
+    let from = dir.join("pricing/src/discount.rs");
+    let text = std::fs::read_to_string(&from).unwrap();
+    let at = text.find("fn round").unwrap();
+    std::fs::write(&from, format!("use crate::money::round;\n{}", &text[..at])).unwrap();
+    let to = dir.join("pricing/src/money.rs");
+    std::fs::write(&to, format!("{}\n{}", std::fs::read_to_string(&to).unwrap(), &text[at..])).unwrap();
+    let v = run_in(&dir, &["--review"]).0;
+    assert_eq!(v["rust"]["changed"].as_array().unwrap().len(), 0, "{:#}", v["rust"]["changed"]);
+    assert_eq!(v["rust"]["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(v["rust"]["no_code_change"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn new_and_removed_declarations() {
+    let dir = edited("rust-new", "pricing/src/lib.rs", "pub fn unused() -> u32 {\n    1\n}", "pub fn spare() -> u32 {\n    2\n}");
+    let v = run_in(&dir, &["--review"]).0;
+    assert_eq!(v["rust"]["changed"][0]["path"], "pricing::spare");
+    assert_eq!(v["rust"]["changed"][0]["new"], true);
+    assert_eq!(v["rust"]["removed"][0], "pricing/src/lib.rs:unused");
+}
+
+#[test]
+fn an_app_with_a_crate_beside_it_gets_both_reviews() {
+    let dir = git_repo("expo", "rust-mixed");
+    let v = run_in(&dir, &["--review"]).0;
+    assert!(v.get("rust").is_none());
+    std::fs::create_dir_all(dir.join("native/src")).unwrap();
+    std::fs::write(dir.join("native/Cargo.toml"), "[package]\nname = \"native\"\n").unwrap();
+    std::fs::write(dir.join("native/src/lib.rs"), "pub fn open() {}\n").unwrap();
+    let v = run_in(&dir, &["--review"]).0;
+    assert!(v["verify"].is_object());
+    assert_eq!(v["rust"]["changed"][0]["path"], "native::open");
+    assert_eq!(v["rust"]["usual_check"], "cd native && cargo test");
 }
