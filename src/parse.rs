@@ -842,7 +842,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
             b.m.decls[d].objects.push((name.clone(), keys.clone()));
         }
     }
-    let mut sys = crate::system::calls::Calls::default();
+    let mut sys = crate::system::calls::Calls::new(crate::values::Lower { nodes, scoping });
     sys.visit_program(program);
     // Where a call or a string that every call of its function meets starts.
     let mut whole: HashSet<u32> = HashSet::new();

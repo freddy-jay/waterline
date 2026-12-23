@@ -9,6 +9,7 @@ use oxc_ast_visit::{Visit, walk};
 
 use super::sql::op;
 use crate::parse::static_string;
+use crate::values::{Expr, Lower};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -23,8 +24,10 @@ pub enum Target {
 #[derive(Debug, Clone)]
 pub struct Call {
     pub target: Target,
-    /// The name, when the code writes it as a string; None when it is built at runtime.
+    /// The name, when the code writes it as a string or `names` found what it stands for.
     pub name: Option<String>,
+    /// What the code writes in place of a string: a constant, a parameter. `names` follows it.
+    pub say: Option<Expr>,
     /// Found in a URL template, not a plain name.
     pub inferred: bool,
     /// In a `hubs` file: every call of its function makes it (see `crate::whole`).
@@ -38,8 +41,8 @@ pub struct Call {
     pub args: Option<Vec<String>>,
 }
 
-#[derive(Default)]
-pub struct Calls {
+pub struct Calls<'a, 'b> {
+    lower: Lower<'a, 'b>,
     /// (position, call).
     pub calls: Vec<(u32, Call)>,
     /// (position, string): short identifier-like strings (`'display_name'`, `'id, name'` split), for column matching.
@@ -56,7 +59,7 @@ fn method<'a, 'b>(c: &'b CallExpression<'a>) -> Option<(&'b str, &'b Expression<
     }
 }
 
-impl<'a> Visit<'a> for Calls {
+impl<'a> Visit<'a> for Calls<'a, '_> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let first = it.arguments.first().and_then(|a| a.as_expression());
         let name = first.and_then(static_string);
@@ -89,13 +92,14 @@ impl<'a> Visit<'a> for Calls {
                 _ => None,
             };
             if let Some(target) = target {
+                let say = if name.is_none() { first.map(|e| self.lower.expr(e)) } else { None };
                 let args = if target == Target::Rpc { rpc_args(it.arguments.get(1)) } else { Some(Vec::new()) };
                 let ops = if target == Target::Table { self.chained.get(&it.span.end).copied().unwrap_or(op::READ | op::SAVE) } else { 0 };
-                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, whole: false, line: 0, ops, args }));
+                self.calls.push((pos, Call { target, name: name.clone(), say, inferred: false, whole: false, line: 0, ops, args }));
             }
         }
         if deletes_user(it) {
-            self.calls.push((pos, Call { target: Target::Table, name: Some("auth.users".into()), inferred: false, whole: false, line: 0, ops: op::DELETE, args: Some(Vec::new()) }));
+            self.calls.push((pos, Call { target: Target::Table, name: Some("auth.users".into()), say: None, inferred: false, whole: false, line: 0, ops: op::DELETE, args: Some(Vec::new()) }));
         }
         walk::walk_call_expression(self, it);
     }
@@ -108,13 +112,17 @@ impl<'a> Visit<'a> for Calls {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         let text: String = it.quasis.iter().map(|q| q.value.raw.to_string()).collect::<Vec<_>>().join("*");
         if let Some(n) = crate::system::sql::endpoint_in(&text) {
-            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
+            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), say: None, inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
         }
         walk::walk_template_literal(self, it);
     }
 }
 
-impl Calls {
+impl<'a, 'b> Calls<'a, 'b> {
+    pub fn new(lower: Lower<'a, 'b>) -> Self {
+        Calls { lower, calls: Vec::new(), strings: Vec::new(), chained: HashMap::new() }
+    }
+
     /// `.insert(row)` on `on`: note it for the `.from('t')` the chain starts with. A select after a save returns the
     /// saved rows, so the save, which comes first in the chain, wins.
     fn chain(&mut self, mut on: &Expression, ops: u8) {
@@ -130,7 +138,7 @@ impl Calls {
 
     fn string(&mut self, pos: u32, s: &str) {
         if let Some(n) = crate::system::sql::endpoint_in(s) {
-            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
+            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), say: None, inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
             return;
         }
         if s.len() > 400 {

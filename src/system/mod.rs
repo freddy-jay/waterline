@@ -12,6 +12,7 @@ pub mod calls;
 mod cascade;
 pub mod detect;
 pub mod impact;
+pub mod names;
 pub mod need;
 pub mod run;
 pub mod sql;
@@ -552,7 +553,9 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
             let Some(name) = &c.name else {
                 let what = match c.target {
                     Target::Rpc => "calls a database function named at runtime (.rpc)",
-                    Target::Table => continue,
+                    // Not known to be a table: nothing of the database follows (`gsap.from(box)`).
+                    Target::Table if c.ops == op::READ | op::SAVE => continue,
+                    Target::Table => "reads or saves a table named at runtime (.from)",
                     Target::Endpoint => "calls an edge function named at runtime (.functions.invoke)",
                 };
                 out.unknown.push((x.node, format!("{what}, line {}", c.line)));

@@ -113,7 +113,7 @@ impl Built {
 
     /// Not linked yet, and the links would add edges out of this declaration.
     pub fn crosses(&self, nd: u32) -> bool {
-        self.unlinked.as_ref().is_some_and(|(_, u)| u.types.contains(&nd) || u.crossings.iter().any(|c| c.node == nd))
+        self.unlinked.as_ref().is_some_and(|(deps, u)| u.types.contains(&nd) || crate::system::names::crosses(nd, deps, &u.crossings))
     }
 
     /// Not linked yet, and this declaration saves to a table or calls a database function that may: one whose name
@@ -138,10 +138,11 @@ impl Built {
 
     /// Read the SQL of `[system]` and add its nodes and links, once. Nodes made before keep their numbers.
     pub fn link_system(&mut self, cfg: &Config) {
-        let (Some(sys), Some((mut deps, code))) = (&cfg.system, self.unlinked.take()) else { return };
+        let (Some(sys), Some((mut deps, mut code))) = (&cfg.system, self.unlinked.take()) else { return };
         let t0 = std::time::Instant::now();
         let g = &mut self.graph;
         let code_files = g.files.len();
+        crate::system::names::follow(cfg, g, &self.ranges, &self.reexports, &deps, &mut code.crossings);
         let mut ids: HashMap<(u32, String), u32> = HashMap::new();
         let mut node = |f: &str, name: &str| {
             let fi = *self.file_index.entry(f.to_string()).or_insert_with(|| {
@@ -172,7 +173,7 @@ impl Built {
 }
 
 /// Per node, the nodes it uses and the flags of each edge.
-type Deps = Vec<HashMap<u32, u32>>;
+pub type Deps = Vec<HashMap<u32, u32>>;
 
 /// Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
 /// Returns whether the edge is new.
