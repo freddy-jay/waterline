@@ -92,7 +92,7 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     for &n in owners {
         for e in &rep.built.moves[&n] {
             let tos: Vec<To> = match &e.mv.to {
-                Target::Link(_) | Target::Returned(_) | Target::Made(_) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
+                Target::Link(_) | Target::Returned(_) | Target::Made(..) | Target::Field(..) | Target::Set(..) => e.screens.iter().map(|&s| To::Screen(s)).collect(),
                 Target::Call(callee, title) => {
                     let Some(k) = rules.call_kind(callee) else { continue };
                     let id = id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref());
@@ -101,10 +101,15 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                 Target::Component(name, title) => {
                     // A control inside a popup does not open it: it is open already, and shows another page.
                     let open: HashSet<usize> = e.mv.inside.iter().flat_map(|(name, title)| popups(n, name, title)).collect();
-                    popups(n, name, title).into_iter().filter(|i| !open.contains(i)).map(To::Surface).collect()
+                    popups(e.shown_in.unwrap_or(n), name, title).into_iter().filter(|i| !open.contains(i)).map(To::Surface).collect()
                 }
             };
             for to in tos {
+                // Found both in the file and through a hook of it.
+                let same = |x: &Edge| x.owner == n && x.line == e.line && x.to == to && x.trigger == e.mv.trigger.as_ref();
+                if e.shown_in.is_some() && list.iter().rev().take_while(|x: &&Edge| x.owner == n).any(same) {
+                    continue;
+                }
                 list.push(Edge { owner: n, line: e.line, via: e.mv.via, to, trigger: e.mv.trigger.as_ref() });
             }
         }

@@ -1446,15 +1446,26 @@ Opens: 4
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
   `setKind('delete')`). The condition can have a name of its own (`const show = open && !busy`), be an early
-  return (`if (open) return <FinishSheet />`), and the setter can be the handler itself (`onSelect={setItem}`). Not
-  followed: `useReducer`, a store, a hook of your own that holds the state, and a ref (`sheet.current.present()`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
+  return (`if (open) return <FinishSheet />`, or `if (!open) return null` before it), and the setter can be the handler
+  itself (`onSelect={setItem}`).
+- The control and the popup can be in different files, when a hook gives both or a store is between them:
+  - a hook that returns the opener and the popup (`const { openSize, sizeSheet } = useSizeSheet()`, as an object, a pair or
+    under one name);
+  - a store in the style of Zustand (`create((set) => ({ ... }))`), written by `useAsk.setState({ text })`, by a function
+    that does it (`ask('Sure?')`) or by an action of the store, and read by the component that shows the popup
+    (`useAsk((s) => s.text)`), such as one host in the layout. A call is followed through four functions, and one that
+    closes it (`ask(null)`) is told apart.
+- Not followed: `useReducer`, a hook that gives only the state (`<AddSheet visible={open} />` with `open` from
+  `useSheet()`), a context, and a ref (`sheet.current.present()`).
+- When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
   nothing but a primitive (`EndConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
   its moves leave from it. A control inside a popup that shows another page of the same popup does not open it; one that shows a
   second popup on top does, even when neither title is known and both go by one id. One that draws a dialog on a wide window and a sheet on a phone is both: showing it opens
   each. A component whose only return value is one other component (`PriceEditor` returning just
-  `<PriceSheet />`) is looked through, so showing it opens the sheet; not when it has a condition, another element
-  or its own state for `visible`.
+  `<PriceSheet />`) is looked through, so showing it opens the sheet, also when a prop decides if it is drawn
+  (`visible ? <PriceSheet /> : null`, or `if (!visible) return null` first); not when it has another condition, another
+  element or its own state for `visible`.
 - A handler that calls a function of another file (`onPress={() => resumeOrder()}`, one hop through imports) makes
   that function's navigations too, so they leave from the card or sheet with the button. The function's own edge stays,
   with no trigger.
