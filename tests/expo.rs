@@ -686,7 +686,7 @@ fn a_changed_barrel_line_reaches_screens() {
     let f = dir.join("src/components/ui/index.ts");
     std::fs::write(
         &f,
-        std::fs::read_to_string(&f).unwrap().replace("export { Card } from './Card';", "export { Card } from './Card'; // moved"),
+        std::fs::read_to_string(&f).unwrap().replace("export { Card } from './Card';", "export { Card } from './Card.tsx';"),
     )
     .unwrap();
     let (v, _) = run_in(&dir, &["--diff", "HEAD"]);

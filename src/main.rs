@@ -21,6 +21,7 @@ mod hook;
 mod html;
 mod init;
 mod lookalikes;
+mod members;
 mod parse;
 mod plan;
 mod playwright;
@@ -31,6 +32,7 @@ mod report;
 mod resolve;
 mod review;
 mod routes;
+mod same_code;
 mod scenarios;
 mod scope;
 mod shared;
@@ -519,10 +521,13 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let stacked = || stacked_on(&root, diff_arg.as_deref()?, base_from?);
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
-    let (touched, mut left) = match &since {
+    let (mut touched, mut left, added) = match &since {
         Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs, &built.ranges)?,
         None => Default::default(),
     };
+    // Members added to an object reach nothing until something reads them. A test plan still lists them: they are new
+    // code to test.
+    let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(t, &built, &engine).0) };
 
     // A changed dictionary that nothing imports is loaded at run time: the review and the brief still match its keys.
     let loose = if hook.is_some() || cli.brief || cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
@@ -553,7 +558,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff_arg.clone().unwrap_or_default();
-        let (starts, changed, skipped) = from_diff(&touched, &built, &engine);
+        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine);
+        unread.note(&mut changed);
         let impact = engine.impact(&starts);
         let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
         let mut event = None;
@@ -762,6 +768,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         let (mut s, mut c) = (starts, changed);
         s.extend(sys_starts);
         c.extend(sys_changed);
+        unread.note(&mut c);
         (s, c)
     };
     let actions = if cli.brief { Default::default() } else { actions::find(&rep, &changed, &touched)? };

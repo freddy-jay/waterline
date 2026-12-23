@@ -939,7 +939,7 @@ impl Report<'_> {
         if let Some(s) = &extra.stacked {
             println!("{}", s.text());
         }
-        let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some(crate::report::QUIET)).collect();
+        let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref().is_some_and(|n| n == crate::report::QUIET || n.starts_with(crate::members::UNREAD))).collect();
         let asked_on = |it: &Item| self.asked_on(copy, it);
         let reaches = |it: &Item| asked_on(it) != (0, 0) || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
@@ -1030,7 +1030,7 @@ impl Report<'_> {
                 println!("  {}  {}", self.label(it), self.d(&format!("{at}  {why}")));
             }
             for c in quiet {
-                println!("  {}  {}", self.short(&c.file), self.d(crate::report::QUIET));
+                println!("  {}  {}", self.short(&c.file), self.d(c.note.as_deref().unwrap_or_default()));
             }
         }
         self.text_skipped(skipped);
