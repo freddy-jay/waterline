@@ -37,6 +37,7 @@ mod surfaces;
 mod system;
 mod test_plan;
 mod test_reach;
+mod texts;
 mod translations;
 mod whole;
 
@@ -468,8 +469,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => Default::default(),
     };
 
-    // A changed dictionary that nothing imports is loaded at run time: the review still matches its keys.
-    let loose = if cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
+    // A changed dictionary that nothing imports is loaded at run time: the review and the brief still match its keys.
+    let loose = if hook.is_some() || cli.brief || cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
     if !loose.is_empty() {
         for f in loose {
             built.add_loose(f);
@@ -499,8 +500,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let base = diff_arg.unwrap_or_default();
         let (starts, changed, skipped) = from_diff(&touched, &built, &engine);
         let impact = engine.impact(&starts);
+        let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
         let mut event = None;
-        if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact, &base)? {
+        if let Some((e, text)) = hook::speak(&root, action, &input, &rep, &changed, &skipped, &impact, &apart, &base)? {
             event = Some(e);
             said.push(text);
         }
@@ -770,8 +772,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
-        let impact = engine.impact(&starts);
-        rep.brief(&changed, &impact, diff_arg.as_deref());
+        rep.brief(&texts::apart(&rep, &touched, &starts, &changed, since.as_deref()), diff_arg.as_deref());
         return Ok(ExitCode::SUCCESS);
     }
     let impact = if changed.is_empty() { waterline_core::Impact::default() } else { engine.impact(&starts) };

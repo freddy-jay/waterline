@@ -199,6 +199,17 @@ With `--diff` (or `--review` alone), the keys that were added, removed or got an
 - **Changed copy to verify by hand** lists the keys no call on a screen may ask for. It is not proof that a key is
   unused: `t(key)` may ask for any key, so the list also counts those calls and names the first.
 
+`--brief` and the agent hook count changed texts apart from the code changed with them, so a new text alone is never
+broad:
+
+```text
+Waterline · vs origin/main · 3 texts changed · asked for on 1 screen: /contacts · 2 changed keys not matched to a screen for certain
+```
+
+A screen counts there only when a call names the key; everything above that is not certain is in the second count. A
+key changed in several languages is one text. Without `[translations]`, a changed JSON file that is broad on its own
+gets a line that names the setting (in the hook, once per session).
+
 The file's reach under “What could change” stays as wide as before. A dictionary that nothing imports by name
 (``import(`./messages/${locale}.json`)``) is matched too. A call inside your own wrapper takes a key known only at run
 time: add the wrapper to `functions`. Components such as `<Trans i18nKey>` and dictionaries in code files are not
@@ -223,7 +234,8 @@ is not known. When no screen has it, the line says so: opening the screen does n
 
 ### Output for agents
 
-- `--brief` summarizes counts, screens and shared layouts in at most three lines. On its own it checks the branch
+- `--brief` summarizes counts, screens and shared layouts in at most three lines, and adds one for
+  [changed translations](#changed-translations). On its own it checks the branch
   and names the base on the first line (`Waterline ⚠ · vs origin/main · 3 files changed · 20 screens draw it`); a
   broad change says so on that line too. It can stay silent when nothing reaches a screen.
 - `--review --json` includes `changed`, `verify`, `verify_same`, `uncovered` and `skipped`. Add `--all` for
@@ -1201,7 +1213,7 @@ names may ask you to review them again.
 | Session start | A short guide. Waterline reads recently active worktrees in the background, newest first. |
 | Before editing | Up to three lines on declarations another worktree changes or uses directly, including direct dependencies of the edited file. A Codex `apply_patch` counts for every file it adds or updates; one patch says at most four parts. |
 | First edit of a route | The route's `--screen` view. |
-| Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
+| Before committing | A warning when a layout wraps every screen or a change draws on at least a quarter of the screens. Texts in a dictionary of [`[translations]`](#changed-translations) do not count toward it. With a feature map, the hook also flags new forbidden dependencies and load-time cycles. |
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |
 
 The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's

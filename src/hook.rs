@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::HookAction;
 use crate::report::{Changed, Report, Skipped};
+use crate::texts::Apart;
 
 pub const SETTINGS: &str = ".claude/settings.local.json";
 
@@ -261,6 +262,8 @@ pub fn speak(
     changed: &[Changed],
     skipped: &[Skipped],
     impact: &Impact,
+    // The same change with its dictionaries counted apart: what is said.
+    apart: &Apart,
     base: &str,
 ) -> Result<Option<(&'static str, String)>> {
     if input["stop_hook_active"] == true {
@@ -274,7 +277,7 @@ pub fn speak(
         serde_json::to_string_pretty(&rep.impact_value(changed, skipped, impact))?,
     )?;
     let last = state.join("last");
-    let Some((brief, broad)) = rep.brief_text(changed, impact, Some(base)) else {
+    let Some((brief, broad)) = rep.brief_text(apart, Some(base)) else {
         let _ = std::fs::remove_file(&last); // the next result is new again
         return Ok(None);
     };
@@ -289,7 +292,11 @@ pub fn speak(
         return Ok(None);
     }
     std::fs::write(&last, &key)?;
-    Ok(Some((event, format!("{brief}\nFull report: {}", report.display()))))
+    let hint = match &apart.hint {
+        Some(h) if first_time(root, input, h)? => format!("\n{h}"),
+        _ => String::new(),
+    };
+    Ok(Some((event, format!("{brief}{hint}\nFull report: {}", report.display()))))
 }
 
 /// Said once: false when `text` is what `name` said last time.

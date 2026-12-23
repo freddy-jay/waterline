@@ -232,3 +232,102 @@ fn a_changed_store_action_and_a_changed_key_each_get_their_screen() {
     assert_eq!(urls.into_iter().collect::<Vec<_>>(), ["/contacts", "/edit"], "{s}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Twelve screens, each with its own text, all through `strings.ts`.
+fn twelve(tag: &str, config: &str) -> PathBuf {
+    let bodies: Vec<(String, String)> = (0..12).map(|i| (format!("page{i}"), format!("t('page{i}')"))).collect();
+    let screens: Vec<(&str, &str)> = bodies.iter().map(|(n, b)| (n.as_str(), b.as_str())).collect();
+    app(tag, config, &screens, &[("locales/en.json", &dictionary(&[])), ("locales/it.json", &dictionary(&[]))])
+}
+
+fn dictionary(changed: &[(&str, &str)]) -> String {
+    let mut d: serde_json::Map<String, Value> = (0..12).map(|i| (format!("page{i}"), json!(format!("Page {i}")))).collect();
+    d.extend(changed.iter().map(|(k, v)| (k.to_string(), json!(v))));
+    Value::Object(d).to_string()
+}
+
+/// What a hook tells the agent; empty when it is quiet.
+fn hook(dir: &Path, action: &str, session: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .args(["hook", action])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({ "session_id": session, "tool_input": { "command": "git commit -m x" } });
+    c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert!(out.status.success());
+    if out.stdout.is_empty() {
+        return String::new();
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_brief_counts_the_screens_that_ask_for_a_changed_text() {
+    let dir = twelve("brief", CONFIG);
+    let brief = || text(&dir, &["--brief", "--diff", "HEAD"]);
+    put(&dir, "locales/en.json", &dictionary(&[("page3", "New")]));
+    assert_eq!(brief(), "Waterline · vs HEAD · 1 text changed · asked for on 1 screen: /page3\n");
+    // The commit hook has nothing broad to warn of; the finish summary says the same as the brief.
+    assert_eq!(hook(&dir, "commit", "a"), "");
+    let stop = hook(&dir, "stop", "a");
+    assert!(stop.starts_with("Waterline · vs main · 1 text changed · asked for on 1 screen: /page3\nFull report: "), "{stop}");
+    // The same key in another language is the same text.
+    put(&dir, "locales/it.json", &dictionary(&[("page3", "Nuovo")]));
+    assert_eq!(brief(), "Waterline · vs HEAD · 1 text changed · asked for on 1 screen: /page3\n");
+    // Keys that no call names are said, not counted as every screen.
+    put(&dir, "locales/en.json", &dictionary(&[("page3", "New"), ("spare", "x"), ("other", "y")]));
+    assert_eq!(brief(), "Waterline · vs HEAD · 3 texts changed · asked for on 1 screen: /page3 · 2 changed keys not matched to a screen for certain\n");
+    // Another order of the same texts changes none.
+    put(&dir, "locales/en.json", &format!("\n{}", dictionary(&[])));
+    put(&dir, "locales/it.json", &dictionary(&[]));
+    assert_eq!(brief(), "");
+    // Too many to match: said, still not broad.
+    let many: Vec<String> = (0..60).map(|i| format!("k{i}")).collect();
+    put(&dir, "locales/en.json", &dictionary(&many.iter().map(|k| (k.as_str(), "x")).collect::<Vec<_>>()));
+    assert_eq!(brief(), "Waterline · vs HEAD · locales/en.json: 60 keys changed, more than the 50 matched one by one\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_brief_keeps_the_reach_of_code_changed_with_a_text() {
+    let dir = twelve("brief-code", CONFIG);
+    put(&dir, "locales/en.json", &dictionary(&[("page3", "New")]));
+    let page = std::fs::read_to_string(dir.join("app/page5.tsx")).unwrap();
+    put(&dir, "app/page5.tsx", &page.replace("<Text>", "<Text bold>"));
+    let brief = text(&dir, &["--brief", "--diff", "HEAD"]);
+    assert_eq!(
+        brief,
+        "Waterline · vs HEAD · 1 file changed · 1 screen draws it\n/page5\nNo shared layouts draw it.\n1 text changed · asked for on 1 screen: /page3\n"
+    );
+    // Broad code still is, and the commit hook still warns.
+    put(&dir, "strings.ts", &STRINGS.replace("return en[k]", "return en[k] ?? k"));
+    let brief = text(&dir, &["--brief", "--diff", "HEAD"]);
+    assert!(brief.starts_with("Waterline ⚠ · vs HEAD · 2 files changed · 12 screens draw it · broad"), "{brief}");
+    assert!(hook(&dir, "commit", "a").starts_with("Waterline ⚠ · vs main · 2 files changed"));
+    // A dictionary named by hand: what does it reach?
+    assert!(text(&dir, &["--brief", "locales/en.json"]).starts_with("Waterline ⚠ · 1 file changed · 12 screens draw it"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_broad_json_file_names_the_setting_once() {
+    let dir = twelve("brief-hint", "");
+    put(&dir, "locales/en.json", &dictionary(&[("page3", "New")]));
+    let brief = text(&dir, &["--brief", "--diff", "HEAD"]);
+    assert!(brief.starts_with("Waterline ⚠ · vs HEAD · 1 file changed · 12 screens draw it · broad"), "{brief}");
+    assert_eq!(brief.matches("set [translations] in waterline.toml").count(), 1, "{brief}");
+    assert!(hook(&dir, "commit", "a").contains("If locales/en.json holds translations"));
+    // The next summary of the session does not say it again.
+    let page = std::fs::read_to_string(dir.join("app/page5.tsx")).unwrap();
+    put(&dir, "app/page5.tsx", &page.replace("<Text>", "<Text bold>"));
+    let next = hook(&dir, "commit", "a");
+    assert!(next.starts_with("Waterline ⚠") && !next.contains("[translations]"), "{next}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

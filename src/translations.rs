@@ -93,7 +93,7 @@ fn stem(path: &str) -> &str {
 }
 
 /// The language of a configured dictionary, wherever it is: its stem, else its directory.
-fn dictionary_language(path: &str) -> Option<String> {
+pub fn dictionary_language(path: &str) -> Option<String> {
     code(stem(path)).or_else(|| code(path.rsplit('/').nth(1)?))
 }
 
@@ -381,6 +381,11 @@ pub struct Key {
 }
 
 impl Key {
+    /// The screens with a call that names it, and may not mean another key.
+    pub fn named_on(&self) -> impl Iterator<Item = u32> {
+        self.shows.iter().filter(|s| s.sure == Sure::Literal).map(|s| s.screen)
+    }
+
     /// The best places to see it on a platform: calls that name it before calls that may, drawn at once before drawn
     /// on an event.
     pub fn on(&self, platform: &str) -> Vec<&Show> {
@@ -551,6 +556,11 @@ fn dictionaries(rep: &Report, rules: &Rules, touched: &Touched) -> Vec<(String, 
 impl Copy {
     pub fn of(&self, file: &str) -> Option<&Dictionary> {
         self.0.get(file)
+    }
+
+    /// The changed dictionaries that `[translations]` names.
+    pub fn configured<'c>(&'c self, rep: &'c Report) -> impl Iterator<Item = (&'c String, &'c Dictionary)> {
+        self.0.iter().filter(|(f, _)| rep.cfg.translations.as_ref().is_some_and(|r| r.is_dictionary(f)))
     }
 
     /// Some changed copy is not known to show on a screen.
