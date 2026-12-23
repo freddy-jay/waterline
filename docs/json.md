@@ -380,8 +380,9 @@ not in the locale file), `declaration`, `file`, `line`
 
 - `ok`: every journey connects (the exit code is 2 when not)
 - `journeys[]`: `persona`, `name`, `ok`, `steps[]`: `id`, `edge` (the edge from the step before, or null for the first
-  step and a broken one), `problem` (null, `names no screen or popup`, `names <n> popups: ...` or
-  `no edge from <id>`)
+  step and a broken one), `problem` (null, `names no screen or popup`, `names <n> popups: ...`,
+  `no edge from <id>`, or for a popup kind with nothing in `[surfaces]`, `no notices are configured; ...` or
+  `no <kind> is configured; ...`)
 
 ## Covers: `waterline --covers FILE`
 

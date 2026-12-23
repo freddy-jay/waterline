@@ -1065,7 +1065,8 @@ Write the main flows down once and check them on every change. A journeys file (
 
 `waterline --journeys` fails with exit code 2 when a step names no screen or popup (or several), or when no edge leads to a step
 from the one before (see [Which control opens what](#which-control-opens-what)). So a change that removes the button
-or the route breaks the check, not the user. Each step that connects shows the control that makes it.
+or the route breaks the check, not the user. Each step that connects shows the control that makes it. A step of a kind
+that `[surfaces]` names nothing for, such as `notice:` with no `notices`, says so.
 
 ```text
 BROKEN Finish a workout  (lifter)
