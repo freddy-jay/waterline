@@ -84,6 +84,11 @@ pub struct Decl {
     pub navigates: Vec<(&'static str, crate::surfaces::triggers::Target)>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
     pub moves: Vec<(u32, crate::surfaces::triggers::Move)>,
+    /// What calling it does that may open a popup elsewhere, and what the functions in the object it gives do, by field
+    /// (`surfaces::far`).
+    pub does: Vec<(String, crate::surfaces::triggers::Target)>,
+    /// The popups it shows while a store's field, or its own state when it is a hook, holds a value.
+    pub shown: Vec<crate::surfaces::far::Shown>,
     /// Every declaration of the name is a type alias or an interface (`type Props`, `interface Props`): nothing of it
     /// runs or draws. A name that is also a value (`const Size` and `type Size`) is not.
     pub ty: bool,
@@ -817,8 +822,8 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     trig.visit_program(program);
     for (pos, m) in trig.moves() {
         // Only an import can name a function of another file.
-        if let crate::surfaces::triggers::Target::Made(name) = &m.to
-            && !b.m.bindings.contains_key(name.split('.').next().unwrap_or(name))
+        if let crate::surfaces::triggers::Target::Made(name, _) = &m.to
+            && !imported(&b.m, name)
         {
             continue;
         }
@@ -831,6 +836,19 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
         d.returns = trig.paths(&d.name);
         d.field_paths = trig.field_paths(&d.name);
         d.navigates = trig.navigates(&d.name);
+        d.does = trig.does(&d.name);
+    }
+    for d in 0..b.m.decls.len() {
+        let mut does = std::mem::take(&mut b.m.decls[d].does);
+        does.retain(|(_, to)| !matches!(to, crate::surfaces::triggers::Target::Made(name, _) if !imported(&b.m, name)));
+        b.m.decls[d].does = does;
+    }
+    for (pos, s) in trig.far_shown() {
+        for d in owners(pos) {
+            if !s.of.is_empty() || crate::surfaces::far::is_hook(&b.m.decls[d].name) {
+                b.m.decls[d].shown.push(s.clone());
+            }
+        }
     }
     for (name, inner) in crate::surfaces::wrappers::wrappers(program) {
         if let Some(&d) = b.m.decl_index.get(&name) {
@@ -903,6 +921,11 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
         d.moves.dedup();
     }
     b.m
+}
+
+/// Whether a name, or the object it is a field of, is imported.
+fn imported(m: &Module, name: &str) -> bool {
+    m.bindings.contains_key(name.split('.').next().unwrap_or(name))
 }
 
 /// `onPress`, `onChange`, ...: a prop or key that names an event handler.

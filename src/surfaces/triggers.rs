@@ -14,6 +14,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
+use super::far::{self, Far, Shown as FarShown};
 use super::fields;
 use super::items::{self, Held};
 use super::scope::{Locals, Scope};
@@ -44,7 +45,13 @@ pub enum Target {
     Returned(String),
     /// Wherever a function of another file navigates, by its name as called (`resumeOrder`, `orders.resume`). The graph
     /// puts the function's own navigations in its place.
-    Made(String),
+    /// It also opens the popups that the function does, through a store (see `far`). The value is its first argument.
+    Made(String, Value),
+    /// Calls a function in a field of what a hook or a store gives: (`useSizeSheet`, `openSize`, its first argument).
+    Field(String, String, Value),
+    /// Gives a field of a store a value: (`useAsk`, `text`, the value). With no store, a state of the hook that holds the
+    /// code, by its setter.
+    Set(String, String, Value),
     /// A component the file shows by state, with its `title`.
     Component(String, Option<String>),
     /// A call that may open a popup: (callee as written, title).
@@ -67,6 +74,8 @@ pub type Element = (String, Option<String>);
 
 /// A component shown by state.
 struct Show {
+    /// Where the condition is written.
+    pos: u32,
     of: Element,
     when: Cond,
     how: Shown,
@@ -83,19 +92,32 @@ enum Shown {
     Instead,
 }
 
-/// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens. No `Made` is left.
+/// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens. No `Made`, `Field` or
+/// `Set` is left.
 #[derive(Debug, Clone)]
 pub struct Edge {
     pub line: u32,
+    /// The declaration whose code names the popup, when it is not the one that makes the move.
+    pub shown_in: Option<u32>,
     pub mv: Move,
     pub screens: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Value {
+/// What a state, a field or a function is given.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Value {
     Off,
     On,
     Lit(String),
+    /// The first argument of the function that holds the code.
+    Arg,
+}
+
+impl Value {
+    /// The value once the function's first argument is known.
+    pub fn with(&self, arg: &Value) -> Value {
+        if *self == Value::Arg { arg.clone() } else { self.clone() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +125,24 @@ enum Act {
     Nav(&'static str, Target),
     Call(String, Option<String>),
     Set(String, Value),
-    Fn(String),
+    /// A call of a function by name, with its first argument.
+    Fn(String, Value),
+    /// A field of a store given a value.
+    Store(String, String, Value),
+    /// An action of a store called: `useAsk.getState().ask('x')`.
+    Action(String, String, Value),
+}
+
+impl Act {
+    fn with(&self, arg: &Value) -> Act {
+        match self {
+            Act::Set(s, v) => Act::Set(s.clone(), v.with(arg)),
+            Act::Fn(n, v) => Act::Fn(n.clone(), v.with(arg)),
+            Act::Store(o, f, v) => Act::Store(o.clone(), f.clone(), v.with(arg)),
+            Act::Action(o, f, v) => Act::Action(o.clone(), f.clone(), v.with(arg)),
+            a => a.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +200,17 @@ pub struct Triggers {
     conds: HashMap<String, Cond>,
     /// Components shown by state.
     shows: Vec<Show>,
+    /// Names taken from a hook or a store: `const { openSize } = useSizeSheet()`.
+    far: Locals<Far>,
+    far_names: HashSet<String>,
+    /// Where the object starts that a hook returns, or that holds a store's fields, and whose it is.
+    givers: HashMap<u32, String>,
+    /// What the functions in those objects do: (hook or store, field).
+    gives: HashMap<(String, String), Vec<(u32, Act)>>,
+    /// The stores around the code being read, each with the name of its `set`.
+    stores: Vec<(String, String)>,
+    /// The first parameter of the named functions around the code being read, innermost last.
+    params: Vec<Option<String>>,
     /// Navigations whose receiver does not look like a router (`parts.push('/')`): a `/` there is a separator.
     unsure: HashSet<u32>,
     /// Every navigation and call, to keep the ones no handler makes.
@@ -430,6 +480,32 @@ fn value_of(e: Option<&Expression>) -> Value {
     }
 }
 
+/// When the code after `if (...) return` runs: `!open`, `item == null`, `kind !== 'add'`, or the first of them.
+fn cond_unless(e: &Expression) -> Option<Cond> {
+    match e.without_parentheses() {
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => cond_of(&u.argument),
+        Expression::BinaryExpression(b) => {
+            let Expression::Identifier(v) = b.left.without_parentheses() else { return None };
+            let (v, text) = (v.name.to_string(), static_string(&b.right));
+            match b.operator {
+                BinaryOperator::StrictInequality | BinaryOperator::Inequality => text.map(|s| Cond::Eq(v, s)),
+                BinaryOperator::StrictEquality | BinaryOperator::Equality => (value_of(Some(&b.right)) == Value::Off).then_some(Cond::Var(v)),
+                _ => None,
+            }
+        }
+        Expression::LogicalExpression(l) if l.operator == LogicalOperator::Or => cond_unless(&l.left).or_else(|| cond_unless(&l.right)),
+        _ => None,
+    }
+}
+
+fn returns(st: &Statement) -> bool {
+    match st {
+        Statement::ReturnStatement(_) => true,
+        Statement::BlockStatement(b) => b.body.last().is_some_and(returns),
+        _ => false,
+    }
+}
+
 /// The name and the title of an element.
 fn jsx_name(e: &Expression, titles: &Titles) -> Option<Element> {
     match e.without_parentheses() {
@@ -533,7 +609,7 @@ impl Triggers {
     pub fn navigates(&self, name: &str) -> Vec<(&'static str, Target)> {
         let mut flat = Vec::new();
         if let Some(acts) = self.named.get(name) {
-            self.flatten(acts, &mut HashSet::from([name.to_string()]), &mut flat);
+            self.flatten(acts, &Value::On, &mut HashSet::from([name.to_string()]), &mut flat);
         }
         let mut out: Vec<(&'static str, Target)> = Vec::new();
         for (at, a) in flat {
@@ -568,6 +644,123 @@ impl Triggers {
         shows.collect()
     }
 
+    /// The field of a hook or a store that a name stands for: `openSize`, or `size.open` for `const size = useSizeSheet()`.
+    fn far<'s>(&'s self, pos: u32, name: &'s str) -> Option<(&'s str, &'s str)> {
+        let (head, rest) = name.split_once('.').unwrap_or((name, ""));
+        // Most names are not: told apart without making a key.
+        if !self.far_names.contains(head) {
+            return None;
+        }
+        let f = self.scope.find(&self.far, pos, head)?;
+        match (f.field.as_str(), rest) {
+            ("", "") => None,
+            ("", field) | (field, "") => Some((&f.of, field)),
+            _ => None,
+        }
+    }
+
+    /// The target of an act that another function may turn into a popup.
+    fn elsewhere(&self, at: u32, a: &Act) -> Option<Target> {
+        match a {
+            Act::Store(of, field, v) => Some(Target::Set(of.clone(), field.clone(), v.clone())),
+            Act::Action(of, field, v) => Some(Target::Field(of.clone(), field.clone(), v.clone())),
+            Act::Set(name, v) | Act::Fn(name, v) => {
+                self.far(at, name).map(|(of, field)| Target::Field(of.to_string(), field.to_string(), v.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What calling a declaration does for `far`, under an empty name, and what each function in the object it gives does.
+    pub fn does(&self, name: &str) -> Vec<(String, Target)> {
+        let mut out = Vec::new();
+        let mut add = |field: &str, acts: &[(u32, Act)]| {
+            let mut flat = Vec::new();
+            self.flatten(acts, &Value::Arg, &mut HashSet::from([name.to_string()]), &mut flat);
+            for (at, a) in flat {
+                let to = self.elsewhere(at, &a).or_else(|| match a {
+                    Act::Set(s, v) | Act::Fn(s, v) if self.is_state(&s) => Some(Target::Set(String::new(), s, v)),
+                    Act::Fn(f, v) => Some(Target::Made(f, v)),
+                    _ => None,
+                });
+                out.extend(to.map(|to| (field.to_string(), to)));
+            }
+        };
+        // Not a hook or a component: calling one draws.
+        if !far::is_hook(name) && !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            self.named.get(name).into_iter().for_each(|acts| add("", acts));
+        }
+        for ((_, field), acts) in self.gives.iter().filter(|((of, _), _)| of == name) {
+            add(field, acts);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The popups shown by a store's field or by a state, each with where: a state matters only in a hook.
+    pub fn far_shown(&self) -> Vec<(u32, FarShown)> {
+        let mut out = Vec::new();
+        for s in &self.shows {
+            let mut c = &s.when;
+            for _ in 0..4 {
+                let (var, want) = match c {
+                    Cond::Var(var) => (var, None),
+                    Cond::Eq(var, lit) => (var, Some(lit)),
+                };
+                let shown = |of: &str, field: &str, lit: Option<&String>| FarShown {
+                    of: of.to_string(),
+                    field: field.to_string(),
+                    lit: lit.cloned(),
+                    element: s.of.clone(),
+                };
+                if let Some((of, field)) = self.far(s.pos, var) {
+                    let lit = self.scope.find(&self.far, s.pos, var).and_then(|f| f.lit.as_ref());
+                    out.push((s.pos, shown(of, field, want.or(lit))));
+                    break;
+                }
+                if let Some(setter) = self.states.get(var) {
+                    out.push((s.pos, shown("", setter, want)));
+                    break;
+                }
+                match (want, self.conds.get(var)) {
+                    (None, Some(of)) => c = of,
+                    _ => break,
+                }
+            }
+        }
+        out
+    }
+
+    fn is_state(&self, setter: &str) -> bool {
+        self.states.values().any(|s| s == setter)
+    }
+
+    fn value(&self, e: Option<&Expression>) -> Value {
+        if let Some(Expression::Identifier(i)) = e.map(|e| e.without_parentheses())
+            && self.params.last().is_some_and(|p| p.as_deref() == Some(i.name.as_str()))
+        {
+            return Value::Arg;
+        }
+        value_of(e)
+    }
+
+    /// What a function does, its first parameter known by name.
+    fn body<F: FnOnce(&mut Self)>(&mut self, param: Option<String>, f: F) -> Vec<(u32, Act)> {
+        self.params.push(param);
+        let acts = self.collect(f);
+        self.params.pop();
+        acts
+    }
+
+    /// What a value in an object that a hook or a store gives does when it is called: a function, or the name of one.
+    fn give(&mut self, at: u32, e: &Expression) -> Vec<(u32, Act)> {
+        match e.without_parentheses() {
+            Expression::Identifier(id) => vec![(at, Act::Fn(id.name.to_string(), Value::Arg))],
+            _ => self.body(far::param_of(e), |s| s.visit_expression(e)),
+        }
+    }
+
     fn hold(&mut self, at: u32, fields: Vec<(String, &Expression)>) {
         for (name, e) in fields {
             let to = paths_of(e);
@@ -584,19 +777,22 @@ impl Triggers {
     }
 
     /// What a list of acts does in the end, through the named functions it calls. A function of another file stays.
-    fn flatten(&self, acts: &[(u32, Act)], seen: &mut HashSet<String>, out: &mut Vec<(u32, Act)>) {
+    /// `arg` is what the function that holds the acts is given.
+    fn flatten(&self, acts: &[(u32, Act)], arg: &Value, seen: &mut HashSet<String>, out: &mut Vec<(u32, Act)>) {
         for (pos, a) in acts {
-            match a {
-                Act::Fn(name) => {
-                    if seen.insert(name.clone()) {
-                        match self.named.get(name) {
-                            Some(inner) => self.flatten(inner, seen, out),
-                            None => out.push((*pos, a.clone())),
-                        }
+            if let Act::Fn(name, v) = a {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                if let Some(inner) = self.named.get(name) {
+                    self.flatten(inner, &v.with(arg), seen, out);
+                    // The name may also be one that a hook of this file gives.
+                    if self.far(*pos, name).is_none() {
+                        continue;
                     }
                 }
-                a => out.push((*pos, a.clone())),
             }
+            out.push((*pos, a.with(arg)));
         }
     }
 
@@ -634,8 +830,11 @@ impl Triggers {
         let mut used: HashSet<u32> = HashSet::new();
         for Handler { pos, trigger, acts, inside } in self.handlers.iter().chain(&self.item_handlers()) {
             let mut flat = Vec::new();
-            self.flatten(acts, &mut HashSet::new(), &mut flat);
+            self.flatten(acts, &Value::On, &mut HashSet::new(), &mut flat);
             for (at, a) in flat {
+                if let Some(to) = self.elsewhere(at, &a) {
+                    out.push((*pos, Move { via: "opens", to, trigger: Some(trigger.clone()), inside: inside.clone() }));
+                }
                 let mut shown = |setter: &str, v: &Value| {
                     for s in self.shown_by(setter, v) {
                         used.insert(at);
@@ -654,21 +853,26 @@ impl Triggers {
                     Act::Nav(via, to) => self.arrive(at, to).into_iter().map(|to| (via, to)).collect(),
                     Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
                     // `onSelect={setItem}`: the setter itself is the handler, and gets a value.
-                    Act::Fn(name) if self.states.values().any(|s| *s == name) => {
-                        shown(&name, &Value::On);
+                    Act::Fn(name, v) if self.is_state(&name) => {
+                        if v != Value::Off {
+                            shown(&name, &v);
+                        }
                         continue;
                     }
-                    Act::Fn(name) => vec![("push", Target::Made(name))],
+                    Act::Fn(name, v) => vec![("push", Target::Made(name, v))],
                     Act::Set(setter, v) => {
                         if v != Value::Off {
                             shown(&setter, &v);
                         }
                         continue;
                     }
+                    Act::Store(..) | Act::Action(..) => continue,
                 };
                 for (via, to) in to {
                     used.insert(at);
-                    out.push((*pos, Move { via, to, trigger: Some(trigger.clone()), inside: vec![] }));
+                    // What a call opens may be the popup that the control is in.
+                    let inside = if matches!(to, Target::Made(..)) { inside.clone() } else { vec![] };
+                    out.push((*pos, Move { via, to, trigger: Some(trigger.clone()), inside }));
                 }
             }
         }
@@ -693,13 +897,43 @@ impl<'a> Visit<'a> for Triggers {
         walk::walk_program(self, it);
     }
 
+    fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
+        let Some(of) = self.givers.get(&it.span.start).cloned() else { return walk::walk_array_expression(self, it) };
+        for (i, x) in it.elements.iter().enumerate() {
+            match x.as_expression() {
+                Some(e) => {
+                    let own = self.give(e.span().start, e);
+                    self.gives.insert((of.clone(), i.to_string()), own);
+                }
+                None => self.visit_array_expression_element(x),
+            }
+        }
+    }
+
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         let mut acts = Vec::new();
+        let giver = self.givers.get(&it.span.start).cloned();
         for p in &it.properties {
+            if let Some(of) = &giver {
+                let (key, own) = match p {
+                    ObjectPropertyKind::ObjectProperty(p) => (&p.key, self.give(p.span.start, &p.value)),
+                    ObjectPropertyKind::MethodProperty(p) => {
+                        (&p.key, self.body(far::param(&p.value.params), |s| s.visit_object_method_property(p)))
+                    }
+                    p => {
+                        self.visit_object_property_kind(p);
+                        continue;
+                    }
+                };
+                if let Some(key) = key.static_name().and_then(|k| k.as_str().map(String::from)) {
+                    self.gives.insert((of.clone(), key), own);
+                }
+                continue;
+            }
             let own = match p {
                 ObjectPropertyKind::ObjectProperty(p) if items::is_handler(&p.key) => {
                     if let Expression::Identifier(id) = p.value.without_parentheses() {
-                        acts.push((p.span.start, Act::Fn(id.name.to_string())));
+                        acts.push((p.span.start, Act::Fn(id.name.to_string(), Value::On)));
                         continue;
                     }
                     self.collect(|s| s.visit_expression(&p.value))
@@ -727,7 +961,10 @@ impl<'a> Visit<'a> for Triggers {
         match &it.id {
             Some(id) => {
                 let name = id.name.to_string();
-                let acts = self.collect(|s| walk::walk_function(s, it, flags));
+                if let Some(at) = it.body.as_ref().filter(|_| far::is_hook(&name)).and_then(|b| far::returned(b)) {
+                    self.givers.insert(at, name.clone());
+                }
+                let acts = self.body(far::param(&it.params), |s| walk::walk_function(s, it, flags));
                 if let Some(b) = &it.body {
                     self.returned(&name, Returns::of_body(b));
                 }
@@ -755,7 +992,49 @@ impl<'a> Visit<'a> for Triggers {
         walk::walk_ts_enum_declaration(self, it);
     }
 
+    /// `if (!open) return null; return <FinishSheet />;`
+    fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
+        let mut when = Vec::new();
+        for st in &it.statements {
+            match st {
+                Statement::IfStatement(i) if i.alternate.is_none() && returns(&i.consequent) => {
+                    when.extend(cond_unless(&i.test).map(|c| (i.span.start, c)));
+                }
+                Statement::ReturnStatement(_) => {
+                    if let Some(of) = returned_element(st, &self.titles) {
+                        let shows = when.drain(..).map(|(pos, when)| Show { pos, of: of.clone(), when, how: Shown::Instead });
+                        self.shows.extend(shows);
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        walk::walk_function_body(self, it);
+    }
+
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let Some(init) = &it.init {
+            for (name, far) in far::names(&it.id, init) {
+                self.far.insert(self.scope.key(it.span.start, &name), far);
+                self.far_names.insert(name);
+            }
+            if let BindingPattern::BindingIdentifier(id) = &it.id {
+                let name = id.name.to_string();
+                if let Some((at, set)) = far::store(init) {
+                    self.givers.insert(at, name.clone());
+                    self.stores.push((name, set.unwrap_or_default()));
+                    walk::walk_variable_declarator(self, it);
+                    self.stores.pop();
+                    return;
+                }
+                if far::is_hook(&name)
+                    && let Some(at) = far::given(init)
+                {
+                    self.givers.insert(at, name);
+                }
+            }
+        }
         if let (BindingPattern::ArrayPattern(p), Some(init)) = (&it.id, &it.init)
             && let Expression::CallExpression(c) = init.without_parentheses()
             && crate::surfaces::scan::callee(&c.callee).is_some_and(|n| n == "useState" || n == "React.useState")
@@ -797,7 +1076,7 @@ impl<'a> Visit<'a> for Triggers {
                 matches!(f.without_parentheses(), Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
             }) {
                 let name = id.name.to_string();
-                let acts = self.collect(|s| s.visit_expression(f));
+                let acts = self.body(far::param_of(f), |s| s.visit_expression(f));
                 self.returned(&name, Returns::of(f));
                 self.named.entry(name).or_default().extend(acts);
                 if let Some(init) = &it.init
@@ -818,9 +1097,23 @@ impl<'a> Visit<'a> for Triggers {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let pos = it.span.start;
+        let given = self.value(it.arguments.first().and_then(|a| a.as_expression()));
+        if let Some((store, action)) = far::action(&it.callee) {
+            self.act(pos, Act::Action(store, action, given.clone()));
+        }
         if let Some(name) = crate::surfaces::scan::callee(&it.callee).map(|n| self.methods.get(&n).cloned().unwrap_or(n)) {
             let first = it.arguments.first().and_then(|a| a.as_expression());
             let method = name.rsplit('.').next().unwrap_or("");
+            let store = match name.strip_suffix(".setState") {
+                Some(store) => Some(store.to_string()),
+                None => self.stores.last().filter(|(_, set)| *set == name).map(|(store, _)| store.clone()),
+            };
+            if let (Some(store), Some(e)) = (store, first) {
+                for (field, e) in far::written(e) {
+                    let v = self.value(Some(e));
+                    self.act(pos, Act::Store(store.clone(), field, v));
+                }
+            }
             let nav = match method {
                 "push" | "navigate" | "dismissTo" => Some("push"),
                 "replace" => Some("replace"),
@@ -839,13 +1132,13 @@ impl<'a> Visit<'a> for Triggers {
                 }
             }
             if is_setter(&name) && !name.contains('.') {
-                self.act(pos, Act::Set(name.clone(), value_of(first)));
+                self.act(pos, Act::Set(name.clone(), given));
             } else if !written && !SKIP.contains(&name.as_str()) {
                 let title = self.titles.call(first);
                 if title.is_some() || name.contains('.') {
                     self.act(pos, Act::Call(name.clone(), title));
                 }
-                self.act(pos, Act::Fn(name));
+                self.act(pos, Act::Fn(name, given));
             }
         }
         walk::walk_call_expression(self, it);
@@ -855,7 +1148,7 @@ impl<'a> Visit<'a> for Triggers {
         if it.operator == LogicalOperator::And
             && let (Some(of), Some(when)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
         {
-            self.shows.push(Show { of, when, how: Shown::Beside(it.right.span()) });
+            self.shows.push(Show { pos: it.span.start, of, when, how: Shown::Beside(it.right.span()) });
         }
         walk::walk_logical_expression(self, it);
     }
@@ -863,7 +1156,7 @@ impl<'a> Visit<'a> for Triggers {
     /// `if (open) return <FinishSheet />;`
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         if let (Some(of), Some(when)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push(Show { of, when, how: Shown::Instead });
+            self.shows.push(Show { pos: it.span.start, of, when, how: Shown::Instead });
         }
         walk::walk_if_statement(self, it);
     }
@@ -873,7 +1166,7 @@ impl<'a> Visit<'a> for Triggers {
             // `open ? <A /> : null` stands beside the rest, as `open && <A />` does; `open ? <A /> : <B />` takes its place.
             let instead = matches!(it.alternate.without_parentheses(), Expression::JSXElement(_) | Expression::JSXFragment(_));
             let how = if instead { Shown::Instead } else { Shown::Beside(it.consequent.span()) };
-            self.shows.push(Show { of, when, how });
+            self.shows.push(Show { pos: it.span.start, of, when, how });
         }
         walk::walk_conditional_expression(self, it);
     }
@@ -896,7 +1189,9 @@ impl<'a> Visit<'a> for Triggers {
             if is_handler_name(&an) && let Some(e) = attr_expr(a) {
                 // `onPress={finish}` names a function; `onPress={() => ...}` is read in place.
                 if let Expression::Identifier(id) = e.without_parentheses() {
-                    acts.push((a.span.start, Act::Fn(id.name.to_string())));
+                    acts.push((a.span.start, Act::Fn(id.name.to_string(), Value::On)));
+                } else if let Some(name) = fields::dotted(e).filter(|n| self.far(pos, n).is_some()) {
+                    acts.push((a.span.start, Act::Fn(name, Value::On)));
                 } else {
                     acts.extend(self.collect(|s| s.visit_expression(e)));
                 }
@@ -918,7 +1213,7 @@ impl<'a> Visit<'a> for Triggers {
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
                 && let Some(when) = cond_of(e)
             {
-                self.shows.push(Show { of: (n.clone(), self.titles.element(&it.opening_element)), when, how: Shown::Told });
+                self.shows.push(Show { pos, of: (n.clone(), self.titles.element(&it.opening_element)), when, how: Shown::Told });
             }
             if let (Some(_), Some(e)) = (&name, attr_expr(a)) {
                 let held = items::held(e);
@@ -956,7 +1251,7 @@ mod tests {
             .moves()
             .into_iter()
             // `parse` keeps the calls of imported names only, and these sources import nothing.
-            .filter(|(_, m)| !matches!(m.to, Target::Made(_)))
+            .filter(|(_, m)| !matches!(m.to, Target::Made(..)))
             .map(|(_, m)| {
                 let label = m.trigger.map(|t| match t.label {
                     Some(Label::Text(s)) => format!("{} {s:?}", t.element),

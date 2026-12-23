@@ -694,6 +694,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::new();
     let mut wraps: HashMap<u32, String> = HashMap::new();
     let mut moves: Vec<(u32, Vec<(u32, Move)>)> = Vec::new();
+    let mut far: Vec<(u32, &[(String, Target)], &[crate::surfaces::far::Shown])> = Vec::new();
     let mut returns: HashMap<u32, Vec<String>> = HashMap::new();
     let mut navigates: HashMap<u32, Vec<(&'static str, Target)>> = HashMap::new();
     let mut field_paths: HashMap<u32, HashMap<String, Vec<String>>> = HashMap::new();
@@ -759,13 +760,16 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             if !d.moves.is_empty() {
                 moves.push((id, d.moves.clone()));
             }
+            if !d.does.is_empty() || !d.shown.is_empty() {
+                far.push((id, &d.does, &d.shown));
+            }
             if !d.navigates.is_empty() {
                 navigates.insert(id, d.navigates.clone());
             }
             // `router.push(playlistHref(id))`, `router.push(BASKET)`, `resumeOrder()`: the declaration that name is,
             // through this file's import.
             for to in d.moves.iter().map(|(_, mv)| &mv.to).chain(d.navigates.iter().map(|(_, to)| to)) {
-                let (Target::Returned(name) | Target::Made(name)) = to else { continue };
+                let (Target::Returned(name) | Target::Made(name, _)) = to else { continue };
                 let (head, member) = name.split_once('.').map_or((name.as_str(), None), |(h, m)| (h, Some(m)));
                 let Some(bd) = m.bindings.get(head) else { continue };
                 let (wanted, field) = match member {
@@ -773,7 +777,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     m => (bd.imported.as_str(), m),
                 };
                 // `orders.resume()` on an imported object: its functions are not read.
-                if field.is_some() && matches!(to, Target::Made(_)) {
+                if field.is_some() && matches!(to, Target::Made(..)) {
                     continue;
                 }
                 if called.contains_key(&(id, name.clone())) {
@@ -1059,15 +1063,47 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         screens.dedup();
         screens
     };
+    // The declarations that a name in the code of `nd` is, in its own file or imported.
+    let mut meant: HashMap<u32, HashMap<String, Vec<u32>>> = HashMap::new();
+    let mut resolve = |nd: u32, name: &str| -> Vec<u32> {
+        if let Some(found) = meant.get(&nd).and_then(|m| m.get(name)) {
+            return found.clone();
+        }
+        let file = b.file_names[b.node_file[nd as usize] as usize].clone();
+        let m = &mods[file.as_str()];
+        let (head, member) = name.split_once('.').map_or((name, None), |(h, m)| (h, Some(m)));
+        let found: Vec<u32> = match (m.bindings.get(head), member) {
+            // `orders.resume()` on an imported object: its functions are not read.
+            (Some(bd), Some(_)) if bd.imported != "*" => vec![],
+            (Some(bd), member) => b.resolve(&file, &bd.spec).iter().flat_map(|t| b.resolve_name(t, member.unwrap_or(&bd.imported))).collect(),
+            (None, None) if m.has(name) => vec![b.node(&file, name)],
+            _ => vec![],
+        };
+        meant.entry(nd).or_default().insert(name.to_string(), found.clone());
+        found
+    };
+    let mut follow = crate::surfaces::far::Follow::default();
+    for (id, does, shown) in far {
+        follow.add(id, does, shown, &mut resolve);
+    }
     let move_edges: HashMap<u32, Vec<Edge>> = moves
         .into_iter()
         .map(|(nd, ms)| {
             let mut list: Vec<Edge> = Vec::new();
             for (line, mv) in ms {
-                let Target::Made(name) = &mv.to else {
-                    let screens = screens_of(nd, &mv.to);
-                    list.push(Edge { line, mv, screens });
-                    continue;
+                for (at, (name, title)) in follow.popups(nd, &mv.to, &mut resolve) {
+                    let to = Target::Component(name, title);
+                    let mv = Move { via: "opens", to, trigger: mv.trigger.clone(), inside: mv.inside.clone() };
+                    list.push(Edge { line, shown_in: Some(at), mv, screens: vec![] });
+                }
+                let name = match &mv.to {
+                    Target::Made(name, _) => name,
+                    Target::Field(..) | Target::Set(..) => continue,
+                    to => {
+                        let screens = screens_of(nd, to);
+                        list.push(Edge { line, shown_in: None, mv, screens });
+                        continue;
+                    }
                 };
                 // The handler calls an imported function: its navigations, with this control.
                 let from = list.len();
@@ -1076,7 +1112,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                         let mv = Move { via, to: to.clone(), trigger: mv.trigger.clone(), inside: vec![] };
                         // Platform files of one function often go to the same place.
                         if !list[from..].iter().any(|e| e.mv == mv) {
-                            list.push(Edge { line, screens: screens_of(f, to), mv });
+                            list.push(Edge { line, shown_in: None, screens: screens_of(f, to), mv });
                         }
                     }
                 }

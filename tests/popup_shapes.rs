@@ -5,11 +5,18 @@ mod common;
 use common::run_in;
 use std::process::Command;
 
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 20] = [
     ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*","zustand":"*"}}"#),
     ("waterline.toml", "hubs = [\"store/\"]\n[surfaces]\nprimitives = { sheet = [\"Sheet\"] }\n"),
     ("ui/AddSheet.tsx", "import { Sheet } from 'ui-kit';\nexport function AddSheet({ visible }) { return <Sheet visible={visible} />; }\n"),
     ("ui/Button.tsx", "import { Pressable } from 'react-native';\nexport const Button = ({ onPress }) => <Pressable onPress={onPress} />;\nexport const Row = ({ label, onPress }) => <Pressable onPress={onPress}>{label}</Pressable>;\n"),
+    ("ui/Wrapped.tsx", "import { AddSheet } from './AddSheet';\nexport const Prop = ({ visible }) => visible ? <AddSheet /> : null;\nexport function Early({ visible }) { if (!visible) return null; return <AddSheet />; }\n"),
+    ("lib/useAdd.tsx", "import { useCallback, useState } from 'react';\nimport { AddSheet } from '../ui/AddSheet';\nexport function useAdd() {\n  const [open, setOpen] = useState(false);\n  const start = useCallback(() => setOpen(true), []);\n  return { start, toggle: (on) => setOpen(on), set: setOpen, stop: () => setOpen(false), sheet: open ? <AddSheet /> : null };\n}\nexport const useAddPair = () => {\n  const [open, setOpen] = useState(false);\n  return [<AddSheet visible={open} />, () => setOpen(true)];\n};\n"),
+    // Two stores, each with a host that the layout draws: written from outside, and through its own actions.
+    ("store/ask.tsx", "import { create } from 'zustand';\nimport { AddSheet } from '../ui/AddSheet';\nexport const useAsk = create(() => ({ text: null, busy: false }));\nexport const ask = (text) => useAsk.setState({ text });\nexport const work = () => useAsk.setState({ busy: true });\nexport function AskHost() { const text = useAsk((s) => s.text); return text ? <AddSheet /> : null; }\n"),
+    ("store/kinds.ts", "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nexport const useKinds = create()(persist((set) => ({ kind: null, setKind: (kind) => set({ kind }), add: () => set((s) => ({ ...s, kind: 'add' })) }), {}));\n"),
+    ("ui/KindHost.tsx", "import { useKinds } from '../store/kinds';\nimport { AddSheet } from './AddSheet';\nexport function KindHost() {\n  const { kind } = useKinds();\n  if (kind !== 'add') return null;\n  return <AddSheet />;\n}\n"),
+    ("app/_layout.tsx", "import { Slot } from 'expo-router';\nimport { AskHost } from '../store/ask';\nimport { KindHost } from '../ui/KindHost';\nexport default function Layout() { return <><Slot /><AskHost /><KindHost /></>; }\n"),
     ("store/ui.ts", "import { create } from 'zustand';\nexport const useUi = create((set) => ({ open: false, show: () => set({ open: true }) }));\n"),
     ("lib/useSheet.ts", "import { useState } from 'react';\nexport function useSheet() {\n  const [open, setOpen] = useState(false);\n  return { open, show: () => setOpen(true) };\n}\n"),
     // Sheets that swap their own content, by a kind, a flag and a ternary: no row opens the sheet that it is in.
@@ -46,12 +53,26 @@ const FOLLOWED: &[Shape] = &[
     ("an early return", "const [open, setOpen] = useState(false); if (open) return <AddSheet />;", "<Button onPress={() => setOpen(true)} />"),
     ("an early return in a block", "const [open, setOpen] = useState(false); if (open) { log(); return <AddSheet />; }", "<Button onPress={() => setOpen(true)} />"),
     ("the setter as the handler", "const [item, setItem] = useState(null);", "<><Button onPress={setItem} />{item && <AddSheet />}</>"),
+    ("the rest after an early return", "const [open, setOpen] = useState(false); if (!open) return <Button onPress={() => setOpen(true)} />; return <AddSheet />;", "null"),
+    ("a wrapper with a prop", OPEN, "<><Button onPress={() => setOpen(true)} /><Prop visible={open} /></>"),
+    ("a wrapper that returns early", OPEN, "<><Button onPress={() => setOpen(true)} /><Early visible={open} /></>"),
+    ("a hook that gives both", "const { start, sheet } = useAdd();", "<><Button onPress={start} />{sheet}</>"),
+    ("a hook under one name", "const add = useAdd();", "<><Button onPress={add.start} />{add.sheet}</>"),
+    ("a hook called in the handler", "const add = useAdd();", "<><Button onPress={() => { log(); add.toggle(true); }} />{add.sheet}</>"),
+    ("the setter of a hook", "const { set: change, sheet } = useAdd();", "<><Button onPress={() => change(true)} />{sheet}</>"),
+    ("a hook that gives a pair", "const [sheet, start] = useAddPair();", "<><Button onPress={start} />{sheet}</>"),
+    ("a store, through a function", "", "<Button onPress={() => ask('Sure?')} />"),
+    ("a store, in place", "", "<Button onPress={() => useAsk.setState({ text: 'Sure?' })} />"),
+    ("a store, through a local function", "const go = (t) => ask(t);", "<Button onPress={() => go('Sure?')} />"),
+    ("an action of a store", "const add = useKinds((s) => s.add);", "<Button onPress={add} />"),
+    ("an action given a value", "const { setKind } = useKinds();", "<Button onPress={() => setKind('add')} />"),
+    ("an action outside React", "", "<Button onPress={() => useKinds.getState().add()} />"),
+    ("a store read here", "const open = useUi((s) => s.open); const show = useUi((s) => s.show);", "<><Button onPress={show} />{open && <AddSheet />}</>"),
 ];
 
 const GAPS: &[Shape] = &[
     ("useReducer", "const [s, dispatch] = useReducer(reduce, {});", "<><Button onPress={() => dispatch({ type: 'open' })} />{s.open && <AddSheet />}</>"),
     ("a ref", "const sheet = useRef(null);", "<><Button onPress={() => sheet.current?.present()} /><AddSheet ref={sheet} /></>"),
-    ("a store", "const open = useUi((s) => s.open); const show = useUi((s) => s.show);", "<><Button onPress={show} />{open && <AddSheet />}</>"),
     ("a hook of your own", "const { open, show } = useSheet();", "<><Button onPress={show} /><AddSheet visible={open} /></>"),
 ];
 
@@ -61,6 +82,12 @@ const NOT: &[Shape] = &[
     ("another kind", "const [kind, setKind] = useState(null); const add = kind === 'add';", "<><Button onPress={() => setKind('edit')} />{add && <AddSheet />}</>"),
     ("another state", "const [open, setOpen] = useState(false); const [busy, setBusy] = useState(false); const show = open;", "<><Button onPress={() => setBusy(true)} />{show && <AddSheet />}</>"),
     ("leaving the early return", "const [open, setOpen] = useState(false); if (!open) return <AddSheet />;", "<Button onPress={() => setOpen(true)} />"),
+    ("a local function that closes it", "const [open, setOpen] = useState(false); const show = (v) => setOpen(v);", "<><Button onPress={() => show(false)} />{open && <AddSheet />}</>"),
+    ("the closer of a hook", "const { stop, sheet } = useAdd();", "<><Button onPress={stop} />{sheet}</>"),
+    ("a hook told to close it", "const { toggle, set, sheet } = useAdd();", "<><Button onPress={() => { toggle(false); set(false); }} />{sheet}</>"),
+    ("a store emptied", "", "<Button onPress={() => ask(null)} />"),
+    ("another field of the store", "", "<Button onPress={() => work()} />"),
+    ("an action given another value", "const { setKind } = useKinds();", "<Button onPress={() => setKind('edit')} />"),
 ];
 
 /// The shapes with an edge from the button to the sheet, or without one.
@@ -76,7 +103,7 @@ fn names(tag: &str, shapes: &[Shape], found: bool) -> Vec<&'static str> {
     for (i, (_, before, jsx)) in shapes.iter().enumerate() {
         write(
             &format!("app/s{i}.tsx"),
-            &format!("import * as React from 'react';\nimport {{ useReducer, useRef, useState }} from 'react';\nimport {{ AddSheet }} from '../ui/AddSheet';\nimport {{ Button }} from '../ui/Button';\nimport {{ useUi }} from '../store/ui';\nimport {{ useSheet }} from '../lib/useSheet';\nexport default function Screen({{ busy }}) {{\n  {before}\n  return {jsx};\n}}\n"),
+            &format!("import * as React from 'react';\nimport {{ useReducer, useRef, useState }} from 'react';\nimport {{ AddSheet }} from '../ui/AddSheet';\nimport {{ Button }} from '../ui/Button';\nimport {{ useUi }} from '../store/ui';\nimport {{ useSheet }} from '../lib/useSheet';\nimport {{ useAdd, useAddPair }} from '../lib/useAdd';\nimport {{ ask, useAsk, work }} from '../store/ask';\nimport {{ useKinds }} from '../store/kinds';\nimport {{ Early, Prop }} from '../ui/Wrapped';\nexport default function Screen({{ busy }}) {{\n  {before}\n  return {jsx};\n}}\n"),
         );
     }
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());

@@ -19,6 +19,7 @@
 
 pub mod covers;
 pub mod edges;
+pub mod far;
 mod fields;
 pub mod items;
 pub mod journeys;
