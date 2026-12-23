@@ -27,6 +27,7 @@ mod html;
 mod init;
 mod lookalikes;
 mod members;
+mod moved;
 mod parse;
 mod passed;
 mod plan;
@@ -53,7 +54,9 @@ mod test_setup;
 mod test_reach;
 mod texts;
 mod translations;
+mod unchanged;
 mod values;
+mod versions;
 mod whole;
 
 use std::io::IsTerminal;
@@ -553,9 +556,9 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     // Members added to an object reach nothing until something reads them. A test plan still lists them: they are new
     // code to test.
     let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(t, &built, &engine, &Default::default()).0) };
-    // A re-export that hands on the same declaration as before, or a new name for one, is no change of its own.
-    let passed = match &since {
-        Some(mb) => passed::find(&rep, mb, &diff_text, &touched, &from_diff(&touched, &built, &engine, &Default::default()).0),
+    // Code moved word for word, and a re-export that hands on the same declaration as before, are no change of their own.
+    let same = match &since {
+        Some(_) => unchanged::find(&rep, &diff_text, &touched, &from_diff(&touched, &built, &engine, &Default::default()).0),
         None => Default::default(),
     };
 
@@ -570,7 +573,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
 
     // The SQL of `[system]` is read only when the answer depends on it.
-    if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched, &passed) {
+    if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched, &same) {
         built.link_system(&cfg);
         ms = t0.elapsed().as_millis();
         engine = Engine::new(&built.graph);
@@ -588,7 +591,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff_arg.clone().unwrap_or_default();
-        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine, &passed);
+        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine, &same);
         unread.note(&mut changed);
         let impact = engine.impact(&starts);
         let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
@@ -645,7 +648,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let (true, Some(base), Some(since)) = (behind, &diff_arg, &since) {
-        let (starts, changed, skipped) = from_diff(&touched, &built, &engine, &passed);
+        let (starts, changed, skipped) = from_diff(&touched, &built, &engine, &same);
         let diff = changes::Diff { base, since, text: &diff_text, touched: &touched, starts: &starts, changed: &changed, skipped: &skipped };
         changes::run(&rep, &diff, cli.screen.as_deref(), cli.surface.as_deref(), cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
@@ -793,7 +796,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
     }
     let (starts, changed, skipped) = match &diff_arg {
-        Some(_) => from_diff(&touched, &built, &engine, &passed),
+        Some(_) => from_diff(&touched, &built, &engine, &same),
         None if targets.is_empty() && !sys_starts.is_empty() => (Vec::new(), Vec::new(), Vec::new()),
         None => {
             if cli.targets.is_empty() {
@@ -927,7 +930,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)),
         refresh: (!cfg.refresh.is_empty()).then(|| refresh::find(&rep, &starts)),
         actions,
-        passed,
+        same,
         stacked: if cli.review || cli.compact { stacked() } else { None },
     };
     if cli.review || cli.compact {
@@ -995,7 +998,7 @@ fn asks_no_change(cli: &Cli) -> bool {
 }
 
 /// Whether the answer needs the database linked in (`system::need`). `rep` holds the graph without it.
-fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Option<&[String]>, touched: &diff::Touched, passed: &passed::Passed) -> bool {
+fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Option<&[String]>, touched: &diff::Touched, same: &unchanged::Unchanged) -> bool {
     use system::need;
     if let Some(files) = edit_files {
         return files.iter().filter_map(|f| rep.screen_of_file(f)).any(|si| need::screen(rep, si));
@@ -1005,7 +1008,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         // With a feature map, the commit hook reads the whole graph through it.
         return (action == HookAction::Commit && !rep.cfg.features.is_empty())
             || sql_touched()
-            || need::impact(rep, &from_diff(touched, rep.built, rep.engine, passed).0);
+            || need::impact(rep, &from_diff(touched, rep.built, rep.engine, same).0);
     }
     // The words of the app's own code: the links lead to the server's.
     if cli.texts {
@@ -1016,7 +1019,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         return true;
     }
     if cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some()) {
-        return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(touched, rep.built, rep.engine, passed).0);
+        return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(touched, rep.built, rep.engine, same).0);
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {
         return need::surfaces(rep);
@@ -1033,7 +1036,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if journeys && need::surfaces(rep) {
         return true;
     }
-    let mut starts = from_diff(touched, rep.built, rep.engine, passed).0;
+    let mut starts = from_diff(touched, rep.built, rep.engine, same).0;
     if !cli.sets.is_empty() {
         let Ok(planned) = plan::planned(&cli.sets) else { return false };
         let targets: Vec<String> = planned.into_iter().flat_map(|(_, t)| t).collect();
@@ -1159,8 +1162,8 @@ fn from_targets(
     Ok((starts, changed))
 }
 
-/// The declarations in the lines `diff::touched` gives, without the re-exports in `passed`.
-fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, passed: &passed::Passed) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
+/// The declarations in the lines `diff::touched` gives, without those in `same`.
+fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, same: &unchanged::Unchanged) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
     let g = &built.graph;
     let screen_nodes: std::collections::HashSet<u32> = g
         .screens
@@ -1191,21 +1194,22 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, pas
         let new = lines.is_none() && !is_test;
         if new && !engine.file_nodes[fi as usize].is_empty() {
             // Each declaration of a new file is its own change: a screen that draws one need not draw the others.
-            let nodes: Vec<u32> = engine.file_nodes[fi as usize].iter().copied().filter(|&n| !passed.has(n)).collect();
+            let nodes: Vec<u32> = engine.file_nodes[fi as usize].iter().copied().filter(|&n| !same.has(n)).collect();
             starts.extend(nodes.iter().copied());
             changed.push(Changed {
                 file: f,
                 names: Some(nodes.iter().map(|&nd| g.node_name[nd as usize].clone()).collect()),
-                note: Some(if nodes.is_empty() { passed::NOTE } else { "new file" }.into()),
+                note: Some(if nodes.is_empty() { same.note(&engine.file_nodes[fi as usize]) } else { "new file" }.into()),
             });
             continue;
         }
         let lines = if is_test { None } else { lines };
-        let passes: Vec<&str> = engine.file_nodes[fi as usize].iter().filter(|&&n| passed.has(n)).map(|&n| g.node_name[n as usize].as_str()).collect();
+        let kept: Vec<u32> = engine.file_nodes[fi as usize].iter().copied().filter(|&n| same.has(n)).collect();
+        let is_kept = |name: &str| kept.iter().any(|&n| g.node_name[n as usize] == name);
         let names: Option<Vec<String>> = lines.map(|lines| {
             built.ranges[&f]
                 .iter()
-                .filter(|(n, a, b)| !passes.contains(&n.as_str()) && lines.iter().any(|l| l >= a && l <= b))
+                .filter(|(n, a, b)| !is_kept(n) && lines.iter().any(|l| l >= a && l <= b))
                 .map(|(n, _, _)| n.clone())
                 .collect()
         });
@@ -1213,7 +1217,7 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, pas
             changed.push(Changed {
                 file: f,
                 names: Some(Vec::new()),
-                note: Some(if passes.is_empty() { report::QUIET } else { passed::NOTE }.into()),
+                note: Some(if kept.is_empty() { report::QUIET } else { same.note(&kept) }.into()),
             });
             continue;
         }

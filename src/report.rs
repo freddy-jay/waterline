@@ -63,8 +63,8 @@ pub struct Extras {
     pub refresh: Option<crate::refresh::Refresh>,
     /// Changed store actions and who calls them.
     pub actions: crate::actions::Actions,
-    /// Changed re-exports that are no change of their own.
-    pub passed: crate::passed::Passed,
+    /// Moved code and re-exports that are no change of their own.
+    pub same: crate::unchanged::Unchanged,
     /// The branch below this one, whose changes a review counts too.
     pub stacked: Option<crate::stacked::Stacked>,
 }
@@ -75,7 +75,10 @@ impl Extras {
         if let Some(a) = self.actions.json(rep, compact) {
             v["actions"] = a;
         }
-        if let Some(p) = self.passed.json() {
+        if let Some(m) = self.same.moved.json() {
+            v["moved"] = m;
+        }
+        if let Some(p) = self.same.passed.json() {
             v["reexports"] = p;
         }
         if let Some(t) = &self.tests {
@@ -93,7 +96,7 @@ impl Extras {
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
-        self.passed.text(rep, all);
+        self.same.text(rep, all);
         self.actions.text(rep, all);
         if let Some(t) = &self.tests {
             t.text(rep, all);

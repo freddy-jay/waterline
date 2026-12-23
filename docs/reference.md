@@ -194,7 +194,7 @@ apart, as they have their own section. New untracked files count only when they 
 source directories.
 
 An edit after which the same code runs reaches no screen: to comments, spacing, brackets, type annotations or the names of
-local variables and parameters, or a declaration moved within its file. A type check covers a changed annotation. A
+local variables and parameters, an added or removed `export`, or a declaration moved within its file. A type check covers a changed annotation. A
 changed `type` or `interface` is still reported, under the code that uses it as a type. No screen is named either for a member
 added to a shared `const` object while no unchanged code reads it: when `{ small: 12 }` gets `huge: 40`, a screen that
 reads only `size.small` shows nothing new, and the file is listed with `adds members that no unchanged code reads:
@@ -204,6 +204,12 @@ lists the object, and `--conflicts` still counts it as changed.
 Re-exports work the same way. A new `index.ts` with `export { formatPrice } from './format'`, or a re-export that follows
 a moved file, is listed under “Re-exports only” and reaches no screen. If the declaration behind it changed, it is
 reported at its own file. A name that now stands for another declaration is still a change for everyone who imports it.
+
+A declaration moved to another file word for word, with or without `export`, is listed under “Moved only” and reaches no
+screen. One that was also edited is a change, and its row says `moved from lib/orders.ts and edited`. So is one with the
+same words that may run differently: it reads a name or a relative path that stands for something else in its new file,
+a file that imports it used another declaration of that name before, only one of the two files has a directive such as
+`'use client'`, or its new file is a route or a layout. The row says which.
 
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
 that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
@@ -1626,7 +1632,8 @@ waterline --conflicts --prs
 
 - **`--worktree`** compares changes against the base (`--diff BASE` or the default branch) in that worktree's graph.
   Detached worktrees use the directory name. Deleted, moved and renamed declarations count as `removed` using
-  the base version of the file. A worktree with only changes outside the graph is listed as skipped.
+  the base version of the file. Code moved word for word and re-exports of the same code are counted apart: they set no
+  order, unless the old place is gone and a file the move did not touch uses it. A worktree with only changes outside the graph is listed as skipped.
 - **`--set NAME=FILE[:SYMBOL]`** uses the current checkout. Repeat a name to add another target to that set.
   Only the first `=` separates the name from the target, so paths with commas work. `--sets FILE` reads them from a
   JSON file ([Measure a plan](#measure-a-plan)).

@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::default_branch::{self, Ask};
 use crate::graph::{self, Built};
 use crate::shared::{Files, Place, Side};
+use crate::unchanged::Unchanged;
 use crate::{diff, report, routes};
 
 mod focus;
@@ -43,6 +44,11 @@ pub struct Set {
     changed: BTreeSet<String>,
     /// Ids of declarations it deletes, renames or moves away: gone from its branch, still used elsewhere.
     removed: BTreeSet<String>,
+    /// Ids that are no change of their own (`unchanged`): code it moved word for word, where it was and where it is, and
+    /// re-exports of the same code. Another set that changes one of them still meets this one.
+    same: BTreeSet<String>,
+    /// The changed files.
+    files: BTreeSet<String>,
     /// The start line of each declaration id in this set's graph.
     lines: HashMap<String, u32>,
     /// files, declarations, unresolved imports, parse errors, build ms.
@@ -71,6 +77,7 @@ struct PrInfo {
 /// What a set changes after a fork point, what that code uses, and the screens and layouts that draw it.
 struct Since {
     ids: BTreeSet<String>,
+    same: BTreeSet<String>,
     uses: HashMap<String, Use>,
     screens: BTreeMap<String, u8>,
     layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
@@ -239,6 +246,8 @@ struct Part {
     outside: Option<usize>,
     changed: BTreeSet<String>,
     removed: BTreeSet<String>,
+    same: BTreeSet<String>,
+    files: BTreeSet<String>,
     /// The start line of each id a finding can show: the changed ids and every hop of a chain.
     lines: HashMap<String, u32>,
     /// files, declarations, unresolved imports, parse errors, build ms.
@@ -251,13 +260,13 @@ struct Part {
     dependents: Vec<String>,
 }
 
-fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: BTreeSet<String>) -> Part {
+fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: BTreeSet<String>, same: BTreeSet<String>, files: BTreeSet<String>) -> Part {
     let g = &built.graph;
     let impact = engine.impact(starts);
     let changed: BTreeSet<String> = starts.iter().map(|&s| id(built, s)).collect();
     let uses = uses(built, engine, starts);
     let wanted: HashSet<&str> =
-        changed.iter().map(String::as_str).chain(uses.values().flat_map(|u| u.chain.iter().map(String::as_str))).collect();
+        changed.iter().chain(&same).map(String::as_str).chain(uses.values().flat_map(|u| u.chain.iter().map(String::as_str))).collect();
     let mut lines = HashMap::new();
     for nd in 0..g.node_name.len() as u32 {
         let key = id(built, nd);
@@ -275,6 +284,8 @@ fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: 
         outside: None,
         changed,
         removed,
+        same,
+        files,
         lines,
         graph: [g.files.len(), g.node_name.len(), built.unresolved.len(), built.parse_errors.len(), ms as usize],
         uses,
@@ -310,6 +321,8 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached
         base_clash: Vec::new(),
         changed: p.changed,
         removed: p.removed,
+        same: p.same,
+        files: p.files,
         lines: p.lines,
         graph: p.graph,
         uses: p.uses,
@@ -438,15 +451,16 @@ impl<'a> Repo<'a> {
                     .map(|&i| -> Result<Part> {
                         // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
                         // changed is read against it as it is.
-                        let (diffed, gone) = rayon::join(
-                            || diff::touched(wroot, &froms[i], &cfg.sources, &built.ranges).map(|t| crate::from_diff(&t, &built, &engine, &Default::default())),
-                            || removed(wroot, &froms[i], &cfg, &built),
-                        );
-                        let ((starts, _, _), gone) = (diffed?, gone?);
-                        Ok(if starts.is_empty() && gone.is_empty() {
+                        let (diffed, gone) = rayon::join(|| diff::read(wroot, &froms[i], &cfg.sources, &built.ranges), || removed(wroot, &froms[i], &cfg, &built));
+                        let (diffed, gone) = (diffed?, gone?);
+                        let starts = |u: &Unchanged| crate::from_diff(&diffed.touched, &built, &engine, u).0;
+                        let rep = report::Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: String::new(), color: false };
+                        let found = crate::unchanged::find(&rep, &diffed.text, &diffed.touched, &starts(&Default::default()));
+                        let (starts, same) = (starts(&found), found.ids(&built));
+                        Ok(if starts.is_empty() && gone.is_empty() && same.is_empty() {
                             Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() }
                         } else {
-                            summarize(&built, ms, &engine, &starts, gone)
+                            summarize(&built, ms, &engine, &starts, gone, same, diffed.touched.into_keys().collect())
                         })
                     })
                     .collect::<Result<_>>()?;
@@ -1055,8 +1069,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         for (mb, (p, hit)) in froms[1..].iter().zip(parts) {
             cached &= hit;
             lines.extend(p.lines);
-            let ids = p.changed.into_iter().chain(p.removed).collect();
-            since.insert(mb.clone(), Since { ids, uses: p.uses, screens: p.screens, layouts: p.layouts });
+            let ids = p.changed.into_iter().chain(p.removed).chain(p.same.iter().cloned()).collect();
+            since.insert(mb.clone(), Since { ids, same: p.same, uses: p.uses, screens: p.screens, layouts: p.layouts });
         }
         let (source, path) = if wt.pr.is_some() { ("pr", None) } else { ("worktree", Some(wt.path.display().to_string())) };
         let o = Origin { name: wt.name(), source, branch: wt.branch.clone(), path, head: wt.head.clone(), pr: wt.pr.clone() };
@@ -1092,7 +1106,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             }
             let head = start.clone().filter(|_| focused);
             let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head, pr: None };
-            sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new()), HashMap::new(), false, false));
+            sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new(), BTreeSet::new(), BTreeSet::new()), HashMap::new(), false, false));
         }
     }
     // Names must tell the sets apart. The focused set keeps the name it was asked by.
@@ -1189,7 +1203,7 @@ fn compare(
             let touched = |x: usize| -> BTreeSet<&String> {
                 match since(x) {
                     Some(s) => s.ids.iter().collect(),
-                    None => sets[x].changed.iter().chain(&sets[x].removed).collect(),
+                    None => sets[x].changed.iter().chain(&sets[x].removed).chain(&sets[x].same).collect(),
                 }
             };
             let (ta, tb) = (touched(a), touched(b));
@@ -1200,10 +1214,12 @@ fn compare(
                 (_, Some(path), _) => Some(Place::Disk(Path::new(path))),
                 _ => None,
             };
+            // Moved code still has a declaration where it is now.
+            let kept = |x: usize| -> BTreeSet<&String> { sets[x].changed.iter().chain(sets[x].same.difference(&sets[x].removed)).collect() };
             let (ids, shared) = match (place(a), place(b)) {
                 (Some(pa), Some(pb)) if !ids.is_empty() => {
-                    let sa = Side { set: a, place: pa, touched: &ta, kept: &sets[a].changed };
-                    let sb = Side { set: b, place: pb, touched: &tb, kept: &sets[b].changed };
+                    let sa = Side { set: a, place: pa, touched: &ta, kept: &kept(a) };
+                    let sb = Side { set: b, place: pb, touched: &tb, kept: &kept(b) };
                     files.split(&sa, &sb, ids)
                 }
                 _ => (ids, Vec::new()),
@@ -1223,6 +1239,7 @@ fn compare(
                     .filter(|k| !mine.contains(*k))
                     // Past a shared fork, only chains from changes made after it.
                     .filter_map(|k| since(set).map_or(&sets[set].uses, |s| &s.uses).get(k).map(|u| (k, u)))
+                    .filter(|(k, u)| !since(on).map_or(&sets[on].same, |s| &s.same).contains(*k) || breaks(&sets[on], k, u))
                     .collect();
                 if hits.is_empty() {
                     continue;
@@ -1476,7 +1493,8 @@ impl Run {
             return;
         }
         let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
-        println!("  {:w$}  {from}  {} declarations{gone}, draws on {} screens", s.name, s.changed.len(), s.screens.len());
+        let same = if s.same.is_empty() { String::new() } else { format!(", {} only moved or re-exported", s.same.difference(&s.removed).count()) };
+        println!("  {:w$}  {from}  {} declarations{gone}{same}, draws on {} screens", s.name, s.changed.len(), s.screens.len());
     }
 
     /// The pull requests listed and left out, and the sets with no changes.
@@ -1661,7 +1679,7 @@ impl Run {
                     "name": s.name, "source": s.source, "branch": s.branch, "path": s.path, "head": s.head,
                     "pr": s.pr.as_ref().map(|p| json!({ "number": p.number, "url": p.url, "draft": p.draft })),
                     "outside_files": s.outside, "base_conflicts": s.base_clash,
-                    "changed": s.changed, "removed": s.removed, "screens": s.screens.len(),
+                    "changed": s.changed, "removed": s.removed, "same": s.same, "screens": s.screens.len(),
                     "graph": { "files": s.graph[0], "declarations": s.graph[1], "unresolved": s.graph[2],
                                "parse_errors": s.graph[3], "ms": s.graph[4], "cached": s.cached },
                 })
@@ -1840,7 +1858,7 @@ pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&O
         let from = repo.past(head).into_iter().find(|c| mine.contains(c)).unwrap_or(mb);
         let (parts, _) = repo.parts(Some(&wroot), head, &[from]).ok()?;
         let p = &parts[0].0;
-        let changed: BTreeSet<String> = p.changed.iter().chain(&p.removed).cloned().collect();
+        let changed: BTreeSet<String> = p.changed.iter().chain(&p.removed).chain(&p.same).cloned().collect();
         if changed.is_empty() {
             return None;
         }
@@ -1851,6 +1869,13 @@ pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&O
         each(&list, so_far.iter().all(Option::is_some));
     });
     Ok(out.into_iter().flatten().collect())
+}
+
+/// Whether code that `on` moved away word for word (`id`) is missed by a use of it: its old place is gone, and the file
+/// that names it there is not one that `on` changed, as it changes every import it has itself.
+fn breaks(on: &Set, id: &str, u: &Use) -> bool {
+    let user = u.chain.len().checked_sub(2).map(|i| u.chain[i].as_str());
+    on.removed.contains(id) && user.is_none_or(|x| !on.files.contains(x) && !x.rsplit_once(':').is_some_and(|(f, _)| on.files.contains(f)))
 }
 
 /// Over strong edges (values, not types, side effects, handlers or callbacks of unknown timing): the ids the

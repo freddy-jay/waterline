@@ -1,12 +1,12 @@
 //! Declarations a diff touches without changing what runs: only comments, spacing, brackets, type annotations, the names
-//! of locals or their place in the file differ from the base version (`plain`). Their lines are left out of the diff, so they reach nothing. On the way, a `const` object
+//! of locals, `export` or their place in the file differ from the base version (`plain`). Their lines are left out of the diff, so they reach nothing. On the way, a `const` object
 //! that only gained members is noted for `members`, which finds out whether anything reads them. In a declaration whose
 //! code did change, the lines that hold only comments are left out (`comment_lines`).
 //!
 //! Both versions are parsed and compared as syntax trees, so `//` inside a string or a changed space inside a text is
 //! still a change.
 
-mod plain;
+pub mod plain;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -95,7 +95,7 @@ fn start(st: &Statement) -> u32 {
     first.map_or(st.span().start, |d| d.min(st.span().start))
 }
 
-fn by_name<'p, 'a>(program: &'p Program<'a>) -> HashMap<String, Vec<&'p Statement<'a>>> {
+pub fn by_name<'p, 'a>(program: &'p Program<'a>) -> HashMap<String, Vec<&'p Statement<'a>>> {
     let mut out: HashMap<String, Vec<&Statement>> = HashMap::new();
     for st in &program.body {
         for n in names(st) {
@@ -105,22 +105,57 @@ fn by_name<'p, 'a>(program: &'p Program<'a>) -> HashMap<String, Vec<&'p Statemen
     out
 }
 
+/// A file in its plain form; None when it does not parse.
+pub fn read<'a>(alloc: &'a Allocator, source: SourceType, text: &'a str) -> Option<Program<'a>> {
+    // `(a)` is `a`.
+    let options = ParseOptions { preserve_parens: false, ..ParseOptions::default() };
+    let ret = Parser::new(alloc, text, source).with_options(options).parse();
+    // A tree with an error in it may miss code.
+    if ret.fatal_error || ret.diagnostics.errors().next().is_some() {
+        return None;
+    }
+    let mut program = ret.program;
+    plain::write(alloc, &mut program);
+    Some(program)
+}
+
+/// Whether one is the other with `export` in front: whoever used it gets the same. `export default` names another export.
+fn same_but_export(a: &Statement, b: &Statement) -> bool {
+    let default = |s: &Statement| matches!(s, Statement::ExportDefaultDeclaration(_));
+    !default(a) && !default(b) && same_declaration(a, b)
+}
+
+/// Whether two statements declare the same, whichever of them exports it.
+pub fn same_declaration<'a>(a: &Statement<'a>, b: &Statement<'a>) -> bool {
+    enum Core<'p, 'a> {
+        Decl(&'p Declaration<'a>),
+        Default(&'p ExportDefaultDeclarationKind<'a>),
+    }
+    fn core<'p, 'a>(st: &'p Statement<'a>) -> Option<Core<'p, 'a>> {
+        match st {
+            Statement::ExportDeclaration(d) => Some(Core::Decl(&d.declaration)),
+            Statement::ExportDefaultDeclaration(d) => Some(Core::Default(&d.declaration)),
+            st => st.as_declaration().map(Core::Decl),
+        }
+    }
+    use ExportDefaultDeclarationKind as Kind;
+    match (core(a), core(b)) {
+        (Some(Core::Decl(a)), Some(Core::Decl(b))) => a.content_eq(b),
+        (Some(Core::Default(a)), Some(Core::Default(b))) => a.content_eq(b),
+        (Some(Core::Decl(a)), Some(Core::Default(b))) | (Some(Core::Default(b)), Some(Core::Decl(a))) => match (a, b) {
+            (Declaration::FunctionDeclaration(a), Kind::FunctionDeclaration(b)) => a.content_eq(b),
+            (Declaration::ClassDeclaration(a), Kind::ClassDeclaration(b)) => a.content_eq(b),
+            (Declaration::TSInterfaceDeclaration(a), Kind::TSInterfaceDeclaration(b)) => a.content_eq(b),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32>) -> Vec<Added> {
     let alloc = Allocator::default();
     let source = SourceType::from_path(Path::new(file)).unwrap_or_default();
-    let read = |text| {
-        // `(a)` is `a`.
-        let options = ParseOptions { preserve_parens: false, ..ParseOptions::default() };
-        let ret = Parser::new(&alloc, text, source).with_options(options).parse();
-        // A tree with an error in it may miss code.
-        if ret.fatal_error || ret.diagnostics.errors().next().is_some() {
-            return None;
-        }
-        let mut program = ret.program;
-        plain::write(&alloc, &mut program);
-        Some(program)
-    };
-    let (Some(base), Some(program)) = (read(was), read(now)) else { return Vec::new() };
+    let (Some(base), Some(program)) = (read(&alloc, source, was), read(&alloc, source, now)) else { return Vec::new() };
     let line_starts: Vec<u32> = std::iter::once(0).chain(now.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
     let (before, after) = (by_name(&base), by_name(&program));
@@ -129,7 +164,7 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
     let mut gained: HashMap<&str, Added> = HashMap::new();
     for (name, sts) in &after {
         let Some(olds) = before.get(name) else { continue };
-        if sts.len() == olds.len() && sts.iter().zip(olds).all(|(a, b)| a.content_eq(b)) {
+        if sts.len() == olds.len() && sts.iter().zip(olds).all(|(a, b)| a.content_eq(b) || same_but_export(a, b)) {
             same.insert(name);
         } else if let ([st], [old]) = (sts.as_slice(), olds.as_slice())
             && let Some(paths) = members::added(old, st)
@@ -235,9 +270,11 @@ mod tests {
             ("const a = b - (c - d)", "const a = b - c - d"),
             ("const a = (b?.c).d", "const a = b?.c.d"),
             ("function f(a) { return a }", "const f = (a) => { return a }"),
+            ("export default function f() {}", "function f() {}"),
         ] {
             assert!(!is_same(was, now), "{now}");
         }
+        assert!(is_same("const a = 1", "export const a = 1"));
         assert!(is_same("const A = () => (\n  <B />\n)", "const A = () => <B />"));
     }
 

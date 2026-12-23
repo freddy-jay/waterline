@@ -119,10 +119,6 @@ pub fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
 /// untracked files that are not the app. `ranges` are the current declarations: lines that were only removed touch the
 /// declarations that held them.
-pub fn touched(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Touched> {
-    read(root, merge_base, sources, ranges).map(|d| d.touched)
-}
-
 pub fn read(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Diffed> {
     let text = git(
         root,

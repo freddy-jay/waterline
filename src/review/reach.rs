@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use waterline_core::{Hit, Tier, Timing};
 
 use super::{Item, drawing_layouts, plural};
+use crate::moved::Moved;
 use crate::report::Report;
 use crate::translations::Copy;
 
@@ -16,14 +17,14 @@ const NAMES: usize = 6;
 
 impl Report<'_> {
     /// `rows`: the places in `items` that reach something. `why`: the chain to show for one.
-    pub(super) fn reach_text(&self, items: &[Item], rows: &[usize], copy: &Copy, why: &dyn Fn(usize) -> Option<Hit>, all: bool) {
+    pub(super) fn reach_text(&self, items: &[Item], rows: &[usize], copy: &Copy, why: &dyn Fn(usize) -> Option<Hit>, moved: &Moved, all: bool) {
         if rows.is_empty() {
             return;
         }
         if all || rows.len() <= FULL {
             println!("\n{}", self.b("What could change"));
             for &i in rows {
-                self.reach_full(&items[i], copy, why(i));
+                self.reach_full(&items[i], copy, why(i), moved);
             }
             return;
         }
@@ -92,14 +93,15 @@ impl Report<'_> {
         what.join(", ")
     }
 
-    fn reach_full(&self, it: &Item, copy: &Copy, why: Option<Hit>) {
+    fn reach_full(&self, it: &Item, copy: &Copy, why: Option<Hit>, moved: &Moved) {
         if it.whole_file {
             println!("  {}  {}{}", self.label(it), self.d("whole file"), self.broad_tag(it));
         } else if it.members.len() > 1 {
             let f = self.short(self.file(self.built.graph.node_file[it.node as usize]));
             println!("  {f}  {}{}", self.d(&format!("{} declarations", it.members.len())), self.broad_tag(it));
         } else {
-            println!("  {}  {}{}", self.item_name(it.node), self.d(&self.item_at(it.node)), self.broad_tag(it));
+            let from = moved.note(self, it.node).map_or(String::new(), |n| format!("  {n}"));
+            println!("  {}  {}{}{from}", self.item_name(it.node), self.d(&self.item_at(it.node)), self.broad_tag(it));
         }
         println!("    {}", self.reach_of(it, copy));
         if let Some(d) = self.dictionary(copy, it).filter(|d| d.reason.is_none()) {
@@ -114,6 +116,10 @@ impl Report<'_> {
         }
         if it.members.len() > 1 && !it.whole_file {
             println!("    {}", self.d(&format!("declarations: {}", self.member_names(it))));
+            let notes = it.members.iter().filter_map(|&n| Some(format!("{} {}", self.item_name(n), moved.note(self, n)?)));
+            for note in notes.take(8) {
+                println!("    {note}");
+            }
         }
     }
 }
