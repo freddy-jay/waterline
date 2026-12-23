@@ -24,7 +24,7 @@ use serde::Deserialize;
 
 use crate::config::Config;
 use calls::Target;
-use sql::{Kind, Schema, Use};
+use sql::{Kind, Schema, Use, op};
 
 /// `[system]` as written.
 #[derive(Debug, Default, Deserialize)]
@@ -176,6 +176,11 @@ pub struct SystemBuilt {
     pub requests: HashSet<(u32, u32)>,
     /// Edges from a function in a `hubs` file to what every call of it reaches, as `Built::whole`.
     pub whole: HashSet<(u32, u32)>,
+    /// What an edge to a table or a column does with it, as `sql::op` bits: `save_order()` inserts into `orders`.
+    pub access: HashMap<(u32, u32), u8>,
+    /// Per table with a trigger, or a policy for saves alone: the nodes that stand for its saves (`insert on orders`). Code that
+    /// saves depends on them, and they on what the save runs, so a read does not lead to a trigger.
+    pub saves: HashMap<u32, Vec<u32>>,
     /// Per node: what it could not follow.
     pub unknown: Vec<(u32, String)>,
     /// The node of each SQL test file.
@@ -183,6 +188,17 @@ pub struct SystemBuilt {
     /// Database nodes: what each is.
     pub info: HashMap<u32, NodeInfo>,
     pub sql_files: usize,
+}
+
+impl SystemBuilt {
+    /// An edge, sure or found by name only. One that was sure stays so.
+    fn link(&mut self, from: u32, to: u32, inferred: bool, edge: &mut dyn FnMut(u32, u32, u32) -> bool) {
+        if edge(from, to, 0) && inferred {
+            self.inferred.insert((from, to));
+        } else if !inferred {
+            self.inferred.remove(&(from, to));
+        }
+    }
 }
 
 /// What `graph::build` hands over to link the system in: ways to make nodes and edges.
@@ -340,7 +356,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         let mut t: Vec<String> = uses
             .iter()
             .filter_map(|(u, _)| match u {
-                Use::Table(n) => Some(n.clone()),
+                Use::Table(n) | Use::Save(n, _) => Some(n.clone()),
                 _ => None,
             })
             .chain(own.cloned())
@@ -359,7 +375,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 out.extend(schema.overloads(short, None).iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).map(|&id| (id, true)));
             }
         }
-        Use::Table(n) => {
+        Use::Table(n) | Use::Save(n, _) => {
             for k in [Kind::Table, Kind::View] {
                 if let Some(&id) = by_key.get(&(k, n.clone())) {
                     out.push((id, inf));
@@ -379,9 +395,42 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
             }
         }
     };
+    // Per table and kind of save: its node. Only for the saves that run something.
+    let mut save_nodes: HashMap<(u32, u8), u32> = HashMap::new();
+    for d in schema.defs.values().filter(|d| matches!(d.kind, Kind::Policy | Kind::Trigger) && d.ops & op::READ == 0) {
+        let Some((key, td)) = d.table.as_ref().map(|t| (Kind::Table, t.clone())).and_then(|k| Some((k.clone(), schema.defs.get(&k)?))) else { continue };
+        let table = by_key[&key];
+        for (o, word) in op::SAVES.into_iter().filter(|(o, _)| d.ops & o != 0) {
+            save_nodes.entry((table, o)).or_insert_with(|| {
+                let id = node(&td.file, &unique(&td.file, format!("{word} on {}", d.table.as_ref().unwrap())));
+                out.saves.entry(table).or_default().push(id);
+                id
+            });
+        }
+    }
+    let save_nodes = save_nodes;
+    // `from` saves to a table: it depends on what each save runs. Of two saves at once only the first is sure.
+    let link_saves = |from: u32, table: u32, ops: u8, inferred: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32) -> bool| {
+        let first = op::SAVES.into_iter().find(|(o, _)| ops & o != 0).map(|(o, _)| o);
+        for (o, _) in op::SAVES.into_iter().filter(|(o, _)| ops & o != 0) {
+            if let Some(&n) = save_nodes.get(&(table, o)) {
+                out.link(from, n, inferred || Some(o) != first || ops & op::READ != 0, edge);
+            }
+        }
+    };
     let link_uses = |from: u32, uses: &[(Use, bool)], own: Option<&String>, skip_own: bool, out: &mut SystemBuilt, edge: &mut dyn FnMut(u32, u32, u32) -> bool| {
         let tables = tables_of(uses, own);
         let mut to = Vec::new();
+        for (u, inf) in uses {
+            let (name, ops) = match u {
+                Use::Table(n) => (n, op::READ),
+                Use::Save(n, ops) => (n, *ops),
+                _ => continue,
+            };
+            let Some(&t) = by_key.get(&(Kind::Table, name.clone())).or_else(|| by_key.get(&(Kind::View, name.clone()))) else { continue };
+            *out.access.entry((from, t)).or_default() |= ops;
+            link_saves(from, t, ops, *inf, out, edge);
+        }
         for (u, inf) in uses {
             if skip_own && matches!(u, Use::Table(t) if Some(t) == own) {
                 continue;
@@ -392,11 +441,15 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
             if t == from {
                 continue;
             }
-            edge(from, t, 0);
-            if inf {
-                out.inferred.insert((from, t));
-            } else {
-                out.inferred.remove(&(from, t));
+            out.link(from, t, inf, edge);
+        }
+        // A column is read or saved as its table is.
+        let named: HashSet<&String> = uses.iter().filter_map(|(u, _)| if let Use::Column(c) = u { Some(c) } else { None }).collect();
+        for (t, c) in tables.iter().flat_map(|t| schema.columns.get(t).into_iter().flatten().map(move |c| (t, c))).filter(|(_, c)| named.contains(c)) {
+            if let (Some(&tid), Some(&cid)) = (by_key.get(&(Kind::Table, t.clone())), by_key.get(&(Kind::Column, format!("{t}.{c}"))))
+                && let Some(&ops) = out.access.get(&(from, tid))
+            {
+                out.access.insert((from, cid), ops);
             }
         }
     };
@@ -406,18 +459,18 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         for u in &d.unknown {
             out.unknown.push((id, u.clone()));
         }
-        // A table depends on its policies and triggers: every read or write of it goes through them. A column
-        // depends on its table.
+        // A table depends on its policies: a read goes through them. What only a save meets, a trigger or a policy
+        // for inserts, hangs on the save's node. A column depends on its table.
         if let (Some(t), true) = (&d.table, matches!(d.kind, Kind::Policy | Kind::Trigger | Kind::Column)) {
             let tk = (Kind::Table, t.clone());
             if let Some(&tid) = by_key.get(&tk) {
                 if d.kind == Kind::Column {
                     edge(id, tid, 0);
-                } else {
+                } else if d.ops & op::READ != 0 {
                     edge(tid, id, 0);
-                    // Only a write runs a trigger, and code that names the table may only read it.
-                    if d.kind == Kind::Trigger {
-                        out.inferred.insert((tid, id));
+                } else {
+                    for (o, _) in op::SAVES.into_iter().filter(|(o, _)| d.ops & o != 0) {
+                        out.link(save_nodes[&(tid, o)], id, d.sometimes, edge);
                     }
                 }
             }
@@ -464,7 +517,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
 
     // Code that crosses into the database or an endpoint.
     for x in &code.crossings {
-        let mut tables: Vec<String> = Vec::new();
+        let mut tables: Vec<(String, u8)> = Vec::new();
         for c in &x.calls {
             let Some(name) = &c.name else {
                 let what = match c.target {
@@ -510,8 +563,10 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 Target::Table => {
                     let n = sql::norm(name);
                     let t = by_key.get(&(Kind::Table, n.clone())).or_else(|| by_key.get(&(Kind::View, n.clone()))).copied();
-                    if t.is_some() {
-                        tables.push(n);
+                    if let Some(t) = t {
+                        tables.push((n, c.ops));
+                        *out.access.entry((x.node, t)).or_default() |= c.ops;
+                        link_saves(x.node, t, c.ops, c.inferred, &mut out, edge);
                     }
                     t.map(|t| (t, c.inferred)).into_iter().collect()
                 }
@@ -542,7 +597,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         tables.sort();
         tables.dedup();
         let names: HashSet<&String> = x.strings.iter().collect();
-        for t in &tables {
+        for (t, ops) in &tables {
             let whole = x.calls.iter().any(|c| c.whole && c.target == Target::Table && c.name.as_deref().is_some_and(|n| sql::norm(n) == *t));
             for c in schema.columns.get(t).into_iter().flatten() {
                 if names.contains(c)
@@ -550,6 +605,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 {
                     edge(x.node, id, 0);
                     out.inferred.insert((x.node, id));
+                    *out.access.entry((x.node, id)).or_default() |= ops;
                     if whole {
                         out.whole.insert((x.node, id));
                     }

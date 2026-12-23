@@ -332,7 +332,8 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
 - `changed[]` (`file`, `names`, `note`; a `db:` or `entry:` target is its own `file`), `skipped[]` (files)
 - `could_break[]`: entry points the change reaches at runtime, confirmed first: `kind` (`screen`, `endpoint`,
   `webhook`, `worker`, `job`), `name` (URL or entry name), `label` (the name with its tab stack, for a screen in
-  several), `sure` (`confirmed`, `inferred`), `who` (who would notice), `roles` (of the row-level security policies on
+  several), `sure` (`confirmed`, `inferred`), `does` (for a change to tables or columns: `read`, `save` or both, what the
+  entry point does with them; else empty), `who` (who would notice), `roles` (of the row-level security policies on
   the chain), `check` (how to check it by hand), `chain` (entry point first, change last)
 - `layouts[]`: layouts the change reaches. A layout has no URL, so it is not in `could_break`, but a break in it shows on
   every screen it wraps: `file`, `sure` (`confirmed`, `inferred`, `through shared state`, `types only`), `platform` (as
@@ -361,7 +362,7 @@ that is left out is a number under the same key, so `0` always means none and a 
 
 - `changed[]`: as above; `skipped`: a count
 - `could_break[]`: `target` (what `waterline --impact` takes to ask about it: a screen's route file, or `entry:NAME`),
-  `kind`, `name`, `sure`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
+  `kind`, `name`, `sure`, `does`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
 - `layouts[]`: as in the full answer, without `screens` and `chain`
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),

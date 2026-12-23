@@ -2,9 +2,12 @@
 //! (a table), `.functions.invoke('name')` and `fetch('.../functions/v1/name')` (an edge function), plus the short
 //! strings beside them, which may name columns.
 
+use std::collections::HashMap;
+
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 
+use super::sql::op;
 use crate::parse::static_string;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +30,9 @@ pub struct Call {
     /// In a `hubs` file: every call of its function makes it (see `crate::whole`).
     pub whole: bool,
     pub line: u32,
+    /// For a table: what the call does with it (`sql::op`), `insert` for `.from('t').insert(row)`. Neither a select nor
+    /// a save in the same chain (the query is kept in a variable): any of them.
+    pub ops: u8,
     /// For `.rpc(name, args)`: the argument names, when the code writes them (`{ p_id, p_day: d }`, or none at all);
     /// None when they are known only at runtime (a variable, a spread, a computed key).
     pub args: Option<Vec<String>>,
@@ -38,10 +44,12 @@ pub struct Calls {
     pub calls: Vec<(u32, Call)>,
     /// (position, string): short identifier-like strings (`'display_name'`, `'id, name'` split), for column matching.
     pub strings: Vec<(u32, String)>,
+    /// What a chain does with its table, by the end of its `.from('t')` call.
+    chained: HashMap<u32, u8>,
 }
 
 /// The method name of a call's callee: `x.rpc(...)` is `rpc`, `x.rpc<T>(...)` too.
-fn method<'a>(c: &'a CallExpression<'a>) -> Option<(&'a str, &'a Expression<'a>)> {
+fn method<'a, 'b>(c: &'b CallExpression<'a>) -> Option<(&'b str, &'b Expression<'a>)> {
     match c.callee.without_parentheses() {
         Expression::StaticMemberExpression(m) => Some((m.property.name.as_str(), &m.object)),
         _ => None,
@@ -54,6 +62,17 @@ impl<'a> Visit<'a> for Calls {
         let name = first.and_then(static_string);
         let pos = it.span.start;
         if let Some((m, obj)) = method(it) {
+            let ops = match m {
+                "select" => op::READ,
+                "insert" => op::INSERT,
+                "update" => op::UPDATE,
+                "upsert" => op::INSERT | op::UPDATE,
+                "delete" => op::DELETE,
+                _ => 0,
+            };
+            if ops != 0 {
+                self.chain(obj, ops);
+            }
             let target = match m {
                 "rpc" => Some(Target::Rpc),
                 "from" if first.is_some() => {
@@ -71,7 +90,8 @@ impl<'a> Visit<'a> for Calls {
             };
             if let Some(target) = target {
                 let args = if target == Target::Rpc { rpc_args(it.arguments.get(1)) } else { Some(Vec::new()) };
-                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, whole: false, line: 0, args }));
+                let ops = if target == Target::Table { self.chained.get(&it.span.end).copied().unwrap_or(op::READ | op::SAVE) } else { 0 };
+                self.calls.push((pos, Call { target, name: name.clone(), inferred: false, whole: false, line: 0, ops, args }));
             }
         }
         walk::walk_call_expression(self, it);
@@ -85,16 +105,29 @@ impl<'a> Visit<'a> for Calls {
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
         let text: String = it.quasis.iter().map(|q| q.value.raw.to_string()).collect::<Vec<_>>().join("*");
         if let Some(n) = crate::system::sql::endpoint_in(&text) {
-            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, args: Some(Vec::new()) }));
+            self.calls.push((it.span.start, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
         }
         walk::walk_template_literal(self, it);
     }
 }
 
 impl Calls {
+    /// `.insert(row)` on `on`: note it for the `.from('t')` the chain starts with. A select after a save returns the
+    /// saved rows, so the save, which comes first in the chain, wins.
+    fn chain(&mut self, mut on: &Expression, ops: u8) {
+        while let Expression::CallExpression(c) = on.without_parentheses() {
+            let Some((m, obj)) = method(c) else { return };
+            if m == "from" {
+                self.chained.insert(c.span.end, ops);
+                return;
+            }
+            on = obj;
+        }
+    }
+
     fn string(&mut self, pos: u32, s: &str) {
         if let Some(n) = crate::system::sql::endpoint_in(s) {
-            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, args: Some(Vec::new()) }));
+            self.calls.push((pos, Call { target: Target::Endpoint, name: Some(n), inferred: true, whole: false, line: 0, ops: 0, args: Some(Vec::new()) }));
             return;
         }
         if s.len() > 400 {
