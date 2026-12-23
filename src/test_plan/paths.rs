@@ -27,6 +27,10 @@ pub enum Form {
     Code,
     /// Nothing in it runs on its own: a constant, a style.
     Value,
+    /// A database object, defined in a migration. Its paths are not read.
+    Sql,
+    /// A JSON file: it has no paths.
+    Data,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
