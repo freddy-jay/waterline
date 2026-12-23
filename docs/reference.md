@@ -568,6 +568,17 @@ routes = ["/session"]                  # screen URLs, as --review prints them
 journeys = ["reader/Finish a book"]    # from waterline.journeys.json, by name or persona/name
 ```
 
+A spec that a default run may leave out is listed apart, with the condition and the reason, and is not in the command:
+
+```text
+  Playwright, skipped: 1 spec that may visit it, no cover in a default run
+    e2e/pictures.spec.ts  skipped when !process.env.PICTURES (line 2: PICTURES=1 makes them); inferred: opens /session at line 3
+```
+
+That holds for `test.skip` and `test.fixme` on the file, on a `describe` or on each test that makes the visit. Waterline
+does not know whether the condition holds. A condition on the browser (`browserName`, `isMobile`), or on what a test
+finds while it runs, is only a note on the spec, which stays in the command.
+
 An entry needs `spec` and at least one route or journey. A spec, route or journey that is not there is listed as one to
 fix. See [Journeys](#journeys) for the journeys file.
 

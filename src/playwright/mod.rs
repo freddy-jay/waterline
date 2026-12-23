@@ -5,12 +5,14 @@
 //! - **configured**: `[[playwright]]` in `waterline.toml` maps the spec to a route or journey the change reaches.
 //!
 //! Neither proves that the spec meets the change: a visit can stop at sign-in, or never show the changed part. A spec
-//! that imports the change is **confirmed**, and stays with the other tests.
+//! that imports the change is **confirmed**, and stays with the other tests. A spec whose visits are all skipped
+//! (`test.skip`, see `skips`) is listed apart and left out of the command: a default run is not known to take them.
 
 mod read;
 mod run;
+mod skips;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -24,6 +26,7 @@ use crate::routes::{self, most_specific};
 use crate::test_reach::Run;
 
 pub use run::commands;
+use skips::{Skip, skipped};
 
 /// One `[[playwright]]` table: a spec and what it walks.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -78,6 +81,7 @@ pub struct Visit {
     /// As the spec writes it.
     pub url: String,
     pub screens: Vec<u32>,
+    pub skips: Vec<Skip>,
 }
 
 pub struct Suggestion {
@@ -88,8 +92,23 @@ pub struct Suggestion {
     pub routes: Vec<String>,
     /// Affected journeys the config maps it to, with the first step the change reaches.
     pub journeys: Vec<(String, String)>,
+    /// What can skip the whole file.
+    skips: Vec<Skip>,
     /// Hops from the nearest affected screen to the change, to list the nearest first.
     distance: usize,
+}
+
+impl Suggestion {
+    /// None of what makes it a suggestion can be counted on in a default run.
+    fn skipped(&self) -> bool {
+        let mapped = !(self.routes.is_empty() && self.journeys.is_empty());
+        skipped(&self.skips) || (!mapped && self.visits.iter().all(|v| skipped(&v.skips)))
+    }
+
+    /// The skips on the file and on its visits, by line.
+    fn all_skips(&self) -> Vec<&Skip> {
+        self.skips.iter().chain(self.visits.iter().flat_map(|v| &v.skips)).collect::<BTreeSet<_>>().into_iter().collect()
+    }
 }
 
 /// Something a `[[playwright]]` entry names that is not there.
@@ -103,6 +122,8 @@ pub struct Unresolved {
 
 pub struct Suggestions {
     pub list: Vec<Suggestion>,
+    /// Those a `test.skip` or `test.fixme` leaves out: no cover in a default run, and not in `run`.
+    pub skipped: Vec<Suggestion>,
     pub unresolved: Vec<Unresolved>,
     pub run: Vec<Run>,
 }
@@ -171,7 +192,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
     let screens = affected(rep, starts);
     let mut found: BTreeMap<String, Suggestion> = BTreeMap::new();
     let mut unresolved = Vec::new();
-    let blank = |file: &str, coverage| Suggestion { file: file.to_string(), coverage, visits: vec![], routes: vec![], journeys: vec![], distance: usize::MAX };
+    let blank = |file: &str, coverage| Suggestion { file: file.to_string(), coverage, visits: vec![], routes: vec![], journeys: vec![], skips: vec![], distance: usize::MAX };
 
     let journeys = maps.iter().any(|m| !m.journeys.is_empty()).then(|| (crate::refresh::journey_steps(rep), near(rep, starts)));
     for m in maps {
@@ -203,6 +224,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             }
         }
         if exists && !confirmed.contains(&m.spec) && !(s.routes.is_empty() && s.journeys.is_empty()) {
+            s.skips = std::fs::read_to_string(rep.cfg.root.join(&m.spec)).map(|t| read::spec(&m.spec, &t).skips).unwrap_or_default();
             found.insert(m.spec.clone(), s);
         }
     }
@@ -215,28 +237,35 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
         files.sort();
         files.dedup();
         files.retain(|f| !confirmed.contains(f));
-        let visits: Vec<(String, Vec<(u32, String)>)> = files
+        let visits: Vec<(String, read::Spec)> = files
             .into_par_iter()
             .filter_map(|f| {
                 let text = std::fs::read_to_string(rep.cfg.root.join(&f)).ok()?;
-                let v = read::gotos(&f, &text);
-                (!v.is_empty()).then_some((f, v))
+                if !text.contains("goto") {
+                    return None;
+                }
+                let s = read::spec(&f, &text);
+                (!s.gotos.is_empty()).then_some((f, s))
             })
             .collect();
         let mut specs = read::Specs::new(rep.cfg);
-        for (file, list) in visits {
+        for (file, spec) in visits {
+            let mut gotos = spec.gotos;
+            // Of several visits to one path, the first that runs.
+            gotos.sort_by_key(|g| skipped(&g.skips));
             let mut seen = HashSet::new();
-            let visits: Vec<Visit> = list
+            let mut visits: Vec<Visit> = gotos
                 .into_iter()
-                .filter_map(|(line, url)| {
+                .filter_map(|read::Goto { line, url, skips }| {
                     let path = read::app_path(&url)?;
                     if !seen.insert(path.to_string()) {
                         return None;
                     }
                     let hit: Vec<u32> = opened(rep, adapter.as_ref(), path).into_iter().filter(|s| screens.contains_key(s)).collect();
-                    (!hit.is_empty()).then_some(Visit { line, url, screens: hit })
+                    (!hit.is_empty()).then_some(Visit { line, url, screens: hit, skips })
                 })
                 .collect();
+            visits.sort_by_key(|v| v.line);
             let Some(d) = visits.iter().flat_map(|v| &v.screens).map(|s| screens[s]).min() else { continue };
             if !specs.is_spec(&file) {
                 continue;
@@ -244,12 +273,14 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             let s = found.entry(file.clone()).or_insert_with(|| blank(&file, Coverage::Inferred));
             s.distance = s.distance.min(d);
             s.visits = visits;
+            s.skips = spec.skips;
         }
     }
     let mut list: Vec<Suggestion> = found.into_values().collect();
     list.sort_by(|a, b| (a.coverage, a.distance, &a.file).cmp(&(b.coverage, b.distance, &b.file)));
+    let (skipped, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Suggestion::skipped);
     let run = commands(rep.cfg, &list.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
-    Suggestions { list, unresolved, run }
+    Suggestions { list, skipped, unresolved, run }
 }
 
 /// Test files in two: those Playwright runs, and the rest.
@@ -263,7 +294,12 @@ impl Suggestions {
     fn why(s: &Suggestion, all: bool) -> String {
         let mut out: Vec<String> = s.routes.iter().map(|r| format!("mapped to {r}")).collect();
         out.extend(s.journeys.iter().map(|(j, step)| format!("mapped to journey {j}, step {step}")));
-        out.extend(s.visits.iter().map(|v| format!("opens {} at line {}", v.url, v.line)));
+        // In a spec that runs, a visit that does not says so.
+        let runs = !s.skipped();
+        out.extend(s.visits.iter().map(|v| {
+            let skips = if runs { v.skips.iter().map(|s| format!(", {}", s.text())).collect() } else { String::new() };
+            format!("opens {} at line {}{skips}", v.url, v.line)
+        }));
         let limit = if all { usize::MAX } else { 3 };
         let more = out.len().saturating_sub(limit);
         out.truncate(limit);
@@ -290,24 +326,41 @@ impl Suggestions {
                 println!("{indent}  {} {}", rep.d("run:"), r.command);
             }
         }
+        if !self.skipped.is_empty() {
+            let n = self.skipped.len();
+            println!("{indent}{} {n} {} it, no cover in a default run", rep.b("Playwright, skipped:"), if n == 1 { "spec that may visit" } else { "specs that may visit" });
+            let limit = if all { usize::MAX } else { limit };
+            for s in self.skipped.iter().take(limit) {
+                let skips: Vec<String> = s.all_skips().into_iter().take(limit.min(3)).map(Skip::text).collect();
+                println!("{indent}  {}  {}", s.file, rep.d(&format!("{}; {}: {}", skips.join("; "), s.coverage.word(), Self::why(s, all))));
+            }
+            if n > limit {
+                println!("{indent}  {}", rep.d(&format!("+{} more (--all lists them)", n - limit)));
+            }
+        }
         for u in &self.unresolved {
             println!("{indent}{}", rep.d(&format!("[[playwright]] {}: {} {} is {}; fix it in waterline.toml", u.spec, u.kind, u.name, u.why)));
         }
     }
 
     pub fn json(&self, rep: &Report) -> Value {
-        json!({
-            "suggested": self.list.iter().map(|s| json!({
+        let skip = |s: &Skip| json!({ "line": s.line, "when": s.when, "reason": s.reason, "covers": s.covers, "sometimes": s.sometimes });
+        let spec = |s: &Suggestion| json!({
                 "file": s.file,
                 "coverage": s.coverage.word(),
                 "visits": s.visits.iter().map(|v| json!({
                     "line": v.line,
                     "url": v.url,
                     "screens": v.screens.iter().map(|&i| rep.built.graph.screens[i as usize].url.as_str()).collect::<Vec<_>>(),
+                    "skipped": skipped(&v.skips),
                 })).collect::<Vec<_>>(),
                 "routes": s.routes,
                 "journeys": s.journeys.iter().map(|(j, step)| json!({ "journey": j, "step": step })).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
+                "skips": s.all_skips().into_iter().map(skip).collect::<Vec<_>>(),
+        });
+        json!({
+            "suggested": self.list.iter().map(spec).collect::<Vec<_>>(),
+            "skipped": self.skipped.iter().map(spec).collect::<Vec<_>>(),
             "run": self.run.iter().map(|r| json!({ "dir": r.dir, "runner": r.runner, "command": r.command, "files": r.files })).collect::<Vec<_>>(),
             "unresolved": self.unresolved.iter().map(|u| json!({ "spec": u.spec, "kind": u.kind, "name": u.name, "reason": u.why })).collect::<Vec<_>>(),
         })
