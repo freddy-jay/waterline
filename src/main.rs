@@ -7,6 +7,7 @@ mod branches;
 mod built;
 mod cache;
 mod callers;
+mod changes;
 mod compare;
 mod comment_lines;
 mod config;
@@ -82,7 +83,8 @@ struct Cli {
     /// Check the declarations changed since <BASE> (default: the repo's default branch), worktree included.
     #[arg(long, value_name = "BASE", num_args = 0..=1, default_missing_value = "")]
     diff: Option<String>,
-    /// Show what one screen is built from and which screens open it.
+    /// Show what one screen is built from and which screens open it. With --diff: only what changed behind it since
+    /// BASE, the database included, each with its commits, or that nothing did.
     #[arg(long, value_name = "URL")]
     screen: Option<String>,
     /// List the popups and cards that are not routes (sheets, menus, modals, alerts, toasts, notices), each with the
@@ -90,7 +92,7 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
     surfaces: bool,
     /// One popup or card by its id (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`): where it is defined
-    /// and each screen that shows it, with the chain why. Works with --json.
+    /// and each screen that shows it, with the chain why. With --diff: only what changed behind it. Works with --json.
     #[arg(long, value_name = "ID", conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces"])]
     surface: Option<String>,
     /// With --screen or --surface: the words it shows instead, each with its key and value, the control or element, and
@@ -418,6 +420,11 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     if cli.texts && cli.screen.is_none() && cli.surface.is_none() {
         bail!("--texts needs --screen URL or --surface ID");
     }
+    if cli.texts && cli.diff.is_some() {
+        bail!("--texts lists every text: it does not take --diff");
+    }
+    // `--screen` or `--surface` with --diff: what changed behind it.
+    let behind = cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some());
     if cli.conflicts {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
@@ -470,7 +477,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
     }
-    if (cli.impact || cli.doctor || cli.test_plan) && hook.is_none() {
+    if (cli.impact || cli.doctor || cli.test_plan || behind) && hook.is_none() {
         system::detect::apply(&mut cfg);
     }
     let cfg = cfg;
@@ -552,7 +559,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     };
 
     // A changed dictionary that nothing imports is loaded at run time: the review and the brief still match its keys.
-    let loose = if hook.is_some() || cli.brief || cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
+    let loose = if hook.is_some() || cli.brief || cli.review || cli.compact || cli.scenarios || behind { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
     if !loose.is_empty() {
         for f in loose {
             built.add_loose(f);
@@ -634,6 +641,12 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if let Some(n) = cli.top {
         rep.top(n, cli.by_declaration, cli.json);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let (true, Some(base), Some(since)) = (behind, &diff_arg, &since) {
+        let (starts, changed, skipped) = from_diff(&touched, &built, &engine, &passed);
+        let diff = changes::Diff { base, since, text: &diff_text, touched: &touched, starts: &starts, changed: &changed, skipped: &skipped };
+        changes::run(&rep, &diff, cli.screen.as_deref(), cli.surface.as_deref(), cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(name) = &cli.data {
@@ -976,8 +989,7 @@ fn asks_no_change(cli: &Cli) -> bool {
         || cli.covers.is_some()
         || cli.data.is_some()
         || cli.surfaces
-        || cli.surface.is_some()
-        || cli.screen.is_some()
+        || cli.diff.is_none() && (cli.surface.is_some() || cli.screen.is_some())
         || cli.compare
 }
 
@@ -1001,6 +1013,9 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     // These read the whole graph.
     if cli.impact || cli.test_plan || cli.data.is_some() || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
         return true;
+    }
+    if cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some()) {
+        return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(touched, rep.built, rep.engine, passed).0);
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {
         return need::surfaces(rep);

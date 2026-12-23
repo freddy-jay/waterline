@@ -586,6 +586,11 @@ impl Surfaces {
         Placed { screens }
     }
 
+    /// The screens that show it.
+    pub fn screens_of(&self, rep: &Report, s: &Surface) -> Vec<u32> {
+        self.place(rep, s).screens.into_iter().map(|x| x.0).collect()
+    }
+
     fn at(rep: &Report, n: u32) -> String {
         format!("{}:{}", rep.short(rep.file(rep.built.graph.node_file[n as usize])), rep.line_of(n).unwrap_or(1))
     }
