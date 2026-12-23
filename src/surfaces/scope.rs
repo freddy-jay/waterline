@@ -10,7 +10,7 @@ use oxc_span::GetSpan;
 pub struct Scope {
     /// Where each top-level statement starts, in order.
     starts: Vec<u32>,
-    /// The names of top-level variables, each with where it is declared.
+    /// The names of top-level variables and enums, each with where it is declared.
     top: HashMap<String, u32>,
 }
 
@@ -22,6 +22,17 @@ impl Scope {
         let mut s = Scope::default();
         for st in &program.body {
             s.starts.push(st.span().start);
+            let e = match st {
+                Statement::TSEnumDeclaration(e) => Some(e),
+                Statement::ExportDeclaration(d) => match &d.declaration {
+                    Declaration::TSEnumDeclaration(e) => Some(e),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(e) = e {
+                s.top.insert(e.id.name.to_string(), e.span.start);
+            }
             let v = match st {
                 Statement::VariableDeclaration(v) => v,
                 Statement::ExportDeclaration(e) => match &e.declaration {
@@ -49,9 +60,9 @@ impl Scope {
         locals.get(&self.key(pos, name)).or_else(|| self.top(locals, name))
     }
 
-    /// What a top-level variable of that name holds.
+    /// What a top-level variable of that name holds, or a field of one (`ROUTES.cart`).
     pub fn top<'m, T>(&self, locals: &'m Locals<T>, name: &str) -> Option<&'m T> {
-        locals.get(&self.key(*self.top.get(name)?, name))
+        locals.get(&self.key(*self.top.get(name.split('.').next()?)?, name))
     }
 
     /// Where the top-level variable of that name is declared.

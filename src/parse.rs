@@ -78,6 +78,8 @@ pub struct Decl {
     pub objects: Vec<(String, crate::surfaces::scan::Keys)>,
     /// The app paths it returns, when it is a function that does (`playlistHref`), or holds (`const BASKET = '/basket'`).
     pub returns: Vec<String>,
+    /// The app paths in its fields, when it is an object or an enum: `("shop.cart", ["/cart"])`.
+    pub field_paths: Vec<(String, Vec<String>)>,
     /// Where it navigates when it is called, with no handler between (`resumeOrder() { router.push('/basket') }`).
     pub navigates: Vec<(&'static str, crate::surfaces::triggers::Target)>,
     /// The moves it makes, as `surfaces::triggers` reads them: (line, move).
@@ -827,6 +829,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     }
     for d in &mut b.m.decls {
         d.returns = trig.paths(&d.name);
+        d.field_paths = trig.field_paths(&d.name);
         d.navigates = trig.navigates(&d.name);
     }
     for (name, inner) in crate::surfaces::wrappers::wrappers(program) {
