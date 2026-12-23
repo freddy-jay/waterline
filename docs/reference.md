@@ -705,12 +705,24 @@ Here the edges of the range and the empty list are worth a look, and no test run
   `--scenarios` plans the visits. It also lists the [Maestro flows and manual checks](#maestro-flows-and-manual-checks)
   that open one, and the screens that nothing opens.
 
+- **Before you rely on the tests** lists the npm packages the change uses that its tests mock:
+
+  ```text
+  Before you rely on the tests
+    Mocked packages
+      @acme/db  used through lib/client.ts:db, mocked by all 3 tests looked at: test/orders.test.ts, test/cart.test.ts, +1 more
+      mocked by some of the tests looked at: @acme/errors (1 of 3)
+  ```
+
+  Those tests run the change, but not its database call. A package counts when a changed declaration uses it, or one at
+  most two steps from it. React, React Native and the router packages are left out: most tests of an app replace them.
+
 Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole
 flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
-it should: take expected results from the requirement. A mocked package (`vi.mock('axios')`), a mock in a setup file and a symbol that does not exist
-yet are not seen.
+it should: take expected results from the requirement. A mock in a setup file or a `__mocks__` folder and a symbol that
+does not exist yet are not seen.
 
 ### Maestro flows and manual checks
 
@@ -778,7 +790,8 @@ code.
 > 3. Put each case at the lowest level that would fail if the behaviour broke: `level` for a path, an integration test
 >    for something in `meets`, a screen test only for a flow no smaller test can show.
 > 4. Read `cases` first and extend a test that exists. Do not repeat a case at a higher level.
-> 5. When `meets` has a dependency in `mocked` and nothing in `unmocked`, add one test that keeps it real.
+> 5. When `meets` has a dependency in `mocked` and nothing in `unmocked`, add one test that keeps it real. The same goes for
+>    a package in `mocked_packages` with nothing in `unmocked`, where a test can run it.
 > 6. For each case, write its preconditions, action, expected result, test file and why it matters. Then write the test,
 >    and see it fail for the right reason: before the change, or with the behaviour broken on purpose.
 > 7. Run the tests with coverage and pass the report with `--coverage`. A path that never ran is a question, not a
