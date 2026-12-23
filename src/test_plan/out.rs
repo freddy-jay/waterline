@@ -95,7 +95,7 @@ impl PathPoint {
 }
 
 impl Item {
-    fn id(&self, rep: &Report) -> String {
+    pub(super) fn id(&self, rep: &Report) -> String {
         let id = rep.decl_id(self.node);
         self.action.as_ref().map_or(id.clone(), |a| format!("{id}.{a}"))
     }
@@ -338,11 +338,10 @@ impl Plan {
         self.playwright.text(rep, all, "  ", few);
         self.end_to_end.text(rep, all, self.screens.len());
         self.guards.text(rep, all);
-        if !self.packages.is_empty() || !self.device.is_empty() {
-            println!("\n{}", rep.b("Before you rely on the tests"));
-            super::packages::text(rep, &self.packages, &self.items, few);
-            super::device::text(rep, &self.device, few);
-        }
+        println!("\n{}", rep.b("Before you rely on the tests"));
+        self.risk.text(rep, &self.items, few);
+        super::packages::text(rep, &self.packages, &self.items, few);
+        super::device::text(rep, &self.device, few);
         if let Some(c) = &self.covered {
             println!("\n{}  {}", rep.b("Coverage"), rep.d(&format!("known for {} of {}", c.files.len(), count(c.files.len() + c.missing.len() + c.stale.len(), "file"))));
             if !c.missing.is_empty() {
@@ -368,6 +367,7 @@ impl Plan {
             "playwright": self.playwright.json(rep),
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
+            "risk": self.risk.json(rep, &self.items),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),

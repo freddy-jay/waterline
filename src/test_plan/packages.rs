@@ -19,7 +19,7 @@ use crate::test_reach::Kind;
 const DEPTH: u32 = 2;
 
 /// What the tests of a React app run in: replaced nearly everywhere, and no dependency of one change.
-fn is_framework(spec: &str) -> bool {
+pub fn is_framework(spec: &str) -> bool {
     let name = spec.split('/').next().unwrap_or(spec);
     matches!(name, "react" | "react-dom" | "react-native" | "react-native-web" | "expo-router" | "next" | "react-router" | "react-router-dom")
 }
@@ -59,7 +59,7 @@ impl Package {
 
 /// Whether the test file mocks what is used of a package. A factory that keeps the rest of the package real replaces only
 /// the names it gives, and what `import * as db` uses is not known, so that is not called mocked.
-fn mocks(rep: &Report, test: u32, used: &PackageUse) -> bool {
+pub fn mocks(rep: &Report, test: u32, used: &PackageUse) -> bool {
     let list = rep.built.package_mocks.get(&test).into_iter().flatten();
     list.filter(|(spec, _)| *spec == used.spec).any(|(_, names)| names.as_ref().is_none_or(|l| l.contains(&used.imported)))
 }

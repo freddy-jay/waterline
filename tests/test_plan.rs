@@ -350,6 +350,63 @@ fn what_only_a_device_shows() {
     assert!(checks("components/Bar.web.tsx").is_empty());
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "components/Drag.tsx"]).output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("Before you rely on the tests\n  Check on a device\n"), "{text}");
+    assert!(text.contains("Before you rely on the tests\n  Risk: ") && text.contains("\n  Check on a device\n    barcode scanner"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The risk of a declaration: its level, and what it saves, reaches and lacks.
+#[test]
+fn risk_and_its_reasons() {
+    let dir = app("risk");
+    let test = |mock: &str| format!("import {{ saveOrder }} from '../lib/orders';\nimport {{ total }} from '../lib/total';\n{mock}\nit('saves', () => saveOrder(total(1)));\n");
+    for (f, t) in [
+        ("waterline.toml", "adapter = \"expo-router\"\nhubs = [\"lib/store.ts\"]\n[system]\nmigrations = [\"migrations\"]\n"),
+        ("migrations/1.sql", "create table public.orders (id uuid);\ncreate function public.close_day() returns void language plpgsql as $$\nbegin\n  delete from public.orders;\nend $$;\ncreate function public.day_total() returns numeric language sql as $$ select 1 from public.orders $$;\n"),
+        ("lib/client.ts", "import { createDb } from '@acme/db';\nimport { storage } from './storage';\nexport const getDb = () => createDb({ storage });\n"),
+        ("lib/storage.ts", "export const storage = { setItem: (k, v) => SecureStore.setItemAsync(k, v) };\n"),
+        ("lib/label.ts", "export const LABEL = 'a';\n"),
+        ("lib/orders.ts", "import { getDb } from './client';\nimport { LABEL } from './label';\nexport async function saveOrder(n) {\n  const db = getDb();\n  return db.from('orders').insert({ n, LABEL });\n}\nexport const orders = () => getDb().from('orders').select('*');\nexport const closeDay = () => getDb().rpc('close_day');\nexport const dayTotal = () => getDb().rpc('day_total');\nexport const redo = () => getDb().rpc('redo_day');\n"),
+        ("lib/total.ts", "export const total = (n) => (n > 0 ? n : 0);\nexport const unused = (n) => (n > 0 ? n : 0);\n"),
+        ("test/orders.test.ts", &test("vi.mock('../lib/label');")),
+    ] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let risk = |t: &str| plan(&dir, &[t])["risk"].clone();
+    // Tested, near and saves nothing.
+    assert_eq!(risk("lib/total.ts:total"), json!({ "level": "low", "reasons": [] }));
+    // A gap alone.
+    let r = risk("lib/total.ts:unused");
+    assert_eq!((&r["level"], &r["reasons"][0]["test_gap"]), (&json!("medium"), &json!({ "tests": 0, "all_mock": [] })));
+    // It saves, and a test runs that for real. A mocked label is no gap.
+    let r = risk("lib/orders.ts:saveOrder");
+    assert_eq!(r["level"], "medium", "{r}");
+    assert_eq!(r["reasons"][0]["saves"], json!({ "what": "writes to the database", "file": "lib/orders.ts", "line": 5, "sure": true }));
+    assert_eq!(r["reasons"][0]["reaches"], json!(["the database"]));
+    // The same with its client mocked.
+    std::fs::write(dir.join("test/orders.test.ts"), test("vi.mock('../lib/client');")).unwrap();
+    let r = risk("lib/orders.ts:saveOrder");
+    assert_eq!((&r["level"], &r["reasons"][0]["test_gap"]), (&json!("high"), &json!({ "tests": 1, "all_mock": ["lib/client.ts:getDb"] })));
+    // Untested, it saves nothing: the client is given its storage, and does not use it here.
+    let saves = |t: &str| risk(t)["reasons"][0]["saves"].clone();
+    assert_eq!(saves("lib/orders.ts:orders"), Value::Null);
+    // A database function writes when its SQL does.
+    assert_eq!((&saves("lib/orders.ts:closeDay")["what"], saves("lib/orders.ts:dayTotal")), (&json!("calls close_day, which writes to the database"), Value::Null));
+    assert_eq!(saves("lib/orders.ts:redo")["sure"], false);
+    assert_eq!(saves("db:close_day")["what"], "writes to the database");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/orders.ts:saveOrder"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("  Risk: high\n    lib/orders.ts:saveOrder  writes to the database (lib/orders.ts:5); reaches the database; the 1 test that runs it mocks lib/client.ts:getDb\n"), "{text}");
+    // A test of a database function runs the ones it calls.
+    std::fs::create_dir_all(dir.join("db")).unwrap();
+    std::fs::write(dir.join("db/a.test.sql"), "select close_all();\n").unwrap();
+    std::fs::write(dir.join("migrations/2.sql"), "create function public.close_all() returns void language plpgsql as $$ begin perform public.close_day(); end $$;\n").unwrap();
+    std::fs::write(dir.join("waterline.toml"), "adapter = \"expo-router\"\nhubs = [\"lib/store.ts\"]\n[system]\nmigrations = [\"migrations\"]\nsql_tests = [\"db\"]\n").unwrap();
+    let r = risk("db:close_day");
+    assert_eq!((&r["level"], &r["reasons"][0]["test_gap"]), (&json!("medium"), &Value::Null), "{r}");
+    // To use a store is not to reach far: untested, it is medium.
+    std::fs::write(dir.join("lib/uses.ts"), "import { usePlayer } from './store';\nexport const next = () => usePlayer.getState().add(1);\n").unwrap();
+    let r = risk("lib/uses.ts:next");
+    assert_eq!((&r["level"], &r["reasons"][0]["reaches"]), (&json!("medium"), &json!([])), "{r}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
