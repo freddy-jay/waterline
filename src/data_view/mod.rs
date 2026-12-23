@@ -6,6 +6,7 @@
 
 mod control;
 mod out;
+pub mod same;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 

@@ -311,6 +311,10 @@ With `--compact` the rows have no `chain`.
   - `unclear[]`: address checks in Playwright specs that may be on one of those: `file`, `line`, `url` as written, `fits[]`:
     the screens it fits, empty when it can't be read
   - `missing[]`: paths in `[tests]` that are not there
+- `same_data[]`: each table or store the change saves that other code uses too: `kind` (`table`, `store`), `name`, `keys[]`
+  (what the change writes in a store, `*` for any), `changed[]` (`id`, `does[]`), `saved_by[]` (`id`, `line`, `does[]`:
+  `insert`, `update`, `delete` or `write`, `screens[]`: URLs, `tests_with_both`: the test files that run it together with
+  the change, neither mocked, or `null` when not looked up without `--all`) and `read_by[]` (`id`, `line`, `screens[]`)
 - `risk`: `level` (`low`, `medium`, `high`: the worst of the declarations) and `reasons[]`, one per declaration above
   low: `id`, `level`, and
   - `saves`: it saves, sends or deletes data: `what`, `file`, `line` (`null` in SQL), `sure` (`false` when the source

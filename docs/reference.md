@@ -760,6 +760,19 @@ Here the edges of the range and the empty list are worth a look, and no test run
   database, and code that a test mocks. It says which tests replace it with `vi.mock` or `jest.mock` and which leave it
   real. For the database and endpoints it lists the tests that use them directly instead.
 - **reached by** lists the nearest tests that run it through other code, ten at most. `--all` looks at every test.
+- **Same data** is for a change that saves. It lists the other code that saves the same table or the same keys of a store,
+  what deletes first, and the code that reads it. It also names the savers that no test runs together with the change:
+  each may be tested, and the pair not. `--all` lists them all, and [`--data`](#follow-one-piece-of-data---data) shows
+  what starts each.
+
+  ```text
+  Same data
+    table orders  sendOrder inserts
+      deleted by  reopenOrder  lib/reopenOrder.ts:3  on /orders
+      read by  useOrderReport  lib/orderQueries.ts:3  on /report
+      no test runs sendOrder together with reopenOrder
+  ```
+
 - **End to end** lists the screens and the [Playwright specs](#playwright-specs) that may open them.
   `--scenarios` plans the visits. It also lists the [Maestro flows and manual checks](#maestro-flows-and-manual-checks)
   that open one, and the screens that nothing opens.

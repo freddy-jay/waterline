@@ -285,6 +285,16 @@ impl<'r> Results<'r> {
         StoreUses { writes, reads }
     }
 
+    /// The stores a declaration writes itself, or that an action of the store `n` does, with the keys.
+    pub fn stores_written(&mut self, n: u32, action: Option<&str>) -> Vec<(u32, StateKeys)> {
+        if let Some(a) = action {
+            let path: Keys = a.split('.').map(String::from).collect();
+            return self.fd.stores_of(n).into_iter().map(|s| (s, self.action_keys(s, &path))).filter(|k| !k.1.is_empty()).collect();
+        }
+        let stores: Vec<u32> = self.fd.uses(n).into_iter().filter(|u| self.fd.stores.contains(u)).collect();
+        stores.into_iter().filter_map(|s| self.uses(s).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (s, k.clone()))).collect()
+    }
+
     /// When `n` is a store or a slice of one: the code that runs its actions whose source has one of `words`, with the
     /// last names of these actions. None when it is neither.
     pub fn runs(&mut self, n: u32, words: &[&str]) -> Option<Vec<(u32, BTreeSet<String>)>> {
@@ -329,7 +339,7 @@ impl<'r> Results<'r> {
         let tables = tables::saved(self.rep, n);
         if !tables.is_empty() {
             let mut keys = StateKeys::default();
-            for t in tables {
+            for t in tables.into_keys() {
                 let name = self.rep.built.system.as_ref().map_or_else(String::new, |s| s.info[&t].key.clone());
                 keys.named.insert(name.clone());
                 self.tables.insert(name, t);

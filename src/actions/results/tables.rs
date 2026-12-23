@@ -1,6 +1,6 @@
 //! The tables a declaration saves to, itself or through a database function, and the code that reads them.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::report::Report;
 use crate::system::sql::{Kind, op};
@@ -13,21 +13,35 @@ fn kind(s: &SystemBuilt, n: u32) -> Option<Kind> {
     s.info.get(&n).filter(|i| i.role == Role::Def).map(|i| i.kind)
 }
 
-/// The tables a declaration saves to. None when the app has no SQL to read, or no answer needed it.
-pub fn saved(rep: &Report, n: u32) -> BTreeSet<u32> {
-    let mut out = BTreeSet::new();
-    let Some(s) = &rep.built.system else { return out };
+/// The tables a declaration saves to, with what it does to each (`op::SAVE` bits). None when the app has no SQL to read,
+/// or no answer needed it.
+pub fn saved(rep: &Report, n: u32) -> BTreeMap<u32, u8> {
+    walk(rep, n).0
+}
+
+/// The database functions a declaration calls, itself or through another one.
+pub fn through(rep: &Report, n: u32) -> HashSet<u32> {
+    walk(rep, n).1
+}
+
+fn walk(rep: &Report, n: u32) -> (BTreeMap<u32, u8>, HashSet<u32>) {
+    let mut out: BTreeMap<u32, u8> = BTreeMap::new();
+    let Some(s) = &rep.built.system else { return Default::default() };
     let (mut seen, mut todo) = (HashSet::from([n]), vec![(n, 0)]);
     while let Some((n, depth)) = todo.pop() {
         for (to, _) in rep.engine.deps(n) {
             match kind(s, to) {
-                Some(Kind::Table) if s.access.get(&(n, to)).is_some_and(|a| a & op::SAVE != 0) => drop(out.insert(to)),
+                Some(Kind::Table) => {
+                    if let Some(a) = s.access.get(&(n, to)).map(|a| a & op::SAVE).filter(|&a| a != 0) {
+                        *out.entry(to).or_default() |= a;
+                    }
+                }
                 Some(Kind::Function) if depth < DEPTH && seen.insert(to) => todo.push((to, depth + 1)),
                 _ => {}
             }
         }
     }
-    out
+    (out, seen)
 }
 
 /// The code that reads a table, itself or through a view or a database function. `users`: who uses each node.

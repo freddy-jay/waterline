@@ -321,6 +321,7 @@ impl Plan {
             println!("  Nothing here to test: no declaration changed.");
             return;
         }
+        crate::data_view::same::text(rep, &self.same_data, all);
         println!("\n{}", rep.b("End to end"));
         if self.screens.is_empty() && self.layouts == 0 {
             println!("  runs on no screen that waterline can see");
@@ -367,6 +368,7 @@ impl Plan {
             "playwright": self.playwright.json(rep),
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
+            "same_data": crate::data_view::same::json(rep, &self.same_data),
             "risk": self.risk.json(rep, &self.items),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
