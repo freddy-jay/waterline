@@ -372,7 +372,13 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
         .collect();
     let more = list.len() - out.len();
     if more > 0 {
-        out.push(format!("shows the result: +{more} more store{} (--all lists them)", if more == 1 { "" } else { "s" }));
+        let stores = if more == 1 { "store" } else { "stores" };
+        // With no line above: a suggested screen shows the nearest result, and only distant writes are left.
+        out.push(if out.is_empty() {
+            format!("may also show on screens that read {more} other {stores} (--all lists them)")
+        } else {
+            format!("shows the result: +{more} more {stores} (--all lists them)")
+        });
     }
     out
 }

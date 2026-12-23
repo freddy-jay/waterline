@@ -208,3 +208,15 @@ fn the_nearest_write_comes_first() {
     assert!(t.contains("(inferred): /history") && !t.contains("(inferred): /s0"), "{t}");
     assert!(t.contains("shows the result: +1 more store (--all lists them)\n"), "{t}");
 }
+
+#[test]
+fn only_distant_writes_left_are_counted_on_their_own() {
+    let sync = "import { reset0 } from './state/s0'\nimport { reset1 } from './state/s1'\nimport { useRecords } from './store'\nexport function sync() { reset0(); reset1(); useRecords.setState({ records: [] }) }\n";
+    let app = with_clear("distant", "", sync);
+    // The suggested screen shows the nearest write itself.
+    let both = "import { sync } from '../sync'\nimport { useRecords } from '../store'\nexport default function Refresh() { const r = useRecords((s) => s.records); return <button onClick={() => sync()}>{r}</button> }\n";
+    std::fs::write(app.0.join("app/refresh.tsx"), both).unwrap();
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("      may also show on screens that read 2 other stores (--all lists them)\n"), "{t}");
+    assert!(!t.contains("shows the result"), "{t}");
+}
