@@ -102,7 +102,7 @@ fn a_table_from_the_button_to_the_screens() {
             "reopenOrder delete: control Pressable Reopen /orders",
             "sendOrder insert: control Button Send /new; control Button Pay /cart",
             // In the database: with the row of another table, and a function that a job runs too.
-            "cascade of a delete on shops delete: control Button Close /admin",
+            "foreign key effects of a delete on shops delete: control Button Close /admin",
             "close_day() update: entry job nightly; effect /stats",
         ]
     );
@@ -199,7 +199,7 @@ fn the_test_plan_names_what_shares_the_data() {
         [
             "table orders",
             "  delete reopenOrder /orders []",
-            "  delete cascade of a delete on shops /admin []",
+            "  delete foreign key effects of a delete on shops /admin []",
             "  update close_day() /stats [test/both.test.ts]",
             "  read Orders /orders",
             "  read countOrders /stats",
@@ -207,7 +207,7 @@ fn the_test_plan_names_what_shares_the_data() {
     );
     let (t, _) = app.text(&["--test-plan", "lib/orders.ts:sendOrder"]);
     assert!(t.contains("\nSame data\n  table orders  sendOrder inserts\n    deleted by  reopenOrder  lib/orders.ts:3  on /orders (on an event)\n"), "{t}");
-    assert!(t.contains("    no test runs sendOrder together with reopenOrder, cascade of a delete on shops\n"), "{t}");
+    assert!(t.contains("    no test runs sendOrder together with reopenOrder, foreign key effects of a delete on shops\n"), "{t}");
     // The function it saves through is part of the change.
     let day = same(&app, "lib/orders.ts:closeDay");
     assert!(day.contains(&"  insert sendOrder /cart /new /stats [test/both.test.ts]".to_string()) && !day.iter().any(|l| l.contains("close_day")), "{day:?}");
