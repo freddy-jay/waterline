@@ -189,6 +189,22 @@ fn keys_a_translator_treats_apart_are_on_no_screen() {
 }
 
 #[test]
+fn keys_written_in_the_translator_itself_are_on_no_screen() {
+    let bodies = [
+        ("compare", "export const t = (k) => (k === 'export.open' ? '' : en[k]);"),
+        ("call", "export function t(k) { if (k === 'x') return t('export.open'); return en[k]; }"),
+        ("lookup", "export function t(k) { if (k === 'x') return en['export.open']; return en[k]; }"),
+    ];
+    for (tag, body) in bodies {
+        let strings = format!("import en from './locales/en.json';\n{body}\n");
+        let home = "import { t } from '../strings';\nexport default function Home() {\n  return <Text>{t('title')}</Text>;\n}\n";
+        let dir = app(&format!("translator-{tag}"), CONFIG, &[("strings.ts", &strings), ("app/index.tsx", home)]);
+        assert_eq!(both(&dir, "/"), (vec!["title app/index.tsx:3".to_string()], vec![]), "{tag}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
 fn a_glob_that_matches_no_dictionary_says_so() {
     let dir = app("glob", "[translations]\ndictionaries = [\"lang/*.json\"]\nfunctions = [\"t\"]\n", &[("app/index.tsx", "import { t } from '../strings';\nexport default function Home() {\n  return <Text>{t('title')}</Text>;\n}\n")]);
     let text = printed(&dir, &["--screen", "/", "--texts"]);
