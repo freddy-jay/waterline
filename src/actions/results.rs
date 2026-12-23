@@ -2,6 +2,9 @@
 //! seen on the screens that read the store it writes to. The review picks from the first, so it also names the second
 //! when no screen it picked is one of them.
 //!
+//! A sync may also call a function that touches many stores at once, such as one that clears the local data on sign
+//! out. That says little about the change, so such a function is not followed, and the nearest writes come first.
+//!
 //! Inferred, not proven: the function writes a key of a Zustand store, itself or through functions it calls, and a
 //! component reads that key through the store's hook. A changed component gets no answer, since the edit is often to
 //! what it draws.
@@ -20,6 +23,8 @@ use crate::report::Report;
 
 /// How many calls away from the changed function a write is looked for.
 const DEPTH: u32 = 3;
+/// A called function that writes to more stores than this, itself or in the functions it calls, is not followed.
+const WIDE: usize = 3;
 const FIRST: usize = 3;
 const FIRST_COMPACT: usize = 10;
 
@@ -40,6 +45,25 @@ pub struct Shown {
     by: Vec<(String, String)>,
     /// Each screen with the declaration that reads the store on it, the best first.
     screens: Vec<(u32, u32)>,
+    /// How many calls away the nearest write is: 0 in the changed function itself.
+    calls: u32,
+    /// Some change has no nearer write that a screen shows.
+    nearest: bool,
+}
+
+/// Written keys, and how many calls away the nearest write is.
+struct Written {
+    keys: StateKeys,
+    calls: u32,
+}
+
+/// A change that writes to a store: its id, its name and what it writes. `nearest`: it writes nothing nearer.
+struct By {
+    id: String,
+    name: String,
+    keys: StateKeys,
+    calls: u32,
+    nearest: bool,
 }
 
 /// Who writes and who reads the state of one store.
@@ -143,36 +167,71 @@ impl<'r> Results<'r> {
         out
     }
 
-    /// The stores a change writes to, and the keys.
-    fn written(&mut self, w: Writer) -> BTreeMap<u32, StateKeys> {
-        let mut out: BTreeMap<u32, StateKeys> = BTreeMap::new();
+    /// A function that can be followed: not a component, not a store.
+    fn calls(&self, n: u32) -> bool {
+        let name = self.fd.name(n);
+        name != "default" && name.starts_with(|c: char| c.is_lowercase()) && !self.fd.stores.contains(&n)
+    }
+
+    /// What a function writes itself, and the functions it calls.
+    fn step(&mut self, n: u32) -> (Vec<(u32, StateKeys)>, Vec<u32>) {
+        let (mut writes, mut calls) = (Vec::new(), Vec::new());
+        for u in self.fd.uses(n) {
+            if self.fd.stores.contains(&u) {
+                writes.extend(self.uses(u).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (u, k.clone())));
+            } else if self.calls(u) {
+                calls.push(u);
+            }
+        }
+        (writes, calls)
+    }
+
+    /// It writes to many stores, itself or in the functions it calls. A function that only calls such a one is not
+    /// wide for it.
+    fn is_wide(&mut self, n: u32) -> bool {
+        let (writes, calls) = self.step(n);
+        let mut stores: BTreeSet<u32> = writes.into_iter().map(|w| w.0).collect();
+        for c in calls.into_iter().filter(|&c| c != n) {
+            let own = self.step(c).0;
+            if own.len() <= WIDE {
+                stores.extend(own.into_iter().map(|w| w.0));
+            }
+        }
+        stores.len() > WIDE
+    }
+
+    /// The stores a change writes to.
+    fn written(&mut self, w: Writer) -> BTreeMap<u32, Written> {
+        let mut out: BTreeMap<u32, Written> = BTreeMap::new();
         let start = match w {
             Writer::Action(a) => {
                 let a = &self.actions.list[a];
                 let path: Keys = a.name.split('.').map(String::from).collect();
                 for s in self.fd.stores_of(a.node) {
-                    out.insert(s, self.action_keys(s, &path));
+                    let keys = self.action_keys(s, &path);
+                    if !keys.is_empty() {
+                        out.insert(s, Written { keys, calls: 0 });
+                    }
                 }
                 return out;
             }
             Writer::Decl(n) => n,
         };
-        let calls = |fd: &Finder, n: u32| {
-            fd.name(n) != "default" && fd.name(n).starts_with(|c: char| c.is_lowercase()) && !fd.stores.contains(&n)
-        };
-        if !calls(&self.fd, start) {
+        if !self.calls(start) {
             return out;
         }
         let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
         while let Some((n, depth)) = todo.pop_front() {
-            for u in self.fd.uses(n) {
-                if self.fd.stores.contains(&u) {
-                    if let Some(keys) = self.uses(u).writes.get(&n) {
-                        out.entry(u).or_default().add(keys);
-                    }
-                } else if depth < DEPTH && calls(&self.fd, u) && seen.insert(u) {
-                    todo.push_back((u, depth + 1));
-                }
+            if n != start && self.is_wide(n) {
+                continue;
+            }
+            let (writes, calls) = self.step(n);
+            for (store, keys) in writes {
+                // Breadth first: the first write found is the nearest.
+                out.entry(store).or_insert_with(|| Written { keys: StateKeys::default(), calls: depth }).keys.add(&keys);
+            }
+            if depth < DEPTH {
+                todo.extend(calls.into_iter().filter(|&c| seen.insert(c)).map(|c| (c, depth + 1)));
             }
         }
         out
@@ -195,16 +254,24 @@ impl<'r> Results<'r> {
     /// What `writers` write that some screen shows and none of the `picked` ones does. The flag: a picked screen shows
     /// some of it.
     pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> (Vec<Shown>, bool) {
-        let mut by_store: BTreeMap<u32, (StateKeys, Vec<(String, String, StateKeys)>)> = BTreeMap::new();
+        let mut by_store: BTreeMap<u32, (StateKeys, Vec<By>)> = BTreeMap::new();
         for &w in writers {
-            for (store, keys) in self.written(w).into_iter().filter(|(_, k)| !k.is_empty()) {
+            let written = self.written(w);
+            let mut near = None;
+            for (&store, x) in &written {
+                let keys: Vec<Option<&String>> = x.keys.named.iter().map(Some).chain(x.keys.any.then_some(None)).collect();
+                if keys.into_iter().any(|k| self.readers(store, k).iter().any(|h| label_has(h.platform.as_deref(), plat))) {
+                    near = Some(near.map_or(x.calls, |n: u32| n.min(x.calls)));
+                }
+            }
+            for (store, Written { keys, calls }) in written {
                 let (id, name) = match w {
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
                     Writer::Action(a) => (self.actions.list[a].id(self.rep), self.actions.list[a].label(self.rep)),
                 };
                 let e = by_store.entry(store).or_default();
                 e.0.add(&keys);
-                e.1.push((id, name, keys));
+                e.1.push(By { id, name, keys, calls, nearest: near == Some(calls) });
             }
         }
         let (mut out, mut on_pick) = (Vec::new(), false);
@@ -240,9 +307,13 @@ impl<'r> Results<'r> {
             }
             let mut screens: Vec<_> = screens.into_iter().collect();
             screens.sort_by_key(|&(s, (n, len, _))| (std::cmp::Reverse(n), len, s));
-            let by = by.into_iter().filter(|(_, _, k)| (k.any && keys.any) || !k.named.is_disjoint(&keys.named)).map(|(id, name, _)| (id, name)).collect();
-            out.push(Shown { store, keys, by, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
+            let by: Vec<By> = by.into_iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
+            let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
+            let nearest = by.iter().any(|b| b.nearest);
+            let by = by.into_iter().map(|b| (b.id, b.name)).collect();
+            out.push(Shown { store, keys, by, calls, nearest, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
         }
+        out.sort_by_key(|s| (!s.nearest, s.calls, s.store));
         (out, on_pick)
     }
 }
@@ -261,6 +332,7 @@ pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
             "store": rep.decl_id(s.store),
             "keys": s.keys.named,
             "any_key": s.keys.any,
+            "calls": s.calls,
             "written_by": s.by.iter().map(|b| &b.0).collect::<Vec<_>>(),
             "screens": s.screens.iter().take(first).map(screen).collect::<Vec<_>>(),
             "screens_more": s.screens.len().saturating_sub(first),
@@ -282,6 +354,7 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
     };
     let mut out: Vec<String> = list
         .iter()
+        .filter(|s| all || s.nearest)
         .take(first)
         .map(|s| {
             let store = &rep.built.graph.node_name[s.store as usize];
@@ -297,8 +370,9 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
             format!("shows the result (inferred): {}, {reads} {what}, written by {by}", some(urls))
         })
         .collect();
-    if list.len() > first {
-        out.push(format!("shows the result: +{} more stores (--all lists them)", list.len() - first));
+    let more = list.len() - out.len();
+    if more > 0 {
+        out.push(format!("shows the result: +{more} more store{} (--all lists them)", if more == 1 { "" } else { "s" }));
     }
     out
 }

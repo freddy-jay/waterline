@@ -166,3 +166,45 @@ fn a_changed_action_and_a_hook_between() {
     assert_eq!(v["verify"]["web"][0]["screen"]["url"], "/refresh", "{v}");
     assert_eq!(shows(&v), ["/history"]);
 }
+
+/// Five more stores, each with a screen that reads it, and a sync that can clear them all.
+fn with_clear(tag: &str, clear: &str, sync: &str) -> App {
+    let mut files = vec![("clear.ts".to_string(), clear.to_string()), ("sync.ts".to_string(), sync.to_string())];
+    for i in 0..5 {
+        files.push((format!("state/s{i}.ts"), format!("import {{ create }} from 'zustand'\nexport const useS{i} = create(() => ({{ v: 0 }}))\nexport function reset{i}() {{ useS{i}.setState({{ v: 0 }}) }}\n")));
+        files.push((format!("app/s{i}.tsx"), format!("import {{ useS{i} }} from '../state/s{i}'\nexport default function S() {{ return <p>{{useS{i}((s) => s.v)}}</p> }}\n")));
+    }
+    App::new(tag, &files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_function_that_clears_every_store_is_not_followed() {
+    let all = |f: &dyn Fn(usize) -> String| (0..5).map(f).collect::<String>();
+    // It writes to them itself, or calls one function for each.
+    let direct = all(&|i| format!("import {{ useS{i} }} from './state/s{i}'\n")) + "export function clearAll() {" + &all(&|i| format!(" useS{i}.setState({{ v: 0 }});")) + " }\n";
+    let through = all(&|i| format!("import {{ reset{i} }} from './state/s{i}'\n")) + "export function clearAll() {" + &all(&|i| format!(" reset{i}();")) + " }\n";
+    let writes = "import { clearAll } from './clear'\nimport { useRecords } from './store'\nexport function sync(other) { if (other) clearAll(); useRecords.setState({ records: [] }) }\n";
+    let only = "import { clearAll } from './clear'\nexport function sync(other) { if (other) clearAll() }\n";
+    for (i, clear) in [direct, through].iter().enumerate() {
+        assert_eq!(shows(&with_clear(&format!("clear{i}"), clear, writes).review("sync.ts:sync")), ["/history"], "{clear}");
+        let app = with_clear(&format!("only{i}"), clear, only);
+        let v = app.review("sync.ts:sync");
+        assert_eq!(shows(&v), [] as [&str; 0], "{clear}");
+        assert_eq!(v["verify"]["web"][0]["later"], true);
+        // When it is what changed, its stores are the result.
+        assert_eq!(app.review("clear.ts:clearAll")["verify"]["web"][0]["shows_result"].as_array().unwrap().len(), 5, "{clear}");
+    }
+}
+
+#[test]
+fn the_nearest_write_comes_first() {
+    let sync = "import { reset0 } from './state/s0'\nimport { useRecords } from './store'\nexport function sync() { reset0(); useRecords.setState({ records: [] }) }\n";
+    let app = with_clear("near", "", sync);
+    let v = app.review("sync.ts:sync");
+    assert_eq!(shows(&v), ["/history", "/s0"]);
+    let calls: Vec<_> = v["verify"]["web"][0]["shows_result"].as_array().unwrap().iter().map(|s| s["calls"].as_u64().unwrap()).collect();
+    assert_eq!(calls, [0, 1]);
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("(inferred): /history") && !t.contains("(inferred): /s0"), "{t}");
+    assert!(t.contains("shows the result: +1 more store (--all lists them)\n"), "{t}");
+}

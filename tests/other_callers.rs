@@ -130,3 +130,19 @@ fn many_callers_are_counted() {
     assert!(t.contains("not covered: +3 more callers (--all lists them)"), "{t}");
     assert_eq!(app.text(&["--review", "start.ts:startAt", "--all"]).matches("also uses startAt").count(), 6);
 }
+
+#[test]
+fn functions_of_one_name_get_their_file() {
+    let two = "import { startAt } from '../start'\nimport { startAt as other } from '../lib/start'\nexport function StartPicker() { return <b>{startAt()}{other()}</b> }\n";
+    let app = App::new("same", &[("lib/start.ts", START), ("parts/StartPicker.tsx", two), ("parts/RowMenu.tsx", &two.replace("StartPicker", "RowMenu"))]);
+    let t = app.text(&["--review", "start.ts:startAt", "lib/start.ts:startAt"]);
+    assert!(t.contains("StartPicker (parts/StartPicker.tsx:3) also uses startAt (") && t.contains("startAt (lib/start.ts)") && t.contains("startAt (start.ts)"), "{t}");
+}
+
+#[test]
+fn one_more_caller_is_singular() {
+    let screen = |n: &str| format!("import {{ startAt }} from '../start'\nexport default function {n}() {{ return <i>{{startAt()}}</i> }}\n");
+    let app = App::new("one", &[("app/c.tsx", &screen("C")), ("app/d.tsx", &screen("D")), ("app/e.tsx", &screen("E"))]);
+    let t = app.text(&["--review", "start.ts:startAt"]);
+    assert!(t.contains("not covered: +1 more caller (--all lists them)"), "{t}");
+}
