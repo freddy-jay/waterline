@@ -16,6 +16,7 @@ mod cases;
 mod coverage;
 mod database;
 mod device;
+mod old_copies;
 mod out;
 mod packages;
 mod paths;
@@ -151,6 +152,8 @@ pub struct Plan {
     pub same_data: Vec<same::Same>,
     /// What only a phone or tablet can show.
     pub device: Vec<device::Check>,
+    /// Changed stores that are kept on the device.
+    pub old_copies: Vec<(u32, crate::persisted::Kept)>,
     pub covered: Option<Covered>,
 }
 
@@ -288,13 +291,14 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
     let packages = packages::find(rep, &items, &said);
     let device = device::find(rep, &items, &said);
+    let old_copies = old_copies::find(rep, &items);
     let mut source = risk::Source::new(rep);
     let risk = risk::find(rep, &mut source, &items, &users, touched);
     let saves = steps::find(rep, &mut source, &items, touched);
     items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
     let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
     let same_data = same::find(rep, &changes, all);
-    Plan { items, same_data, packages, device, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    Plan { items, same_data, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

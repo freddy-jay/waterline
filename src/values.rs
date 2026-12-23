@@ -25,6 +25,8 @@ const STEPS: u8 = 24;
 const CHOICES: usize = 32;
 /// How deep an expression is read: a longer one is unknown from there on.
 const DEPTH: u8 = 12;
+/// The storages of the browser, and what holds them.
+const GLOBALS: [&str; 4] = ["window", "globalThis", "localStorage", "sessionStorage"];
 /// Package functions that give back what they are given.
 const SAME: [&str; 4] = ["queryOptions", "infiniteQueryOptions", "mutationOptions", "freeze"];
 
@@ -52,8 +54,10 @@ pub enum Expr {
     Either(Arc<[Expr]>),
     /// Everything a file exports: `import * as keys`.
     File(String),
-    /// Something a package exports.
-    Package(String),
+    /// Something a package exports: (package, name).
+    Package(String, String),
+    /// `localStorage`, `window.sessionStorage`: a storage of the browser, or what holds it.
+    Global(String),
     Unknown,
 }
 
@@ -71,7 +75,7 @@ impl Expr {
                 args.iter().for_each(|e| e.params(on));
             }
             Expr::Func(f) => f.1.params(on),
-            Expr::Text(_) | Expr::Nothing | Expr::Name(_) | Expr::File(_) | Expr::Package(_) | Expr::Unknown => {}
+            Expr::Text(_) | Expr::Nothing | Expr::Name(_) | Expr::File(_) | Expr::Package(..) | Expr::Global(_) | Expr::Unknown => {}
         }
     }
 }
@@ -284,7 +288,10 @@ impl<'a> Lower<'a, '_> {
         if id.name == "undefined" {
             return Expr::Nothing;
         }
-        let Some(sym) = self.scoping.get_reference(id.reference_id()).symbol_id() else { return Expr::Name(id.name.to_string()) };
+        let Some(sym) = self.scoping.get_reference(id.reference_id()).symbol_id() else {
+            let name = id.name.to_string();
+            return if GLOBALS.contains(&name.as_str()) { Expr::Global(name) } else { Expr::Name(name) };
+        };
         if self.scoping.symbol_scope_id(sym) == self.scoping.root_scope_id() {
             return Expr::Name(id.name.to_string());
         }
@@ -480,7 +487,8 @@ impl Value {
         Value { expr, file: file.into(), given: Given::default() }
     }
 
-    fn with(&self, expr: Expr) -> Value {
+    /// Another expression in the same place.
+    pub fn with(&self, expr: Expr) -> Value {
         Value { expr, ..self.clone() }
     }
 
@@ -635,8 +643,10 @@ impl<'r> Values<'r> {
                 for h in heads(f) {
                     match (&h.expr, args.first()) {
                         (Expr::Func(func), _) => self.step(&v.give(&h, func, args), left - 1, out),
-                        (Expr::Package(n), Some(a)) if same(n) => self.step(&v.with(a.clone()), left - 1, out),
-                        (Expr::Package(n), Some(Expr::Func(memo))) if n == "useMemo" => self.step(&v.with(memo.1.clone()), left - 1, out),
+                        (Expr::Package(_, n), Some(a)) if same(n) => self.step(&v.with(a.clone()), left - 1, out),
+                        (Expr::Package(_, n), Some(Expr::Func(memo))) if n == "useMemo" => self.step(&v.with(memo.1.clone()), left - 1, out),
+                        // `createJSONStorage(() => AsyncStorage)`: the storage that the function gives.
+                        (Expr::Package(_, n), Some(a)) if n == "createJSONStorage" => self.step(&v.with(Expr::Call(Arc::new(a.clone()), Arc::new([]))), left - 1, out),
                         (_, Some(a)) if matches!(&**f, Expr::Member(_, m) if same(m)) => self.step(&v.with(a.clone()), left - 1, out),
                         _ => out.push(v.with(Expr::Unknown)),
                     }
@@ -644,6 +654,39 @@ impl<'r> Values<'r> {
             }
             _ => out.push(v.clone()),
         }
+    }
+
+    /// What a name or a parameter stands for, as it is written there: `follow` runs its calls too.
+    pub fn written(&self, v: &Value) -> Option<Value> {
+        match &v.expr {
+            Expr::Name(n) => self.named(&v.file, n, STEPS),
+            Expr::Param(p) => v.given.get(p).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Whether the object `v` has the property `k`. None when a part of it is not known.
+    pub fn has(&self, v: &Value, k: &str) -> Option<bool> {
+        self.has_in(v, k, STEPS)
+    }
+
+    fn has_in(&self, v: &Value, k: &str, left: u8) -> Option<bool> {
+        let Expr::Object(ps) = &v.expr else { return matches!(v.expr, Expr::Nothing).then_some(false) };
+        if ps.iter().any(|p| p.0.as_deref() == Some(k)) {
+            return Some(true);
+        }
+        let left = left.checked_sub(1)?;
+        let mut found = Some(false);
+        for (_, e) in ps.iter().filter(|p| p.0.is_none()) {
+            for h in self.follow(&v.with(e.clone())) {
+                match self.has_in(&h, k, left) {
+                    Some(true) => return Some(true),
+                    None => found = None,
+                    Some(false) => {}
+                }
+            }
+        }
+        found
     }
 
     /// Inside the functions a call runs: what each returns, with its parameters given.
@@ -657,7 +700,8 @@ impl<'r> Values<'r> {
     fn field(&self, o: &Value, k: &str, left: u8) -> Option<Value> {
         match &o.expr {
             Expr::File(f) => self.exported(f, k, left),
-            Expr::Package(_) => Some(o.with(Expr::Package(k.into()))),
+            Expr::Package(spec, _) => Some(o.with(Expr::Package(spec.clone(), k.into()))),
+            Expr::Global(g) if matches!(g.as_str(), "window" | "globalThis") && GLOBALS.contains(&k) => Some(o.with(Expr::Global(k.into()))),
             Expr::Object(ps) => {
                 // The last one written wins. A spread that is not known may hold it too.
                 for (name, e) in ps.iter().rev() {
@@ -694,7 +738,7 @@ impl<'r> Values<'r> {
             return Some(Value::new(e.clone(), file));
         }
         let (spec, imported) = m.imports.get(name)?;
-        self.from(file, spec, imported, left).or_else(|| (!self.resolver.is_local(spec)).then(|| Value::new(Expr::Package(imported.clone()), file)))
+        self.from(file, spec, imported, left).or_else(|| (!self.resolver.is_local(spec)).then(|| Value::new(Expr::Package(spec.clone(), imported.clone()), file)))
     }
 
     fn from(&self, file: &str, spec: &str, name: &str, left: u8) -> Option<Value> {

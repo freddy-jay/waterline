@@ -924,6 +924,14 @@ Here the edges of the range and the empty list are worth a look, and no test run
   "expo-sharing" = ""
   ```
 
+  For a changed store that `persist` keeps on the device, it says that copies of the old shape are still out there, and
+  what Zustand does with one:
+
+  ```text
+    Old copies of this stay on devices
+      store/moves.ts:useMoves  kept as 'waiting-moves' (AsyncStorage)  no version and no migrate, so an old copy is loaded as it is
+  ```
+
   It does not say what to try. Large text, a small screen and a refused permission are good places to start.
 
 Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole
@@ -1165,7 +1173,8 @@ What it keeps on the device (inferred)
 
 A key is followed to its constant, and through functions of your own that take it (`keep('draft', value)`). A key with a
 part that is only known at runtime (`draft:${id}`) is "if the key matches". One that starts with such a part is left
-out, and so is a store that a library writes to the device by itself (`persist`), and MMKV.
+out, and so is MMKV. A store that a library writes to the device by itself (`persist`) is not in this list either:
+[`--data`](#follow-one-piece-of-data---data) marks it.
 
 An address takes data too, and the types rarely tell when the two sides use another name. For a change that goes to a
 screen with parameters, itself or in functions it calls, `--impact` names what it passes and who reads it there:
@@ -1265,6 +1274,7 @@ waterline --data db:orders                        # the table alone
 waterline --data store/cart.ts:useCart            # a store
 waterline --data "['orders', 'open']"             # a key, as the list prints it
 waterline --data "AsyncStorage 'draft'"           # a key on the device; `draft` finds it too
+waterline --data waiting-moves                    # a store, by the name `persist` keeps it under
 ```
 
 ```text
@@ -1293,6 +1303,16 @@ function, a trigger or a policy does, such as a lock that is checked before a sa
 
 A store is read by a hook (`useCart((s) => s.items)`), or once by code that calls `getState()`, which is marked "once,
 when it runs". Code that only takes an action from the store does not count as a reader.
+
+A store that `persist` keeps on the device says so, in the list and on its own:
+
+```text
+Stores  1
+  useMoves  saved by 2, read by 3, kept on the device as 'waiting-moves' (AsyncStorage)
+```
+
+The name and the storage are followed through constants, functions and a wrapper of your own around `persist`. A storage
+that waterline does not know, such as MMKV, keeps the name your code gives it.
 
 ### Reading the database
 

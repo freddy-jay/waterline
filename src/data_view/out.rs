@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::control::label;
 use super::{Cause, Data, Reader, Row, Saver, Screens, Start, View};
+use crate::persisted::Kept;
 use crate::report::{BUILD, Report, SCHEMA, VERSION};
 
 const FIRST: usize = 8;
@@ -171,6 +172,9 @@ impl View {
         let first = if all { usize::MAX } else { FIRST };
         let at = self.data.node().map_or_else(String::new, |n| format!("  {}", rep.d(&place(rep, n, rep.line_of(n)))));
         println!("{}{at}", rep.b(&format!("{} {}", self.data.kind(), self.data.name(rep))));
+        if let Some(k) = &self.kept {
+            println!("  Kept on the device{}", k.place());
+        }
         let more = |n: usize| {
             if n > first {
                 println!("    {}", rep.d(&format!("+{} more (--all lists them)", n - first)));
@@ -216,6 +220,7 @@ impl View {
                 "layouts": r.screens.layouts,
                 "entries": r.entries.iter().map(|&i| entry(rep, i)).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
+            "on_device": self.kept.as_ref().map(Kept::json),
             "unread": self.unread.iter().map(|&n| rep.decl_id(n)).collect::<Vec<_>>(),
         })
     }
@@ -226,7 +231,7 @@ pub fn views_json(rep: &Report, views: &[View], locale: Option<&Value>) -> Value
 }
 
 pub fn list_json(rep: &Report, rows: &[Row]) -> Value {
-    let row = |r: &Row| json!({ "kind": r.kind, "name": r.name, "id": r.node.map(|n| rep.decl_id(n)), "saved_by": r.savers, "read_by": r.readers, "inside_database": r.inside });
+    let row = |r: &Row| json!({ "kind": r.kind, "name": r.name, "id": r.node.map(|n| rep.decl_id(n)), "saved_by": r.savers, "read_by": r.readers, "inside_database": r.inside, "on_device": r.kept.as_ref().map(Kept::json) });
     json!({ "schema": SCHEMA, "waterline": VERSION, "build": BUILD, "commit": rep.commit, "list": rows.iter().map(row).collect::<Vec<_>>() })
 }
 
@@ -250,7 +255,8 @@ pub fn list_text(rep: &Report, rows: &[Row]) {
                 _ if r.inside => "  only inside the database",
                 _ => "",
             };
-            println!("  {:wide$}  {}", r.name, rep.d(&format!("{saved} by {}, read by {}{note}", r.savers, r.readers)));
+            let kept = r.kept.as_ref().map_or_else(String::new, |k| format!(", kept on the device{}", k.place()));
+            println!("  {:wide$}  {}", r.name, rep.d(&format!("{saved} by {}, read by {}{note}{kept}", r.savers, r.readers)));
         }
     }
     if rows.is_empty() {

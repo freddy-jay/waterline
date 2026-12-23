@@ -128,11 +128,11 @@ fn data() {
     let run = |args: &[&str]| run_in(&fixture("system"), args).0;
     let v = run(&["--data"]);
     starts_with_head(&v);
-    assert_eq!(keys(&v["list"][0]), ["kind", "name", "id", "saved_by", "read_by", "inside_database"]);
+    assert_eq!(keys(&v["list"][0]), ["kind", "name", "id", "saved_by", "read_by", "inside_database", "on_device"]);
     let v = run(&["--data", "courier_links"]);
     starts_with_head(&v);
     let d = &v["data"][0];
-    assert_eq!(keys(d), ["kind", "name", "id", "line", "saved_by", "read_by", "unread"]);
+    assert_eq!(keys(d), ["kind", "name", "id", "line", "saved_by", "read_by", "on_device", "unread"]);
     let saver = &d["saved_by"][1];
     assert_eq!(keys(saver), ["id", "line", "does", "keys", "started_by"]);
     assert_eq!(keys(&saver["started_by"][0]), ["kind", "id", "line", "element", "prop", "label", "key", "entry", "screens", "layouts"]);
