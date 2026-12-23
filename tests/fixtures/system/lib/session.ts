@@ -7,5 +7,5 @@ const create = <T,>(init: () => T) => <R,>(pick: (state: T) => R) => pick(init()
 export const useSession = create(() => ({
   role: 'member',
   load: () => readName(),
-  deleteAccount: () => supabase.rpc('strava_forget', { p_user: 'x' }),
+  deleteAccount: () => supabase.rpc('courier_unlink', { p_user: 'x' }),
 }));

@@ -25,51 +25,51 @@ fn unknown(v: &Value) -> Vec<String> {
 
 #[test]
 fn webhook_to_edge_function_to_database_function_to_tables() {
-    // Strava calls the webhook, which calls strava_forget_athlete, which calls strava_forget, which deletes from
-    // strava_connections. A change to either function reaches the webhook, and only the webhook.
-    for f in ["db:strava_forget_athlete", "db:strava_forget"] {
+    // The courier calls the webhook, which calls courier_unlink_account, which calls courier_unlink, which deletes from
+    // courier_links. A change to either function reaches the webhook, and only the webhook.
+    for f in ["db:courier_unlink_account", "db:courier_unlink"] {
         let v = run("system", &["--impact", f]);
-        assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"], "{f}");
+        assert_eq!(names(&v, "could_break"), vec!["webhook courier-webhook confirmed"], "{f}");
         let hit = &v["could_break"][0];
-        assert_eq!(hit["who"], "Strava, when an athlete disconnects");
-        assert_eq!(hit["check"], "send strava-webhook a test event");
+        assert_eq!(hit["who"], "The courier, when an account disconnects");
+        assert_eq!(hit["check"], "send courier-webhook a test event");
         let c = chain(hit);
-        assert_eq!(c[0], "supabase/functions/strava-webhook/index.ts:(top-level code)", "{c:?}");
-        assert!(c.last().unwrap().ends_with("strava_forget()") || c.last().unwrap().ends_with("strava_forget_athlete()"), "{c:?}");
+        assert_eq!(c[0], "supabase/functions/courier-webhook/index.ts:(top-level code)", "{c:?}");
+        assert!(c.last().unwrap().ends_with("courier_unlink()") || c.last().unwrap().ends_with("courier_unlink_account()"), "{c:?}");
         // The SQL test that calls the function, with the command from [system.run].
-        assert_eq!(tests(&v), vec!["supabase/tests/strava.sql confirmed"], "{f}");
-        assert_eq!(v["verify"]["run"][0]["command"], "sh scripts/db_test.sh supabase/tests/strava.sql");
+        assert_eq!(tests(&v), vec!["supabase/tests/courier.sql confirmed"], "{f}");
+        assert_eq!(v["verify"]["run"][0]["command"], "sh scripts/sql_test.sh supabase/tests/courier.sql");
     }
     // The other direction: what the webhook's function depends on, down to the table and its trigger.
-    let v = run("system", &["--impact", "db:strava_forget_athlete"]);
+    let v = run("system", &["--impact", "db:courier_unlink_account"]);
     let d = depends(&v);
-    for want in ["strava_forget() confirmed", "table strava_connections confirmed", "strava_connections.athlete_id inferred", "trigger strava_touch on strava_connections inferred"] {
+    for want in ["courier_unlink() confirmed", "table courier_links confirmed", "courier_links.account_id inferred", "trigger courier_touch on courier_links inferred"] {
         assert!(d.contains(&want.to_string()), "{want}: {d:?}");
     }
 }
 
 #[test]
 fn entry_points_are_targets_and_depend_on_what_they_call() {
-    let v = run("system", &["--impact", "entry:strava-webhook"]);
-    assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"]);
+    let v = run("system", &["--impact", "entry:courier-webhook"]);
+    assert_eq!(names(&v, "could_break"), vec!["webhook courier-webhook confirmed"]);
     let d = depends(&v);
-    assert!(d.contains(&"strava_forget_athlete() confirmed".to_string()), "{d:?}");
-    assert!(d.contains(&"strava_forget() confirmed".to_string()), "{d:?}");
-    // The endpoint reads the table through a shared helper with `.from('strava_connections')`.
-    let v = run("system", &["--impact", "entry:strava"]);
-    assert!(depends(&v).contains(&"table strava_connections confirmed".to_string()), "{:?}", depends(&v));
+    assert!(d.contains(&"courier_unlink_account() confirmed".to_string()), "{d:?}");
+    assert!(d.contains(&"courier_unlink() confirmed".to_string()), "{d:?}");
+    // The endpoint reads the table through a shared helper with `.from('courier_links')`.
+    let v = run("system", &["--impact", "entry:courier"]);
+    assert!(depends(&v).contains(&"table courier_links confirmed".to_string()), "{:?}", depends(&v));
 }
 
 #[test]
 fn the_app_reaches_the_database_through_rpc_and_from() {
-    // rpc('strava_status') from a screen, with the code test that runs it. Both overloads are the function.
-    let v = run("system", &["--impact", "db:strava_status"]);
+    // rpc('courier_status') from a screen, with the code test that runs it. Both overloads are the function.
+    let v = run("system", &["--impact", "db:courier_status"]);
     assert_eq!(names(&v, "could_break"), vec!["screen /settings confirmed"]);
     assert_eq!(v["could_break"][0]["who"], "people who open /settings");
-    assert_eq!(tests(&v), vec!["test/strava.test.ts confirmed"]);
+    assert_eq!(tests(&v), vec!["test/courier.test.ts confirmed"]);
     // `{files:test}`: the command runs inside test/, so the path is relative to it; the JSON keeps it repo-relative.
-    assert_eq!(v["verify"]["run"][0]["command"], "npx vitest run strava.test.ts");
-    assert_eq!(v["verify"]["run"][0]["files"][0], "test/strava.test.ts");
+    assert_eq!(v["verify"]["run"][0]["command"], "npx vitest run courier.test.ts");
+    assert_eq!(v["verify"]["run"][0]["files"][0], "test/courier.test.ts");
     // A table: the screen that reads it, the screens whose functions write it, and the SQL test that names it.
     let v = run("system", &["--impact", "db:table profiles"]);
     assert_eq!(names(&v, "could_break"), vec!["screen /profile confirmed", "screen /items confirmed", "screen /quick inferred"]);
@@ -84,10 +84,10 @@ fn the_app_reaches_the_database_through_rpc_and_from() {
 fn the_app_reaches_an_edge_function_through_invoke() {
     let v = run("system", &["--impact", "supabase/functions/_shared/db.ts:connection"]);
     let got = names(&v, "could_break");
-    assert_eq!(got, vec!["screen /settings confirmed", "endpoint strava confirmed"], "{got:?}");
+    assert_eq!(got, vec!["screen /settings confirmed", "endpoint courier confirmed"], "{got:?}");
     // Who notices a break in the endpoint: the screens that call it.
-    let strava = v["could_break"].as_array().unwrap().iter().find(|h| h["name"] == "strava").unwrap();
-    assert_eq!(strava["who"], "its callers: /settings");
+    let courier = v["could_break"].as_array().unwrap().iter().find(|h| h["name"] == "courier").unwrap();
+    assert_eq!(courier["who"], "its callers: /settings");
 }
 
 #[test]
@@ -99,11 +99,11 @@ fn a_generated_bundle_stands_for_its_source() {
 
 #[test]
 fn scheduled_jobs_are_entry_points() {
-    let v = run("system", &["--impact", "db:purge_strava"]);
-    assert_eq!(names(&v, "could_break"), vec!["job purge-strava confirmed"]);
+    let v = run("system", &["--impact", "db:purge_courier"]);
+    assert_eq!(names(&v, "could_break"), vec!["job purge-courier confirmed"]);
     let hit = &v["could_break"][0];
     assert!(hit["who"].as_str().unwrap().contains("17 3 * * *"), "{hit}");
-    assert_eq!(hit["check"], "run job purge-strava once: select public.purge_strava()");
+    assert_eq!(hit["check"], "run job purge-courier once: select public.purge_courier()");
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn unknowns_are_missing_evidence_not_breaks() {
     // SQL that builds its query or URL at runtime.
     let v = run("system", &["--impact", "db:notify_push", "db:rebuild"]);
     let u = unknown(&v);
-    assert!(u.iter().any(|x| x.contains("calls an HTTP URL it reads at runtime (push_function_url)")), "{u:?}");
+    assert!(u.iter().any(|x| x.contains("calls an HTTP URL it reads at runtime (notify_url)")), "{u:?}");
     assert!(u.iter().any(|x| x.contains("runs SQL it builds at runtime")), "{u:?}");
     // A name that is not in the migrations is an error, not an empty answer.
     let (v, code) = run_in(&fixture("system"), &["--impact", "db:nope"]);
@@ -129,7 +129,7 @@ fn unknowns_are_missing_evidence_not_breaks() {
 #[test]
 fn types_only_reach_is_kept_apart() {
     // The generated database types use every table as a type: a screen that only imports the type is not a break.
-    let v = run("system", &["--impact", "db:table strava_connections"]);
+    let v = run("system", &["--impact", "db:table courier_links"]);
     for h in v["could_break"].as_array().unwrap() {
         assert_ne!(h["sure"], "types only");
     }
@@ -147,17 +147,17 @@ fn a_migration_in_the_diff_is_a_change_to_what_it_defines() {
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "-A"]);
     git(&["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
-    // A new, untracked migration that replaces strava_forget.
+    // A new, untracked migration that replaces courier_unlink.
     std::fs::write(
         dir.join("supabase/migrations/20260103000000_forget.sql"),
-        "-- Forget also clears the athlete id.\ncreate or replace function public.strava_forget(p_user uuid) returns void\nlanguage sql as $$\n  delete from public.strava_connections where user_id = p_user\n$$;\n",
+        "-- Unlinking also clears the account id.\ncreate or replace function public.courier_unlink(p_user uuid) returns void\nlanguage sql as $$\n  delete from public.courier_links where user_id = p_user\n$$;\n",
     )
     .unwrap();
     let (v, code) = run_in(&dir, &["--impact", "--diff", "main"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["changed"][0]["file"], "supabase/migrations/20260103000000_forget.sql");
-    assert_eq!(names(&v, "could_break"), vec!["webhook strava-webhook confirmed"]);
-    assert_eq!(tests(&v), vec!["supabase/tests/strava.sql confirmed"]);
+    assert_eq!(names(&v, "could_break"), vec!["webhook courier-webhook confirmed"]);
+    assert_eq!(tests(&v), vec!["supabase/tests/courier.sql confirmed"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -194,18 +194,18 @@ fn rpc_argument_names_pick_the_overload() {
 
 #[test]
 fn what_a_store_reaches_is_not_what_its_user_depends_on() {
-    // Role reads one field of the session store, whose delete-account action calls strava_forget: only through shared
+    // Role reads one field of the session store, whose delete-account action calls courier_unlink: only through shared
     // state. The store also reads profiles, but Role reads it directly too: the direct way counts, confirmed.
     let v = run("system", &["--impact", "lib/role.tsx:Role"]);
     let d = depends(&v);
     assert!(d.contains(&"table profiles confirmed".to_string()), "{d:?}");
-    assert!(!d.iter().any(|x| x.contains("strava_forget") || x.contains("strava_connections")), "{d:?}");
+    assert!(!d.iter().any(|x| x.contains("courier_unlink") || x.contains("courier_links")), "{d:?}");
     let shared: Vec<&str> = v["depends_through_shared_state"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
-    assert!(shared.contains(&"strava_forget()") && shared.contains(&"table strava_connections"), "{shared:?}");
+    assert!(shared.contains(&"courier_unlink()") && shared.contains(&"table courier_links"), "{shared:?}");
     assert!(!shared.contains(&"table profiles"), "{shared:?}");
     // A change to the store itself does depend on what its actions call.
     let v = run("system", &["--impact", "lib/session.ts:useSession"]);
-    assert!(depends(&v).contains(&"strava_forget() confirmed".to_string()), "{:?}", depends(&v));
+    assert!(depends(&v).contains(&"courier_unlink() confirmed".to_string()), "{:?}", depends(&v));
 }
 
 #[test]

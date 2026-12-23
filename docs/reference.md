@@ -913,37 +913,37 @@ job, a database function, a table or a column: **if I change this, what could br
 verify it?** It also lists what the change depends on, the other direction.
 
 ```sh
-waterline --impact db:strava_forget_athlete        # a database function
-waterline --impact "db:table strava_connections"   # a table (also db:view, db:job, db:policy, db:trigger)
-waterline --impact db:profiles.display_name        # a column
-waterline --impact entry:strava-webhook            # an endpoint, webhook or worker by name
-waterline --impact lib/strava.ts:stravaStatus      # code, as everywhere else
-waterline --impact --diff                          # the branch, migrations included
+waterline --impact db:courier_unlink_account      # a database function
+waterline --impact "db:table courier_links"       # a table (also db:view, db:job, db:policy, db:trigger)
+waterline --impact db:profiles.display_name       # a column
+waterline --impact entry:courier-webhook          # an endpoint, webhook or worker by name
+waterline --impact lib/courier.ts:courierStatus   # code, as everywhere else
+waterline --impact --diff                         # the branch, migrations included
 ```
 
 ```text
-Impact · db:strava_forget_athlete
+Impact · db:courier_unlink_account
 
 What could break: 1 entry points (1 confirmed, 0 inferred)
   webhooks: 1
-    strava-webhook  confirmed
-      why: supabase/functions/strava-webhook/index.ts  >  supabase/migrations/20260101000000_init.sql:27 strava_forget_athlete()
+    courier-webhook  confirmed
+      why: supabase/functions/courier-webhook/index.ts  >  supabase/migrations/20260101000000_init.sql:27 courier_unlink_account()
 
 Who would notice
-  webhook strava-webhook: Strava, when an athlete disconnects
+  webhook courier-webhook: The courier, when an account disconnects
 
 How to verify
   tests: 1 of 3 test files reach it
-    supabase/tests/strava.sql  confirmed
-    run: sh scripts/db_test.sh supabase/tests/strava.sql
+    supabase/tests/courier.sql  confirmed
+    run: sh scripts/sql_test.sh supabase/tests/courier.sql
   by hand:
-    send strava-webhook a test event
+    send courier-webhook a test event
 
 What it depends on
-  strava_forget()  supabase/migrations/20260101000000_init.sql:21  confirmed
-  table strava_connections  supabase/migrations/20260101000000_init.sql:8  confirmed
-  strava_connections.athlete_id  supabase/migrations/20260101000000_init.sql:10  inferred
-  trigger strava_touch on strava_connections  supabase/migrations/20260101000000_init.sql:18  inferred
+  courier_unlink()  supabase/migrations/20260101000000_init.sql:21  confirmed
+  table courier_links  supabase/migrations/20260101000000_init.sql:8  confirmed
+  courier_links.account_id  supabase/migrations/20260101000000_init.sql:10  inferred
+  trigger courier_touch on courier_links  supabase/migrations/20260101000000_init.sql:18  inferred
 ```
 
 With no `[system]` in `waterline.toml`, `--impact` finds the server code by its layout (see
@@ -960,8 +960,8 @@ screens it wraps and one of them to open.
 
 Every answer says how sure it is:
 
-- **confirmed**: every link on the way is an import, a call by its exact name (`.rpc('save_program')`,
-  `.functions.invoke('strava')`, `perform public.strava_forget(...)`), or a statement that names its object.
+- **confirmed**: every link on the way is an import, a call by its exact name (`.rpc('save_order')`,
+  `.functions.invoke('courier')`, `perform public.courier_unlink(...)`), or a statement that names its object.
 - **inferred**: some link was found by name only: a column named in a `select('id, name')` string or a function body,
   a name in dynamic SQL, an edge function URL in a string, a trigger on a table the code may only read, an index.
 - **through shared state**: the entry point reaches it only through a value in a `hubs` file, such as a store. Counted, and listed
@@ -1044,7 +1044,7 @@ types = ["apps/app/src/lib/database.types.ts"]
 generated = { "supabase/functions/_shared/core.js" = "packages/core/src/index.ts" }
 
 [system.run]
-"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"
+"supabase/tests/*.sql" = "bash scripts/sql_test.sh {files}"
 # A command that runs inside a package takes the paths relative to it.
 "apps/app/**/*.test.ts*" = "pnpm --filter app exec vitest run {files:apps/app}"
 
@@ -1054,8 +1054,8 @@ files = ["supabase/functions/*/index.ts"]
 
 [[system.entry]]
 kind = "webhook"
-files = ["supabase/functions/strava-webhook/index.ts"]
-who = "Strava, when an athlete removes the app on their side"
+files = ["supabase/functions/courier-webhook/index.ts"]
+who = "The courier, when an account is closed on their side"
 ```
 
 The code of the entry points must be in `sources` (`sources = ["apps/app", "packages/core/src",
@@ -1212,7 +1212,7 @@ What counts as one:
   the suffix's when it renders a primitive of that kind (a `ShareSheet` rendering a `Sheet` with a `PopUp` in a row
   is `sheet:ShareSheet`), else that of the outermost primitive it renders.
 - A call: `Alert.alert('Finish this workout?')` is `alert:<Owner>/<title>`, where the owner is the declaration that
-  makes the call. A helper listed in `calls` gives one per call site too: `confirmDestructive({ title: 'Clear?' })`
+  makes the call. A helper listed in `calls` gives one per call site too: `confirmDelete({ title: 'Clear?' })`
   in `Home` is `alert:Home/Clear?`.
 - A primitive drawn by a component that is not a named surface: `<Modal title="Finish?" />` in `Workout` is
   `modal:Workout/Finish?`. The kind is the one `primitives` lists the name under, so put `AlertDialog` under
@@ -1235,7 +1235,7 @@ or at the top level). A title that arrives as a parameter or a prop, is imported
 condition (`a ? 'Send?' : 'Drop?'`) is not read. With no title the id is `<kind>:<Owner>`, one for all of that owner's.
 
 `--surface` and `--journeys` accept other names for a titled one, as long as only one surface goes by it: the helper
-in place of the owner (`alert:confirmDestructive/Clear?`), the key in place of its text (`alert:Home/t(clear.title)`),
+in place of the owner (`alert:confirmDelete/Clear?`), the key in place of its text (`alert:Home/t(clear.title)`),
 and the id without its title (`alert:Home`).
 
 A surface is on the screens that draw one of its declarations. The rules are set under `[surfaces]` in
@@ -1279,7 +1279,7 @@ Opens: 4
   return (`if (open) return <FinishSheet />`), and the setter can be the handler itself (`onSelect={setItem}`). Not
   followed: `useReducer`, a store, a hook of your own that holds the state, and a ref (`sheet.current.present()`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
-  nothing but a primitive (`FinishConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
+  nothing but a primitive (`EndConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
   its moves leave from it. A control inside a popup that shows another page of the same popup does not open it. One that draws a dialog on a wide window and a sheet on a phone is both: showing it opens
   each. A component whose only return value is one other component (`PriceEditor` returning just
   `<PriceSheet />`) is looked through, so showing it opens the sheet; not when it has a condition, another element
@@ -1302,7 +1302,7 @@ still counts every path in the code.
 ```toml
 [surfaces]
 primitives = { sheet = ["Sheet", "BottomSheet"], menu = ["DropdownMenu"], modal = ["Modal"] }
-calls = { alert = ["Alert.alert", "confirmDestructive"], toast = ["Toast.show", "showToast"] }
+calls = { alert = ["Alert.alert", "confirmDelete"], toast = ["Toast.show", "showToast"] }
 suffixes = ["Sheet", "Menu", "Dialog", "Modal", "Toast", "Popover", "Picker", "Prompt", "Viewer"]
 notices = ["src/notices.ts:CARDS", "src/components/home/NoticeSlot.tsx:NoticeSlot.cards"]
 locale = "src/locales/en.json"

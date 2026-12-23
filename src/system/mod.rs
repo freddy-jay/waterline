@@ -34,7 +34,7 @@ pub struct SystemFile {
     pub migrations: Option<Vec<String>>,
     /// Directories (or files) of SQL tests: each is a test that runs the functions and tables it names.
     pub sql_tests: Option<Vec<String>>,
-    /// How to run tests, by glob: `"supabase/tests/*.sql" = "bash scripts/db_test.sh {files}"`. `{files}` is the list
+    /// How to run tests, by glob: `"supabase/tests/*.sql" = "bash scripts/sql_test.sh {files}"`. `{files}` is the list
     /// of matching test files from the repo root; `{files:DIR}` lists them relative to DIR, for a command that runs inside
     /// a package. A command without either runs once as written. Where globs overlap, the last one in the file that matches wins,
     /// so each key keeps its place in the file.
@@ -58,7 +58,7 @@ pub struct EntryFile {
     /// Globs of the files that are entry points of this kind. The name is the file's directory for an `index` file,
     /// else its name.
     pub files: Vec<String>,
-    /// Who notices when it breaks (`Strava, when an athlete disconnects`).
+    /// Who notices when it breaks (`The courier, when an account disconnects`).
     pub who: Option<String>,
 }
 

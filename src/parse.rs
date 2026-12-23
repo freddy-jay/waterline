@@ -1193,7 +1193,7 @@ impl Deferral<'_, '_> {
 
     /// A local function (no JSX in it) that escapes where waterline cannot prove when it runs: some reference to it is
     /// returned from a hook (`return { save }`) or is the value of a plain prop on a component
-    /// (`startRoutine={startRoutine}`) or sits in another such function, and every other reference is deferred.
+    /// (`startTimer={startTimer}`) or sits in another such function, and every other reference is deferred.
     fn compute_maybe(&mut self, f: NodeId) -> bool {
         let span = self.nodes.get_node(f).span();
         let i = self.jsx.partition_point(|&p| p <= span.start);

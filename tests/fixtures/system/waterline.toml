@@ -9,7 +9,7 @@ types = ["lib/database.types.ts"]
 generated = { "supabase/functions/_shared/core.js" = "core/index.ts" }
 
 [system.run]
-"supabase/tests/*.sql" = "sh scripts/db_test.sh {files}"
+"supabase/tests/*.sql" = "sh scripts/sql_test.sh {files}"
 "test/**/*.test.ts" = "npx vitest run {files:test}"
 
 [[system.entry]]
@@ -18,5 +18,5 @@ files = ["supabase/functions/*/index.ts"]
 
 [[system.entry]]
 kind = "webhook"
-files = ["supabase/functions/strava-webhook/index.ts"]
-who = "Strava, when an athlete disconnects"
+files = ["supabase/functions/courier-webhook/index.ts"]
+who = "The courier, when an account disconnects"

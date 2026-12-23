@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// One lexical token, with the line it starts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
-    /// A name, lower case, with its dotted parts joined (`public.save_program`). A quoted name keeps its case.
+    /// A name, lower case, with its dotted parts joined (`public.save_order`). A quoted name keeps its case.
     Ident(String),
     /// A single-quoted string's contents.
     Str(String),
@@ -221,7 +221,7 @@ pub enum Use {
 #[derive(Debug, Clone)]
 pub struct Def {
     pub kind: Kind,
-    /// The key: `save_program`, `profiles`, `profiles.name`, `profiles/policy name`, `job purge`.
+    /// The key: `save_order`, `profiles`, `profiles.name`, `profiles/policy name`, `job purge`.
     pub key: String,
     pub file: String,
     pub lines: (u32, u32),

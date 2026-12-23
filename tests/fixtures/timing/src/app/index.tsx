@@ -14,7 +14,7 @@ function makeThing() {
 
 export default function Home() {
   const d = useDraft();
-  const startRoutine = () => { propNow(); };
+  const startTimer = () => { propNow(); };
   const logSet = () => { inlineNow(); };
   const mixed = () => mixedNow();
   mixed();
@@ -23,9 +23,9 @@ export default function Home() {
   void GuideFocus;
   return (
     <Panel
-      startRoutine={startRoutine}
+      startTimer={startTimer}
       saveLater={mixed}
-      onStartOther={cond ? condNow : undefined}
+      onPickOther={cond ? condNow : undefined}
       onAnd={cond && andNow}
       onOr={cond || orNow}
       onNullish={cond ?? coalesceNow}

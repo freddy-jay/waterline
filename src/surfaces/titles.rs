@@ -48,7 +48,7 @@ impl Titles {
     }
 
     /// The title of a call: its first argument, or the `title` of an options object
-    /// (`confirmDestructive({ title, message })`).
+    /// (`confirmDelete({ title, message })`).
     pub fn call(&self, first: Option<&Expression>) -> Option<String> {
         let e = first?.without_parentheses();
         self.of(e).or_else(|| match e {

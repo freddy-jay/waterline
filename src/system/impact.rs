@@ -526,7 +526,7 @@ fn roles(rep: &Report, chain: &[u32]) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// A system node for people: `save_program()  supabase/migrations/x.sql:12`.
+/// A system node for people: `save_order()  supabase/migrations/x.sql:12`.
 fn node_text(rep: &Report, n: u32) -> String {
     let g = &rep.built.graph;
     let f = rep.file(g.node_file[n as usize]);
@@ -854,8 +854,8 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
     })
 }
 
-/// A target that names a system object: `db:save_program`, `db:profiles`, `db:profiles.name`, `db:job purge`,
-/// `entry:strava-webhook`. None when `raw` is not one of these forms.
+/// A target that names a system object: `db:save_order`, `db:profiles`, `db:profiles.name`, `db:job purge`,
+/// `entry:courier-webhook`. None when `raw` is not one of these forms.
 pub fn target(rep: &Report, raw: &str) -> Option<Result<Vec<u32>, String>> {
     if let Some(name) = raw.strip_prefix("entry:") {
         let s = rep.built.system.as_ref()?;

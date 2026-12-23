@@ -1,12 +1,12 @@
 import { vi } from 'vitest';
-import { stravaStatus } from '../lib/strava';
+import { courierStatus } from '../lib/courier';
 
 // The factory loads the whole core barrel, and uses only its date helper.
-vi.mock('../lib/strava', async () => {
+vi.mock('../lib/courier', async () => {
   const core = await import('../core');
-  return { stravaStatus: () => core.formatDay(new Date()) };
+  return { courierStatus: () => core.formatDay(new Date()) };
 });
 
 it('reports the day', () => {
-  stravaStatus();
+  courierStatus();
 });

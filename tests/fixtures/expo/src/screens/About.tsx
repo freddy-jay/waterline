@@ -7,7 +7,7 @@ import { label, track } from '@/lib/track';
 import { GuideContext } from '@/lib/GuideContext';
 import { DuoFold } from '@/lib/duo';
 import { space } from '@/theme/tokens';
-import { dragDraw, dragOutcome } from '@/lib/gesture';
+import { dragDraw, dragResult } from '@/lib/gesture';
 import { bothNow, declNow, pingNow, saveNow } from '@/lib/later';
 
 declare const Gesture: { Pan(): { onEnd(f: () => void): unknown; enabled(f: () => void): unknown } };
@@ -18,7 +18,7 @@ export default function About() {
   useEffect(() => {
     track('seen');
   }, []);
-  const pan = Gesture.Pan().onEnd(() => { dragOutcome(); });
+  const pan = Gesture.Pan().onEnd(() => { dragResult(); });
   Gesture.Pan().enabled(() => { dragDraw(); });
   void pan;
   const ping = () => pingNow();

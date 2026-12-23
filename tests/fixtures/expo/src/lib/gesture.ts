@@ -1,2 +1,2 @@
-export function dragOutcome() {}
+export function dragResult() {}
 export function dragDraw() {}
