@@ -144,11 +144,60 @@ fn ways_to_read() {
 }
 
 #[test]
-fn a_picked_screen_that_shows_it_is_enough() {
+fn a_picked_screen_that_reads_it_does_not_hide_the_others() {
     let both = "import { sync } from '../sync'\nimport { useRecords } from '../store'\nexport default function Refresh() { const r = useRecords((s) => s.records); return <button onClick={() => sync()}>{r}</button> }\n";
-    let v = App::new("both", &[("app/refresh.tsx", both)]).review("sync.ts:sync");
-    assert_eq!(shows(&v), [] as [&str; 0]);
+    // It may read the key for a detail only, such as a disabled button.
+    let app = App::new("both", &[("app/refresh.tsx", both)]);
+    let v = app.review("sync.ts:sync");
+    assert_eq!(shows(&v), ["/history"]);
+    assert_eq!(v["verify"]["web"][0]["shows_result"][0]["on_suggested"], true);
     assert!(v["verify"]["web"][0].get("later").is_none(), "{v}");
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("      also shows the result (inferred): /history, which reads records of useRecords, written by sync\n"), "{t}");
+    // No other screen shows it.
+    std::fs::remove_file(app.0.join("app/history.tsx")).unwrap();
+    assert_eq!(shows(&app.review("sync.ts:sync")), [] as [&str; 0]);
+}
+
+#[test]
+fn a_helper_that_works_out_what_is_written() {
+    let sync = |code: &str| format!("import {{ useRecords }} from './store'\nimport {{ merged, tidy }} from './merged'\n{code}");
+    let merged = "export const merged = (a, b) => [...a, ...b]\nexport const tidy = (rows) => merged(rows, [])\n";
+    let write = "export async function sync() { useRecords.setState((s) => ({ records: merged(s.records, ['a']) })) }\n";
+    let app = App::new("helper", &[("sync.ts", &sync(write)), ("merged.ts", merged)]);
+    let v = app.review("merged.ts:merged");
+    assert_eq!(v["verify"]["web"][0]["screen"]["url"], "/refresh");
+    assert_eq!(shows(&v), ["/history"]);
+    let t = app.text("merged.ts:merged");
+    assert!(t.contains("shows the result (inferred): /history, which reads records of useRecords, written by sync, which calls merged\n"), "{t}");
+    // Through a function between them, and with an action of the store.
+    let far = "export async function sync() { const rows = tidy(['a']); useRecords.getState().replace(rows) }\n";
+    let app = App::new("helper-far", &[("sync.ts", &sync(far)), ("merged.ts", merged)]);
+    assert_eq!(shows(&app.review("merged.ts:merged")), ["/history"]);
+    let t = app.text("merged.ts:merged");
+    assert!(t.contains("written by sync from what merged gives\n"), "{t}");
+    // What it gives does not go to the store.
+    let beside = "export async function sync() { log(merged([], [])); useRecords.setState({ records: [] }) }\n";
+    let app = App::new("helper-beside", &[("sync.ts", &sync(beside)), ("merged.ts", merged)]);
+    assert_eq!(shows(&app.review("merged.ts:merged")), [] as [&str; 0]);
+}
+
+#[test]
+fn a_mark_that_half_of_the_app_reads_is_not_the_result() {
+    let mut files = vec![
+        ("state/busy.ts".to_string(), "import { create } from 'zustand'\nexport const useBusy = create(() => ({ busy: false }))\n".to_string()),
+        ("mark.tsx".to_string(), "import { useBusy } from './state/busy'\nexport function Mark() { return <p>{useBusy((s) => s.busy)}</p> }\n".to_string()),
+        ("sync.ts".to_string(), "import { useRecords } from './store'\nimport { useBusy } from './state/busy'\nexport async function sync() { useBusy.setState({ busy: true }); useRecords.setState({ records: ['a'] }) }\n".to_string()),
+        ("only.ts".to_string(), "import { useBusy } from './state/busy'\nexport async function rest() { useBusy.setState({ busy: false }) }\n".to_string()),
+        ("app/stop.tsx".to_string(), "import { rest } from '../only'\nexport default function Stop() { return <button onClick={() => rest()} /> }\n".to_string()),
+    ];
+    files.extend((0..8).map(|i| (format!("app/m{i}.tsx"), "import { Mark } from '../mark'\nexport default function M() { return <Mark /> }\n".to_string())));
+    let app = App::new("mark", &files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect::<Vec<_>>());
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("shows the result (inferred): /history,") && !t.contains("busy of useBusy"), "{t}");
+    assert!(t.contains("shows the result: +1 more store (--all lists them)\n"), "{t}");
+    // When it is all that is written, it is the result.
+    assert!(app.text("only.ts:rest").contains("which read busy of useBusy, written by rest"));
 }
 
 #[test]
@@ -216,6 +265,7 @@ fn only_distant_writes_left_are_counted_on_their_own() {
     // The suggested screen shows the nearest write itself.
     let both = "import { sync } from '../sync'\nimport { useRecords } from '../store'\nexport default function Refresh() { const r = useRecords((s) => s.records); return <button onClick={() => sync()}>{r}</button> }\n";
     std::fs::write(app.0.join("app/refresh.tsx"), both).unwrap();
+    std::fs::remove_file(app.0.join("app/history.tsx")).unwrap();
     let t = app.text("sync.ts:sync");
     assert!(t.contains("      may also show on screens that read 2 other stores (--all lists them)\n"), "{t}");
     assert!(!t.contains("shows the result"), "{t}");

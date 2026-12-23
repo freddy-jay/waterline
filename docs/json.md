@@ -97,11 +97,12 @@ waterline prints is named here, so this list cannot fall behind the code.
   - `no_result` (only when `true`): with `later`, the changes save or send something, and no screen was found that shows
     it.
   - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, the query cache or
-    a table, and no screen of this platform's list shows what they wrote. Inferred. One entry per store, one for the
+    a table, and screens outside this platform's list show what they wrote. Inferred. One entry per store, one for the
     cache and one for tables, the nearest writes first: `kind` (`store`, `query cache`, `tables`), `store` (id, else
     `null`), `keys` (written, and read on the screens below: keys of the store or the cache, or names of tables), `any_key` (`true` when a write names no key waterline can read), `calls` (how many
-    calls away the nearest write is; `0` is in the changed function itself), `written_by` (ids of the changes),
-    `after[]` (ids of functions that call a change and then write it for them, usually empty), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
+    calls away the nearest write is; `0` is in the changed function itself), `on_suggested` (`true`: a screen of the list
+    reads these keys too), `written_by` (ids of the changes),
+    `after[]` (ids of functions that call a change and then write it for them, or write what it gives; usually empty), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
     and `screens_more`
   - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
     screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
