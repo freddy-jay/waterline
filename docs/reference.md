@@ -264,6 +264,12 @@ With `--diff` (or `--review` alone), the keys that were added, removed or got an
   `item_one`), one of several (`t(ok ? 'a' : 'b')`, a list of fallbacks), a group that holds it, a key under a prefix
   (`useTranslations('Cart')`), or a key that another dictionary of the language has too. A dotted key written as a
   value (`{ label: 'cart.title' }`) comes next.
+- **`may also be asked for in 1 shared layout`**: a call on one screen is certain, and the key may be drawn elsewhere too.
+  Tab titles are the usual case: they sit in a table (`{ cart: { labelKey: 'tabs.cart' } }`) that the bar around the
+  screens reads (`t(TABS[id].labelKey)`). Shared layouts are always named, and a screen when its call is less sure than
+  the picked one's. Of a table's users, only those that read the key's own field (`labelKey`) count, when there are any.
+  Left out: a key only guessed to be under a prefix, and an uncertain call in a helper that a screen runs
+  only on an event or effect.
 - **`checks only that … loads`**: the screen loads the file, and nothing ties a changed key to it.
 - **Changed copy to verify by hand** lists the keys no call on a screen may ask for. It is not proof that a key is
   unused: `t(key)` may ask for any key, so the list also counts those calls and names the first.
@@ -275,9 +281,9 @@ broad:
 Waterline · vs origin/main · 3 texts changed · asked for on 1 screen: /contacts · 2 changed keys not matched to a screen for certain
 ```
 
-A screen counts there only when it draws a call that names the key; everything above that is not certain is in the second
-count. A call in a shared layout, such as the frame around the tabs, is named apart (`asked for in 1 shared layout:
-app/(tabs)/_layout.tsx (wraps 12)`), and the screens it wraps are not counted. A key changed in several languages is one
+A screen counts there only when it draws a call that names the key. Other places are named as `may be asked for`, and a
+key with no certain call is in the last count. A call in a shared layout, such as the frame around the tabs, is named
+apart (`asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 12)`), and the screens it wraps are not counted. A key changed in several languages is one
 text. Without `[translations]`, a changed JSON file that is broad on its own
 gets a line that names the setting (in the hook, once per session).
 

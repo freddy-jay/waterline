@@ -377,3 +377,96 @@ fn a_broad_json_file_names_the_setting_once() {
     assert!(next.starts_with("Waterline ⚠") && !next.contains("[translations]"), "{next}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Tab titles kept in a table that the bar reads: `t(TABS[id].labelKey)`.
+fn tabs(tag: &str) -> PathBuf {
+    let more = [
+        ("app/(tabs)/_layout.tsx", "import { TabBar } from '../../bar';\nexport default function Tabs() {\n  return <TabBar />;\n}\n"),
+        (
+            "bar.tsx",
+            "import { t } from './strings';\nconst TABS = {\n  cart: { labelKey: 'tabs.cart' },\n  home: { labelKey: 'tabs.home' },\n};\nexport function TabBar() {\n  return Object.keys(TABS).map((id) => <Trigger>{t(TABS[id].labelKey)}</Trigger>);\n}\n",
+        ),
+        ("locales/en.json", r#"{"tabs":{"cart":"Cart","home":"Home"},"title":"Title"}"#),
+    ];
+    app(tag, CONFIG, &[("(tabs)/cart", "t('tabs.cart')"), ("(tabs)/home", "t('title')"), ("help", "t('title')")], &more)
+}
+
+#[test]
+fn a_tab_title_names_the_tab_bar_beside_the_screen_that_asks_for_it() {
+    let dir = tabs("tab-title");
+    put(&dir, "locales/en.json", r#"{"tabs":{"cart":"Bag","home":"Home"},"title":"Title"}"#);
+    assert_eq!(
+        text(&dir, &["--brief", "--diff", "HEAD"]),
+        "Waterline · vs HEAD · 1 text changed · asked for on 1 screen: /cart · may also be asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 2)\n"
+    );
+    let v = review(&dir);
+    assert_eq!(picked(&v), ["/cart"], "{v}");
+    let copy = &v["verify"]["web"][0]["copy"][0];
+    assert_eq!(copy["match"], "literal");
+    let also = json!([{ "layout": { "file": "app/(tabs)/_layout.tsx", "wraps": 2 }, "match": "possible", "why": "the key is written here and read elsewhere", "call": "'tabs.cart'", "file": "bar.tsx", "line": 3 }]);
+    assert_eq!(copy["also"], also, "{v}");
+    // A key changed in two languages says it once.
+    put(&dir, "locales/it.json", r#"{"tabs":{"cart":"Borsa"}}"#);
+    git(&dir, &["add", "-A"]);
+    let t = text(&dir, &["--review", "--diff", "HEAD"]);
+    let line = "tabs.cart may also be asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 2)  'tabs.cart'  bar.tsx:3  (the key is written here and read elsewhere)";
+    assert_eq!(t.matches(line).count(), 1, "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_tab_title_only_the_bar_shows_names_the_bar() {
+    let dir = tabs("tab-only");
+    put(&dir, "locales/en.json", r#"{"tabs":{"cart":"Cart","home":"Start"},"title":"Title"}"#);
+    assert_eq!(
+        text(&dir, &["--brief", "--diff", "HEAD"]),
+        "Waterline · vs HEAD · 1 text changed · may be asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 2) · 1 changed key not matched to a screen for certain\n"
+    );
+    // The call is already on the line above, so only the bar is added.
+    let t = text(&dir, &["--review", "--diff", "HEAD"]);
+    assert!(t.contains("bar.tsx:4  (the key is written here and read elsewhere)\n      tabs.home may be asked for in 1 shared layout: app/(tabs)/_layout.tsx (wraps 2)\n"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_key_under_a_guessed_prefix_is_not_named_beside_a_certain_one() {
+    let dir = app("guess", CONFIG, &[("cart", "t('cart.title')"), ("other", "t('title')")], &[("locales/en.json", r#"{"cart":{"title":"Cart"}}"#)]);
+    put(&dir, "locales/en.json", r#"{"cart":{"title":"Bag"}}"#);
+    assert_eq!(text(&dir, &["--brief", "--diff", "HEAD"]), "Waterline · vs HEAD · 1 text changed · asked for on 1 screen: /cart\n");
+    assert!(review(&dir)["verify"]["web"][0]["copy"][0].get("also").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn code_that_reads_another_field_of_the_table_is_not_named() {
+    let title = "import { t } from '../strings';\nimport { TABS } from '../tabs';\n";
+    let page = |read: &str| format!("{title}export default function Page({{ id }}) {{\n  {read}\n}}\n");
+    let (link, member, pulled) = (page("return <Link href={TABS[id].href} />;"), page("return <Text>{t(TABS[id].labelKey)}</Text>;"), page("const { labelKey } = TABS[id];\n  return <Text>{t(labelKey)}</Text>;"));
+    let entry = page("return <Row tab={TABS[id]} />;");
+    let table = |field: &str| format!("export const TABS = {{\n  cart: {{ {field}: 'tabs.cart', href: '/cart' }},\n}} as const;\n");
+    let (all, unread) = (table("labelKey"), table("nameKey"));
+    let base = r#"{"tabs":{"cart":"Cart"}}"#;
+    let brief = |tag: &str, tabs: &str| {
+        let more = [("tabs.ts", tabs), ("app/link.tsx", &link), ("app/member.tsx", &member), ("app/pulled.tsx", &pulled), ("app/entry.tsx", &entry), ("locales/en.json", base)];
+        let dir = app(tag, CONFIG, &[], &more);
+        put(&dir, "locales/en.json", r#"{"tabs":{"cart":"Bag"}}"#);
+        let out = text(&dir, &["--brief", "--diff", "HEAD"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        out
+    };
+    assert!(brief("field", &all).contains(" · may be asked for on 2 screens: /member, /pulled · "));
+    // No code reads the field by name where it uses the table: any of its users may show the text.
+    assert!(brief("no-field", &unread).contains(" · may be asked for on 4 screens: /entry, /link, /member, /pulled · "));
+}
+
+#[test]
+fn an_uncertain_call_that_runs_on_an_event_is_not_named() {
+    let table = "export const TABS = {\n  cart: { labelKey: 'tabs.cart' },\n};\n";
+    let title = "import { t } from './strings';\nimport { TABS } from './tabs';\nexport function titleOf(id) {\n  return t(TABS[id].labelKey);\n}\n";
+    let ask = "import { titleOf } from '../title';\nexport default function Page({ id }) {\n  return <Button onPress={() => share(titleOf(id))} />;\n}\n";
+    let more = [("tabs.ts", table), ("title.ts", title), ("app/share.tsx", ask), ("locales/en.json", r#"{"tabs":{"cart":"Cart"}}"#)];
+    let dir = app("event", CONFIG, &[("cart", "t('tabs.cart')")], &more);
+    put(&dir, "locales/en.json", r#"{"tabs":{"cart":"Bag"}}"#);
+    assert_eq!(text(&dir, &["--brief", "--diff", "HEAD"]), "Waterline · vs HEAD · 1 text changed · asked for on 1 screen: /cart\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
