@@ -197,3 +197,15 @@ fn a_whole_module_import_runs_its_values_not_its_types() {
         assert_eq!(i["verify"]["tests"].as_array().unwrap().len(), 2, "{target}");
     }
 }
+
+#[test]
+fn impact_runs_a_changed_test_too() {
+    let tests = |target: &str| {
+        let v = run("tests", &["--impact", target]);
+        assert!(v["could_break"].as_array().unwrap().is_empty(), "{v}");
+        let mut f: Vec<String> = v["verify"]["tests"].as_array().unwrap().iter().map(|t| format!("{} {}", t["file"].as_str().unwrap(), t["sure"].as_str().unwrap())).collect();
+        f.sort();
+        f
+    };
+    assert_eq!(tests("test/Card.test.tsx"), ["test/Card.test.tsx confirmed"]);
+}
