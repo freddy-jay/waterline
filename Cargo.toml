@@ -28,6 +28,7 @@ waterline-core = { version = "=0.1.14", path = "core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"
+saphyr-parser = "0.4.1"
 
 [workspace]
 members = ["core"]

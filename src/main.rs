@@ -13,6 +13,7 @@ mod conflicts;
 mod default_branch;
 mod deletions;
 mod diff;
+mod end_to_end;
 mod erased;
 mod graph;
 mod guards;

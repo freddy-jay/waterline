@@ -192,6 +192,46 @@ grant execute on function public.order_total() to authenticated;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn flows_manual_checks_and_what_nothing_opens() {
+    let dir = app("flows");
+    let screen = |up: &str| format!("import {{ Row }} from '{up}/components/Row';\nexport default function S() {{ return <Row />; }}\n");
+    let spec = |path: &str, more: &str| format!("import {{ test }} from '@playwright/test';\n{more}test('it', async ({{ page }}) => {{ await page.goto('{path}'); }});\n");
+    for (f, t) in [
+        ("app.json", r#"{"expo":{"scheme":"shop"}}"#.to_string()),
+        ("waterline.toml", "adapter = \"expo-router\"\nhubs = [\"lib/store.ts\"]\n[tests]\nmanual = [\"docs/qa.tsv\", \"docs/none.md\"]\n".into()),
+        ("app/pay.tsx", screen("..")),
+        ("app/web.tsx", screen("..")),
+        ("app/off.tsx", screen("..")),
+        ("app/list.tsx", screen("..")),
+        ("app/post/[id].tsx", screen("../..")),
+        ("app/post/new.tsx", screen("../..")),
+        (".maestro/pay.yaml", "appId: com.example.shop\n---\n- openLink: \"shop:///pay\"\n- openLink: other:///list\n".into()),
+        (".maestro/post.yaml", "appId: x\n---\n- launchApp\n- runFlow:\n    file: shared/open.yaml\n    env:\n      LINK: shop:///post/${ID}\n".into()),
+        (".maestro/shared/open.yaml", "appId: x\nenv:\n  LINK: shop:///list\n---\n- openLink:\n    link: ${LINK}\n".into()),
+        ("docs/qa.tsv", "flow\tscreen\tcheck\nHome\t/\tyes / no\nOther\t/nowhere\t-\n".into()),
+        ("e2e/web.spec.ts", spec("/web", "")),
+        ("e2e/off.spec.ts", spec("/off", "test.skip(!process.env.OFF);\n")),
+    ] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let v = plan(&dir, &["components/Row.tsx:Row"]);
+    let e = &v["end_to_end"];
+    assert_eq!(list(&e["maestro"], "file"), [".maestro/pay.yaml", ".maestro/post.yaml"], "{e}");
+    assert_eq!(e["maestro"][0]["visits"], json!([{ "line": 3, "url": "shop:///pay", "via": null, "conditional": false, "screens": ["/pay"] }]));
+    assert_eq!(
+        e["maestro"][1]["visits"],
+        json!([{ "line": 4, "url": "shop:///post/${ID}", "via": ".maestro/shared/open.yaml", "conditional": false, "screens": ["/post/[id]"] }])
+    );
+    assert_eq!(e["manual"], json!([{ "file": "docs/qa.tsv", "line": 2, "text": "Home · / · yes / no", "screens": ["/"] }]));
+    let mut none: Vec<&str> = e["unopened"].as_array().unwrap().iter().map(|u| u.as_str().unwrap()).collect();
+    none.sort();
+    assert_eq!(none, ["/list", "/off", "/post/new"]);
+    assert_eq!(e["missing"], json!(["docs/none.md"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A report of one run of `moveTrack([], 0, 0)`: the range check returned, on its second operand.
 fn report(dir: &Path, key: &str) -> PathBuf {
     let at = |l: u32, c: u32, e: u32| json!({ "start": { "line": l, "column": c }, "end": { "line": e, "column": null } });
