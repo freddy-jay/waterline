@@ -794,7 +794,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     };
     if cli.impact {
         let is_test = |f: &str| config::is_test_file(f);
-        let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
+        let (changed_tests, starts): (Vec<u32>, Vec<u32>) = starts.into_iter().partition(|&n| is_test(&built.graph.files[built.graph.node_file[n as usize] as usize]));
         let label = if changed.is_empty() {
             "nothing changed".to_string()
         } else {
@@ -808,7 +808,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             }
             shown.join("  ")
         };
-        let imp = system::impact::find(&rep, &starts, guards);
+        let imp = system::impact::find(&rep, &starts, &changed_tests, guards);
         if cli.json {
             let changed = serde_json::json!(changed.iter().map(|c| serde_json::json!({ "file": c.file, "names": c.names, "note": c.note })).collect::<Vec<_>>());
             if cli.compact {
@@ -887,7 +887,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let tests = cli.tests.then(|| test_reach::find(&rep, &starts, guards));
     let (starts, changed) = if cli.tests {
         let is_test = |f: &str| config::is_test_file(f);
-        let starts: Vec<u32> = starts.into_iter().filter(|&n| !is_test(&built.graph.files[built.graph.node_file[n as usize] as usize])).collect();
+        let (changed_tests, starts): (Vec<u32>, Vec<u32>) = starts.into_iter().partition(|&n| is_test(&built.graph.files[built.graph.node_file[n as usize] as usize]));
         let all = changed.len();
         let changed: Vec<Changed> = changed.into_iter().filter(|c| !is_test(&c.file)).collect();
         left.tests = all - changed.len();

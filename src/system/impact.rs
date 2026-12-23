@@ -306,7 +306,8 @@ fn sure_of(rep: &Report, nodes: &[u32], walks: [(&Reach, Sure); 4]) -> Option<(S
     walks.into_iter().find_map(|(w, sure)| w.chain(rep, nodes).map(|c| (sure, c)))
 }
 
-pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impact {
+/// `changed_tests`: changed code in test files. It reaches no entry point, but the tests it is in are to be run.
+pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::guards::Guards) -> Impact {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
@@ -380,14 +381,14 @@ pub fn find(rep: &Report, starts: &[u32], guards: crate::guards::Guards) -> Impa
             }
         }
     }
-    let goal: HashSet<u32> = starts.iter().copied().collect();
+    let goal: HashSet<u32> = starts.iter().chain(changed_tests).copied().collect();
     let lazy: HashSet<(u32, u32)> = rep.built.graph.lazy.iter().copied().collect();
     let leads: HashSet<u32> = shared.all.parent.keys().copied().collect();
     let branches = Branches::new(rep, &leads, &goal);
     let mut mocked = Vec::new();
     for &t in &rep.built.tests {
         let own = &rep.engine.file_nodes[t as usize];
-        if !own.iter().any(|n| shared.all.parent.contains_key(n)) {
+        if !own.iter().any(|n| shared.all.parent.contains_key(n) || goal.contains(n)) {
             continue;
         }
         let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
