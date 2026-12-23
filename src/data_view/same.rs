@@ -131,7 +131,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
                 let savers = used.writes.iter().filter(|w| !w.keys.is_empty() && meets(&w.keys) && !runs(w)).map(|w| (w.node, vec!["write"])).collect();
                 (savers, used.reads.iter().filter(|r| meets(&r.keys)).map(|r| r.node).collect())
             }
-            Data::Query(_) => continue,
+            Data::Query(_) | Data::Context(_) => continue,
         };
         let mut savers: Vec<_> = savers.into_iter().filter(|(n, _)| !own.contains(n) && !views.is_test(*n)).collect();
         savers.sort_by_key(|(n, does)| (rank(does), views.is_sql(*n)));

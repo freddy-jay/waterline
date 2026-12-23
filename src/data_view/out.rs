@@ -64,12 +64,13 @@ impl Data {
             Data::Table(_) => "table",
             Data::Store(_) => "store",
             Data::Query(_) => "query",
+            Data::Context(_) => "context",
         }
     }
 
     fn node(&self) -> Option<u32> {
         match self {
-            &Data::Table(n) | &Data::Store(n) => Some(n),
+            &Data::Table(n) | &Data::Store(n) | &Data::Context(n) => Some(n),
             Data::Query(_) => None,
         }
     }
@@ -77,7 +78,7 @@ impl Data {
     pub(super) fn name(&self, rep: &Report) -> String {
         match self {
             Data::Table(n) => rep.built.system.as_ref().map_or_else(String::new, |s| s.info[n].key.clone()),
-            Data::Store(n) => name(rep, *n).to_string(),
+            Data::Store(n) | Data::Context(n) => name(rep, *n).to_string(),
             Data::Query(k) => k.clone(),
         }
     }
@@ -142,7 +143,7 @@ impl Saver {
         if self.starts.len() > first(FIRST) {
             println!("      {}", rep.d(&format!("+{} more (--all lists them)", self.starts.len() - FIRST)));
         }
-        if self.starts.is_empty() {
+        if self.starts.is_empty() && self.does != ["give"] {
             println!("      {}", rep.d("nothing found that starts it"));
         }
     }
@@ -172,7 +173,11 @@ impl View {
                 println!("    {}", rep.d(&format!("+{} more (--all lists them)", n - first)));
             }
         };
-        let saved = if matches!(self.data, Data::Query(_)) { "Refreshed by" } else { "Saved by" };
+        let saved = match self.data {
+            Data::Query(_) => "Refreshed by",
+            Data::Context(_) => "Given by",
+            _ => "Saved by",
+        };
         println!("  {saved}{}", if self.savers.is_empty() { " nothing that waterline can see".into() } else { format!(" {}", plural(self.savers.len(), "declaration")) });
         self.savers.iter().take(first).for_each(|s| s.text(rep, locale, all));
         more(self.savers.len());
@@ -223,7 +228,7 @@ pub fn list_json(rep: &Report, rows: &[Row]) -> Value {
 }
 
 pub fn list_text(rep: &Report, rows: &[Row]) {
-    for (kind, title) in [("table", "Tables"), ("view", "Views"), ("store", "Stores"), ("query", "Query cache")] {
+    for (kind, title) in [("table", "Tables"), ("view", "Views"), ("store", "Stores"), ("context", "Contexts"), ("query", "Query cache")] {
         let rows: Vec<&Row> = rows.iter().filter(|r| r.kind == kind).collect();
         if rows.is_empty() {
             continue;
@@ -231,7 +236,11 @@ pub fn list_text(rep: &Report, rows: &[Row]) {
         println!("{}  {}", rep.b(title), rows.len());
         let wide = rows.iter().map(|r| r.name.len()).max().unwrap_or(0).min(48);
         for r in rows {
-            let saved = if kind == "query" { "refreshed" } else { "saved" };
+            let saved = match kind {
+                "query" => "refreshed",
+                "context" => "given",
+                _ => "saved",
+            };
             // Only what looks wrong: data that is kept but never shown.
             let note = if r.readers == 0 && r.savers > 0 { "  no code found that reads it" } else { "" };
             println!("  {:wide$}  {}", r.name, rep.d(&format!("{saved} by {}, read by {}{note}", r.savers, r.readers)));
