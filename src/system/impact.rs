@@ -86,6 +86,8 @@ pub struct Impact {
     pub unknown: Vec<(u32, String)>,
     /// The queries it refreshes in the query cache, and the screens that show them.
     pub refreshes: crate::query_cache::Refreshes,
+    /// The contexts it gives a value to from a shared layout, and the screens that use them.
+    pub contexts: crate::contexts::Shown,
     pub tests: Vec<TestHit>,
     /// Code tests that reach the change only through a module they mock: they never run it.
     pub mocked: Vec<TestHit>,
@@ -429,7 +431,8 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     let playwright = crate::playwright::find(rep, starts, &confirmed);
     let refreshes = crate::query_cache::find(rep, starts);
     unknown.extend(refreshes.unknown.iter().cloned());
-    Impact { hits, layouts, depends, unknown, refreshes, tests, mocked, playwright, guards, test_total }
+    let contexts = crate::contexts::find(rep, starts);
+    Impact { hits, layouts, depends, unknown, refreshes, contexts, tests, mocked, playwright, guards, test_total }
 }
 
 /// For a change to tables or columns: which entry points read them and which save to them. The walk back is made again
@@ -675,6 +678,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
     }
 
     imp.refreshes.text(rep, all);
+    imp.contexts.text(rep, all);
 
     println!("\n{}", rep.b("Who would notice"));
     let mut said: BTreeSet<String> = BTreeSet::new();
@@ -888,6 +892,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(hit).collect::<Vec<_>>(),
         "layouts": layouts::json(rep, &imp.layouts),
         "refreshes": imp.refreshes.json(rep, false),
+        "contexts": imp.contexts.json(rep, false),
         "through_shared_state": imp.hits.iter().filter(|h| h.sure == Sure::Shared).map(hit).collect::<Vec<_>>(),
         "types_only": imp.hits.iter().filter(|h| h.sure == Sure::Types).map(hit).collect::<Vec<_>>(),
         "verify": {

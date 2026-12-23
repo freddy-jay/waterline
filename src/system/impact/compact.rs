@@ -68,6 +68,7 @@ pub fn json(rep: &Report, imp: &Impact, changed: Value, skipped: usize) -> Value
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(direct_hit).collect::<Vec<_>>(),
         "layouts": layouts::compact(rep, &imp.layouts),
         "refreshes": imp.refreshes.json(rep, true),
+        "contexts": imp.contexts.json(rep, true),
         "through_shared_state": hits(Sure::Shared),
         "types_only": hits(Sure::Types),
         "verify": {

@@ -12,6 +12,7 @@ mod compare;
 mod comment_lines;
 mod config;
 mod conflicts;
+mod contexts;
 mod data_view;
 mod default_branch;
 mod deletions;

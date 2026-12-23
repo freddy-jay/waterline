@@ -107,7 +107,7 @@ waterline prints is named here, so this list cannot fall behind the code.
     it), `screens_more` (how many more do). Not given for a `broad` row.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
-  `layouts` (layout hits)
+  `layouts` (layout hits), `contexts` (as in [`--impact`](#impact-across-the-system-waterline---impact))
 - `copy_to_verify[]` (only when there is some): changed copy no screen is known to show: `id` (the dictionary), `keys`
   (the ones no call on a screen may ask for), `reason` (why no key of the file was matched, else `null`),
   `run_time_calls` (how many calls take a key known only at run time, so may ask for any of `keys`) and `run_time_call`
@@ -130,7 +130,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `shows_result`: as in the review, with `url` in place of `screen`; the first 10 screens
   - `other_callers`: as in the review, with `url` in place of `screen`: the first 10, and `other_callers_more`
 - `verify_same`
-- `uncovered[]`: `id`, `layouts` (layout hits)
+- `uncovered[]`: `id`, `layouts` (layout hits), `contexts` (as in the review, at most 10 `screens` with their `url`)
 - `copy_to_verify[]`: as in the review
 - `skipped`: a count
 
@@ -358,6 +358,9 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
   every screen it wraps: `file`, `sure` (`confirmed`, `inferred`, `through shared state`, `types only`), `platform` (as
   on a screen hit), `screens` (URLs of the screens it wraps on that platform) and `wraps` (how many), `who`, `roles`,
   `check` (one wrapped screen to open, or `null`), `chain` (layout first, change last)
+- `contexts[]`: each context the change gives its value to from a shared layout, as its provider or as a function that the
+  provider calls: `id`, `provider`, `calls` (how many calls away the provider is), `screens[]` (`screen`, `reader`: the
+  id of the declaration that takes the value) and `screens_more`
 - `refreshes`: the queries the change refreshes in the query cache (React Query, SWR), itself or in functions it calls:
   - `keys[]`: `key` (as text, `*` for a part the source does not tell; `null`: every query), `calls` (how many calls away
     from the change), `by[]` (`id`, `line`: where it is refreshed), `screens[]` (`screen`, `reader`: the id of the
@@ -390,6 +393,7 @@ that is left out is a number under the same key, so `0` always means none and a 
 - `layouts[]`: as in the full answer, without `screens` and `chain`
 - `refreshes`: as above, with at most 10 `screens` (`url`, `reader`, `key_known`) per key and 10 `unread`; `screens_more`
   and `unread_more` count the rest
+- `contexts[]`: as above, with at most 10 `screens` (`url`, `reader`)
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
@@ -492,13 +496,13 @@ not in the locale file), `declaration`, `file`, `line`
 
 ## Data: `waterline --data [NAME]`
 
-Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store` or `query`), `name`, `id` (null for
+Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store`, `context` or `query`), `name`, `id` (null for
 a query key), `saved_by` and `read_by` (how many declarations).
 
 With a name: `data[]`, one for each kind that has it:
 
-- `kind` (`table`, `store` or `query`), `name`, `id`, `line`
-- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query),
+- `kind` (`table`, `store`, `context` or `query`), `name`, `id`, `line`
+- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query, `give` for the provider of a context),
   `keys[]` (of the store, `*` for any, or of the query cache; empty for a table), `started_by[]`
 - `started_by[]`: `kind` (`control`, `effect`, `entry`, `load` for code that runs when its file loads, `unknown` when no
   control was found), `id`, `line`, `element`, `prop`, `label` and `key` (as in the `trigger` of an edge), `entry`

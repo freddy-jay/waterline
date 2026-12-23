@@ -815,6 +815,7 @@ impl Report<'_> {
                 "uncovered": self.uncovered(&items, &verify, actions).iter().map(|it| json!({
                     "id": self.row_id(it),
                     "layouts": it.impact.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
+                    "contexts": crate::contexts::find(self, &it.members).json(self, true),
                 })).collect::<Vec<_>>(),
                 "skipped": skipped.len(),
             });
@@ -918,6 +919,7 @@ impl Report<'_> {
                         "declaration": if it.whole_file { Value::Null } else { json!(self.item_name(it.node)) },
                         "line": if it.whole_file { None } else { self.line_of(it.node) },
                         "layouts": it.impact.layouts.iter().map(|l| self.layout_json(l)).collect::<Vec<_>>(),
+                        "contexts": crate::contexts::find(self, &it.members).json(self, false),
                     })
                 })
                 .collect();
@@ -1020,6 +1022,9 @@ impl Report<'_> {
                 println!("  {}  {}", self.label(it), self.d(&at));
                 for l in &it.impact.layouts {
                     println!("    {}", self.layout_text(l));
+                }
+                for l in crate::contexts::find(self, &it.members).lines(self) {
+                    println!("    {l}");
                 }
             }
         }

@@ -1052,6 +1052,19 @@ A delete goes on through foreign keys: with `on delete cascade` it also deletes 
 `on delete set null` it updates them, table by table, and their triggers run. This starts at `auth.users` too, which no
 migration makes: `delete from auth.users` in SQL, or `auth.admin.deleteUser(id)` in code.
 
+A React context goes the other way: its provider often sits in a layout around every screen, but only some of them use the
+value. For a change to such a provider, or to a function it calls, `--impact` names them, and so does the review under
+"Not covered by these screens":
+
+```text
+Who uses the context value it gives (inferred)
+  Orders  from lib/orders.tsx:OrdersProvider
+    used on /cart, /orders
+```
+
+A provider with a fixed value (`value={true}`) is left out, and so is one that a screen draws itself: that screen is
+listed anyway. A context made by a helper of a library, not by `createContext`, is not seen.
+
 A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
 functions it calls, `--impact` names the screens that read them:
 
@@ -1116,7 +1129,7 @@ some), an endpoint's callers in the code, a webhook's `who`, and for a job, that
 ### Follow one piece of data: `--data`
 
 `--impact` starts from a change. `--data` starts from the data: who saves it, what starts that save, and which screens
-show it. The data is a table, a store (Zustand) or a key of the query cache (React Query, SWR).
+show it. The data is a table, a store (Zustand), a context or a key of the query cache (React Query, SWR).
 
 ```sh
 waterline --data                                  # everything the app keeps, with how many save and read it

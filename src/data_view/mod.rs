@@ -1,4 +1,4 @@
-//! `--data NAME`: one piece of data and everything around it. Who saves a table, a store or a key of the query cache,
+//! `--data NAME`: one piece of data and everything around it. Who saves a table, a store, a context or a query key,
 //! which control starts that save, and which screens show the data. Without a name: everything the app keeps.
 //!
 //! Made of what the other reports know: the reads and saves of the SQL (`system`), the keys of the query cache
@@ -15,6 +15,7 @@ use waterline_core::{INIT, Timing};
 
 use crate::actions::results::{Results, tables};
 use crate::actions::{Actions, makes_store};
+use crate::contexts::Contexts;
 use crate::query_cache::{Key, Lib, QueryCache, What as Refreshed, Write};
 use crate::report::Report;
 use crate::surfaces::triggers::Trigger;
@@ -33,6 +34,7 @@ pub enum Data {
     Store(u32),
     /// Every key of the query cache that starts with this text.
     Query(String),
+    Context(u32),
 }
 
 /// What makes a save run.
@@ -69,9 +71,9 @@ pub struct Screens {
 
 pub struct Saver {
     pub node: u32,
-    /// `insert`, `update`, `delete`, `write` for a store, `refresh` for a query.
+    /// `insert`, `update`, `delete`, `write` for a store, `refresh` for a query, `give` for the provider of a context.
     pub does: Vec<&'static str>,
-    /// The keys of the store or of the query cache; empty for a table.
+    /// The keys of the store or of the query cache; else empty.
     pub keys: BTreeSet<String>,
     pub starts: Vec<Start>,
 }
@@ -107,6 +109,7 @@ pub struct Views<'r> {
     rep: &'r Report<'r>,
     results: Results<'r>,
     cache: Option<QueryCache<'r>>,
+    contexts: Option<Contexts<'r>>,
     users: Vec<Vec<u32>>,
     entries: HashMap<u32, usize>,
     screens: HashMap<u32, Screens>,
@@ -128,6 +131,7 @@ impl<'r> Views<'r> {
             rep,
             results: Results::new(rep, actions, files),
             cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
+            contexts: None,
             users: crate::test_reach::users(rep),
             entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
             screens: HashMap::new(),
@@ -162,6 +166,18 @@ impl<'r> Views<'r> {
         (0..self.rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(self.rep, n) && !self.is_test(n)).collect()
     }
 
+    fn contexts_made(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.rep.built.context.iter().copied().filter(|&n| !self.is_test(n)).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Who gives a context its value, and who takes it.
+    fn around(&mut self, context: u32) -> (BTreeSet<u32>, BTreeSet<u32>) {
+        let rep = self.rep;
+        self.contexts.get_or_insert_with(|| Contexts::new(rep)).around(context)
+    }
+
     /// What a name stands for: `orders`, `db:orders`, `useCart`, `store/cart.ts:useCart`, `['orders', 'open']`.
     pub fn named(&mut self, name: &str) -> Vec<Data> {
         let table = name.strip_prefix("db:").unwrap_or(name);
@@ -170,6 +186,7 @@ impl<'r> Views<'r> {
             return out;
         }
         out.extend(self.stores().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Store));
+        out.extend(self.contexts_made().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Context));
         if self.query_keys().iter().any(|k| asks(name, k)) {
             out.push(Data::Query(name.to_string()));
         }
@@ -349,6 +366,11 @@ impl<'r> Views<'r> {
                     e.1 |= r.live;
                 }
             }
+            &Data::Context(c) => {
+                let (givers, takers) = self.around(c);
+                savers.extend(givers.into_iter().map(|node| Saver { node, does: vec!["give"], keys: BTreeSet::new(), starts: Vec::new() }));
+                reads.extend(takers.into_iter().map(|n| (n, (BTreeSet::new(), true))));
+            }
             Data::Query(name) => {
                 let Some(mut cache) = self.cache.take() else { return View { data, savers, readers: Vec::new(), unread } };
                 let mut by: BTreeMap<u32, Vec<Write>> = BTreeMap::new();
@@ -392,6 +414,10 @@ impl<'r> Views<'r> {
             let savers = of(used.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect());
             let readers = of(used.reads.iter().map(|r| r.node).collect());
             out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers });
+        }
+        for c in self.contexts_made() {
+            let (givers, takers) = self.around(c);
+            out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len() });
         }
         let keys = self.query_keys();
         if let Some(c) = &mut self.cache {
