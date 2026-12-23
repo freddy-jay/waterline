@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::graph::Built;
+use crate::texts::Apart;
 
 /// The JSON format version. Fields are only ever added within one version.
 pub const SCHEMA: u32 = 1;
@@ -93,6 +94,13 @@ impl Extras {
             r.text(rep, all);
         }
     }
+}
+
+/// The first four, and how many more: `/a, /b, /c, /d +8`.
+pub fn first_urls(urls: &[&str]) -> String {
+    let more = urls.len().saturating_sub(4);
+    let shown = urls.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+    if more > 0 { format!("{shown} +{more}") } else { shown }
 }
 
 pub struct Report<'a> {
@@ -420,36 +428,44 @@ impl Report<'_> {
         }
     }
 
-    /// At most three lines for an agent: counts (and the base they are against, for a branch), the first screens,
-    /// the layouts. Nothing when no screen is reached.
     /// Broad: a layout that draws it wraps every screen, or it draws on a quarter of them or more.
-    pub fn brief(&self, changed: &[Changed], r: &Impact, base: Option<&str>) {
-        if let Some((text, _)) = self.brief_text(changed, r, base) {
+    pub fn is_broad_impact(&self, r: &Impact) -> bool {
+        let g = &self.built.graph;
+        let wraps_all = r.layouts.iter().any(|l| l.tier == Tier::Draws && g.layouts[l.layout as usize].wraps.len() == g.screens.len());
+        wraps_all || r.draws.len() * 4 >= g.screens.len().max(4)
+    }
+
+    /// At most three lines for an agent: counts (and the base they are against, for a branch), the first screens,
+    /// the layouts. Then a line on changed texts, and one that names the setting for them. Nothing when no screen is
+    /// reached and no text changed.
+    pub fn brief(&self, change: &Apart, base: Option<&str>) {
+        if let Some((text, _)) = self.brief_text(change, base) {
             println!("{text}");
+            if let Some(h) = &change.hint {
+                println!("{h}");
+            }
         }
     }
 
     /// The brief, and whether the change is broad. `base`: what the changed files were read against, named on the
     /// first line, so a branch built on another one does not read the other's changes as its own.
-    pub fn brief_text(&self, changed: &[Changed], r: &Impact, base: Option<&str>) -> Option<(String, bool)> {
+    pub fn brief_text(&self, change: &Apart, base: Option<&str>) -> Option<(String, bool)> {
         let g = &self.built.graph;
+        let r = &change.impact;
+        let against = base.map(|b| format!(" · vs {b}")).unwrap_or_default();
         if r.draws.is_empty() && r.layouts.is_empty() && r.data.is_empty() {
-            return None;
+            return change.texts.as_ref().map(|t| (format!("Waterline{against} · {t}"), false));
         }
         let mut out: Vec<String> = Vec::new();
         let mut urls: Vec<&str> = r.draws.iter().map(|h| g.screens[h.screen as usize].url.as_str()).collect();
         urls.sort_unstable();
         urls.dedup();
         let drawing: Vec<_> = r.layouts.iter().filter(|l| l.tier == Tier::Draws).collect();
-        let wraps_all = drawing
-            .iter()
-            .any(|l| g.layouts[l.layout as usize].wraps.len() == g.screens.len());
-        let broad = wraps_all || r.draws.len() * 4 >= g.screens.len().max(4);
-        let files = changed.len();
+        let broad = self.is_broad_impact(r);
+        let files = change.files;
         let mut head = format!(
-            "Waterline{}{} · {files} {} changed · {} {} it",
+            "Waterline{}{against} · {files} {} changed · {} {} it",
             if broad { " ⚠" } else { "" },
-            base.map(|b| format!(" · vs {b}")).unwrap_or_default(),
             if files == 1 { "file" } else { "files" },
             r.draws.len(),
             if r.draws.len() == 1 { "screen draws" } else { "screens draw" }
@@ -465,9 +481,7 @@ impl Report<'_> {
         }
         out.push(head);
         if !urls.is_empty() {
-            let shown = urls.iter().take(4).copied().collect::<Vec<_>>().join(", ");
-            let more = urls.len().saturating_sub(4);
-            out.push(format!("{shown}{}", if more > 0 { format!(" +{more}") } else { String::new() }));
+            out.push(first_urls(&urls));
         }
         if drawing.is_empty() {
             out.push("No shared layouts draw it.".into());
@@ -482,6 +496,7 @@ impl Report<'_> {
                 .join(", ");
             out.push(format!("Shared layouts draw it: {list}."));
         }
+        out.extend(change.texts.clone());
         Some((out.join("\n"), broad))
     }
 
