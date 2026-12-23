@@ -155,3 +155,24 @@ fn a_layout_that_calls_an_endpoint_is_one_of_its_callers() {
     assert_eq!(greet["who"], "its callers: app/_layout.tsx");
     assert_eq!(v["layouts"][0]["file"], "app/_layout.tsx");
 }
+
+#[test]
+fn a_layout_in_a_shared_group_wraps_the_pages_of_its_single_groups() {
+    let app = App::new(
+        "shared-group",
+        &[
+            ("app/(tabs)/_layout.tsx", "import {Tabs} from 'expo-router'\nexport default function Layout() { return <Tabs /> }\n"),
+            ("app/(tabs)/(shop,orders)/_layout.tsx", &LAYOUT.replace("../ui", "../../../ui")),
+            ("app/(tabs)/(shop,orders)/item.tsx", HOME),
+            ("app/(tabs)/(shop)/cart.tsx", HOME),
+            ("app/(tabs)/(orders)/orders.tsx", HOME),
+            ("app/(tabs)/(help)/help.tsx", HELP),
+            ("ui/Frame.tsx", FRAME),
+        ],
+    );
+    let l = &app.json("ui/Frame.tsx:Frame")["layouts"];
+    assert_eq!(l.as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l[0]["wraps"], 3, "{l}");
+    let screens = l[0]["screens"].to_string();
+    assert!(["/item", "/cart", "/orders"].iter().all(|u| screens.contains(u)) && !screens.contains("/help"), "{screens}");
+}

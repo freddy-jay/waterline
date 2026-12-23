@@ -1494,7 +1494,7 @@ Waterline detects the framework from the app's `package.json`. Set `adapter` to 
 
 | Adapter | Screens | Layouts |
 | --- | --- | --- |
-| `expo-router` | Files under `app/` or `src/app/`, including `+not-found`. Other `+` files are skipped. Groups such as `(a)` disappear from URLs. A group like `(a,b)` places a route in several tab stacks. | `_layout` files |
+| `expo-router` | Files under `app/` or `src/app/`, including `+not-found`. Other `+` files are skipped. Groups such as `(a)` disappear from URLs. A group like `(a,b)` places a route in several tab stacks. | `_layout` files. One in `(a,b)` also wraps the screens in `(a)` and `(b)`, as the router copies it into each. |
 | `next` | App Router `page` files and Pages Router files outside `api/`. Group and `@slot` folders disappear from URLs. Waterline skips `_private` folders and intercepting routes. | `layout`, `template`, `loading`, `error`, `_app` and `_document` |
 | `react-router` | Routes from `app/routes.ts` using `route`, `index`, `layout`, `prefix` or `flatRoutes`, plus flat file routes. | `layout()` routes, dot-prefix parents and `root.tsx` |
 | `glob` | Files matching `screens`. The entry points are exports unused inside the file itself. | Files named by [`[[layout]]`](#layouts-without-a-framework) |
