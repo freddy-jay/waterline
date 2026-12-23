@@ -5,6 +5,7 @@
 //! a row: how it runs there, the chain to it and the commits that changed it.
 
 mod commits;
+pub mod shown;
 mod unchecked;
 mod walk;
 
@@ -87,6 +88,12 @@ impl<'r> Changes<'r> {
         for f in unchecked::binaries(rep, diff.text) {
             starts.extend(&rep.engine.file_nodes[rep.built.file_index[&f] as usize]);
         }
+        // `from_diff` adds a route file's top-level code for any change in it: only a change to that code counts.
+        let names: HashMap<&str, Option<&Vec<String>>> = diff.changed.iter().map(|c| (c.file.as_str(), c.names.as_ref())).collect();
+        starts.retain(|&n| {
+            let of = names.get(rep.file(g.node_file[n as usize])).copied().flatten();
+            g.node_name[n as usize] != INIT || of.is_none_or(|x| x.iter().any(|x| x == INIT))
+        });
         starts.sort_unstable();
         starts.dedup();
         Changes {
@@ -105,14 +112,20 @@ impl<'r> Changes<'r> {
         chain.windows(2).any(|w| s.inferred.contains(&(w[0], w[1])))
     }
 
+    /// A declaration's name for people; the file's for an image or a dictionary.
+    fn name(&self, n: u32) -> String {
+        let g = &self.rep.built.graph;
+        match g.node_name[n as usize].as_str() {
+            INIT => "top-level code".to_string(),
+            WHOLE => self.rep.file(g.node_file[n as usize]).rsplit('/').next().unwrap_or("").to_string(),
+            x => x.to_string(),
+        }
+    }
+
     fn row(&self, n: u32, runs: Runs, platform: Option<&'static str>, chain: Vec<u32>) -> Row {
         let g = &self.rep.built.graph;
         let file = self.rep.file(g.node_file[n as usize]).to_string();
-        let name = match g.node_name[n as usize].as_str() {
-            INIT => "top-level code".to_string(),
-            WHOLE => file.rsplit('/').next().unwrap_or(&file).to_string(),
-            x => x.to_string(),
-        };
+        let name = self.name(n);
         let lines = self.rep.built.ranges.get(&file).and_then(|r| r.iter().find(|(x, ..)| *x == g.node_name[n as usize])).map(|r| (r.1, r.2));
         Row { node: Some(n), name, line: lines.map(|l| l.0), lines, file, runs, platform, inferred: self.is_inferred(&chain), chain }
     }
@@ -121,16 +134,10 @@ impl<'r> Changes<'r> {
     /// for it: a route file's changed exports may be read by the router, by name.
     fn rows(&self, found: &HashMap<u32, Found>, own: &HashMap<u32, u32>) -> Vec<Row> {
         let g = &self.rep.built.graph;
-        let names: HashMap<&str, Option<&Vec<String>>> = self.diff.changed.iter().map(|c| (c.file.as_str(), c.names.as_ref())).collect();
         let is_init = |n: u32| g.node_name[n as usize] == INIT;
         let mut out: Vec<Row> = Vec::new();
         for &n in &self.starts {
-            let fi = g.node_file[n as usize];
-            // `from_diff` adds a route file's top-level code for any change in it: only a change to that code is a row.
-            if is_init(n) && names.get(self.rep.file(fi)).copied().flatten().is_some_and(|x| !x.iter().any(|x| x == INIT)) {
-                continue;
-            }
-            match (found.get(&n), own.get(&fi)) {
+            match (found.get(&n), own.get(&g.node_file[n as usize])) {
                 (Some(f), _) => out.push(self.row(n, f.runs, f.platform(), f.chain.clone())),
                 (None, Some(&root)) => out.push(self.row(n, Runs::Drawn, None, vec![root, n])),
                 _ => {}
@@ -226,7 +233,7 @@ impl<'r> Changes<'r> {
         }
         self.sort(&mut rows);
         let note = (!s.is_named() && !card).then(|| {
-            let of: Vec<String> = s.nodes.iter().map(|&n| self.row(n, Runs::Drawn, None, vec![n]).name).collect();
+            let of: Vec<String> = s.nodes.iter().map(|&n| self.name(n)).collect();
             format!("It is written inside {}, so every change behind that counts.", of.join(" and "))
         });
         Answer { what: s.id.clone(), note, rows, around: Vec::new(), texts_near: near, reach: found.into_keys().collect() }
@@ -280,7 +287,7 @@ impl<'r> Changes<'r> {
             .iter()
             .enumerate()
             .filter(|(i, n)| *i == last || g.node_name[**n as usize] != INIT)
-            .map(|(_, &n)| self.row(n, Runs::Drawn, None, Vec::new()).name)
+            .map(|(_, &n)| self.name(n))
             .collect()
     }
 
@@ -328,6 +335,19 @@ impl<'r> Changes<'r> {
                 println!("  {l}");
             }
         }
+    }
+
+    /// What an answer about the whole app cannot vouch for.
+    pub fn not_checked(&self, all: bool) -> Vec<String> {
+        let mut out = self.unchecked.text(self.rep, &HashSet::new(), all);
+        out.extend(self.open_texts());
+        out
+    }
+
+    pub fn not_checked_json(&self) -> Value {
+        let mut v = self.unchecked.json(self.rep, &HashSet::new());
+        v["texts"] = json!(self.open_texts());
+        v
     }
 
     /// Changed texts that no call is known to ask for, and dictionaries whose keys were not matched.

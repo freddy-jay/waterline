@@ -128,7 +128,7 @@ impl Unchecked {
         self.quiet.iter().filter(|f| rep.built.file_index.get(*f).is_some_and(|i| files.contains(i))).map(String::as_str).collect()
     }
 
-    /// Lines under "Not checked". `reach`: what the screen or the popup is built from.
+    /// Lines under "Not checked". `reach`: what the screen or the popup is built from; empty for the whole app.
     pub fn text(&self, rep: &Report, reach: &HashSet<u32>, all: bool) -> Vec<String> {
         let mut out = Vec::new();
         let list = |v: Vec<&str>| if all { v.join(", ") } else { first_urls(&v) };
@@ -139,7 +139,7 @@ impl Unchecked {
             _ => format!("{} removed", p.name),
         };
         let (here, rest): (Vec<&Package>, Vec<&Package>) = self.packages.iter().partition(|p| used.contains(p.name.as_str()));
-        for (what, of) in [("packages it imports", here), ("other packages", rest)] {
+        for (what, of) in [("packages it imports", here), (if reach.is_empty() { "packages" } else { "other packages" }, rest)] {
             if !of.is_empty() {
                 let of: Vec<String> = of.iter().map(version).collect();
                 out.push(format!("{what}: {}", list(of.iter().map(String::as_str).collect())));

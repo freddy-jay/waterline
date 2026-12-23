@@ -110,7 +110,8 @@ struct Cli {
         conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface"])]
     journeys: Option<std::path::PathBuf>,
     /// Check a list that should be complete (drawings, manual test cases, help pages) against the app: which screens
-    /// and popups the FILE neither covers nor skips, each with what opens it. Works with --json and --all.
+    /// and popups the FILE neither covers nor skips, each with what opens it. With --diff: only the screens and popups
+    /// that changed since BASE, and which entries to do again. Works with --json and --all.
     #[arg(long, value_name = "FILE",
         conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys"])]
     covers: Option<PathBuf>,
@@ -120,7 +121,8 @@ struct Cli {
     #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "",
         conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys", "covers", "tests", "lookalikes", "impact", "scenarios", "test_plan", "fail_over"])]
     data: Option<String>,
-    /// With --covers: exit with code 2 when a screen or popup is in neither list, or an entry names nothing.
+    /// With --covers: exit with code 2 when a screen or popup is in neither list, or an entry names nothing. With
+    /// --diff too: only when a changed one is in neither list.
     #[arg(long, requires = "covers")]
     fail_uncovered: bool,
     /// List the files (or declarations, with --by-declaration) the most screens draw from.
@@ -427,8 +429,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     if cli.texts && cli.diff.is_some() {
         bail!("--texts lists every text: it does not take --diff");
     }
-    // `--screen` or `--surface` with --diff: what changed behind it.
-    let behind = cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some());
+    // `--screen`, `--surface` or `--covers` with --diff: only what changed.
+    let behind = cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some() || cli.covers.is_some());
     if cli.conflicts {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
@@ -650,6 +652,19 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     if let (true, Some(base), Some(since)) = (behind, &diff_arg, &since) {
         let (starts, changed, skipped) = from_diff(&touched, &built, &engine, &same);
         let diff = changes::Diff { base, since, text: &diff_text, touched: &touched, starts: &starts, changed: &changed, skipped: &skipped };
+        if let Some(path) = &cli.covers {
+            let file = surfaces::covers::load(&covers_path(&root, path))?;
+            let found = surfaces::find(&rep);
+            let edges = surfaces::edges::resolve(&rep, &found);
+            let covered = surfaces::covers::check(&rep, &found, &file);
+            let since = surfaces::covers::since::Since::find(&rep, &found, &edges, &covered, &diff);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&since.json(&rep, &found, &diff)).unwrap());
+            } else {
+                since.text(&rep, &found, base, cli.all);
+            }
+            return Ok(if cli.fail_uncovered && !since.ok() { ExitCode::from(2) } else { ExitCode::SUCCESS });
+        }
         changes::run(&rep, &diff, cli.screen.as_deref(), cli.surface.as_deref(), cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -670,9 +685,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         return Ok(if checked.iter().all(|c| c.ok()) { ExitCode::SUCCESS } else { ExitCode::from(2) });
     }
     if let Some(path) = &cli.covers {
-        // As typed, from the current directory; else from the repo root, as a journeys file is.
-        let path = if path.exists() { path.clone() } else { rep.cfg.root.join(path) };
-        let file = surfaces::covers::load(&path)?;
+        let file = surfaces::covers::load(&covers_path(&root, path))?;
         let found = surfaces::find(&rep);
         let edges = surfaces::edges::resolve(&rep, &found);
         let covered = surfaces::covers::check(&rep, &found, &file);
@@ -983,6 +996,11 @@ fn stacked_on(root: &Path, base: &str, from: base::Source) -> Option<stacked::St
     if from == base::Source::Worktree { None } else { stacked::find(root, base) }
 }
 
+/// A `--covers` file as typed, from the current directory; else from the repo root, as a journeys file is.
+fn covers_path(root: &Path, path: &Path) -> PathBuf {
+    if path.exists() { path.to_path_buf() } else { root.join(path) }
+}
+
 /// The queries that check no change: their answer is about the app as it is.
 fn asks_no_change(cli: &Cli) -> bool {
     cli.architecture
@@ -990,10 +1008,9 @@ fn asks_no_change(cli: &Cli) -> bool {
         || cli.html.is_some()
         || cli.top.is_some()
         || cli.journeys.is_some()
-        || cli.covers.is_some()
         || cli.data.is_some()
         || cli.surfaces
-        || cli.diff.is_none() && (cli.surface.is_some() || cli.screen.is_some())
+        || cli.diff.is_none() && (cli.surface.is_some() || cli.screen.is_some() || cli.covers.is_some())
         || cli.compare
 }
 
@@ -1018,7 +1035,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if cli.impact || cli.test_plan || cli.data.is_some() || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
         return true;
     }
-    if cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some()) {
+    if cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some() || cli.covers.is_some()) {
         return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(touched, rep.built, rep.engine, same).0);
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {
