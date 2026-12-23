@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use oxc_allocator::Allocator;
+use oxc_allocator::{Allocator, ArenaVec};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -45,8 +45,10 @@ pub struct Step {
     pub together: Option<u32>,
     /// So do the ones of one transaction.
     pub transaction: Option<u32>,
-    /// It runs only after one of these steps failed.
+    /// It runs only after one of these steps failed. Before `settle`: after the last one of them that saves.
     pub handles: Option<Vec<usize>>,
+    /// It is in a `catch`: any of `handles` may have failed.
+    pub caught: bool,
 }
 
 pub struct Function {
@@ -55,6 +57,24 @@ pub struct Function {
     /// It stands inside another function.
     pub nested: bool,
     pub steps: Vec<Step>,
+}
+
+/// Decides which steps failed, now that it is known which of them save: the last one before the condition that does, and
+/// when that one was another try, also the ones it tried again. What failed is not done.
+pub fn settle(steps: &mut [Step], saves: &[bool]) {
+    for i in 0..steps.len() {
+        let Some(before) = steps[i].handles.take() else { continue };
+        if steps[i].caught {
+            steps[i].handles = Some(before);
+            continue;
+        }
+        let Some(&last) = before.iter().rev().find(|&&b| saves[b]) else { continue };
+        let tried = &steps[last];
+        let mut failed = tried.handles.clone().filter(|_| !tried.caught).unwrap_or_default();
+        failed.push(last);
+        steps[i].done.retain(|k, _| !failed.contains(k));
+        steps[i].handles = Some(failed);
+    }
 }
 
 /// What is done at a point of the code. None where no way leads.
@@ -84,6 +104,7 @@ struct Frame {
     loops: usize,
     transaction: Option<u32>,
     failing: Vec<Vec<usize>>,
+    catches: usize,
 }
 
 struct Reader<'n> {
@@ -131,6 +152,14 @@ impl<'a> Visit<'a> for Names {
             && holds_function(e)
         {
             self.functions.insert(id.name.to_string());
+        }
+        // const missing = error?.code === '42703';
+        if let (Some(id), Some(Expression::BinaryExpression(b))) = (it.id.get_binding_identifier(), &it.init)
+            && matches!(b.operator, BinaryOperator::Equality | BinaryOperator::StrictEquality)
+            && !matches!(b.right, Expression::NullLiteral(_))
+            && of_error(&b.left, &self.errors)
+        {
+            self.errors.insert(id.name.to_string());
         }
         walk::walk_variable_declarator(self, it);
     }
@@ -262,20 +291,39 @@ fn write(c: &CallExpression, how: How, names: &[String]) -> Write {
     Write { how, verb, target, network }
 }
 
-/// Whether a condition holds after a failure: `error`, `paid.error`, `!res.ok`. `Some(false)`: when it does not hold.
+fn names_error(n: &str) -> bool {
+    let n = n.to_ascii_lowercase();
+    n.ends_with("error") || n.ends_with("err") || n == "failed"
+}
+
+/// Whether an expression reads an error: `error`, `error?.code`, `paid.error.message`, `isTimeout(error)`.
+fn of_error(e: &Expression, errors: &HashSet<String>) -> bool {
+    let member = |m: &StaticMemberExpression| names_error(&m.property.name) || of_error(&m.object, errors);
+    let call = |c: &CallExpression| of_error(&c.callee, errors) || c.arguments.iter().filter_map(|a| a.as_expression()).any(|a| of_error(a, errors));
+    match e.get_inner_expression() {
+        Expression::Identifier(i) => errors.contains(i.name.as_str()) || names_error(&i.name),
+        Expression::StaticMemberExpression(m) => member(m),
+        Expression::CallExpression(c) => call(c),
+        Expression::ChainExpression(c) => match &c.expression {
+            ChainElement::StaticMemberExpression(m) => member(m),
+            ChainElement::CallExpression(c) => call(c),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a condition holds after a failure: `error`, `!res.ok`, `error?.code === '23505'`, `isTimeout(error)`.
+/// `Some(false)`: when it does not hold.
 fn fails(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
-    let failure = |n: &str| {
-        let n = n.to_ascii_lowercase();
-        n.ends_with("error") || n.ends_with("err") || n == "failed"
-    };
-    let word = |n: &str| if failure(n) { Some(true) } else { matches!(n, "ok" | "success").then_some(false) };
+    let word = |n: &str| if names_error(n) { Some(true) } else { matches!(n, "ok" | "success").then_some(false) };
     match e.get_inner_expression() {
         Expression::Identifier(i) if errors.contains(i.name.as_str()) => Some(true),
         Expression::Identifier(i) => word(&i.name),
-        Expression::StaticMemberExpression(m) => word(&m.property.name),
+        Expression::StaticMemberExpression(m) => word(&m.property.name).or_else(|| of_error(&m.object, errors).then_some(true)),
         Expression::ChainExpression(c) => match &c.expression {
-            ChainElement::StaticMemberExpression(m) => word(&m.property.name),
-            _ => None,
+            ChainElement::StaticMemberExpression(m) => word(&m.property.name).or_else(|| of_error(&m.object, errors).then_some(true)),
+            _ => of_error(e, errors).then_some(true),
         },
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => fails(&u.argument, errors).map(|f| !f),
         Expression::BinaryExpression(b) if matches!(b.right.get_inner_expression(), Expression::NullLiteral(_)) || matches!(b.right.get_inner_expression(), Expression::Identifier(i) if i.name == "undefined") => {
@@ -286,6 +334,13 @@ fn fails(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
                 _ => None,
             }
         }
+        // A certain error. Any other one, or none, says nothing.
+        Expression::BinaryExpression(b) if of_error(&b.left, errors) || of_error(&b.right, errors) => match b.operator {
+            BinaryOperator::Equality | BinaryOperator::StrictEquality => Some(true),
+            BinaryOperator::Inequality | BinaryOperator::StrictInequality => Some(false),
+            _ => None,
+        },
+        Expression::CallExpression(_) => of_error(e, errors).then_some(true),
         // `if (error || !data)`, `if (error && error.code !== '1')`: a failure either way.
         Expression::LogicalExpression(l) => fails(&l.left, errors).or_else(|| fails(&l.right, errors)).filter(|f| *f),
         _ => None,
@@ -317,7 +372,7 @@ impl Reader<'_> {
         let Some(state) = &mut f.state else { return };
         let done = state.clone();
         state.insert(f.steps.len(), true);
-        f.steps.push(Step { act, line, done, looped: f.loops > 0, together: None, transaction: f.transaction, handles: f.failing.last().cloned() });
+        f.steps.push(Step { act, line, done, looped: f.loops > 0, together: None, transaction: f.transaction, handles: f.failing.last().cloned(), caught: f.catches > 0 });
     }
 
     /// A function of its own.
@@ -360,18 +415,10 @@ impl Reader<'_> {
         self.frame.failing.pop();
     }
 
-    /// One side of a condition, `failure` when it holds after a failure. That is taken to be the last step's.
+    /// One side of a condition, `failure` when it holds after a failure.
     fn side(&mut self, failure: bool, body: impl FnOnce(&mut Self)) -> State {
-        let last = self.frame.state.as_ref().and_then(|s| s.keys().next_back().copied()).filter(|_| failure);
-        self.way(|r| match last {
-            Some(last) => {
-                r.frame.state.iter_mut().for_each(|s| {
-                    s.remove(&last);
-                });
-                r.after_failure(vec![last], body);
-            }
-            None => body(r),
-        })
+        let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).filter(|_| failure).collect();
+        self.way(|r| if done.is_empty() { body(r) } else { r.after_failure(done, body) })
     }
 
     fn repeat(&mut self, counts: bool, body: impl FnOnce(&mut Self)) {
@@ -443,13 +490,24 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         self.visit_expression(&it.test);
         let fails = fails(&it.test, &self.errors);
+        let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).collect();
         let yes = self.side(fails == Some(true), |r| r.visit_statement(&it.consequent));
         let no = self.side(fails == Some(false), |r| {
             if let Some(s) = &it.alternate {
                 r.visit_statement(s);
             }
         });
+        // `if (!error) return;`: the rest of the block runs after a failure.
+        if fails == Some(false) && yes.is_none() && !done.is_empty() {
+            self.frame.failing.push(done);
+        }
         self.frame.state = merge(yes, no);
+    }
+
+    fn visit_statements(&mut self, it: &ArenaVec<'a, Statement<'a>>) {
+        let failing = self.frame.failing.len();
+        walk::walk_statements(self, it);
+        self.frame.failing.truncate(failing);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
@@ -494,7 +552,9 @@ impl<'a> Visit<'a> for Reader<'_> {
         let mut after = end.clone();
         if let Some(h) = &it.handler {
             self.frame.state = stopped.clone();
+            self.frame.catches += 1;
             self.after_failure(tried, |r| r.visit_block_statement(&h.body));
+            self.frame.catches -= 1;
             after = merge(end, self.frame.state.take());
         }
         self.frame.state = after.clone();
@@ -613,15 +673,7 @@ impl<'a> Visit<'a> for Reader<'_> {
                 self.visit_expression(a);
             } else if (last == "catch" && i == 0) || (last == "then" && i == 1) {
                 // What the call before it saved, or did not.
-                let failed: Vec<usize> = (0..self.frame.steps.len()).rev().take(1).collect();
-                let end = self.way(|r| {
-                    if let Some(s) = &mut r.frame.state {
-                        failed.iter().for_each(|f| {
-                            s.remove(f);
-                        });
-                    }
-                    r.after_failure(failed, |r| r.inline(a));
-                });
+                let end = self.side(true, |r| r.inline(a));
                 self.frame.state = merge(self.frame.state.take(), end);
             } else {
                 self.inline(a);
@@ -669,19 +721,22 @@ mod tests {
 
     /// `5 update orders after 3?`: a step, its line and what may be done before it. `?`: not on every way.
     fn steps(body: &str) -> Vec<String> {
-        let known = HashSet::from(["takeStock".to_string()]);
+        let known = HashSet::from(["takeStock".to_string(), "isMissing".to_string()]);
         let text = format!("async function f() {{\n{body}\n}}\n");
         let all = read("a.ts", &text, &known);
-        let f = all.iter().find(|f| f.name.as_deref() == Some("f")).unwrap();
+        let mut f = all.into_iter().find(|f| f.name.as_deref() == Some("f")).unwrap();
+        let reads: Vec<bool> = f.steps.iter().map(|s| s.act == Act::Call("isMissing".into())).collect();
+        settle(&mut f.steps, &reads.iter().map(|r| !r).collect::<Vec<_>>());
         let line = |i: &usize| f.steps[*i].line - 1;
         f.steps
             .iter()
+            .filter(|s| s.act != Act::Call("isMissing".into()))
             .map(|s| {
                 let mut out = match &s.act {
                     Act::Save(w) => format!("{} {} {}", s.line - 1, w.verb, w.target.as_deref().unwrap_or("?")),
                     Act::Call(n) => format!("{} {n}()", s.line - 1),
                 };
-                let done: Vec<String> = s.done.iter().map(|(i, sure)| format!("{}{}", line(i), if *sure { "" } else { "?" })).collect();
+                let done: Vec<String> = s.done.iter().filter(|(i, _)| !reads[**i]).map(|(i, sure)| format!("{}{}", line(i), if *sure { "" } else { "?" })).collect();
                 if !done.is_empty() {
                     out += &format!(" after {}", done.join(","));
                 }
@@ -732,6 +787,26 @@ mod tests {
         assert_eq!(steps(&format!("{A}\nconst {{ error: e2 }} = {B}\nif (e2) {{\n{undo}\n}}")), ["1 insert a", "2 update b after 1", "4 delete a after 1 if 2 fails"]);
         assert_eq!(steps(&format!("try {{\n{A}\n{B}\n}} catch {{\n{undo}\n}}")), ["2 insert a", "3 update b after 2", "5 delete a after 2?,3? if 2,3 fails"]);
         assert_eq!(steps("await db.from('a').insert(x)\n.catch(() => db.from('b').insert(x));"), ["1 insert a", "2 insert b if 1 fails"]);
+    }
+
+    /// The second save runs only when the first one failed: it is another try, and nothing stays.
+    #[test]
+    fn after_a_certain_error() {
+        let first = "let { error } = await db.from('a').insert(full);";
+        for test in ["error?.code === '42703'", "error && error.code === '42703'", "'42703' === error.code", "isMissing(error)", "error?.message.includes('column')", "['42703'].includes(error?.code)"] {
+            assert_eq!(steps(&format!("{first}\nif ({test}) ({{ error }} = {});", A.trim_end_matches(';'))), ["1 insert a", "2 insert a if 1 fails"], "{test}");
+        }
+        assert_eq!(steps(&format!("{first}\nconst old = error?.code === '42703';\nif (old) {A}")), ["1 insert a", "3 insert a if 1 fails"]);
+        // Whichever try fails, the same code takes the first step back.
+        assert_eq!(
+            steps(&format!("{A}\nlet {{ error }} = {B}\nif (error?.code === '1') ({{ error }} = {b});\nif (isMissing(error)) ({{ error }} = {b});\nif (error) await db.from('a').delete();", b = B.trim_end_matches(';'))),
+            ["1 insert a", "2 update b after 1", "3 update b after 1 if 2 fails", "4 update b after 1 if 2,3 fails", "5 delete a after 1 if 2,3,4 fails"]
+        );
+        assert_eq!(steps(&format!("{first}\nif (!error) return;\n{B}")), ["1 insert a", "3 update b if 1 fails"]);
+        assert_eq!(steps(&format!("for (const r of rows) {{\n{first}\nif (!error) continue;\n{A}\n}}\n{B}")), ["2 insert a looped", "4 insert a looped if 2 fails", "6 update b after 2,4?"]);
+        // Another error than this one, or none.
+        assert_eq!(steps(&format!("{first}\nif (error?.code !== '42703') {{\n{B}\n}} else {{\n{A}\n}}")), ["1 insert a", "3 update b after 1", "5 insert a if 1 fails"]);
+        assert_eq!(steps(&format!("{first}\nif (row.code === '1') {B}")), ["1 insert a", "2 update b after 1"]);
     }
 
     #[test]

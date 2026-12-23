@@ -125,6 +125,79 @@ fn one_save_or_one_of_two_leaves_nothing_behind() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A database function that writes only through others is a step, and a risk. One that reads through others is neither.
+#[test]
+fn a_database_function_that_saves_through_another() {
+    let dir = app("sql");
+    std::fs::create_dir_all(dir.join("supabase/migrations")).unwrap();
+    std::fs::write(
+        dir.join("supabase/migrations/1.sql"),
+        "create table orders (id text primary key, done boolean);
+create function finish_order(p text) returns void language plpgsql as $$ begin perform close_order(p); end; $$;
+create function close_order(p text) returns void language plpgsql as $$ begin perform close_order_locked(p); end; $$;
+create function close_order_locked(p text) returns void language plpgsql as $$ begin update orders set done = true where id = p; end; $$;
+create function order_state(p text) returns boolean language sql as $$ select order_done(p) $$;
+create function order_done(p text) returns boolean language sql as $$ select done from orders where id = p $$;
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/finish.ts"),
+        "import { db } from './db';
+export async function finish(id) {
+  await db.from('notes').insert({ id });
+  await db.rpc('order_state', { p: id });
+  await db.rpc('finish_order', { p: id });
+}
+export const close = (id) => db.rpc('finish_order', { p: id });
+export const state = (id) => db.rpc('order_state', { p: id });
+",
+    )
+    .unwrap();
+    let t = text(&dir, "lib/finish.ts:finish");
+    assert!(t.contains("  Saves in 2 steps\n    :3  insert notes\n    :5  call finish_order   if this fails, the insert into notes at :3 stays\n"), "{t}");
+    let saves = |name: &str| plan(&dir, &[&format!("lib/finish.ts:{name}")])["risk"]["reasons"][0]["saves"].clone();
+    assert_eq!(saves("close"), json!({ "what": "calls finish_order, which writes to the database", "file": "lib/finish.ts", "line": 7, "sure": true }));
+    assert_eq!(saves("state"), Value::Null);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Tries of the same save are one step, also when a function decides whether to try again.
+#[test]
+fn another_try_is_not_a_second_save() {
+    let dir = app("again");
+    std::fs::write(
+        dir.join("lib/again.ts"),
+        "import { db } from './db';
+const isMissing = (error) => error?.code === '42703';
+export async function book(order, lines) {
+  let { error } = await db.from('orders').insert(order);
+  if (isMissing(error)) ({ error } = await db.from('orders').insert(order.basic));
+  if (error) throw error;
+  let { error: e2 } = await db.from('order_lines').insert(lines);
+  if (e2?.code === '42703' && lines.length) ({ error: e2 } = await db.from('order_lines').insert(lines.basic));
+  if (e2) await db.from('orders').delete().eq('id', order.id);
+}
+export async function note(text) {
+  let { error } = await db.from('notes').insert({ text, at: 1 });
+  if (error?.code === '42703') ({ error } = await db.from('notes').insert({ text }));
+}
+",
+    )
+    .unwrap();
+    let t = text(&dir, "lib/again.ts:book");
+    let want = "  Saves in 2 steps
+    :4  insert orders
+    :5  insert orders   only after a failure
+    :7  insert order_lines   if this fails, the insert into orders at :4 stays, unless :9 undoes it
+    :8  insert order_lines   only after a failure
+    :9  delete orders   only after a failure
+";
+    assert!(t.contains(want), "{t}");
+    assert_eq!(plan(&dir, &["lib/again.ts:note"])["plan"][0]["saves"], json!([]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Each handler is a function of its own, and with a diff only the changed one counts.
 #[test]
 fn handlers_of_a_screen() {
