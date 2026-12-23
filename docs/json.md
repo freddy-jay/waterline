@@ -37,7 +37,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `graph`
 - `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
   `imports, comments or removed declarations only`, `adds members that no unchanged code reads: size.huge`, or
-  `new file`, which lists every declaration in it)
+  `re-exports only`, or `new file`, which lists every declaration in it but not what it only re-exports)
 - `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
 - `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier
 - `data[]`, `types[]`: screens that get the change only as shared state, or only as types
@@ -129,6 +129,13 @@ One line, for an agent's context. The same answer as the review, with fewer keys
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `copy_to_verify[]`: as in the review
 - `skipped`: a count
+
+## Re-exports
+
+With a diff, impact and `--review` answers (`--compact` too) get a `reexports` key when a changed line only hands on a
+declaration (`export { x } from`, `export * from`) that is the same as before, or gives it a new name to import. These
+are in no `changed` declarations and no counts. Each has `file`, `line`, `name` and `from[]`: the files that declare it,
+or the package.
 
 ## Changed store actions
 

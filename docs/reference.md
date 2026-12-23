@@ -161,6 +161,10 @@ reads only `size.small` shows nothing new, and the file is listed with `adds mem
 size.huge`. If the object is spread, passed on whole or read by a computed key, every reader counts. `--test-plan` still
 lists the object, and `--conflicts` still counts it as changed.
 
+Re-exports work the same way. A new `index.ts` with `export { formatPrice } from './format'`, or a re-export that follows
+a moved file, is listed under “Re-exports only” and reaches no screen. If the declaration behind it changed, it is
+reported at its own file. A name that now stands for another declaration is still a change for everyone who imports it.
+
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
 that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
 8/16 screens]`): only those screens show it. Waterline picks screens for narrower changes first, then adds a

@@ -24,6 +24,7 @@ mod init;
 mod lookalikes;
 mod members;
 mod parse;
+mod passed;
 mod plan;
 mod playwright;
 mod props;
@@ -527,13 +528,18 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let stacked = || stacked_on(&root, diff_arg.as_deref()?, base_from?);
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
-    let (mut touched, mut left, added) = match &since {
-        Some(mb) => diff::touched_and_left(&root, mb, &diff_dirs, &built.ranges)?,
+    let diff::Diffed { mut touched, mut left, added, text: diff_text } = match &since {
+        Some(mb) => diff::read(&root, mb, &diff_dirs, &built.ranges)?,
         None => Default::default(),
     };
     // Members added to an object reach nothing until something reads them. A test plan still lists them: they are new
     // code to test.
-    let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(t, &built, &engine).0) };
+    let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(t, &built, &engine, &Default::default()).0) };
+    // A re-export that hands on the same declaration as before, or a new name for one, is no change of its own.
+    let passed = match &since {
+        Some(mb) => passed::find(&rep, mb, &diff_text, &touched, &from_diff(&touched, &built, &engine, &Default::default()).0),
+        None => Default::default(),
+    };
 
     // A changed dictionary that nothing imports is loaded at run time: the review and the brief still match its keys.
     let loose = if hook.is_some() || cli.brief || cli.review || cli.compact || cli.scenarios { translations::loose(&cfg, &built, &touched) } else { Vec::new() };
@@ -546,7 +552,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
 
     // The SQL of `[system]` is read only when the answer depends on it.
-    if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched) {
+    if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched, &passed) {
         built.link_system(&cfg);
         ms = t0.elapsed().as_millis();
         engine = Engine::new(&built.graph);
@@ -564,7 +570,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff_arg.clone().unwrap_or_default();
-        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine);
+        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine, &passed);
         unread.note(&mut changed);
         let impact = engine.impact(&starts);
         let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
@@ -759,7 +765,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
     }
     let (starts, changed, skipped) = match &diff_arg {
-        Some(_) => from_diff(&touched, &built, &engine),
+        Some(_) => from_diff(&touched, &built, &engine, &passed),
         None if targets.is_empty() && !sys_starts.is_empty() => (Vec::new(), Vec::new(), Vec::new()),
         None => {
             if cli.targets.is_empty() {
@@ -893,6 +899,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)),
         refresh: (!cfg.refresh.is_empty()).then(|| refresh::find(&rep, &starts)),
         actions,
+        passed,
         stacked: if cli.review || cli.compact { stacked() } else { None },
     };
     if cli.review || cli.compact {
@@ -960,7 +967,7 @@ fn asks_no_change(cli: &Cli) -> bool {
 }
 
 /// Whether the answer needs the database linked in (`system::need`). `rep` holds the graph without it.
-fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Option<&[String]>, touched: &diff::Touched) -> bool {
+fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Option<&[String]>, touched: &diff::Touched, passed: &passed::Passed) -> bool {
     use system::need;
     if let Some(files) = edit_files {
         return files.iter().filter_map(|f| rep.screen_of_file(f)).any(|si| need::screen(rep, si));
@@ -970,7 +977,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         // With a feature map, the commit hook reads the whole graph through it.
         return (action == HookAction::Commit && !rep.cfg.features.is_empty())
             || sql_touched()
-            || need::impact(rep, &from_diff(touched, rep.built, rep.engine).0);
+            || need::impact(rep, &from_diff(touched, rep.built, rep.engine, passed).0);
     }
     // The words of the app's own code: the links lead to the server's.
     if cli.texts {
@@ -995,7 +1002,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if journeys && need::surfaces(rep) {
         return true;
     }
-    let mut starts = from_diff(touched, rep.built, rep.engine).0;
+    let mut starts = from_diff(touched, rep.built, rep.engine, passed).0;
     if !cli.sets.is_empty() {
         let Ok(planned) = plan::planned(&cli.sets) else { return false };
         let targets: Vec<String> = planned.into_iter().flat_map(|(_, t)| t).collect();
@@ -1121,8 +1128,8 @@ fn from_targets(
     Ok((starts, changed))
 }
 
-/// The declarations in the lines `diff::touched` gives.
-fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
+/// The declarations in the lines `diff::touched` gives, without the re-exports in `passed`.
+fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, passed: &passed::Passed) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
     let g = &built.graph;
     let screen_nodes: std::collections::HashSet<u32> = g
         .screens
@@ -1153,20 +1160,21 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> 
         let new = lines.is_none() && !is_test;
         if new && !engine.file_nodes[fi as usize].is_empty() {
             // Each declaration of a new file is its own change: a screen that draws one need not draw the others.
-            let nodes = &engine.file_nodes[fi as usize];
+            let nodes: Vec<u32> = engine.file_nodes[fi as usize].iter().copied().filter(|&n| !passed.has(n)).collect();
             starts.extend(nodes.iter().copied());
             changed.push(Changed {
                 file: f,
                 names: Some(nodes.iter().map(|&nd| g.node_name[nd as usize].clone()).collect()),
-                note: Some("new file".into()),
+                note: Some(if nodes.is_empty() { passed::NOTE } else { "new file" }.into()),
             });
             continue;
         }
         let lines = if is_test { None } else { lines };
+        let passes: Vec<&str> = engine.file_nodes[fi as usize].iter().filter(|&&n| passed.has(n)).map(|&n| g.node_name[n as usize].as_str()).collect();
         let names: Option<Vec<String>> = lines.map(|lines| {
             built.ranges[&f]
                 .iter()
-                .filter(|(_, a, b)| lines.iter().any(|l| l >= a && l <= b))
+                .filter(|(n, a, b)| !passes.contains(&n.as_str()) && lines.iter().any(|l| l >= a && l <= b))
                 .map(|(n, _, _)| n.clone())
                 .collect()
         });
@@ -1174,7 +1182,7 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine) -> 
             changed.push(Changed {
                 file: f,
                 names: Some(Vec::new()),
-                note: Some(report::QUIET.into()),
+                note: Some(if passes.is_empty() { report::QUIET } else { passed::NOTE }.into()),
             });
             continue;
         }
