@@ -76,6 +76,8 @@ pub type Element = (String, Option<String>);
 struct Show {
     /// Where the condition is written.
     pos: u32,
+    /// The names that the whole condition reads.
+    legs: Vec<String>,
     of: Element,
     when: Cond,
     how: Shown,
@@ -197,7 +199,7 @@ pub struct Triggers {
     around: Vec<Element>,
     scope: Scope,
     /// Conditions given a name first: `const show = open && !busy`.
-    conds: HashMap<String, Cond>,
+    conds: HashMap<String, (Cond, Vec<String>)>,
     /// Components shown by state.
     shows: Vec<Show>,
     /// Names taken from a hook or a store: `const { openSize } = useSizeSheet()`.
@@ -209,6 +211,8 @@ pub struct Triggers {
     gives: HashMap<(String, String), Vec<(u32, Act)>>,
     /// The stores around the code being read, each with the name of its `set`.
     stores: Vec<(String, String)>,
+    /// The top-level statements with a component that takes `onClose`, `visible` or the like: see `far::told`.
+    told: HashSet<usize>,
     /// The first parameter of the named functions around the code being read, innermost last.
     params: Vec<Option<String>>,
     /// Navigations whose receiver does not look like a router (`parts.push('/')`): a `/` there is a separator.
@@ -480,6 +484,22 @@ fn value_of(e: Option<&Expression>) -> Value {
     }
 }
 
+/// The names that the parts of a condition read: `asked` and `products` in `!asked || !products.length`.
+fn legs(e: &Expression) -> Vec<String> {
+    match e.without_parentheses() {
+        Expression::LogicalExpression(l) => [legs(&l.left), legs(&l.right)].concat(),
+        Expression::UnaryExpression(u) => legs(&u.argument),
+        Expression::BinaryExpression(b) => [legs(&b.left), legs(&b.right)].concat(),
+        Expression::StaticMemberExpression(m) => legs(&m.object),
+        Expression::ChainExpression(c) => match &c.expression {
+            ChainElement::StaticMemberExpression(m) => legs(&m.object),
+            _ => vec![],
+        },
+        Expression::Identifier(i) => vec![i.name.to_string()],
+        _ => vec![],
+    }
+}
+
 /// When the code after `if (...) return` runs: `!open`, `item == null`, `kind !== 'add'`, or the first of them.
 fn cond_unless(e: &Expression) -> Option<Cond> {
     match e.without_parentheses() {
@@ -493,7 +513,8 @@ fn cond_unless(e: &Expression) -> Option<Cond> {
                 _ => None,
             }
         }
-        Expression::LogicalExpression(l) if l.operator == LogicalOperator::Or => cond_unless(&l.left).or_else(|| cond_unless(&l.right)),
+        // The rest is mostly data that the popup waits for (`!asked || !products`).
+        Expression::LogicalExpression(l) if l.operator == LogicalOperator::Or => cond_unless(&l.left),
         _ => None,
     }
 }
@@ -506,9 +527,20 @@ fn returns(st: &Statement) -> bool {
     }
 }
 
-/// The name and the title of an element.
+/// Whether an attribute decides when the element is seen (`visible={open}`): a condition around it only mounts it.
+fn has_own_show(el: &JSXElement) -> bool {
+    el.opening_element.attributes.iter().any(|item| match item {
+        JSXAttributeItem::Attribute(a) if SHOW.contains(&attr_name(a).as_str()) => {
+            attr_expr(a).is_some_and(|e| !matches!(e.without_parentheses(), Expression::BooleanLiteral(b) if b.value))
+        }
+        _ => false,
+    })
+}
+
+/// The name and the title of an element that a condition around it shows.
 fn jsx_name(e: &Expression, titles: &Titles) -> Option<Element> {
     match e.without_parentheses() {
+        Expression::JSXElement(el) if has_own_show(el) => None,
         Expression::JSXElement(el) => Some((element_name(&el.opening_element.name)?, titles.element(&el.opening_element))),
         _ => None,
     }
@@ -635,7 +667,7 @@ impl Triggers {
                     return want.is_none_or(|lit| *v == Value::Lit(lit.clone()));
                 }
                 match (want, self.conds.get(var)) {
-                    (None, Some(of)) => c = of,
+                    (None, Some((of, _))) => c = of,
                     _ => return false,
                 }
             }
@@ -702,7 +734,7 @@ impl Triggers {
     pub fn far_shown(&self) -> Vec<(u32, FarShown)> {
         let mut out = Vec::new();
         for s in &self.shows {
-            let mut c = &s.when;
+            let (mut c, mut legs) = (&s.when, &s.legs);
             for _ in 0..4 {
                 let (var, want) = match c {
                     Cond::Var(var) => (var, None),
@@ -715,6 +747,12 @@ impl Triggers {
                     element: s.of.clone(),
                 };
                 if let Some((of, field)) = self.far(s.pos, var) {
+                    // Of two fields, one is data that the popup waits for, and nothing here says which. In a component
+                    // that is told to close (`onClose`) or to show, what draws it opens it, and a field is data too.
+                    let other = legs.iter().any(|l| l != var && self.far(s.pos, l).is_some());
+                    if other || self.told.contains(&self.scope.key(s.pos, "").0) {
+                        break;
+                    }
                     let lit = self.scope.find(&self.far, s.pos, var).and_then(|f| f.lit.as_ref());
                     out.push((s.pos, shown(of, field, want.or(lit))));
                     break;
@@ -724,7 +762,7 @@ impl Triggers {
                     break;
                 }
                 match (want, self.conds.get(var)) {
-                    (None, Some(of)) => c = of,
+                    (None, Some((of, more))) => (c, legs) = (of, more),
                     _ => break,
                 }
             }
@@ -964,6 +1002,9 @@ impl<'a> Visit<'a> for Triggers {
                 if let Some(at) = it.body.as_ref().filter(|_| far::is_hook(&name)).and_then(|b| far::returned(b)) {
                     self.givers.insert(at, name.clone());
                 }
+                if far::told(&it.params) {
+                    self.told.insert(self.scope.key(it.span.start, "").0);
+                }
                 let acts = self.body(far::param(&it.params), |s| walk::walk_function(s, it, flags));
                 if let Some(b) = &it.body {
                     self.returned(&name, Returns::of_body(b));
@@ -998,11 +1039,11 @@ impl<'a> Visit<'a> for Triggers {
         for st in &it.statements {
             match st {
                 Statement::IfStatement(i) if i.alternate.is_none() && returns(&i.consequent) => {
-                    when.extend(cond_unless(&i.test).map(|c| (i.span.start, c)));
+                    when.extend(cond_unless(&i.test).map(|c| (i.span.start, legs(&i.test), c)));
                 }
                 Statement::ReturnStatement(_) => {
                     if let Some(of) = returned_element(st, &self.titles) {
-                        let shows = when.drain(..).map(|(pos, when)| Show { pos, of: of.clone(), when, how: Shown::Instead });
+                        let shows = when.drain(..).map(|(pos, legs, when)| Show { pos, legs, of: of.clone(), when, how: Shown::Instead });
                         self.shows.extend(shows);
                     }
                     break;
@@ -1055,7 +1096,7 @@ impl<'a> Visit<'a> for Triggers {
         }
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
             if let Some(c) = cond_of(init) {
-                self.conds.insert(id.name.to_string(), c);
+                self.conds.insert(id.name.to_string(), (c, legs(init)));
             }
             let held = items::held(init);
             if !held.is_empty() {
@@ -1076,6 +1117,9 @@ impl<'a> Visit<'a> for Triggers {
                 matches!(f.without_parentheses(), Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
             }) {
                 let name = id.name.to_string();
+                if far::told_of(f) {
+                    self.told.insert(self.scope.key(it.span.start, "").0);
+                }
                 let acts = self.body(far::param_of(f), |s| s.visit_expression(f));
                 self.returned(&name, Returns::of(f));
                 self.named.entry(name).or_default().extend(acts);
@@ -1109,7 +1153,7 @@ impl<'a> Visit<'a> for Triggers {
                 None => self.stores.last().filter(|(_, set)| *set == name).map(|(store, _)| store.clone()),
             };
             if let (Some(store), Some(e)) = (store, first) {
-                for (field, e) in far::written(e) {
+                for (field, e) in far::written(e).into_iter().filter(|(_, e)| far::certain(e)) {
                     let v = self.value(Some(e));
                     self.act(pos, Act::Store(store.clone(), field, v));
                 }
@@ -1148,7 +1192,7 @@ impl<'a> Visit<'a> for Triggers {
         if it.operator == LogicalOperator::And
             && let (Some(of), Some(when)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
         {
-            self.shows.push(Show { pos: it.span.start, of, when, how: Shown::Beside(it.right.span()) });
+            self.shows.push(Show { pos: it.span.start, legs: legs(&it.left), of, when, how: Shown::Beside(it.right.span()) });
         }
         walk::walk_logical_expression(self, it);
     }
@@ -1156,7 +1200,7 @@ impl<'a> Visit<'a> for Triggers {
     /// `if (open) return <FinishSheet />;`
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
         if let (Some(of), Some(when)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push(Show { pos: it.span.start, of, when, how: Shown::Instead });
+            self.shows.push(Show { pos: it.span.start, legs: legs(&it.test), of, when, how: Shown::Instead });
         }
         walk::walk_if_statement(self, it);
     }
@@ -1166,7 +1210,7 @@ impl<'a> Visit<'a> for Triggers {
             // `open ? <A /> : null` stands beside the rest, as `open && <A />` does; `open ? <A /> : <B />` takes its place.
             let instead = matches!(it.alternate.without_parentheses(), Expression::JSXElement(_) | Expression::JSXFragment(_));
             let how = if instead { Shown::Instead } else { Shown::Beside(it.consequent.span()) };
-            self.shows.push(Show { pos: it.span.start, of, when, how });
+            self.shows.push(Show { pos: it.span.start, legs: legs(&it.test), of, when, how });
         }
         walk::walk_conditional_expression(self, it);
     }
@@ -1213,7 +1257,7 @@ impl<'a> Visit<'a> for Triggers {
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
                 && let Some(when) = cond_of(e)
             {
-                self.shows.push(Show { pos, of: (n.clone(), self.titles.element(&it.opening_element)), when, how: Shown::Told });
+                self.shows.push(Show { pos, legs: legs(e), of: (n.clone(), self.titles.element(&it.opening_element)), when, how: Shown::Told });
             }
             if let (Some(_), Some(e)) = (&name, attr_expr(a)) {
                 let held = items::held(e);

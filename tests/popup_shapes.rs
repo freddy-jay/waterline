@@ -5,7 +5,7 @@ mod common;
 use common::run_in;
 use std::process::Command;
 
-const FILES: [(&str, &str); 20] = [
+const FILES: [(&str, &str); 23] = [
     ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*","zustand":"*"}}"#),
     ("waterline.toml", "hubs = [\"store/\"]\n[surfaces]\nprimitives = { sheet = [\"Sheet\"] }\n"),
     ("ui/AddSheet.tsx", "import { Sheet } from 'ui-kit';\nexport function AddSheet({ visible }) { return <Sheet visible={visible} />; }\n"),
@@ -14,6 +14,10 @@ const FILES: [(&str, &str); 20] = [
     ("lib/useAdd.tsx", "import { useCallback, useState } from 'react';\nimport { AddSheet } from '../ui/AddSheet';\nexport function useAdd() {\n  const [open, setOpen] = useState(false);\n  const start = useCallback(() => setOpen(true), []);\n  return { start, toggle: (on) => setOpen(on), set: setOpen, stop: () => setOpen(false), sheet: open ? <AddSheet /> : null };\n}\nexport const useAddPair = () => {\n  const [open, setOpen] = useState(false);\n  return [<AddSheet visible={open} />, () => setOpen(true)];\n};\n"),
     // Two stores, each with a host that the layout draws: written from outside, and through its own actions.
     ("store/ask.tsx", "import { create } from 'zustand';\nimport { AddSheet } from '../ui/AddSheet';\nexport const useAsk = create(() => ({ text: null, busy: false }));\nexport const ask = (text) => useAsk.setState({ text });\nexport const work = () => useAsk.setState({ busy: true });\nexport function AskHost() { const text = useAsk((s) => s.text); return text ? <AddSheet /> : null; }\n"),
+    // Stores whose fields are data beside a popup: a guard that waits for them, a list, a value that may stay as it was.
+    ("store/shop.ts", "import { create } from 'zustand';\nexport const useShop = create((set) => ({ products: null, fresh: null, load: () => set({ products: [1] }), settle: (ids) => set((s) => ({ fresh: ids.length ? ids : s.fresh })) }));\n"),
+    ("ui/ShopHosts.tsx", "import { useState } from 'react';\nimport { useShop } from '../store/shop';\nimport { useAsk } from '../store/ask';\nimport { AddSheet } from './AddSheet';\nexport function Fresh() {\n  const fresh = useShop((s) => s.fresh);\n  return fresh ? <AddSheet /> : null;\n}\nexport function Waits() {\n  const products = useShop((s) => s.products);\n  const busy = useAsk((s) => s.busy);\n  if (!products || !busy) return null;\n  return <AddSheet />;\n}\nexport function Mounted() {\n  const products = useShop((s) => s.products);\n  const [adding] = useState(false);\n  return products ? <AddSheet visible={adding} /> : null;\n}\nexport function Told({ onClose }) {\n  const products = useShop((s) => s.products);\n  if (!products) return null;\n  return <AddSheet onClose={onClose} />;\n}\n"),
+    ("app/shop.tsx", "import { Fresh, Mounted, Told, Waits } from '../ui/ShopHosts';\nexport default function Shop() { return <><Fresh /><Mounted /><Told /><Waits /></>; }\n"),
     ("store/kinds.ts", "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nexport const useKinds = create()(persist((set) => ({ kind: null, setKind: (kind) => set({ kind }), add: () => set((s) => ({ ...s, kind: 'add' })) }), {}));\n"),
     ("ui/KindHost.tsx", "import { useKinds } from '../store/kinds';\nimport { AddSheet } from './AddSheet';\nexport function KindHost() {\n  const { kind } = useKinds();\n  if (kind !== 'add') return null;\n  return <AddSheet />;\n}\n"),
     ("app/_layout.tsx", "import { Slot } from 'expo-router';\nimport { AskHost } from '../store/ask';\nimport { KindHost } from '../ui/KindHost';\nexport default function Layout() { return <><Slot /><AskHost /><KindHost /></>; }\n"),
@@ -88,6 +92,9 @@ const NOT: &[Shape] = &[
     ("a store emptied", "", "<Button onPress={() => ask(null)} />"),
     ("another field of the store", "", "<Button onPress={() => work()} />"),
     ("an action given another value", "const { setKind } = useKinds();", "<Button onPress={() => setKind('edit')} />"),
+    ("a store's data beside a popup", "", "<Button onPress={() => useShop.getState().load()} />"),
+    ("a store that may stay as it was", "", "<Button onPress={() => useShop.getState().settle(ids)} />"),
+    ("a state that only mounts it", "const [ready, setReady] = useState(false); const [open] = useState(false);", "<><Button onPress={() => setReady(true)} />{ready && <AddSheet visible={open} />}</>"),
 ];
 
 /// The shapes with an edge from the button to the sheet, or without one.
@@ -103,7 +110,7 @@ fn names(tag: &str, shapes: &[Shape], found: bool) -> Vec<&'static str> {
     for (i, (_, before, jsx)) in shapes.iter().enumerate() {
         write(
             &format!("app/s{i}.tsx"),
-            &format!("import * as React from 'react';\nimport {{ useReducer, useRef, useState }} from 'react';\nimport {{ AddSheet }} from '../ui/AddSheet';\nimport {{ Button }} from '../ui/Button';\nimport {{ useUi }} from '../store/ui';\nimport {{ useSheet }} from '../lib/useSheet';\nimport {{ useAdd, useAddPair }} from '../lib/useAdd';\nimport {{ ask, useAsk, work }} from '../store/ask';\nimport {{ useKinds }} from '../store/kinds';\nimport {{ Early, Prop }} from '../ui/Wrapped';\nexport default function Screen({{ busy }}) {{\n  {before}\n  return {jsx};\n}}\n"),
+            &format!("import * as React from 'react';\nimport {{ useReducer, useRef, useState }} from 'react';\nimport {{ AddSheet }} from '../ui/AddSheet';\nimport {{ Button }} from '../ui/Button';\nimport {{ useUi }} from '../store/ui';\nimport {{ useSheet }} from '../lib/useSheet';\nimport {{ useAdd, useAddPair }} from '../lib/useAdd';\nimport {{ ask, useAsk, work }} from '../store/ask';\nimport {{ useKinds }} from '../store/kinds';\nimport {{ useShop }} from '../store/shop';\nimport {{ Early, Prop }} from '../ui/Wrapped';\nexport default function Screen({{ busy }}) {{\n  {before}\n  return {jsx};\n}}\n"),
         );
     }
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
