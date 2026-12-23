@@ -954,6 +954,45 @@ fn a_clash_with_the_base_is_not_a_clash_with_a_newer_pull_request() {
     assert_eq!((out.as_str(), code), ("waterline: git cannot merge #3 into origin/main: notes.md\n", 0));
 }
 
+/// Git names the clash by the new path, which only the pull request that moves the file has.
+#[test]
+fn a_pull_request_that_moves_a_file_clashes_with_one_that_edits_it() {
+    let h = Hosted::new(
+        "prs-moved",
+        &[(3, "old", &[("notes.md", "one", "old")]), (4, "edit", &[CARD_EDIT]), (5, "gone", &[("notes.md", "one", "new")])],
+    );
+    let origin = h.dir.with_extension("");
+    let moved = "src/components/Card.tsx";
+    let pr = |n: u64, branch: &str, from: &str, change: &dyn Fn()| {
+        git(&origin, &["checkout", "-q", "-b", branch, from]);
+        change();
+        git(&origin, &["commit", "-qam", branch]);
+        git(&origin, &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"]);
+        git(&origin, &["checkout", "-q", "main"]);
+    };
+    pr(6, "move-and-edit", "main", &|| {
+        git(&origin, &["mv", CARD_EDIT.0, moved]);
+        edit(&origin, moved, "<div>", "<div id='b'>");
+    });
+    pr(7, "move", "main", &|| git(&origin, &["mv", CARD_EDIT.0, moved]));
+    // #3 clashes with the base once #5 lands, and that is still not a clash with the one that moves a file.
+    git(&origin, &["merge", "-q", "--ff-only", "gone"]);
+    let v = h.json(&["--prs", "3,4,6,7"]);
+    let merge = |a: &str, b: &str| json!({ "kind": "merge", "sets": [a, b], "files": [moved], "generated": [] });
+    // The move alone merges with the edit.
+    assert_eq!(of_kind(&v, "merge"), [&merge("#4", "#6")]);
+    assert_eq!(v["sets"][0]["base_conflicts"], json!(["notes.md"]));
+
+    // Behind the base, and moving a file that another edits: both are said.
+    pr(8, "old-move", "old", &|| {
+        git(&origin, &["mv", CARD_EDIT.0, moved]);
+        edit(&origin, moved, "<div>", "<div id='c'>");
+    });
+    let v = h.json(&["--prs", "4,8"]);
+    assert_eq!(of_kind(&v, "merge"), [&merge("#4", "#8")]);
+    assert_eq!(v["sets"][1]["base_conflicts"], json!(["notes.md"]));
+}
+
 /// One commit cherry-picked into two pull requests is nothing to coordinate; nor is it with a worktree that has it.
 #[test]
 fn the_same_edit_in_two_pull_requests_is_shared() {
