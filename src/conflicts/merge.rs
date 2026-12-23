@@ -1,6 +1,7 @@
 //! With `--prs`: the files git itself cannot merge, in the graph or not (a translation file, a sitemap, a committed
 //! build). Each set is first merged into the base as it is now, then the results with each other: what happens when one
-//! lands and the other follows. An old branch that clashes with the base alone is told apart, so it does not look like
+//! lands and the other follows. Two that are built on the same compared branch are tried as if it had landed first, as
+//! the suggested order has it. An old branch that clashes with the base alone is told apart, so it does not look like
 //! a clash with every newer branch. Commits only: a worktree's uncommitted edits are not in a merge yet.
 
 use std::collections::{BTreeSet, HashMap};
@@ -18,6 +19,8 @@ pub struct Side<'a> {
     pub set: usize,
     pub head: &'a str,
     pub pr: bool,
+    /// The heads of the other sets that it is built on: they land first.
+    pub below: Vec<&'a str>,
 }
 
 pub struct Found {
@@ -45,7 +48,7 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
         if let Some(c) = landed[i].get() {
             return Ok(c);
         }
-        let c = if clash[i].is_empty() { land(&repo.root, base, sides[i].head)? } else { sides[i].head.to_string() };
+        let c = if clash[i].is_empty() { land(&repo.root, base, &sides[i])? } else { sides[i].head.to_string() };
         Ok(landed[i].get_or_init(|| c))
     };
     // A pair with no changed file in common merges: only the others are asked of git.
@@ -58,7 +61,12 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
         }
     }
     let found = all(&pairs, |&(i, j)| {
-        kept(repo, &[b"merge-pair", base.as_bytes(), sides[i].head.as_bytes(), sides[j].head.as_bytes()], || {
+        let mut key: Vec<&[u8]> = vec![b"merge-pair", base.as_bytes()];
+        for s in [&sides[i], &sides[j]] {
+            key.extend([b"side", s.head.as_bytes()]);
+            key.extend(s.below.iter().map(|h| h.as_bytes()));
+        }
+        kept(repo, &key, || {
             let mut out = merge(&repo.root, land(i)?, land(j)?)?.1;
             // A file that clashes with the base, and that only one of them changed, does not clash with the other. Any
             // other is kept by the name git gives it: a file that one side moved has its new name, which only that side has.
@@ -114,12 +122,15 @@ fn merge(root: &Path, a: &str, b: &str) -> Result<(String, Vec<String>)> {
     Ok((parts.next().unwrap_or_default(), parts.collect()))
 }
 
-/// `head` merged into the base, as a commit on it that no branch names (git drops it later).
-fn land(root: &Path, base: &str, head: &str) -> Result<String> {
-    let (tree, _) = merge(root, base, head)?;
+/// A side merged into the base, as a commit on it that no branch names (git drops it later). What the side is built on
+/// is a parent too: git then compares two sides with the same one below them from the base plus that one. The side's own
+/// head is not, as commits that two sides share without a set of their own land with each of them.
+fn land(root: &Path, base: &str, side: &Side) -> Result<String> {
+    let (tree, _) = merge(root, base, side.head)?;
     cache::count(&cache::GIT);
     let mut c = Command::new("git");
     c.args(["-c", "commit.gpgSign=false", "commit-tree", &tree, "-p", base, "-m", "waterline"]).current_dir(root);
+    c.args(side.below.iter().flat_map(|h| ["-p", h]));
     // The same commit every time, so a second run adds nothing; and no identity is needed.
     for who in ["AUTHOR", "COMMITTER"] {
         c.env(format!("GIT_{who}_NAME"), "waterline").env(format!("GIT_{who}_EMAIL"), "waterline@localhost");

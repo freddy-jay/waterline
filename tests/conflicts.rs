@@ -993,6 +993,41 @@ fn a_pull_request_that_moves_a_file_clashes_with_one_that_edits_it() {
     assert_eq!(v["sets"][1]["base_conflicts"], json!(["notes.md"]));
 }
 
+/// The parent lands first, so a line that it changes and one of them changes again is no clash between the two.
+#[test]
+fn two_pull_requests_on_the_same_open_parent_are_compared_past_it() {
+    let h = Hosted::new("prs-siblings", &[(4, "parent", &[("notes.md", "one", "1\n2\n3\n4\n5\n6\n7")])]);
+    let origin = h.dir.with_extension("");
+    let pr = |n: u64, branch: &str, from: &str, a: &str, b: &str| {
+        git(&origin, &["checkout", "-q", "-b", branch, from]);
+        edit(&origin, "notes.md", a, b);
+        git(&origin, &["commit", "-qam", branch]);
+        git(&origin, &["update-ref", &format!("refs/pull/{n}/head"), "HEAD"]);
+        git(&origin, &["checkout", "-q", "main"]);
+    };
+    pr(5, "first", "parent", "1", "first");
+    pr(6, "last", "parent", "7", "last");
+    pr(7, "first-too", "parent", "1", "other");
+    pr(8, "on-first", "first", "4", "middle");
+    // The base has moved on since, in another file.
+    git(&origin, &["checkout", "-q", "main"]);
+    edit(&origin, "sitemap.xml", "<a/>", "<b/>");
+    git(&origin, &["commit", "-qam", "later"]);
+
+    let merges = |args: &[&str]| of_kind(&h.json(args), "merge").iter().map(|c| c["sets"].clone()).collect::<Vec<_>>();
+    // Only the two that change one line of the parent differently, and the one built on the first of them.
+    assert_eq!(merges(&["--prs", "4,5,6,7,8"]), [json!(["#5", "#7"]), json!(["#7", "#8"])]);
+    // The parent is not known to be open: whichever lands first takes its commits along.
+    assert_eq!(merges(&["--prs", "5,6"]), [json!(["#5", "#6"])]);
+
+    // From a branch here, whose pairs are the only ones compared.
+    git(&h.clone, &["fetch", "-q", "origin", "refs/heads/parent"]);
+    git(&h.clone, &["checkout", "-q", "-b", "mine", "FETCH_HEAD"]);
+    edit(&h.clone, "notes.md", "4", "mine");
+    git(&h.clone, &["commit", "-qam", "mine"]);
+    assert_eq!(merges(&["--mine", "--prs", "4,5,6,8"]), [json!(["mine", "#8"])]);
+}
+
 /// One commit cherry-picked into two pull requests is nothing to coordinate; nor is it with a worktree that has it.
 #[test]
 fn the_same_edit_in_two_pull_requests_is_shared() {
