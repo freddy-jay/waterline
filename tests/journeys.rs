@@ -87,6 +87,51 @@ fn a_popup_opened_from_a_menu_item_leaves_from_the_item() {
 }
 
 #[test]
+fn a_component_that_draws_one_popup_or_another_opens_each() {
+    let screen = |name: &str| {
+        format!(
+            "import {{ useState }} from 'react';\nimport {{ {name} }} from '../ui/{name}';\nexport default function Screen() {{\n  const [asking, setAsking] = useState(false);\n  return <><Button title=\"Pay\" onPress={{() => setAsking(true)}} /><{name} visible={{asking}} /></>;\n}}\n"
+        )
+    };
+    let two = screen("PayConfirm");
+    let wrapped = screen("PayAsk");
+    let mixed = screen("PayPanel");
+    let import = "import { AlertDialog, ActionSheet } from 'ui-kit';\nimport { router } from 'expo-router';\n";
+    let confirm = format!(
+        "{import}export function PayConfirm({{ visible, wide }}) {{\n  const done = () => router.push('/done');\n  if (wide) return <AlertDialog visible={{visible}} title=\"Pay now?\" onConfirm={{done}} />;\n  return <ActionSheet visible={{visible}} title=\"Pay now?\" onConfirm={{done}} />;\n}}\n"
+    );
+    // Negative control: a component that also draws something of its own is not only a popup.
+    let panel = format!(
+        "{import}export function PayPanel({{ visible, wide }}) {{\n  if (wide) return <AlertDialog title=\"Pay now?\" />;\n  return <Card />;\n}}\n"
+    );
+    let got = edges(
+        "either-popup",
+        &[
+            ("waterline.toml", "[surfaces]\nprimitives = { alert = [\"AlertDialog\"], menu = [\"ActionSheet\"] }\n"),
+            ("ui/PayConfirm.tsx", &confirm),
+            ("ui/PayAsk.tsx", "import { PayConfirm } from './PayConfirm';\nexport function PayAsk(props) { return <PayConfirm {...props} />; }\n"),
+            ("ui/PayPanel.tsx", &panel),
+            ("app/two.tsx", &two),
+            ("app/wrapped.tsx", &wrapped),
+            ("app/mixed.tsx", &mixed),
+            ("app/done.tsx", "export default function Done() { return null; }\n"),
+        ],
+        &[
+            ["screen:/two", "alert:PayConfirm/Pay now?"],
+            ["screen:/two", "menu:PayConfirm/Pay now?"],
+            ["screen:/wrapped", "alert:PayConfirm/Pay now?"],
+            ["screen:/wrapped", "menu:PayConfirm/Pay now?"],
+            ["alert:PayConfirm/Pay now?", "screen:/done"],
+            ["menu:PayConfirm/Pay now?", "screen:/done"],
+            ["screen:/mixed", "alert:PayPanel/Pay now?"],
+        ],
+    );
+    let pay = some("Button \"Pay\" opens");
+    assert_eq!(got[..4], vec![pay; 4]);
+    assert_eq!(got[4..], [some("AlertDialog \"Pay now?\" push"), some("AlertDialog \"Pay now?\" push"), None]);
+}
+
+#[test]
 fn a_link_held_in_a_const_is_followed() {
     let screen = |before: &str, body: &str| {
         format!(

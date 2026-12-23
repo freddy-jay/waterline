@@ -41,16 +41,17 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     let shown = |t: &Option<String>| t.as_ref().map(|t| shown_title(locale.as_ref(), t));
     let by_id: HashMap<&str, usize> = surfaces.list.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
     // A named popup's own declarations, and components that are only a popup (not the callers of an alert or the
-    // object of a notice).
-    let mut of_node: HashMap<u32, usize> = HashMap::new();
+    // object of a notice). A component that draws one popup or another (`if (wide) return <Dialog />; return <Sheet />`)
+    // is all of them.
+    let mut of_node: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.is_named()) {
         for &n in &s.nodes {
-            of_node.entry(n).or_insert(i);
+            of_node.entry(n).or_default().push(i);
         }
     }
     for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.kind != "notice") {
         for &n in &s.inside {
-            of_node.entry(n).or_insert(i);
+            of_node.entry(n).or_default().push(i);
         }
     }
     // The declarations of that name that `n` uses, or that are in its own file.
@@ -76,18 +77,18 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                 // always draws (`PriceEditor` returning only `<PriceSheet />`), through any number of them.
                 Target::Component(name, title) => {
                     let cands = called(n, name);
-                    let named = cands.iter().find_map(|t| of_node.get(t));
+                    let named = cands.iter().find_map(|t| of_node.get(t)).cloned();
                     let drawn = || {
                         let k = rules.primitive_kind(name)?;
-                        by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str())
+                        by_id.get(id_of(kind_static(k), owner_name(rep, n), shown(title).as_deref()).as_str()).map(|&i| vec![i])
                     };
-                    let own = || rules.primitive_kind(name).and(of_node.get(&n));
+                    let own = || rules.primitive_kind(name).and(of_node.get(&n)).cloned();
                     let wrapped = || {
                         let mut seen: HashSet<u32> = cands.iter().copied().collect();
                         let mut next = cands.clone();
                         while let Some(w) = next.pop() {
-                            if let Some(i) = of_node.get(&w) {
-                                return Some(i);
+                            if let Some(of) = of_node.get(&w) {
+                                return Some(of.clone());
                             }
                             if let Some(inner) = rep.built.wraps.get(&w) {
                                 next.extend(called(w, inner).into_iter().filter(|&t| seen.insert(t)));
@@ -95,7 +96,7 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
                         }
                         None
                     };
-                    named.or_else(drawn).or_else(own).or_else(wrapped).map(|&i| To::Surface(i)).into_iter().collect()
+                    named.or_else(drawn).or_else(own).or_else(wrapped).unwrap_or_default().into_iter().map(To::Surface).collect()
                 }
             };
             for to in tos {

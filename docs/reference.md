@@ -1023,7 +1023,8 @@ Opens: 4
   `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
   nothing but a primitive (`FinishConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
-  its moves leave from it. A component whose only return value is one other component (`PriceEditor` returning just
+  its moves leave from it. One that draws a dialog on a wide window and a sheet on a phone is both: showing it opens
+  each. A component whose only return value is one other component (`PriceEditor` returning just
   `<PriceSheet />`) is looked through, so showing it opens the sheet; not when it has a condition, another element
   or its own state for `visible`.
 - A handler that calls a function of another file (`onPress={() => resumeOrder()}`, one hop through imports) makes

@@ -136,7 +136,7 @@ pub struct Surface {
     /// What found it: `renders Sheet`, `calls Alert.alert`, `key of CARDS`.
     pub how: String,
     /// Declarations whose moves leave from it: for a notice the components its card draws (`ResumeCard`), for a
-    /// drawn primitive the component when it draws nothing else.
+    /// drawn primitive the component when it draws only popups.
     pub inside: Vec<u32>,
     /// Other ids a journey may use for it: `alert:<helper>/<title>`, or the id with no title or with its key.
     pub aliases: Vec<String>,
@@ -413,11 +413,10 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
                 top.insert(id);
             }
         }
-        // A component that is only a popup: showing it opens the popup, and its moves leave from it.
-        if top.len() == 1
-            && let Some(Some(id)) = top.pop_first()
-        {
-            roots.push((id, n));
+        // A component that is only popups (one, or a dialog or a sheet by the window's size): showing it opens them, and
+        // its moves leave from them.
+        if !top.contains(&None) {
+            roots.extend(top.into_iter().flatten().map(|id| (id, n)));
         }
     }
     for (id, n) in roots {
