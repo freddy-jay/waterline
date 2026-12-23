@@ -805,7 +805,8 @@ is judged alone, and the plan gives the worst one:
   only the nearest.
 
 With a diff, only the changed functions of a declaration count: a change in one handler of a screen is not risky
-because another handler saves. A changed comment does not count either, but a removed one does. Playwright specs and
+because another handler saves. An added, changed or removed comment does not count either; a line of code that became
+a comment does. Playwright specs and
 Maestro flows are not counted as tests that run the change, as neither is known to reach it.
 
 ### Maestro flows and manual checks

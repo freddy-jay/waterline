@@ -359,7 +359,7 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
         let changed = touched.and_then(|t| t.get(rep.file(file))).and_then(|l| l.as_deref());
         let sql = it.form == Some(Form::Sql);
         let lines = if sql { BTreeSet::new() } else { src.facts(file).map(|f| f.around(&it.ranges, changed)).unwrap_or_default() };
-        // Only a comment changed.
+        // No line of its code changed.
         if !sql && changed.is_some() && lines.is_empty() {
             continue;
         }

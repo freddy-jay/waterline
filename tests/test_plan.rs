@@ -445,3 +445,32 @@ fn packages_the_test_setup_replaces() {
     assert!(text.contains("replaced in the test setup, so no test looked at runs them: @acme/log\n"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A comment edit in one function of a declaration that changed elsewhere is no change to that function.
+#[test]
+fn risk_ignores_comment_edits_beside_a_real_one() {
+    let dir = app("comments");
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+    };
+    let screen = "export function Orders() {\n  const save = () => {\n    // Keep it.\n    AsyncStorage.setItem('order', 'a');\n    log('saved');\n  };\n  const close = () => {\n    log('close');\n  };\n  return <View onPress={save} onClose={close} />;\n}\n";
+    std::fs::write(dir.join("components/Orders.tsx"), screen).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    let saves = |now: String| {
+        assert_ne!(now, screen);
+        std::fs::write(dir.join("components/Orders.tsx"), now).unwrap();
+        let v = plan(&dir, &[]);
+        assert_eq!(list(&v["risk"]["reasons"], "id"), ["components/Orders.tsx:Orders"], "{v}");
+        v["risk"]["reasons"][0]["saves"]["what"].as_str().map(String::from)
+    };
+    let closes = screen.replace("log('close')", "log('closed')");
+    assert_eq!(saves(closes.clone()), None);
+    assert_eq!(saves(closes.replace("    // Keep it.\n", "")), None);
+    assert_eq!(saves(closes.replace("    // Keep it.\n", "    // Keep it for later.\n")), None);
+    // Code that became a comment is a change to the function around it.
+    assert_eq!(saves(closes.replace("    log('saved')", "    // log('saved')")).as_deref(), Some("saves on the device"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

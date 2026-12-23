@@ -58,8 +58,6 @@ pub struct Facts {
     from: HashMap<String, String>,
     /// Names it calls, by line: `save` and `store` for `save(store.load())`.
     called: HashSet<(u32, String)>,
-    /// Lines that hold a comment and no code.
-    comments: HashSet<u32>,
 }
 
 pub fn read(path: &str, text: &str) -> Option<Facts> {
@@ -70,18 +68,6 @@ pub fn read(path: &str, text: &str) -> Option<Facts> {
     }
     let line_starts = std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let mut f = Facts { line_starts, ..Default::default() };
-    for c in &ret.program.comments {
-        let (a, b) = (f.line(c.span.start), f.line(c.span.end));
-        for l in a..=b {
-            let from = f.line_starts[l as usize - 1];
-            let to = f.line_starts.get(l as usize).map_or(text.len() as u32, |&s| s);
-            let rest = [(from, c.span.start.max(from)), (c.span.end.min(to), to)];
-            // `{/* note */}` in JSX is no code either.
-            if rest.iter().all(|&(x, y)| text[x as usize..y as usize].chars().all(|c| c.is_whitespace() || matches!(c, '{' | '}'))) {
-                f.comments.insert(l);
-            }
-        }
-    }
     f.visit_program(&ret.program);
     for s in &mut f.saves {
         if let Some(r) = f.from.get(&s.root) {
@@ -102,12 +88,11 @@ impl Facts {
         around.min_by_key(|f| f.lines.1 - f.lines.0).map_or(0, |f| f.owner)
     }
 
-    /// The lines of `ranges` in a function that a changed line is in. All of them when the changed lines are not known,
-    /// and none when only comments changed.
+    /// The lines of `ranges` in a function that a changed line is in. All of them when the changed lines are not known.
     pub fn around(&self, ranges: &[Lines], touched: Option<&[u32]>) -> BTreeSet<u32> {
         let all = ranges.iter().flat_map(|&(a, b)| a..=b);
         let Some(touched) = touched else { return all.collect() };
-        let inside: Vec<u32> = touched.iter().copied().filter(|l| !self.comments.contains(l)).filter(|l| ranges.iter().any(|(a, b)| a <= l && l <= b)).collect();
+        let inside: Vec<u32> = touched.iter().copied().filter(|l| ranges.iter().any(|(a, b)| a <= l && l <= b)).collect();
         let owners: HashSet<usize> = inside.iter().map(|&l| self.owner(l)).collect();
         all.filter(|l| owners.contains(&self.owner(*l))).chain(inside).collect()
     }
@@ -317,9 +302,5 @@ mod tests {
         let at = |l: u32| f.saves(&f.around(&[(1, 12)], Some(&[l]))).map(|s| s.line).collect::<Vec<_>>();
         assert_eq!((at(6), at(9), at(11)), (vec![4], vec![9], vec![]));
         assert_eq!(f.saves(&f.around(&[(1, 12)], None)).count(), 2);
-        // A comment is no change.
-        let f = read("a.ts", "function save() {\n  // now\n  /* and\n     then */\n  db.insert(x); // go\n}\n").unwrap();
-        let lines = |l: u32| f.around(&[(1, 6)], Some(&[l])).len();
-        assert_eq!((lines(2), lines(4), lines(5)), (0, 0, 6));
     }
 }
