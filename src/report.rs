@@ -945,6 +945,7 @@ impl Report<'_> {
                 v["popups"] = popups;
                 v["opens"] = opens;
                 v["reached_from"] = into;
+                v["control_not_found"] = json!(crate::surfaces::unfollowed::openers(self, p, si, e));
             }
             if all {
                 v["built_from"] = json!(self.built_from(si));
@@ -1005,6 +1006,11 @@ impl Report<'_> {
             let mut out = out;
             if let Some(s) = crate::system::doctor_json(self) {
                 out["system"] = s;
+            }
+            if !g.screens.is_empty() {
+                let found = crate::surfaces::find(self);
+                let edges = crate::surfaces::edges::resolve(self, &found);
+                out["no_known_opener"] = crate::surfaces::unfollowed::find(self, &found, &edges).json();
             }
             if !c.surfaces.notices.is_empty() {
                 out["notices"] = c
@@ -1114,6 +1120,11 @@ impl Report<'_> {
             if more > 0 {
                 println!("  +{more} more (`--doctor --json` lists them all)");
             }
+        }
+        if !g.screens.is_empty() {
+            let found = crate::surfaces::find(self);
+            let edges = crate::surfaces::edges::resolve(self, &found);
+            print!("{}", crate::surfaces::unfollowed::find(self, &found, &edges).text(self, &found));
         }
         for p in crate::routes::glob::problems(&c.layouts, g).into_iter().chain(crate::routes::addresses::problems(&c.addresses, g)) {
             println!("\n{p}");

@@ -55,6 +55,10 @@ A new source file counts as every declaration in it, whether or not it is staged
 It labels platform variants and leaves out theme files, `tokens.ts`, types, styles, assets and deeper dependencies.
 Add `--all` for the full list of files. JSON includes incoming URLs in `opened_from` and, with `--all`, files in `built_from`.
 It also lists the popups and cards the screen can show (see [Popups and cards](#popups-and-cards)).
+"Opened from" counts every screen with the URL in its code; "Reached from" lists the controls that open it. A screen in
+the first and not in the second is under "Linked from, control not found", and a popup that no control on the screen is
+known to open says "no known opener". `--doctor` counts both for the whole app. Either nothing opens it (a tab, a deep
+link), or the link is written in a way that is [not followed](#which-control-opens-what).
 
 ### Measure a plan
 
