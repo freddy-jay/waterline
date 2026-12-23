@@ -84,6 +84,8 @@ pub struct Impact {
     /// The ones reached only through shared state (`Sure::Shared`) come last.
     pub depends: Vec<Dep>,
     pub unknown: Vec<(u32, String)>,
+    /// The queries it refreshes in the query cache, and the screens that show them.
+    pub refreshes: crate::query_cache::Refreshes,
     pub tests: Vec<TestHit>,
     /// Code tests that reach the change only through a module they mock: they never run it.
     pub mocked: Vec<TestHit>,
@@ -425,7 +427,9 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
     let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, starts, &confirmed);
-    Impact { hits, layouts, depends, unknown, tests, mocked, playwright, guards, test_total }
+    let refreshes = crate::query_cache::find(rep, starts);
+    unknown.extend(refreshes.unknown.iter().cloned());
+    Impact { hits, layouts, depends, unknown, refreshes, tests, mocked, playwright, guards, test_total }
 }
 
 /// For a change to tables or columns: which entry points read them and which save to them. The walk back is made again
@@ -670,6 +674,8 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
         }
     }
 
+    imp.refreshes.text(rep, all);
+
     println!("\n{}", rep.b("Who would notice"));
     let mut said: BTreeSet<String> = BTreeSet::new();
     let mut jobs: Vec<&Hit> = Vec::new();
@@ -881,6 +887,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
     json!({
         "could_break": imp.hits.iter().filter(|h| h.sure <= Sure::Inferred).map(hit).collect::<Vec<_>>(),
         "layouts": layouts::json(rep, &imp.layouts),
+        "refreshes": imp.refreshes.json(rep, false),
         "through_shared_state": imp.hits.iter().filter(|h| h.sure == Sure::Shared).map(hit).collect::<Vec<_>>(),
         "types_only": imp.hits.iter().filter(|h| h.sure == Sure::Types).map(hit).collect::<Vec<_>>(),
         "verify": {
