@@ -10,6 +10,8 @@
 mod calls;
 mod edit;
 
+pub use edit::{declared, parse as hunks, undo};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use waterline_core::{Timing, label_has};

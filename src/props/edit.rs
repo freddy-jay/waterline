@@ -28,7 +28,8 @@ pub fn hunks<'f>(root: &Path, base: &'f str, files: impl Iterator<Item = &'f str
     Ok(parse(&crate::diff::git(root, &args)?))
 }
 
-fn parse(text: &str) -> HashMap<String, Vec<Hunk>> {
+/// The hunks of a diff, by the current path of each file.
+pub fn parse(text: &str) -> HashMap<String, Vec<Hunk>> {
     let mut out: HashMap<String, Vec<Hunk>> = HashMap::new();
     let mut cur: Option<String> = None;
     // Old and new lines still to come in the hunk: a removed line can itself start with `-- ` or `++ `.
@@ -58,6 +59,22 @@ fn parse(text: &str) -> HashMap<String, Vec<Hunk>> {
         }
     }
     out
+}
+
+/// The old text, from the new one. None when a hunk does not fit it: the file changed since the diff was read.
+pub fn undo(new: &str, hunks: &[Hunk]) -> Option<String> {
+    let lines: Vec<&str> = new.split('\n').collect();
+    let mut old: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for h in hunks {
+        // A pure deletion sits after line `start`.
+        let first = if h.count == 0 { h.start } else { h.start.checked_sub(1)? };
+        old.extend(lines.get(at..first)?);
+        old.extend(h.old.iter().map(String::as_str));
+        at = first + h.count;
+    }
+    old.extend(lines.get(at..)?);
+    Some(old.join("\n"))
 }
 
 /// One edit as the bytes it covers in the new text and in the old one.
@@ -654,6 +671,14 @@ mod tests {
         assert_eq!(e[0].must[0].prop, "warning");
         let e = edits(&old.replace("props.warning", "size"), &old.replace("props.warning", "size").replace("one", "two"));
         assert_eq!(e[0].must[0].prop, "size");
+    }
+
+    #[test]
+    fn the_old_text_is_rebuilt() {
+        let d = "--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +2 @@\n+b\n@@ -3 +3,0 @@\n-d\n@@ -5 +5 @@\n-f\n+g\n";
+        let h = &parse(d)["a.ts"];
+        assert_eq!(undo("a\nb\nc\ne\ng\n", h).as_deref(), Some("a\nc\nd\ne\nf\n"));
+        assert_eq!(undo("a\n", h), None);
     }
 
     #[test]

@@ -155,6 +155,12 @@ counts files that are binary or empty, or only renamed or given another mode. Wi
 apart, as they have their own section. New untracked files count only when they are code, asset or SQL files under the
 source directories.
 
+An edit to comments or spacing alone, or a declaration moved within its file, reaches no screen. Neither does a member
+added to a shared `const` object while no unchanged code reads it: when `{ small: 12 }` gets `huge: 40`, a screen that
+reads only `size.small` shows nothing new, and the file is listed with `adds members that no unchanged code reads:
+size.huge`. If the object is spread, passed on whole or read by a computed key, every reader counts. `--test-plan` still
+lists the object, and `--conflicts` still counts it as changed.
+
 The suggested screens cover changed declarations per platform. Equal lists can share one line. A declaration
 that reaches at least half the screens and at least eight screens is marked `broad`, with its count (`[broad:
 8/16 screens]`): only those screens show it. Waterline picks screens for narrower changes first, then adds a
