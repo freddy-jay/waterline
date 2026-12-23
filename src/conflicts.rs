@@ -439,7 +439,7 @@ impl<'a> Repo<'a> {
                         // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
                         // changed is read against it as it is.
                         let (diffed, gone) = rayon::join(
-                            || diff::touched(wroot, &froms[i], &cfg.sources, &built.ranges).map(|t| crate::from_diff(&t, &built, &engine)),
+                            || diff::touched(wroot, &froms[i], &cfg.sources, &built.ranges).map(|t| crate::from_diff(&t, &built, &engine, &Default::default())),
                             || removed(wroot, &froms[i], &cfg, &built),
                         );
                         let ((starts, _, _), gone) = (diffed?, gone?);

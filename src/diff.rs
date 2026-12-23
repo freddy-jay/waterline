@@ -11,6 +11,18 @@ use crate::deletions::{self, Deletion, Deletions, Ranges};
 use crate::members::Added;
 use crate::scope::Left;
 
+/// What a diff against the merge base says.
+#[derive(Default)]
+pub struct Diffed {
+    pub touched: Touched,
+    /// The changed files `touched` has no entry for.
+    pub left: Left,
+    /// The objects that only gained members.
+    pub added: Vec<Added>,
+    /// What `git diff` printed.
+    pub text: String,
+}
+
 /// Changed files and their touched lines (None: a new file, staged or not).
 pub type Touched = BTreeMap<String, Option<Vec<u32>>>;
 
@@ -108,11 +120,10 @@ pub fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String
 /// untracked files that are not the app. `ranges` are the current declarations: lines that were only removed touch the
 /// declarations that held them.
 pub fn touched(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Touched> {
-    touched_and_left(root, merge_base, sources, ranges).map(|(t, _, _)| t)
+    read(root, merge_base, sources, ranges).map(|d| d.touched)
 }
 
-/// `touched`, a count of the changed files it has no entry for, and the objects that only gained members.
-pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<(Touched, Left, Vec<Added>)> {
+pub fn read(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Diffed> {
     let text = git(
         root,
         &["diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", merge_base],
@@ -122,7 +133,7 @@ pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String], range
     let added = crate::same_code::leave_out(root, &text, ranges, &mut out);
     let left = Left::of_diff(&text);
     if sources.is_empty() {
-        return Ok((out, left, added));
+        return Ok(Diffed { touched: out, left, added, text });
     }
     let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
     args.extend(sources.iter().map(String::as_str));
@@ -136,7 +147,7 @@ pub fn touched_and_left(root: &Path, merge_base: &str, sources: &[String], range
     {
         out.insert(f.to_string(), None);
     }
-    Ok((out, left, added))
+    Ok(Diffed { touched: out, left, added, text })
 }
 
 /// Changed files with their added or replaced lines, and the hunks that only remove lines. Hunk sizes are counted, so a

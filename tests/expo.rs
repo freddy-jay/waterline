@@ -501,8 +501,11 @@ fn review_tells_a_moved_function_from_its_reexport() {
     put("lib/words.ts", "export { greet } from './greeting';\n");
     git(&["add", "-A"]);
 
-    let t = text_in(&dir, &["--review", "--diff", "HEAD"]);
+    let t = text_in(&dir, &["--review", "lib/greeting.ts:greet", "lib/words.ts:greet"]);
     assert!(t.contains("/  covers greeting.ts:greet, words.ts:greet\n"), "{t}");
+    // In a diff the re-export is no change of its own.
+    let t = text_in(&dir, &["--review", "--diff", "HEAD"]);
+    assert!(t.contains("/  covers greet\n") && t.contains("words.ts:1  greet  from lib/greeting.ts"), "{t}");
     // One of them alone keeps the plain name.
     let t = text_in(&dir, &["--review", "lib/greeting.ts:greet"]);
     assert!(t.contains("/  covers greet\n"), "{t}");
@@ -686,7 +689,7 @@ fn a_changed_barrel_line_reaches_screens() {
     let f = dir.join("src/components/ui/index.ts");
     std::fs::write(
         &f,
-        std::fs::read_to_string(&f).unwrap().replace("export { Card } from './Card';", "export { Card } from './Card.tsx';"),
+        std::fs::read_to_string(&f).unwrap().replace("export { Card } from './Card';", "export { Header as Card } from './Header';"),
     )
     .unwrap();
     let (v, _) = run_in(&dir, &["--diff", "HEAD"]);

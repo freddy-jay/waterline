@@ -63,6 +63,8 @@ pub struct Extras {
     pub refresh: Option<crate::refresh::Refresh>,
     /// Changed store actions and who calls them.
     pub actions: crate::actions::Actions,
+    /// Changed re-exports that are no change of their own.
+    pub passed: crate::passed::Passed,
     /// The branch below this one, whose changes a review counts too.
     pub stacked: Option<crate::stacked::Stacked>,
 }
@@ -72,6 +74,9 @@ impl Extras {
     pub fn add_json(&self, rep: &Report, v: &mut Value, compact: bool) {
         if let Some(a) = self.actions.json(rep, compact) {
             v["actions"] = a;
+        }
+        if let Some(p) = self.passed.json() {
+            v["reexports"] = p;
         }
         if let Some(t) = &self.tests {
             v["tests"] = t.json(rep, compact);
@@ -88,6 +93,7 @@ impl Extras {
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
+        self.passed.text(rep, all);
         self.actions.text(rep, all);
         if let Some(t) = &self.tests {
             t.text(rep, all);
