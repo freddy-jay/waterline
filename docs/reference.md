@@ -812,7 +812,8 @@ Here the edges of the range and the empty list are worth a look, and no test run
   real. For the database and endpoints it lists the tests that use them directly instead.
 - **reached by** lists the nearest tests that run it through other code, ten at most. `--all` looks at every test.
 - **Same data** is for a change that saves. It lists the other code that saves the same table, keys of a store or key on
-  the device, what deletes first, and the code that reads it. It also names the savers that no test runs together with
+  the device, what deletes first, then, of more than five savers of a store, those that run without a tap (an effect, a
+  job), and the code that reads it. It also names the savers that no test runs together with
   the change: each may be tested, and the pair not. `--all` lists them all, and
   [`--data`](#follow-one-piece-of-data---data) shows what starts each.
 

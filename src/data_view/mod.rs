@@ -14,7 +14,7 @@ use std::rc::Rc;
 use anyhow::{Result, bail};
 use waterline_core::{INIT, Timing};
 
-use crate::actions::results::{Results, tables};
+use crate::actions::results::{Results, StoreWrite, tables};
 use crate::actions::{Actions, makes_store};
 use crate::contexts::Contexts;
 use crate::device_storage::{self, Does, Shelf};
@@ -54,6 +54,13 @@ pub enum Cause {
     Load,
     /// A component or a function that nothing was found to start.
     Code,
+}
+
+impl Cause {
+    /// It is no press: an effect, a job, a file that loads.
+    fn is_alone(&self) -> bool {
+        matches!(self, Cause::Effect | Cause::Entry(_) | Cause::Load)
+    }
 }
 
 /// What starts a save, and where.
@@ -279,13 +286,21 @@ impl<'r> Views<'r> {
 
     /// What starts a save made in `saver`, the nearest first.
     fn starts(&mut self, saver: u32, first: Words) -> Vec<Start> {
+        self.starts_until(saver, first, false)
+    }
+
+    /// `alone`: stops at the first cause that is no press, and leaves the screens out.
+    fn starts_until(&mut self, saver: u32, first: Words, alone: bool) -> Vec<Start> {
         let mut out: Vec<Start> = Vec::new();
         let mut seen = HashSet::from([saver]);
         // The last: an effect on the way starts it already, so a component without a control says nothing more.
         let mut todo: VecDeque<(u32, Words, u32, bool)> = VecDeque::from([(saver, first, 0, false)]);
         while let Some((n, words, depth, mut started)) = todo.pop_front() {
+            if alone && out.iter().any(|s| s.cause.is_alone()) {
+                break;
+            }
             let mut add = |me: &mut Self, cause: Cause, line: Option<u32>| {
-                let screens = if matches!(cause, Cause::Entry(_)) { Screens::default() } else { me.screens(n) };
+                let screens = if alone || matches!(cause, Cause::Entry(_)) { Screens::default() } else { me.screens(n) };
                 out.push(Start { cause, node: n, line, screens });
             };
             if let Some(&i) = self.entries.get(&n) {
@@ -333,6 +348,12 @@ impl<'r> Views<'r> {
             }
         }
         out
+    }
+
+    /// What starts a write to a store. Several actions in one place, each with its own keys, count as one save.
+    fn store_starts(&mut self, store: u32, w: &StoreWrite, alone: bool) -> Vec<Start> {
+        let words = if w.actions.is_empty() { Words::name(self.name(store)) } else { Words { fields: w.actions.clone(), ..Default::default() } };
+        self.starts_until(w.node, words, alone)
     }
 
     fn controls(&self, n: u32, words: Words) -> control::Found {
@@ -385,9 +406,7 @@ impl<'r> Views<'r> {
                     if self.is_test(w.node) {
                         continue;
                     }
-                    // Several actions in one place, each with its own keys, count as one save.
-                    let words = if w.actions.is_empty() { Words::name(self.name(s)) } else { Words { fields: w.actions.clone(), ..Default::default() } };
-                    let starts = self.starts(w.node, words);
+                    let starts = self.store_starts(s, w, false);
                     savers.push(Saver { node: w.node, does: vec!["write"], keys: any(&w.keys), starts });
                 }
                 for r in used.reads.iter().filter(|r| !self.is_test(r.node)) {
