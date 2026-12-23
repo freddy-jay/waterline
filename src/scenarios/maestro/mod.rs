@@ -14,15 +14,32 @@ use crate::report::Report;
 const OPEN: &str = include_str!("open.yaml");
 const TYPE: &str = include_str!("type.yaml");
 
+/// The parsed `app.json`, at its `expo` key when it has one.
+fn app_json(cfg: &crate::config::Config) -> Value {
+    let mut json: Value = std::fs::read_to_string(cfg.root.join(&cfg.app).join("app.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if json["expo"].is_object() { json["expo"].take() } else { json }
+}
+
+/// Every link scheme of the app: `[verify]`, else a static `app.json`. Empty when none is known.
+pub fn schemes(cfg: &crate::config::Config) -> Vec<String> {
+    if let Some(s) = cfg.verify.scheme.as_ref().filter(|s| !s.is_empty()) {
+        return vec![s.clone()];
+    }
+    match &app_json(cfg)["scheme"] {
+        Value::String(s) if !s.is_empty() => vec![s.clone()],
+        Value::Array(l) => l.iter().filter_map(|s| s.as_str().map(String::from)).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The app's id and link scheme: `[verify]`, else a static `app.json`. The id stays a parameter (`maestro test -e
 /// APP_ID=...`) when it is not known, or when iOS and Android differ.
 fn app(rep: &Report) -> (String, Option<String>) {
     let v = &rep.cfg.verify;
-    let json: Value = std::fs::read_to_string(rep.cfg.root.join(&rep.cfg.app).join("app.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    let expo = if json["expo"].is_object() { &json["expo"] } else { &json };
+    let expo = app_json(rep.cfg);
     let (ios, android) = (expo["ios"]["bundleIdentifier"].as_str(), expo["android"]["package"].as_str());
     let id = v.app_id.clone().or_else(|| match (ios, android) {
         (Some(a), Some(b)) if a != b => None,

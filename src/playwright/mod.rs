@@ -25,6 +25,7 @@ use crate::report::Report;
 use crate::routes::{self, most_specific};
 use crate::test_reach::Run;
 
+pub use read::app_path;
 pub use run::commands;
 use skips::{Skip, skipped};
 
@@ -124,21 +125,24 @@ pub struct Suggestions {
     pub list: Vec<Suggestion>,
     /// Those a `test.skip` or `test.fixme` leaves out: no cover in a default run, and not in `run`.
     pub skipped: Vec<Suggestion>,
+    /// Affected screens that a spec which is not skipped opens or is mapped to, the confirmed specs too.
+    pub opened: HashSet<u32>,
     pub unresolved: Vec<Unresolved>,
     pub run: Vec<Run>,
 }
 
-/// The screens that draw the change in a browser, with the hops from each to it.
-fn affected(rep: &Report, starts: &[u32]) -> HashMap<u32, usize> {
+/// The screens that draw the change on any of `platforms`, with the hops from each to it.
+pub fn affected(rep: &Report, starts: &[u32], platforms: &[&str]) -> HashMap<u32, usize> {
     let hit = rep.engine.impact(starts);
+    let on = |label: Option<&str>| platforms.iter().any(|p| label_has(label, p));
     let mut out: HashMap<u32, usize> = HashMap::new();
     let mut add = |s: u32, hops: usize| {
         out.entry(s).and_modify(|d| *d = hops.min(*d)).or_insert(hops);
     };
-    for h in hit.draws.iter().filter(|h| label_has(h.platform.as_deref(), "web")) {
+    for h in hit.draws.iter().filter(|h| on(h.platform.as_deref())) {
         add(h.screen, h.chain.len());
     }
-    for l in hit.layouts.iter().filter(|l| l.tier == waterline_core::Tier::Draws && label_has(l.platform.as_deref(), "web")) {
+    for l in hit.layouts.iter().filter(|l| l.tier == waterline_core::Tier::Draws && on(l.platform.as_deref())) {
         for &s in &rep.built.graph.layouts[l.layout as usize].wraps {
             add(s, l.chain.len() + 1);
         }
@@ -177,7 +181,7 @@ fn near(rep: &Report, starts: &[u32]) -> HashSet<u32> {
 }
 
 /// The screens a literal path opens, as the app's router picks them.
-fn opened(rep: &Report, adapter: &dyn routes::Adapter, path: &str) -> Vec<u32> {
+pub fn opened(rep: &Report, adapter: &dyn routes::Adapter, path: &str) -> Vec<u32> {
     let g = &rep.built.graph;
     let all: Vec<u32> = (0..g.screens.len() as u32)
         .filter(|&s| adapter.opens(path, &g.screens[s as usize].url))
@@ -189,9 +193,10 @@ fn opened(rep: &Report, adapter: &dyn routes::Adapter, path: &str) -> Vec<u32> {
 pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Suggestions {
     let g = &rep.built.graph;
     let maps = &rep.cfg.playwright;
-    let screens = affected(rep, starts);
+    let screens = affected(rep, starts, &["web"]);
     let mut found: BTreeMap<String, Suggestion> = BTreeMap::new();
     let mut unresolved = Vec::new();
+    let mut reached: HashSet<u32> = HashSet::new();
     let blank = |file: &str, coverage| Suggestion { file: file.to_string(), coverage, visits: vec![], routes: vec![], journeys: vec![], skips: vec![], distance: usize::MAX };
 
     let journeys = maps.iter().any(|m| !m.journeys.is_empty()).then(|| (crate::refresh::journey_steps(rep), near(rep, starts)));
@@ -202,6 +207,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             miss("spec", &m.spec, "not a file".into());
         }
         let mut s = blank(&m.spec, Coverage::Configured);
+        let mut walks: Vec<u32> = Vec::new();
         for r in &m.routes {
             let named: Vec<u32> = (0..g.screens.len() as u32).filter(|&i| g.screens[i as usize].url == *r || g.screens[i as usize].id == *r).collect();
             if named.is_empty() {
@@ -211,20 +217,29 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
                 s.distance = s.distance.min(*d);
                 s.routes.push(r.clone());
             }
+            walks.extend(named);
         }
         for j in &m.journeys {
             let (all, near) = journeys.as_ref().unwrap();
             match all.as_ref().map_err(Clone::clone).and_then(|all| crate::refresh::named(all, j)) {
                 Err(why) => miss("journey", j, why),
                 Ok(steps) => {
+                    let urls: HashSet<&str> = steps.iter().filter_map(|(id, _)| id.strip_prefix("screen:")).collect();
+                    walks.extend((0..g.screens.len() as u32).filter(|&i| urls.contains(g.screens[i as usize].url.as_str())));
                     if let Some((id, _)) = steps.iter().find(|(_, nodes)| nodes.iter().any(|n| near.contains(n))) {
                         s.journeys.push((j.clone(), id.clone()));
                     }
                 }
             }
         }
-        if exists && !confirmed.contains(&m.spec) && !(s.routes.is_empty() && s.journeys.is_empty()) {
-            s.skips = std::fs::read_to_string(rep.cfg.root.join(&m.spec)).map(|t| read::spec(&m.spec, &t).skips).unwrap_or_default();
+        if !exists || (s.routes.is_empty() && s.journeys.is_empty()) {
+            continue;
+        }
+        s.skips = std::fs::read_to_string(rep.cfg.root.join(&m.spec)).map(|t| read::spec(&m.spec, &t).skips).unwrap_or_default();
+        if !skipped(&s.skips) {
+            reached.extend(walks.into_iter().filter(|i| screens.contains_key(i)));
+        }
+        if !confirmed.contains(&m.spec) {
             found.insert(m.spec.clone(), s);
         }
     }
@@ -236,7 +251,6 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
         files.extend(read::discover(rep.cfg));
         files.sort();
         files.dedup();
-        files.retain(|f| !confirmed.contains(f));
         let visits: Vec<(String, read::Spec)> = files
             .into_par_iter()
             .filter_map(|f| {
@@ -270,6 +284,11 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             if !specs.is_spec(&file) {
                 continue;
             }
+            reached.extend(visits.iter().filter(|v| !skipped(&v.skips)).flat_map(|v| &v.screens));
+            // It is with the other tests already.
+            if confirmed.contains(&file) {
+                continue;
+            }
             let s = found.entry(file.clone()).or_insert_with(|| blank(&file, Coverage::Inferred));
             s.distance = s.distance.min(d);
             s.visits = visits;
@@ -280,7 +299,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
     list.sort_by(|a, b| (a.coverage, a.distance, &a.file).cmp(&(b.coverage, b.distance, &b.file)));
     let (skipped, list): (Vec<_>, Vec<_>) = list.into_iter().partition(Suggestion::skipped);
     let run = commands(rep.cfg, &list.iter().map(|s| s.file.clone()).collect::<Vec<_>>());
-    Suggestions { list, skipped, unresolved, run }
+    Suggestions { list, skipped, opened: reached, unresolved, run }
 }
 
 /// Test files in two: those Playwright runs, and the rest.

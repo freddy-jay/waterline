@@ -129,6 +129,8 @@ pub struct Plan {
     pub layouts: usize,
     pub guards: crate::guards::Guards,
     pub playwright: crate::playwright::Suggestions,
+    /// Maestro flows, manual checks, and the screens that nothing opens.
+    pub end_to_end: crate::end_to_end::EndToEnd,
     pub covered: Option<Covered>,
 }
 
@@ -257,12 +259,13 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     screens.extend(actions.list.iter().flat_map(|a| &a.hits).map(|h| (h.chain.len(), h.screen, h.timing == Timing::Later)));
     screens.sort_unstable();
     let mut seen = HashSet::new();
-    let screens = screens.into_iter().filter(|s| seen.insert(s.1)).map(|s| (s.1, s.2)).collect();
+    let screens: Vec<(u32, bool)> = screens.into_iter().filter(|s| seen.insert(s.1)).map(|s| (s.1, s.2)).collect();
     let layouts = hit.layouts.iter().filter(|l| l.tier == Tier::Draws).map(|l| l.layout).collect::<BTreeSet<_>>().len();
     // A spec that imports the change is among the tests already.
     let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
     let playwright = crate::playwright::find(rep, &starts, &confirmed);
-    Plan { items, types, screens, layouts, guards, playwright, covered: None }
+    let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
+    Plan { items, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

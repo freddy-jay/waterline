@@ -687,7 +687,8 @@ Here the edges of the range and the empty list are worth a look, and no test run
   real. For the database and endpoints it lists the tests that use them directly instead.
 - **reached by** lists the nearest tests that run it through other code, ten at most. `--all` looks at every test.
 - **End to end** lists the screens and the [Playwright specs](#playwright-specs) that may open them.
-  `--scenarios` plans the visits.
+  `--scenarios` plans the visits. It also lists the [Maestro flows and manual checks](#maestro-flows-and-manual-checks)
+  that open one, and the screens that nothing opens.
 
 Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole
 flow can show.
@@ -695,6 +696,38 @@ flow can show.
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
 it should: take expected results from the requirement. A mocked package (`vi.mock('axios')`), a mock in a setup file and a symbol that does not exist
 yet are not seen.
+
+### Maestro flows and manual checks
+
+Under **End to end**, the plan lists what else opens the screens a change reaches, and which screens nothing opens:
+
+```text
+  Maestro: 1 existing flow may visit it, not confirmed
+    .maestro/pay.yaml  inferred: opens shop:///pay at line 3
+  Manual checks: 1 row names a screen it reaches
+    docs/qa.tsv:4  Receipt · /receipt · the total is right
+  Opened by no spec, flow or manual check: 2 of 5 screens: /refund, /history
+```
+
+For a large change, the last line is the one to read first.
+
+- **Maestro** flows are read from `.maestro/`, at the root and in the app. `openLink` counts for a screen drawn on iOS or
+  Android. `runFlow` is followed, with the variables it passes, and a flow that another one runs is listed with that one.
+  A variable that is not known, as in `shop:///post/${ID}`, opens the dynamic route. The link's scheme must be the app's:
+  `scheme` in `[verify]`, else the one in `app.json`. When neither gives one, any scheme but `http` counts.
+- **Manual checks** are text files you name, with one check per line, such as a TSV, a CSV or a Markdown table. A row is
+  listed when it holds the path of a reached screen (`/receipt`, `/post/7`, `/post/[id]`) or the app's link to it.
+- A Playwright spec that is skipped does not open a screen. One mapped in `[[playwright]]` opens the routes and the
+  screens of the journeys it is mapped to.
+
+```toml
+[tests]
+maestro = ["e2e/phone"]        # in place of .maestro/
+manual = ["docs/qa.tsv"]
+```
+
+Not seen: screens a flow or a spec reaches by taps, and rows that name a screen in words only. So a screen on the last
+line may still be visited: it is a place to look, not proof of a gap.
 
 ### Which paths the tests take
 
@@ -1473,6 +1506,8 @@ platforms = ["web", "ios", "android", "native"]
 - `[translations]` names the JSON dictionaries and the functions that read them. See
   [Changed translations](#changed-translations).
 - `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
+- `[tests]` names Maestro flows and lists of manual checks. See
+  [Maestro flows and manual checks](#maestro-flows-and-manual-checks).
 - `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See
   [Playwright specs](#playwright-specs).
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See

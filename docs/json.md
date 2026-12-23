@@ -286,6 +286,13 @@ With `--compact` the rows have no `chain`.
 - `screens[]`: `url`, `later` (`true`: only an event or effect runs the change), nearest first; `layouts`: how many shared
   layouts draw it
 - `playwright`, `guards`: as in [`--tests`](#tests---tests)
+- `end_to_end`: what else opens the screens in `screens[]`:
+  - `maestro[]`: `file`, `coverage` (`inferred`), `visits[]` (`line` in that file, `url`, `via`: the flow that holds the
+    `openLink` when a `runFlow` leads to it, else `null`, `conditional`: it is in a block with `when` or `while`,
+    `screens`)
+  - `manual[]`: rows of the files in `[tests] manual`: `file`, `line`, `text`, `screens`
+  - `unopened[]`: URLs of `screens[]` that no Playwright spec, flow or row is seen to open
+  - `missing[]`: paths in `[tests]` that are not there
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan

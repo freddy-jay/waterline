@@ -47,6 +47,8 @@ pub struct FileConfig {
     pub playwright: Option<Vec<crate::playwright::Mapping>>,
     /// For `--tests` and `--impact`: tests that lines holding a text require (see `guards`).
     pub guard: Option<Vec<crate::guards::RuleFile>>,
+    /// For `--test-plan`: Maestro flows and lists of manual checks (see `end_to_end`).
+    pub tests: Option<crate::end_to_end::Rules>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
@@ -106,6 +108,8 @@ pub struct Config {
     pub playwright: Vec<crate::playwright::Mapping>,
     /// `[[guard]]` rules, in file order. Empty when none are declared.
     pub guards: Vec<crate::guards::Rule>,
+    /// `[tests]`, or its defaults.
+    pub end_to_end: crate::end_to_end::Rules,
     /// `[verify]`, or its defaults.
     pub verify: crate::scenarios::config::Verify,
     /// `[translations]`. None when the file has none.
@@ -261,6 +265,7 @@ impl Config {
         let refresh = crate::refresh::from_file(fc.refresh)?;
         let playwright = crate::playwright::from_file(fc.playwright)?;
         let guards = crate::guards::from_file(fc.guard)?;
+        let end_to_end = fc.tests.unwrap_or_default().check()?;
         let verify = fc.verify.unwrap_or_default().check()?;
         let layouts = crate::routes::glob::from_file(fc.layout, &adapter)?;
         let addresses = crate::routes::addresses::from_file(fc.addresses, &adapter)?;
@@ -292,6 +297,7 @@ impl Config {
             refresh,
             playwright,
             guards,
+            end_to_end,
             verify,
             translations,
         })
