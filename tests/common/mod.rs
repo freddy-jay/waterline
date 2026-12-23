@@ -101,3 +101,25 @@ pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         }
     }
 }
+
+/// What a hook tells the agent; empty when it is quiet.
+pub fn hook(dir: &std::path::Path, action: &str, session: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .args(["hook", action])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({ "session_id": session, "tool_input": { "command": "git commit -m x" } });
+    c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert!(out.status.success());
+    if out.stdout.is_empty() {
+        return String::new();
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}

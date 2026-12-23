@@ -14,6 +14,7 @@ mod default_branch;
 mod deletions;
 mod diff;
 mod end_to_end;
+mod entries;
 mod erased;
 mod graph;
 mod guards;
@@ -182,7 +183,7 @@ struct Cli {
     #[arg(long)]
     all: bool,
     /// Report the graph through the feature map in `[features]`: dependencies between features, the ones the map
-    /// does not allow, unowned files and runtime import cycles. Report only. With --all: every edge and file.
+    /// does not allow, imports that go around a feature's entry files, unowned files and runtime import cycles. Report only. With --all: every edge and file.
     /// With --diff [BASE]: list only what is new against the base's merge base (the rest is counted).
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "fail_over"])]
     architecture: bool,

@@ -246,28 +246,6 @@ fn dictionary(changed: &[(&str, &str)]) -> String {
     Value::Object(d).to_string()
 }
 
-/// What a hook tells the agent; empty when it is quiet.
-fn hook(dir: &Path, action: &str, session: &str) -> String {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"))
-        .args(["hook", action])
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let input = json!({ "session_id": session, "tool_input": { "command": "git commit -m x" } });
-    c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
-    let out = c.wait_with_output().unwrap();
-    assert!(out.status.success());
-    if out.stdout.is_empty() {
-        return String::new();
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
-}
-
 #[test]
 fn the_brief_counts_the_screens_that_ask_for_a_changed_text() {
     let dir = twelve("brief", CONFIG);

@@ -52,6 +52,9 @@ pub struct Built {
     /// Side-effect imports (`import './x'`) of a file with no top-level code: (importing file, imported file). The
     /// file is loaded, but nothing in it runs, so no edge stands for it in the graph; `--architecture` counts it.
     pub loads: Vec<(String, String)>,
+    /// With `[features.entry]`: every import statement in use, as the importing file and the files it resolves to (a
+    /// file and its platform twins).
+    pub imports: Vec<(String, Vec<String>)>,
     /// With `--tests`: the test files, and per test file the nodes its `vi.mock`/`jest.mock` calls replace.
     pub tests: Vec<u32>,
     pub mocks: HashMap<u32, Vec<u32>>,
@@ -1109,6 +1112,11 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
         .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
         .collect();
+    let imports = if cfg.entry.is_empty() {
+        Vec::new()
+    } else {
+        b.res_cache.iter().filter(|(_, to)| !to.is_empty()).map(|((from, _), to)| (from.clone(), to.clone())).collect()
+    };
     Ok(Built {
         graph,
         ranges,
@@ -1121,6 +1129,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         context,
         types,
         loads,
+        imports,
         tests,
         mocks,
         packages,

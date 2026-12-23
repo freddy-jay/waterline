@@ -1621,11 +1621,18 @@ programs = ["apps/mobile/src/components/program/"]
 
 [features.allow]
 workout = ["programs"]
+
+# Optional: the files other features should import.
+[features.entry]
+programs = ["apps/mobile/src/components/program/index.ts"]
 ```
 
 - **Feature pairs.** Waterline counts runtime and type-only dependencies separately. A feature can use
   itself, `shared` and the features in its allow list. `shared` can't depend on a feature. Disallowed
   edges show both declarations.
+- **Entry files.** For a feature in `[features.entry]`, Waterline lists the imports from other features that load
+  any other file of it, also where the pair is allowed. A feature without an entry is not checked, and neither are
+  imports from unowned files. Naming one platform file of a set (`Sheet.tsx`, `Sheet.ios.tsx`) is enough.
 - **Unowned files.** Files outside the map are grouped by directory. Waterline leaves them unassigned.
 - **Fan-in and fan-out.** Find the files with the most runtime importers and those with the most imports.
 - **Unused code.** Waterline starts at route files, screens and layouts. For unreachable files and
@@ -1635,9 +1642,9 @@ workout = ["programs"]
   Load-time cycles come first, followed by cycles closed by dynamic `import()`. Type-only imports,
   references to or between SQL files and calls to edge functions are excluded.
 
-Use `--architecture --diff [BASE]` to see only new forbidden edges and new cycles, with counts for existing
-issues. Waterline reads the merge base into a temporary directory, applies the same feature map and removes
-the directory afterwards. Overlapping owners and rules with no match fail validation on the current checkout.
+Use `--architecture --diff [BASE]` to see only new forbidden edges, imports around an entry and cycles, with
+counts for existing issues. The commit hook names the new ones too. Waterline reads the merge base into a
+temporary directory, applies the same feature map and removes the directory afterwards. Overlapping owners and rules with no match fail validation on the current checkout.
 The base tolerates unmatched rules and uses the first owner alphabetically for overlaps.
 
 `--all` expands all edges, cycles and directories. Add `--json` for individual unowned files.

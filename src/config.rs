@@ -35,7 +35,7 @@ pub struct FileConfig {
     pub aliases: Option<BTreeMap<String, String>>,
     pub packages: Option<BTreeMap<String, String>>,
     /// For `--architecture`: feature name to path rules (a directory ends in `/`), plus `allow`: feature to the
-    /// features it may use.
+    /// features it may use, and `entry`: feature to its entry files.
     pub features: Option<toml::Table>,
     /// For `--surfaces`: what makes a popup or card a node (see `surfaces`).
     pub surfaces: Option<crate::surfaces::RulesFile>,
@@ -95,6 +95,8 @@ pub struct Config {
     pub features: Vec<(String, Vec<String>)>,
     /// Feature to the features it may use besides itself and `shared`.
     pub allow: Vec<(String, Vec<String>)>,
+    /// Feature to its entry files, the only ones another feature should import.
+    pub entry: Vec<(String, Vec<String>)>,
     /// With `--tests`: test files are in the graph, so the tests that reach a change can be found. Off by default.
     pub tests: bool,
     /// `[surfaces]`, with the defaults filled in.
@@ -116,20 +118,27 @@ pub struct Config {
     pub translations: Option<crate::translations::Rules>,
 }
 
-/// `[features]`: arrays are features; the `allow` table lists allowed dependencies.
-fn features_of(t: Option<toml::Table>) -> Result<(Vec<(String, Vec<String>)>, Vec<(String, Vec<String>)>)> {
+type Lists = Vec<(String, Vec<String>)>;
+
+/// `[features]`: arrays are features; the `allow` table lists allowed dependencies and the `entry` table entry files.
+fn features_of(t: Option<toml::Table>) -> Result<(Lists, Lists, Lists)> {
     let strings = |k: &str, v: &toml::Value| -> Result<Vec<String>> {
         let Some(a) = v.as_array() else { bail!("features.{k}: write a list of paths") };
         a.iter()
             .map(|x| x.as_str().map(String::from).with_context(|| format!("features.{k}: every entry is a path string")))
             .collect()
     };
-    let (mut features, mut allow) = (Vec::new(), Vec::new());
+    let (mut features, mut allow, mut entry) = (Vec::new(), Vec::new(), Vec::new());
     for (k, v) in t.unwrap_or_default() {
         if k == "allow" {
             let Some(t) = v.as_table() else { bail!("features.allow: write a table of feature = [features]") };
             for (f, to) in t {
                 allow.push((f.clone(), strings(&format!("allow.{f}"), to)?));
+            }
+        } else if let Some(t) = v.as_table().filter(|_| k == "entry") {
+            // A list is a feature that happens to be named `entry`.
+            for (f, files) in t {
+                entry.push((f.clone(), strings(&format!("entry.{f}"), files)?));
             }
         } else {
             features.push((k.clone(), strings(&k, &v)?));
@@ -143,7 +152,10 @@ fn features_of(t: Option<toml::Table>) -> Result<(Vec<(String, Vec<String>)>, Ve
             }
         }
     }
-    Ok((features, allow))
+    if let Some((n, _)) = entry.iter().find(|(n, _)| !names.contains(&n)) {
+        bail!("features.entry: {n} is not a feature");
+    }
+    Ok((features, allow, entry))
 }
 
 pub const DEFAULT_IGNORE: [&str; 7] = [
@@ -259,7 +271,7 @@ impl Config {
         aliases.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
         packages.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
 
-        let (features, allow) = features_of(fc.features)?;
+        let (features, allow, entry) = features_of(fc.features)?;
         let surfaces = crate::surfaces::Rules::from_file(fc.surfaces)?;
         let system = fc.system.map(crate::system::System::from_file).transpose()?;
         let refresh = crate::refresh::from_file(fc.refresh)?;
@@ -291,6 +303,7 @@ impl Config {
             app: join("").trim_end_matches('/').to_string(),
             features,
             allow,
+            entry,
             tests: false,
             surfaces,
             system,

@@ -293,3 +293,106 @@ fn edge_function_calls_are_not_import_cycles() {
     assert_eq!((value("one", "two"), value("two", "one")), (Some(1.into()), Some(1.into())), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A small shop: `orders` may use `cart`, whose entry is its index.
+fn shop(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-arch-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    put(&dir, "package.json", r#"{"name":"example","dependencies":{"expo-router":"*"}}"#);
+    put(&dir, "app/index.tsx", "import { list } from '../features/orders/list';\nexport default function Home() { list(); return null }\n");
+    put(&dir, "features/cart/index.ts", "export * from './total';\nexport { Sheet } from './Sheet';\n");
+    put(&dir, "features/cart/total.ts", "import { withTax } from './internal/tax';\nexport const cartTotal = () => withTax(1);\n");
+    put(&dir, "features/cart/Sheet.tsx", "export const Sheet = () => null;\n");
+    put(&dir, "features/cart/internal/tax.ts", "export const withTax = (n: number) => n * 2;\nexport type Rate = number;\n");
+    put(&dir, "features/orders/list.ts", "import { cartTotal } from '../cart';\nexport const list = () => cartTotal();\n");
+    put(
+        &dir,
+        "waterline.toml",
+        "sources = [\"app\", \"features\"]\n[features]\ncart = [\"features/cart/\"]\norders = [\"features/orders/\"]\n\
+         [features.allow]\norders = [\"cart\"]\n[features.entry]\ncart = [\"features/cart/index.ts\"]\n",
+    );
+    dir
+}
+
+fn put(dir: &std::path::Path, f: &str, t: &str) {
+    std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+    std::fs::write(dir.join(f), t).unwrap();
+}
+
+fn bypasses(v: &serde_json::Value) -> Vec<String> {
+    let list = v["entry_bypasses"].as_array().unwrap_or_else(|| panic!("{v}"));
+    list.iter().map(|b| format!("{} > {}", b["edge"]["from"].as_str().unwrap(), b["edge"]["to"].as_str().unwrap())).collect()
+}
+
+#[test]
+fn imports_around_an_entry_file_are_listed() {
+    let dir = shop("entry");
+    let found = |text: &str| {
+        put(&dir, "features/orders/list.ts", text);
+        let (v, code) = run_in(&dir, &["--architecture"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["entry_bypass_count"].as_u64().unwrap() as usize, bypasses(&v).len());
+        bypasses(&v)
+    };
+    let none: [&str; 0] = [];
+    // Through the entry, however it is written: by name, as a namespace (whose edges go behind `export *`), lazily.
+    assert_eq!(found("import { cartTotal } from '../cart';\nexport const list = () => cartTotal();\n"), none);
+    assert_eq!(found("import * as cart from '../cart';\nexport const list = () => cart.cartTotal();\n"), none);
+    assert_eq!(found("export const list = () => import('../cart').then((m) => m.cartTotal());\n"), none);
+    assert_eq!(found("export * from '../cart';\nexport const list = () => 1;\n"), none);
+    // Around it.
+    let tax = ["features/orders/list.ts:list > features/cart/internal/tax.ts:withTax"];
+    assert_eq!(found("import { withTax } from '../cart/internal/tax';\nexport const list = () => withTax(1);\n"), tax);
+    assert_eq!(found("export const list = () => import('../cart/internal/tax').then((m) => m.withTax(1));\n"), tax);
+    let rate = found("import type { Rate } from '../cart/internal/tax';\nexport const list = (r: Rate) => r;\n");
+    assert_eq!(rate, ["features/orders/list.ts:list > features/cart/internal/tax.ts:Rate"]);
+    // No declaration makes these: the files are named.
+    let files = ["features/orders/list.ts > features/cart/internal/tax.ts"];
+    assert_eq!(found("import '../cart/internal/tax';\nexport const list = () => 1;\n"), files);
+    assert_eq!(found("export * from '../cart/internal/tax';\nexport const list = () => 1;\n").len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_entry_covers_its_platform_twins_and_must_belong_to_the_feature() {
+    let dir = shop("entry-twins");
+    let toml = std::fs::read_to_string(dir.join("waterline.toml")).unwrap();
+    put(&dir, "features/cart/Sheet.ios.tsx", "export const Sheet = () => null;\n");
+    put(&dir, "features/orders/list.ts", "import { Sheet } from '../cart/Sheet';\nexport const list = () => Sheet();\n");
+    let (v, _) = run_in(&dir, &["--architecture"]);
+    assert_eq!(v["entry_bypass_count"], 2, "{v}");
+    put(&dir, "waterline.toml", &toml.replace("cart/index.ts\"", "cart/index.ts\", \"features/cart/Sheet.tsx\""));
+    let (v, _) = run_in(&dir, &["--architecture"]);
+    assert_eq!(v["entry_bypass_count"], 0, "{v}");
+    // An entry that is not a file of the feature, and one for no feature.
+    put(&dir, "waterline.toml", &toml.replace("features/cart/index.ts", "features/orders/list.ts"));
+    let (v, code) = run_in(&dir, &["--architecture"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("not a source file of the feature: cart"), "{v}");
+    put(&dir, "waterline.toml", &format!("{toml}gone = [\"features/gone.ts\"]\n"));
+    let (v, _) = run_in(&dir, &["--architecture"]);
+    assert!(v["error"].as_str().unwrap().contains("features.entry: gone is not a feature"), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn diff_and_the_commit_hook_name_only_new_imports_around_an_entry() {
+    let dir = shop("entry-diff");
+    let around = "import { withTax } from '../cart/internal/tax';\n";
+    put(&dir, "features/orders/old.ts", &format!("{around}export const old = () => withTax(1);\n"));
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    let (v, _) = run_in(&dir, &["--architecture", "--diff", "main"]);
+    assert_eq!((v["entry_bypass_count"].as_u64(), bypasses(&v).len()), (Some(1), 0), "{v}");
+    put(&dir, "features/orders/list.ts", &format!("{around}export const list = () => withTax(1);\n"));
+    let (v, _) = run_in(&dir, &["--architecture", "--diff", "main"]);
+    assert_eq!(v["entry_bypass_count"], 2);
+    assert_eq!(bypasses(&v), ["features/orders/list.ts:list > features/cart/internal/tax.ts:withTax"]);
+    assert_eq!(v["entry_bypasses"][0]["new"], true);
+    git(&dir, &["checkout", "-qb", "work"]);
+    let said = hook(&dir, "commit", "a");
+    assert!(said.contains("orders -> cart: features/orders/list.ts:list uses features/cart/internal/tax.ts:withTax"), "{said}");
+    assert!(said.contains("not the entry features/cart/index.ts") && !said.contains("old.ts"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
