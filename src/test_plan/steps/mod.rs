@@ -1,6 +1,7 @@
 //! A save in several steps: the steps in the order they run, and what stays saved when a later one fails. It counts the
 //! saves the function makes itself (`read`), and the ones of functions it calls, at most two calls away.
 
+mod after;
 mod out;
 mod read;
 
@@ -42,6 +43,8 @@ pub struct Step {
     pub stays: Vec<(usize, bool)>,
     /// Once per item of a loop: the ones before a failure stay.
     pub looped: bool,
+    /// The loop then goes on with the later items.
+    pub goes_on: Option<after::GoesOn>,
     /// Steps that start at the same time.
     pub together: Vec<usize>,
     pub transaction: bool,
@@ -164,7 +167,7 @@ impl Finder<'_, '_> {
             .collect();
         let mut source = f.steps.clone();
         read::settle(&mut source, &found.iter().map(|(_, s)| !s.is_empty()).collect::<Vec<_>>());
-        for (s, (through, saves)) in source.iter().zip(found) {
+        for (n, (s, (through, saves))) in source.iter().zip(found).enumerate() {
             if saves.is_empty() {
                 at.push(None);
                 continue;
@@ -190,7 +193,7 @@ impl Finder<'_, '_> {
                     None => stays.push((d, sure)),
                 }
             }
-            steps.push(Step { line: s.line, through: through.filter(|_| atomic.is_none()), saves, stays, looped: s.looped, together: Vec::new(), transaction: atomic.is_some(), after_failure: s.handles.is_some(), undone_by: Vec::new() });
+            steps.push(Step { line: s.line, through: through.filter(|_| atomic.is_none()), saves, stays, looped: s.looped, goes_on: f.flow.goes_on(n).filter(|_| s.looped), together: Vec::new(), transaction: atomic.is_some(), after_failure: s.handles.is_some(), undone_by: Vec::new() });
             at.push(Some(i));
         }
         for g in groups.values().filter(|g| g.len() > 1) {

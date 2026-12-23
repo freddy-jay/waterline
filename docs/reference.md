@@ -980,6 +980,10 @@ the next sync may repair it.
 - Both sides of a condition are followed: a save in the `else` does not come after the one in the `if`. `if it ran` means
   that some way to this step skips the other one.
 - A save once per item of a loop is listed even when it is the only one: what was saved for earlier items stays.
+- When such a loop goes on after a failure, the plan says that `the later items are still sent`, with the line that lets
+  it: a `continue`, a check that does not leave the loop, or a `catch` inside it. A result that nothing checks counts for
+  Supabase calls and `fetch`, which give an error back. The test to write is then: the first of two items fails, and the
+  second works. Nothing is said when the source does not show it, as in a `while`, or when a helper gets the error.
 - The saves of a transaction (`db.transaction(...)`, `prisma.$transaction(...)`, `BEGIN` to `COMMIT`) are one step. The ones in a
   `Promise.all` run at the same time: one can fail and the other stay.
 - Code in a `catch`, or under `if (error)`, `if (error?.code === '23505')` and `if (!res.ok)`, runs

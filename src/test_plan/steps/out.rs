@@ -86,7 +86,12 @@ impl Step {
         if !stay.is_empty() {
             let verb = if stay.len() == 1 { "stays" } else { "stay" };
             let undo = if self.undone_by.is_empty() { String::new() } else { format!(", unless {} {} it", lines(steps, self.undone_by.iter().copied()), if self.undone_by.len() == 1 { "undoes" } else { "undo" }) };
-            out.push(format!("if this fails, {} {verb}{undo}", stay.join(" and ")));
+            let on = self.goes_on.map_or(String::new(), |g| match (g.unchecked, g.line) {
+                (true, _) => ", and the later items are still sent, as nothing checks its result".into(),
+                (_, Some(l)) => format!(", and the later items are still sent (:{l})"),
+                _ => ", and the later items are still sent".into(),
+            });
+            out.push(format!("if this fails, {} {verb}{undo}{on}", stay.join(" and ")));
         }
         if !self.together.is_empty() {
             // Two on one line are told apart by what they do.
@@ -140,6 +145,7 @@ impl Saves {
                         })).collect::<Vec<_>>(),
                         "stays": t.stays.iter().map(|&(i, sure)| json!({ "line": s.steps[i].line, "sure": sure })).collect::<Vec<_>>(),
                         "looped": t.looped,
+                        "goes_on": t.goes_on.map(|g| json!({ "line": g.line, "unchecked": g.unchecked })),
                         "together": t.together.iter().map(|&i| s.steps[i].line).collect::<Vec<_>>(),
                         "transaction": t.transaction,
                         "after_failure": t.after_failure,

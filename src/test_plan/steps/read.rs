@@ -12,6 +12,7 @@ use oxc_parser::Parser;
 use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SourceType, Span};
 
+use super::after::{Flow, names_in, names_set};
 use crate::parse::static_string;
 use crate::test_plan::paths::Lines;
 use crate::test_plan::saves::{How, chain, how, writes_sql};
@@ -57,6 +58,8 @@ pub struct Function {
     /// It stands inside another function.
     pub nested: bool,
     pub steps: Vec<Step>,
+    /// Which loops go on after a step failed.
+    pub flow: Flow,
 }
 
 /// Decides which steps failed, now that it is known which of them save: the last one before the condition that does, and
@@ -105,6 +108,7 @@ struct Frame {
     transaction: Option<u32>,
     failing: Vec<Vec<usize>>,
     catches: usize,
+    flow: Flow,
 }
 
 struct Reader<'n> {
@@ -352,6 +356,35 @@ fn waited(e: &Expression) -> Option<u32> {
     matches!(e.get_inner_expression(), Expression::CallExpression(_)).then(|| e.get_inner_expression().span().end)
 }
 
+/// Whether a call gives its error back and does not throw it: a Supabase query, or an answer of `fetch`.
+fn gives_error(e: &Expression) -> bool {
+    let e = match e.get_inner_expression() {
+        Expression::AwaitExpression(a) => a.argument.get_inner_expression(),
+        e => e,
+    };
+    let Expression::CallExpression(c) = e else { return false };
+    let names = callee(c);
+    let has = |n: &str| names.iter().any(|x| x == n);
+    names == ["fetch"] || (["from", "rpc", "functions"].iter().any(|n| has(n)) && !["then", "catch", "finally", "throwOnError"].iter().any(|n| has(n)))
+}
+
+/// The body of an arrow function that is one expression.
+fn gives<'a, 'b>(e: &'b Expression<'a>) -> Option<&'b Expression<'a>> {
+    match e.get_inner_expression() {
+        Expression::ArrowFunctionExpression(f) => f.body.as_expression(),
+        _ => None,
+    }
+}
+
+/// Whether a callback that runs for each item only starts its save: a failure then stops no other item.
+fn only_starts(e: &Expression) -> bool {
+    match e.get_inner_expression() {
+        Expression::ArrowFunctionExpression(f) if f.r#async => true,
+        Expression::FunctionExpression(f) => f.r#async,
+        _ => gives(e).is_some_and(gives_error),
+    }
+}
+
 fn repeats(name: &str) -> bool {
     matches!(name, "forEach" | "map" | "flatMap" | "filter" | "reduce" | "some" | "every" | "each")
 }
@@ -373,6 +406,25 @@ impl Reader<'_> {
         let done = state.clone();
         state.insert(f.steps.len(), true);
         f.steps.push(Step { act, line, done, looped: f.loops > 0, together: None, transaction: f.transaction, handles: f.failing.last().cloned(), caught: f.catches > 0 });
+        f.flow.step();
+    }
+
+    /// The steps whose result the code read since `from` gives: the last one, with those started together with it.
+    fn result(&self, from: usize) -> Vec<usize> {
+        let steps = &self.frame.steps;
+        let Some(last) = steps.len().checked_sub(1).filter(|&l| l >= from) else { return Vec::new() };
+        (from..=last).filter(|&i| i == last || (steps[i].together.is_some() && steps[i].together == steps[last].together)).collect()
+    }
+
+    /// The steps the value of `e` comes from, with those read since `from` in it. Empty for another call, None when
+    /// nothing is known of it.
+    fn origin(&self, e: &Expression, from: usize) -> Option<Vec<usize>> {
+        let own = self.result(from);
+        if !own.is_empty() {
+            return Some(own);
+        }
+        let call = matches!(e.get_inner_expression(), Expression::AwaitExpression(_) | Expression::CallExpression(_));
+        self.frame.flow.origin(&names_in(e)).or(call.then(Vec::new))
     }
 
     /// A function of its own.
@@ -383,18 +435,20 @@ impl Reader<'_> {
         self.depth -= 1;
         let f = std::mem::replace(&mut self.frame, outer);
         let lines = (self.line(span.start), self.line(span.end));
-        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps });
+        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow });
     }
 
     /// A callback that is run where it stands: its `return` ends the callback alone.
     fn inline<'a>(&mut self, e: &Expression<'a>) {
         let before = self.frame.state.clone();
         self.frame.returns.push(None);
+        self.frame.flow.enter_callback();
         match e.get_inner_expression() {
             Expression::ArrowFunctionExpression(f) => walk::walk_arrow_function_expression(self, f),
             Expression::FunctionExpression(f) => walk::walk_function(self, f, ScopeFlags::Function),
             _ => {}
         }
+        self.frame.flow.leave();
         let back = self.frame.returns.pop().flatten();
         let end = self.frame.state.take();
         // One that always throws ends the way here, but the code after it is still read.
@@ -421,7 +475,11 @@ impl Reader<'_> {
         self.way(|r| if done.is_empty() { body(r) } else { r.after_failure(done, body) })
     }
 
-    fn repeat(&mut self, counts: bool, body: impl FnOnce(&mut Self)) {
+    /// `items`: it goes through items one by one, or, with `together`, starts them all. `counts` alone: a `while`.
+    fn repeat(&mut self, counts: bool, items: bool, together: bool, body: impl FnOnce(&mut Self)) {
+        let id = self.id();
+        // A transaction around the loop takes back every item.
+        self.frame.flow.enter_loop(id, items && self.frame.transaction.is_none(), together);
         self.frame.loops += usize::from(counts);
         self.frame.breaks.push(None);
         self.frame.continues.push(None);
@@ -433,6 +491,7 @@ impl Reader<'_> {
         // A loop over nothing is left out: what it saves is taken as done after it.
         self.frame.state = merge(merge(end, next), left).or(before);
         self.frame.loops -= usize::from(counts);
+        self.frame.flow.leave();
     }
 
     /// Whether the call is one this reader follows: a function of the file, or one it uses.
@@ -459,8 +518,31 @@ impl Reader<'_> {
 impl<'a> Visit<'a> for Reader<'_> {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         self.name = it.id.get_binding_identifier().filter(|_| it.init.as_ref().is_some_and(holds_function)).map(|i| i.name.to_string());
+        let from = self.frame.steps.len();
         walk::walk_variable_declarator(self, it);
         self.name = None;
+        if let Some(e) = it.init.as_ref().filter(|_| self.frame.flow.in_loop()) {
+            let of = self.origin(e, from);
+            it.id.get_binding_identifiers().iter().for_each(|b| self.frame.flow.holds(&b.name, of.as_deref(), false));
+        }
+    }
+
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        let from = self.frame.steps.len();
+        walk::walk_assignment_expression(self, it);
+        if self.frame.flow.in_loop() {
+            let of = self.origin(&it.right, from);
+            names_set(&it.left).iter().for_each(|n| self.frame.flow.holds(n, of.as_deref(), true));
+        }
+    }
+
+    fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        let from = self.frame.steps.len();
+        walk::walk_expression_statement(self, it);
+        let last = self.frame.steps.len().wrapping_sub(1);
+        if self.frame.steps.len() > from && matches!(self.frame.steps[last].act, Act::Save(_)) && gives_error(&it.expression) {
+            self.frame.flow.unchecked(last);
+        }
     }
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
@@ -488,15 +570,28 @@ impl<'a> Visit<'a> for Reader<'_> {
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        let from = self.frame.steps.len();
         self.visit_expression(&it.test);
         let fails = fails(&it.test, &self.errors);
+        let of = fails.filter(|_| self.frame.flow.in_loop()).and_then(|_| self.origin(&it.test, from));
+        let start = self.frame.flow.mark();
         let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).collect();
         let yes = self.side(fails == Some(true), |r| r.visit_statement(&it.consequent));
+        let line = self.line(it.span.start);
+        if let Some(of) = of.clone().filter(|_| fails == Some(true)) {
+            self.frame.flow.check(of, Some(start), line, yes.is_some());
+        }
+        let start = self.frame.flow.mark();
         let no = self.side(fails == Some(false), |r| {
             if let Some(s) = &it.alternate {
                 r.visit_statement(s);
             }
         });
+        if let Some(of) = of.filter(|_| fails == Some(false)) {
+            // After `if (!error) continue;` the rest of the block is what runs after the failure.
+            let apart = it.alternate.is_some() || yes.is_some();
+            self.frame.flow.check(of, apart.then_some(start), line, no.is_some());
+        }
         // `if (!error) return;`: the rest of the block runs after a failure.
         if fails == Some(false) && yes.is_none() && !done.is_empty() {
             self.frame.failing.push(done);
@@ -527,12 +622,14 @@ impl<'a> Visit<'a> for Reader<'_> {
         self.visit_expression(&it.discriminant);
         let before = self.frame.state.clone();
         self.frame.breaks.push(None);
+        self.frame.flow.enter_switch();
         let mut through: State = None;
         for c in &it.cases {
             self.frame.state = merge(before.clone(), through.take());
             c.consequent.iter().for_each(|s| self.visit_statement(s));
             through = self.frame.state.take();
         }
+        self.frame.flow.leave();
         let left = self.frame.breaks.pop().flatten();
         let none = if it.cases.iter().any(|c| c.test.is_none()) { None } else { before };
         self.frame.state = merge(merge(through, left), none);
@@ -541,7 +638,14 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_try_statement(&mut self, it: &TryStatement<'a>) {
         let before = self.frame.state.clone();
         let from = self.frame.steps.len();
+        let id = self.id();
+        if it.handler.is_some() {
+            self.frame.flow.enter_try(id);
+        }
         self.visit_block_statement(&it.block);
+        if it.handler.is_some() {
+            self.frame.flow.leave();
+        }
         let end = self.frame.state.take();
         // Anything in the block may be done when it stops.
         let tried: Vec<usize> = (from..self.frame.steps.len()).collect();
@@ -553,8 +657,11 @@ impl<'a> Visit<'a> for Reader<'_> {
         if let Some(h) = &it.handler {
             self.frame.state = stopped.clone();
             self.frame.catches += 1;
+            let start = self.frame.flow.mark();
             self.after_failure(tried, |r| r.visit_block_statement(&h.body));
             self.frame.catches -= 1;
+            let line = self.line(h.span.start);
+            self.frame.flow.handler(id, start, line, self.frame.state.is_some());
             after = merge(end, self.frame.state.take());
         }
         self.frame.state = after.clone();
@@ -580,26 +687,27 @@ impl<'a> Visit<'a> for Reader<'_> {
             }
             names.iter().any(|n| ["attempt", "retr", "tries"].iter().any(|w| n.to_ascii_lowercase().contains(w)))
         };
-        self.repeat(it.test.as_ref().is_some_and(|t| !tries(t)), |r| r.visit_statement(&it.body));
+        let items = it.test.as_ref().is_some_and(|t| !tries(t));
+        self.repeat(items, items, false, |r| r.visit_statement(&it.body));
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
         self.visit_expression(&it.right);
-        self.repeat(true, |r| r.visit_statement(&it.body));
+        self.repeat(true, true, false, |r| r.visit_statement(&it.body));
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
         self.visit_expression(&it.right);
-        self.repeat(true, |r| r.visit_statement(&it.body));
+        self.repeat(true, true, false, |r| r.visit_statement(&it.body));
     }
 
     fn visit_while_statement(&mut self, it: &WhileStatement<'a>) {
         self.visit_expression(&it.test);
-        self.repeat(!matches!(it.test, Expression::BooleanLiteral(_)), |r| r.visit_statement(&it.body));
+        self.repeat(!matches!(it.test, Expression::BooleanLiteral(_)), false, false, |r| r.visit_statement(&it.body));
     }
 
     fn visit_do_while_statement(&mut self, it: &DoWhileStatement<'a>) {
-        self.repeat(true, |r| r.visit_statement(&it.body));
+        self.repeat(true, false, false, |r| r.visit_statement(&it.body));
         self.visit_expression(&it.test);
     }
 
@@ -611,6 +719,7 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         self.waited.extend(it.argument.as_ref().and_then(waited));
         walk::walk_return_statement(self, it);
+        self.frame.flow.returns();
         let state = self.frame.state.take();
         if let Some(back) = self.frame.returns.last_mut() {
             *back = merge(back.take(), state);
@@ -619,17 +728,21 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_throw_statement(&mut self, it: &ThrowStatement<'a>) {
         walk::walk_throw_statement(self, it);
+        self.frame.flow.throws();
         self.frame.state = None;
     }
 
-    fn visit_break_statement(&mut self, _: &BreakStatement<'a>) {
+    fn visit_break_statement(&mut self, it: &BreakStatement<'a>) {
+        self.frame.flow.breaks(it.label.is_some());
         let state = self.frame.state.take();
         if let Some(b) = self.frame.breaks.last_mut() {
             *b = merge(b.take(), state);
         }
     }
 
-    fn visit_continue_statement(&mut self, _: &ContinueStatement<'a>) {
+    fn visit_continue_statement(&mut self, it: &ContinueStatement<'a>) {
+        let line = self.line(it.span.start);
+        self.frame.flow.continues(line, it.label.is_some());
         let state = self.frame.state.take();
         if let Some(c) = self.frame.continues.last_mut() {
             *c = merge(c.take(), state);
@@ -668,12 +781,15 @@ impl<'a> Visit<'a> for Reader<'_> {
             if !is_function(a) {
                 self.visit_expression(a);
             } else if repeats(last) {
-                self.repeat(true, |r| r.inline(a));
+                self.repeat(true, true, last != "reduce" && only_starts(a), |r| r.inline(a));
             } else if !now {
                 self.visit_expression(a);
             } else if (last == "catch" && i == 0) || (last == "then" && i == 1) {
                 // What the call before it saved, or did not.
+                let (of, start) = (self.result(from), self.frame.flow.mark());
                 let end = self.side(true, |r| r.inline(a));
+                let line = self.line(a.span().start);
+                self.frame.flow.check(of, Some(start), line, true);
                 self.frame.state = merge(self.frame.state.take(), end);
             } else {
                 self.inline(a);
@@ -682,7 +798,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         // rows.forEach(saveRow)
         if repeats(last) && let Some(Expression::Identifier(f)) = args().next().map(|a| a.get_inner_expression()) {
             if let Some(name) = self.follows(&[f.name.to_string()]) {
-                self.repeat(true, |r| r.step(it.span.start, Act::Call(name)));
+                self.repeat(true, true, false, |r| r.step(it.span.start, Act::Call(name)));
             }
         }
         if atomic {
@@ -819,6 +935,78 @@ mod tests {
         assert_eq!(steps("await db.transaction(async (tx) => {\nawait tx.insert(a);\nawait tx.update(b);\n});\nawait db.insert(c);"), ["2 insert a atomic", "3 update b after 2 atomic", "5 insert c after 2,3"]);
         assert_eq!(steps("await c.query('BEGIN');\nawait c.query('insert into a values (1)');\nawait c.query('update b set x = 1');\nawait c.query('COMMIT');"), ["2 insert a atomic", "3 update b after 2 atomic"]);
         assert_eq!(steps("await prisma.$transaction([\nprisma.order.create(x),\nprisma.stock.updateMany(y),\n]);"), ["2 create order atomic", "3 update stock after 2 atomic"]);
+    }
+
+    /// Whether the loop goes on after each step failed: the line that lets it, `?` for a result nobody checks, or no.
+    fn goes_on(body: &str) -> Vec<String> {
+        let known = HashSet::from(["takeStock".to_string()]);
+        let all = read("a.ts", &format!("async function f() {{\n{body}\n}}\n"), &known);
+        let f = all.into_iter().find(|f| f.name.as_deref() == Some("f")).unwrap();
+        let say = |i| match f.flow.goes_on(i) {
+            None => "no".to_string(),
+            Some(g) if g.unchecked => "?".into(),
+            Some(g) => g.line.map_or("yes".into(), |l| (l - 1).to_string()),
+        };
+        (0..f.steps.len()).map(say).collect()
+    }
+
+    #[test]
+    fn a_loop_goes_on_after_a_failure() {
+        let each = |body: &str| goes_on(&format!("for (const r of rows) {{\n{body}\n}}"));
+        let first = "const { error } = await db.rpc('move', { r });";
+        for (rest, want) in [
+            ("if (error) continue;", "3"),
+            ("if (error || !r) {\nlog(error);\ncontinue;\n}\ndone(r);", "5"),
+            ("if (error) log(error);\nelse done(r);", "3"),
+            ("if (!error) done(r);", "3"),
+            ("if (!error) {\ndone(r);\n} else {\nfailed.push(r);\n}", "3"),
+            ("switch (error?.code) { case '1': break; }\nif (error) continue;", "4"),
+            ("if (error) throw error;", "no"),
+            ("if (error) return;", "no"),
+            ("if (error) break;", "no"),
+            ("if (error?.code === '1') continue;\nif (error) throw error;", "no"),
+            ("if (error) log(error);\nif (stop) break;", "no"),
+            ("if (!error) continue;\nthrow error;", "no"),
+            // Not known what it does with the error.
+            ("check(error);", "no"),
+        ] {
+            assert_eq!(each(&format!("{first}\n{rest}")), [want], "{rest}");
+        }
+        // The error of a read, and of another save.
+        assert_eq!(each("await prisma.a.create(r);\nconst { error } = await db.from('b').select('*');\nif (error) continue;"), ["no"]);
+        assert_eq!(each(&format!("{first}\nif (error) log(error);\nconst {{ error: e2 }} = {B}\nif (e2) throw e2;")), ["3", "no"]);
+        // Nobody looks at the result. Other clients throw.
+        for (call, want) in [(A, "?"), ("await fetch('/a', { method: 'POST' });", "?"), ("await db.from('a').insert(r).throwOnError();", "no"), ("await prisma.a.create(r);", "no"), ("await takeStock(r);", "no"), ("check(await db.from('a').insert(r));", "no"), ("await withLock(() => db.from('a').insert(r));", "no")] {
+            assert_eq!(each(call), [want], "{call}");
+        }
+    }
+
+    #[test]
+    fn a_loop_goes_on_after_a_catch() {
+        let each = |body: &str| goes_on(&format!("for (const r of rows) {{\n{body}\n}}"));
+        assert_eq!(each("try {\nawait takeStock(r);\n} catch (e) {\nlog(e);\n}"), ["4"]);
+        assert_eq!(each("try {\nconst { error } = await db.rpc('move', { r });\nif (error) throw error;\n} catch {\ncontinue;\n}"), ["6"]);
+        assert_eq!(each("try {\nawait takeStock(r);\n} catch (e) {\nthrow e;\n}"), ["no"]);
+        assert_eq!(each("try {\nawait takeStock(r);\n} catch (e) {\nif (old(e)) continue;\nbreak;\n}"), ["no"]);
+        assert_eq!(each("let failed = false;\ntry {\nawait takeStock(r);\n} catch {\nfailed = true;\n}\nif (failed) break;"), ["no"]);
+        assert_eq!(each("try {\nawait takeStock(r);\n} finally {\nlog(r);\n}"), ["no"]);
+        assert_eq!(each("await takeStock(r).catch(() => {});"), ["2"]);
+        assert_eq!(each("await takeStock(r).catch((e) => { throw e; });"), ["no"]);
+        // Around the loop, it stops.
+        assert_eq!(goes_on("try {\nfor (const r of rows) await takeStock(r);\n} catch {}"), ["no"]);
+        assert_eq!(each("for (const x of r) {\nif (await takeStock(x)) break;\n}\nawait db.from('a').insert(r);"), ["no", "?"]);
+    }
+
+    #[test]
+    fn items_started_together_and_loops_over_no_items() {
+        assert_eq!(goes_on("await Promise.all(rows.map(async (r) => {\nawait takeStock(r);\n}));"), ["yes"]);
+        assert_eq!(goes_on("await Promise.all(rows.map((r) => db.from('a').insert(r)));"), ["yes"]);
+        assert_eq!(goes_on("rows.forEach((r) => { db.runSync('insert into a values (1)'); });"), ["no"]);
+        // The same item again, a transaction, no loop.
+        assert_eq!(goes_on(&format!("while (n < 3) {{\n{A}\n}}")), ["no"]);
+        assert_eq!(goes_on(&format!("for (const r of rows) {{\nfor (let attempt = 0; attempt < 3; attempt++) {{\n{A}\n}}\n}}")), ["no"]);
+        assert_eq!(goes_on("await db.transaction(async (tx) => {\nfor (const r of rows) {\ntry {\nawait tx.insert(a);\n} catch {}\n}\n});"), ["no"]);
+        assert_eq!(goes_on(A), ["no"]);
     }
 
     #[test]
