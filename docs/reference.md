@@ -632,7 +632,8 @@ change reaches, `--tests` and `--impact` suggest it apart, and never count it wi
 ```
 
 - **inferred**: the spec holds `goto("/session")`, and that URL opens a screen that draws the change on web. A
-  full URL counts only on this machine (`http://localhost:3000/session`). The URL and its line are the evidence.
+  full URL counts only on this machine (`http://localhost:3000/session`), and at the port of `baseURL` when the config
+  gives one (see [below](#a-second-website-in-the-same-specs)). The URL and its line are the evidence.
   A spec that arrives by a click or a redirect counts when it checks the address, and the line says
   ``checks the address /\/cart$/ at line 5`` (see [below](#pages-a-spec-reaches-by-a-click)).
 - **configured**: `waterline.toml` maps the spec to a route or journey the change reaches. Use it for a spec that arrives
@@ -685,10 +686,24 @@ When no spec is seen to open a page, `--test-plan` adds the checks that may be o
 ```text
   No spec, flow or manual check found that opens 1 of 2 screens: /orders
     a click may: e2e/orders.spec.ts:5 checks the address /\/orders/, which fits /orders, /orders/[id]
-    a click may: 1 address check not read, at e2e/help.spec.ts:9
+    1 address check could not be read: e2e/help.spec.ts:9
 ```
 
 A function, a variable or an expression with alternatives (`/cart|orders/`) is not read.
+
+#### A second website in the same specs
+
+One Playwright setup can test the app and, say, its docs site on another port. A `goto` or an address check whose URL starts
+with another origin than the config's `baseURL` is left out. The origin can be a constant at the top of the spec, and a
+value from the environment counts as its fallback, in the spec and in the config:
+
+```ts
+const DOCS = `http://127.0.0.1:${process.env.DOCS_PORT ?? 4001}`;   // baseURL is on port 4000
+await expect(page).toHaveURL(`${DOCS}${prefix}/help`);              // not a page of the app
+```
+
+A constant that holds the `baseURL` itself is the app's. When the `baseURL` is not in the config, or can't be read, nothing is
+left out for its port.
 
 ## Plan the tests
 

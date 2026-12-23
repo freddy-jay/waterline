@@ -13,9 +13,11 @@
 mod address;
 mod read;
 mod run;
+mod site;
 mod skips;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -253,7 +255,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
         if !exists || (s.routes.is_empty() && s.journeys.is_empty()) {
             continue;
         }
-        s.skips = std::fs::read_to_string(rep.cfg.root.join(&m.spec)).map(|t| read::spec(&m.spec, &t).skips).unwrap_or_default();
+        s.skips = std::fs::read_to_string(rep.cfg.root.join(&m.spec)).map(|t| read::spec(&m.spec, &t, None).skips).unwrap_or_default();
         if !skipped(&s.skips) {
             reached.extend(walks.into_iter().filter(|i| screens.contains_key(i)));
         }
@@ -269,14 +271,25 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
         files.extend(read::discover(rep.cfg));
         files.sort();
         files.dedup();
-        let visits: Vec<(String, read::Spec)> = files
+        let texts: Vec<(String, String)> = files
             .into_par_iter()
             .filter_map(|f| {
                 let text = std::fs::read_to_string(rep.cfg.root.join(&f)).ok()?;
                 if !["goto", "toHaveURL", "waitForURL"].iter().any(|w| text.contains(w)) {
                     return None;
                 }
-                let s = read::spec(&f, &text);
+                Some((f, text))
+            })
+            .collect();
+        let dir = |f: &str| Path::new(f).parent().unwrap_or(Path::new("")).to_path_buf();
+        let mut apps: HashMap<PathBuf, Option<site::App>> = HashMap::new();
+        for (f, _) in &texts {
+            apps.entry(dir(f)).or_insert_with_key(|d| read::app_of(&rep.cfg.root, d));
+        }
+        let visits: Vec<(String, read::Spec)> = texts
+            .into_par_iter()
+            .filter_map(|(f, text)| {
+                let s = read::spec(&f, &text, apps[&dir(&f)].as_ref());
                 (!s.gotos.is_empty() || !s.checks.is_empty()).then_some((f, s))
             })
             .collect();
