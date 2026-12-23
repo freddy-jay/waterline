@@ -56,6 +56,20 @@ pub struct Move {
     pub via: &'static str,
     pub to: Target,
     pub trigger: Option<Trigger>,
+    /// For a component drawn only while it is shown: the elements around the control, and itself. One that is the same popup is open
+    /// already when the control can be pressed (a sheet with a button that changes its page).
+    pub inside: Vec<Element>,
+}
+
+/// An element: its name and its title.
+pub type Element = (String, Option<String>);
+
+/// A component shown by state.
+struct Show {
+    of: Element,
+    when: Cond,
+    /// Drawn only while the condition holds (`{open && <A />}`), not told to show itself (`<A visible={open} />`).
+    mounts: bool,
 }
 
 /// A move of a graph node, its link resolved: the screens a `Link` or a `Returned` target opens. No `Made` is left.
@@ -94,8 +108,16 @@ pub(crate) const LABELS: [&str; 6] = ["label", "title", "accessibilityLabel", "a
 /// Calls that hold a string but open nothing.
 const SKIP: [&str; 4] = ["t", "require", "i18n.t", "import"];
 
-/// An element with a handler: its position, the control, and what the handler does.
-type Handler = (u32, Trigger, Vec<(u32, Act)>);
+/// An element with a handler.
+#[derive(Clone)]
+struct Handler {
+    pos: u32,
+    trigger: Trigger,
+    /// What the handler does.
+    acts: Vec<(u32, Act)>,
+    /// The elements around it and itself, outermost first.
+    inside: Vec<Element>,
+}
 /// An object with a handler: its label, and what the handler does.
 type Item = (Option<Label>, Vec<(u32, Act)>);
 
@@ -113,19 +135,21 @@ pub struct Triggers {
     states: HashMap<String, String>,
     /// The router's methods taken out by name: `const { push, replace: swap } = useRouter()`.
     methods: HashMap<String, String>,
-    /// Elements with a handler: (position, trigger, what the handler does).
+    /// Elements with a handler.
     handlers: Vec<Handler>,
     /// Objects with an `on...` property, by position: the label, and what the handlers do.
     objects: HashMap<u32, Item>,
     /// What each `const` holds that may be, or name, such objects.
     consts: Locals<Vec<Held>>,
-    /// What each element is passed: (position, element, objects and names).
-    passed: Vec<(u32, String, Vec<Held>)>,
+    /// What each element is passed: (position, the elements around it and itself, objects and names).
+    passed: Vec<(u32, Vec<Element>, Vec<Held>)>,
+    /// The elements around the code being read, outermost first.
+    around: Vec<Element>,
     scope: Scope,
     /// Conditions given a name first: `const show = open && !busy`.
     conds: HashMap<String, Cond>,
-    /// Components shown by state: (component name, its title, condition).
-    shows: Vec<(String, Option<String>, Cond)>,
+    /// Components shown by state.
+    shows: Vec<Show>,
     /// Navigations whose receiver does not look like a router (`parts.push('/')`): a `/` there is a separator.
     unsure: HashSet<u32>,
     /// Every navigation and call, to keep the ones no handler makes.
@@ -396,7 +420,7 @@ fn value_of(e: Option<&Expression>) -> Value {
 }
 
 /// The name and the title of an element.
-fn jsx_name(e: &Expression, titles: &Titles) -> Option<(String, Option<String>)> {
+fn jsx_name(e: &Expression, titles: &Titles) -> Option<Element> {
     match e.without_parentheses() {
         Expression::JSXElement(el) => Some((element_name(&el.opening_element.name)?, titles.element(&el.opening_element))),
         _ => None,
@@ -414,7 +438,7 @@ fn is_setter(name: &str) -> bool {
 }
 
 /// The element a statement returns: `return <A />`, or a block that ends so.
-fn returned_element(st: &Statement, titles: &Titles) -> Option<(String, Option<String>)> {
+fn returned_element(st: &Statement, titles: &Titles) -> Option<Element> {
     match st {
         Statement::ReturnStatement(r) => jsx_name(r.argument.as_ref()?, titles),
         Statement::BlockStatement(b) => returned_element(b.body.last()?, titles),
@@ -511,9 +535,9 @@ impl Triggers {
     }
 
     /// The components that a value given to a setter shows.
-    fn shown_by(&self, setter: &str, v: &Value) -> Vec<(&'static str, Target)> {
-        let shows = self.shows.iter().filter(|(_, _, c)| {
-            let mut c = c;
+    fn shown_by(&self, setter: &str, v: &Value) -> Vec<&Show> {
+        let shows = self.shows.iter().filter(|s| {
+            let mut c = &s.when;
             // `const show = open && !busy`: what it is made of, a few names deep.
             for _ in 0..4 {
                 let (var, want) = match c {
@@ -530,7 +554,7 @@ impl Triggers {
             }
             false
         });
-        shows.map(|(name, title, _)| ("opens", Target::Component(name.clone(), title.clone()))).collect()
+        shows.collect()
     }
 
     fn hold(&mut self, at: u32, fields: Vec<(String, &Expression)>) {
@@ -568,14 +592,20 @@ impl Triggers {
     /// The objects with a handler that an element is passed, each a control of that element.
     fn item_handlers(&self) -> Vec<Handler> {
         let mut out = Vec::new();
-        for (at, element, held) in &self.passed {
+        for (at, inside, held) in &self.passed {
+            let Some((element, _)) = inside.last() else { continue };
             let mut seen: HashSet<&str> = HashSet::new();
             let mut next: Vec<&Held> = held.iter().collect();
             while let Some(h) = next.pop() {
                 match h {
                     Held::Object(pos) => {
                         if let Some((label, acts)) = self.objects.get(pos) {
-                            out.push((*pos, Trigger { element: element.clone(), label: label.clone() }, acts.clone()));
+                            out.push(Handler {
+                                pos: *pos,
+                                trigger: Trigger { element: element.clone(), label: label.clone() },
+                                acts: acts.clone(),
+                                inside: inside.clone(),
+                            });
                         }
                     }
                     Held::Name(n) if seen.insert(n) => next.extend(self.scope.find(&self.consts, *at, n).into_iter().flatten()),
@@ -591,22 +621,37 @@ impl Triggers {
     pub fn moves(&self) -> Vec<(u32, Move)> {
         let mut out = Vec::new();
         let mut used: HashSet<u32> = HashSet::new();
-        for (pos, trigger, acts) in self.handlers.iter().chain(&self.item_handlers()) {
+        for Handler { pos, trigger, acts, inside } in self.handlers.iter().chain(&self.item_handlers()) {
             let mut flat = Vec::new();
             self.flatten(acts, &mut HashSet::new(), &mut flat);
             for (at, a) in flat {
+                let mut shown = |setter: &str, v: &Value| {
+                    for s in self.shown_by(setter, v) {
+                        used.insert(at);
+                        let (name, title) = s.of.clone();
+                        let inside = if s.mounts { inside.clone() } else { vec![] };
+                        out.push((*pos, Move { via: "opens", to: Target::Component(name, title), trigger: Some(trigger.clone()), inside }));
+                    }
+                };
                 let to = match a {
                     Act::Nav(via, to) => self.arrive(at, to).into_iter().map(|to| (via, to)).collect(),
                     Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
                     // `onSelect={setItem}`: the setter itself is the handler, and gets a value.
-                    Act::Fn(name) if self.states.values().any(|s| *s == name) => self.shown_by(&name, &Value::On),
+                    Act::Fn(name) if self.states.values().any(|s| *s == name) => {
+                        shown(&name, &Value::On);
+                        continue;
+                    }
                     Act::Fn(name) => vec![("push", Target::Made(name))],
-                    Act::Set(setter, v) if v != Value::Off => self.shown_by(&setter, &v),
-                    Act::Set(..) => vec![],
+                    Act::Set(setter, v) => {
+                        if v != Value::Off {
+                            shown(&setter, &v);
+                        }
+                        continue;
+                    }
                 };
                 for (via, to) in to {
                     used.insert(at);
-                    out.push((*pos, Move { via, to, trigger: Some(trigger.clone()) }));
+                    out.push((*pos, Move { via, to, trigger: Some(trigger.clone()), inside: vec![] }));
                 }
             }
         }
@@ -619,7 +664,7 @@ impl Triggers {
                 Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
                 _ => continue,
             };
-            out.extend(to.into_iter().map(|(via, to)| (*pos, Move { via, to, trigger: None })));
+            out.extend(to.into_iter().map(|(via, to)| (*pos, Move { via, to, trigger: None, inside: vec![] })));
         }
         out
     }
@@ -791,24 +836,24 @@ impl<'a> Visit<'a> for Triggers {
 
     fn visit_logical_expression(&mut self, it: &LogicalExpression<'a>) {
         if it.operator == LogicalOperator::And
-            && let (Some((name, title)), Some(c)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
+            && let (Some(of), Some(when)) = (jsx_name(&it.right, &self.titles), cond_of(&it.left))
         {
-            self.shows.push((name, title, c));
+            self.shows.push(Show { of, when, mounts: true });
         }
         walk::walk_logical_expression(self, it);
     }
 
     /// `if (open) return <FinishSheet />;`
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
-        if let (Some((name, title)), Some(c)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push((name, title, c));
+        if let (Some(of), Some(when)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
+            self.shows.push(Show { of, when, mounts: true });
         }
         walk::walk_if_statement(self, it);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
-        if let (Some((name, title)), Some(c)) = (jsx_name(&it.consequent, &self.titles), cond_of(&it.test)) {
-            self.shows.push((name, title, c));
+        if let (Some(of), Some(when)) = (jsx_name(&it.consequent, &self.titles), cond_of(&it.test)) {
+            self.shows.push(Show { of, when, mounts: true });
         }
         walk::walk_conditional_expression(self, it);
     }
@@ -816,6 +861,8 @@ impl<'a> Visit<'a> for Triggers {
     fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
         let pos = it.span.start;
         let name = element_name(&it.opening_element.name);
+        let depth = self.around.len();
+        self.around.extend(name.clone().map(|n| (n, self.titles.element(&it.opening_element))));
         let mut acts = Vec::new();
         for item in &it.opening_element.attributes {
             let a = match item {
@@ -849,14 +896,14 @@ impl<'a> Visit<'a> for Triggers {
             }
             if let (Some(n), true, Some(e)) = (&name, SHOW.contains(&an.as_str()), attr_expr(a))
                 && n.starts_with(|c: char| c.is_ascii_uppercase())
-                && let Some(c) = cond_of(e)
+                && let Some(when) = cond_of(e)
             {
-                self.shows.push((n.clone(), self.titles.element(&it.opening_element), c));
+                self.shows.push(Show { of: (n.clone(), self.titles.element(&it.opening_element)), when, mounts: false });
             }
-            if let (Some(n), Some(e)) = (&name, attr_expr(a)) {
+            if let (Some(_), Some(e)) = (&name, attr_expr(a)) {
                 let held = items::held(e);
                 if !held.is_empty() {
-                    self.passed.push((pos, n.clone(), held));
+                    self.passed.push((pos, self.around.clone(), held));
                 }
             }
             self.visit_jsx_attribute_item(item);
@@ -864,11 +911,12 @@ impl<'a> Visit<'a> for Triggers {
         if !acts.is_empty()
             && let Some(element) = name
         {
-            self.handlers.push((pos, Trigger { element, label: label_of(it) }, acts));
+            self.handlers.push(Handler { pos, trigger: Trigger { element, label: label_of(it) }, acts, inside: self.around.clone() });
         }
         for c in &it.children {
             self.visit_jsx_child(c);
         }
+        self.around.truncate(depth);
     }
 }
 

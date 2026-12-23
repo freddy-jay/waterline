@@ -5,13 +5,21 @@ mod common;
 use common::run_in;
 use std::process::Command;
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 12] = [
     ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*","zustand":"*"}}"#),
     ("waterline.toml", "hubs = [\"store/\"]\n[surfaces]\nprimitives = { sheet = [\"Sheet\"] }\n"),
     ("ui/AddSheet.tsx", "import { Sheet } from 'ui-kit';\nexport function AddSheet({ visible }) { return <Sheet visible={visible} />; }\n"),
-    ("ui/Button.tsx", "import { Pressable } from 'react-native';\nexport const Button = ({ onPress }) => <Pressable onPress={onPress} />;\n"),
+    ("ui/Button.tsx", "import { Pressable } from 'react-native';\nexport const Button = ({ onPress }) => <Pressable onPress={onPress} />;\nexport const Row = ({ label, onPress }) => <Pressable onPress={onPress}>{label}</Pressable>;\n"),
     ("store/ui.ts", "import { create } from 'zustand';\nexport const useUi = create((set) => ({ open: false, show: () => set({ open: true }) }));\n"),
     ("lib/useSheet.ts", "import { useState } from 'react';\nexport function useSheet() {\n  const [open, setOpen] = useState(false);\n  return { open, show: () => setOpen(true) };\n}\n"),
+    // Sheets that swap their own content, by a kind, a flag and a ternary: no row opens the sheet that it is in.
+    ("ui/SizeSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function SizeSheet({ onClose }) {\n  const [page, setPage] = useState('list');\n  if (page !== 'list') return (<Sheet onClose={onClose}><Row label=\"Back\" onPress={() => setPage('list')} /></Sheet>);\n  return (<Sheet onClose={onClose} footer={<Row label=\"Foot\" onPress={() => setPage('foot')} />}><Row label=\"Bar\" onPress={() => setPage('bar')} /></Sheet>);\n}\n"),
+    ("ui/NoteSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function NoteSheet() {\n  const [adding, setAdding] = useState(false);\n  if (adding) return <Sheet><Row label=\"Done\" onPress={() => setAdding(false)} /></Sheet>;\n  return <Sheet><Row label=\"Add\" onPress={() => setAdding(true)} /></Sheet>;\n}\n"),
+    ("ui/TagSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function TagSheet() {\n  const [adding, setAdding] = useState(false);\n  return adding ? <Sheet><Row label=\"Done\" onPress={() => setAdding(false)} /></Sheet> : <Sheet><Row label=\"New\" onPress={() => setAdding(true)} /></Sheet>;\n}\n"),
+    // One that opens another popup, one with its own button outside it, and two sheets that take turns.
+    ("ui/PlanSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { AddSheet } from './AddSheet';\nimport { Row } from './Button';\nexport function PlanSheet() {\n  const [picking, setPicking] = useState(false);\n  if (picking) return <AddSheet />;\n  return <Sheet><Row label=\"Pick\" onPress={() => setPicking(true)} /></Sheet>;\n}\n"),
+    ("ui/FilterSheet.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function FilterSheet() {\n  const [open, setOpen] = useState(false);\n  return <><Row label=\"Filter\" onPress={() => setOpen(true)} />{open && <Sheet />}</>;\n}\n"),
+    ("ui/Turns.tsx", "import { useState } from 'react';\nimport { Sheet } from 'ui-kit';\nimport { Row } from './Button';\nexport function Turns() {\n  const [next, setNext] = useState(false);\n  if (next) return <Sheet title=\"Two\" />;\n  return <Sheet title=\"One\"><Row label=\"Next\" onPress={() => setNext(true)} /></Sheet>;\n}\n"),
 ];
 
 /// (what, code before the return, what is returned)
@@ -94,4 +102,31 @@ fn the_known_gaps_are_still_gaps() {
 #[test]
 fn a_button_that_does_not_open_it_has_no_edge() {
     assert_eq!(names("not", NOT, true), [""; 0]);
+}
+
+#[test]
+fn a_control_inside_a_popup_does_not_open_that_popup() {
+    let dir = std::env::temp_dir().join(format!("waterline-popups-inside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let popups = ["SizeSheet", "NoteSheet", "TagSheet", "PlanSheet", "FilterSheet", "Turns"];
+    let imports: String = popups.iter().map(|p| format!("import {{ {p} }} from '../ui/{p}';\n")).collect();
+    let drawn: String = popups.iter().map(|p| format!("<{p} />")).collect();
+    let home = format!("{imports}export default function Home() {{ return <>{drawn}</>; }}\n");
+    for (f, text) in FILES.iter().copied().chain([("app/index.tsx", home.as_str())]) {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+    let (v, _) = run_in(&dir, &["--surfaces"]);
+    let (d, _) = run_in(&dir, &["--doctor"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut opens: Vec<String> =
+        v["edges"].as_array().unwrap().iter().map(|e| format!("{} -> {}", e["trigger"]["label"].as_str().unwrap_or("?"), e["to"].as_str().unwrap())).collect();
+    opens.sort();
+    assert_eq!(opens, ["Filter -> sheet:FilterSheet", "Next -> sheet:Turns/Two", "Pick -> sheet:AddSheet"]);
+    let unknown = d["no_known_opener"]["popups_without_opener"].as_array().unwrap();
+    for id in ["sheet:SizeSheet", "sheet:NoteSheet", "sheet:TagSheet"] {
+        assert!(unknown.iter().any(|x| x == id), "{id}: {unknown:?}");
+    }
 }
