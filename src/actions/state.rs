@@ -168,10 +168,13 @@ fn store(f: &File, r: NodeId, out: &mut Touches) {
     let selector = if c.callee.span() == span {
         c.arguments.first()
     } else if c.arguments.first().is_some_and(|a| a.span() == span) {
-        // `useStore(bag, selector)`; another function given the store may read any of it.
+        // `useStore(bag, selector)`; another function given the store may read any of it. Only a hook draws again:
+        // `await loaded(bag)` in a function asks once. Outside of functions the call may make a hook of the store.
         if !matches!(c.callee_name(), Some("useStore" | "useStoreWithEqualityFn")) {
             keys.any = true;
-            out.reads.push((f.decl_of(r), keys));
+            let runs = f.nodes.ancestor_kinds(p).any(|k| matches!(k, AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)));
+            let hook = c.callee_name().is_some_and(|n| n.starts_with("use"));
+            if runs && !hook { &mut out.asks } else { &mut out.reads }.push((f.decl_of(r), keys));
             return;
         }
         c.arguments.get(1)

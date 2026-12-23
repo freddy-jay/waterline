@@ -14,7 +14,7 @@ impl Drop for App {
     }
 }
 
-const FILES: [(&str, &str); 11] = [
+const FILES: [(&str, &str); 13] = [
     ("package.json", r#"{"dependencies":{"expo-router":"*","react-native":"*","zustand":"*"}}"#),
     ("waterline.toml", "hubs = [\"store/\"]\n[system]\nmigrations = [\"supabase/migrations\"]\n"),
     ("supabase/migrations/001.sql", "create table orders (id uuid, total int);\ncreate function list_orders() returns setof orders language sql as $$ select * from orders $$;\n"),
@@ -23,6 +23,9 @@ const FILES: [(&str, &str); 11] = [
     ("lib/pull.ts", "import { loadOrders, sendOrder } from './load';\nimport { useBag } from '../store/bag';\nexport async function pull() { useBag.setState({ orders: await loadOrders() }); }\nexport async function push() { await sendOrder(1); useBag.setState({ sent: true }); }\n"),
     ("store/bag.ts", "import { create } from 'zustand';\nimport { loadPeople } from '../lib/load';\nexport const useBag = create((set) => ({\n  orders: [],\n  people: [],\n  sent: false,\n  loadPeople: async () => set({ people: await loadPeople() }),\n  clear: () => set({ sent: false }),\n}));\n"),
     ("app/index.tsx", "import { pull, push } from '../lib/pull';\nexport default function Home() { useEffect(() => { pull(); push(); }, []); return <Text>hi</Text>; }\n"),
+    // Reads the store once, when it runs: the screen that runs it draws nothing of the store.
+    ("lib/sync.ts", "import { useBag } from '../store/bag';\nimport { loaded } from './loaded';\nexport async function sync() { await loaded(useBag); return useBag.getState().orders.length + useBag.getState().people.length; }\n"),
+    ("app/busy.tsx", "import { sync } from '../lib/sync';\nexport default function Busy() { return <Refresh again={sync} />; }\n"),
     ("app/orders.tsx", "import { useBag } from '../store/bag';\nexport default function Orders() { return <Text>{useBag((s) => s.orders)}</Text>; }\n"),
     ("app/people.tsx", "import { useBag } from '../store/bag';\nexport default function People() { return <Text>{useBag((s) => s.people)}</Text>; }\n"),
     ("app/sent.tsx", "import { useBag } from '../store/bag';\nexport default function Sent() { return <Text>{useBag((s) => s.sent)}</Text>; }\n"),
