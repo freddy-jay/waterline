@@ -94,6 +94,9 @@ impl<'a> Visit<'a> for Calls {
                 self.calls.push((pos, Call { target, name: name.clone(), inferred: false, whole: false, line: 0, ops, args }));
             }
         }
+        if deletes_user(it) {
+            self.calls.push((pos, Call { target: Target::Table, name: Some("auth.users".into()), inferred: false, whole: false, line: 0, ops: op::DELETE, args: Some(Vec::new()) }));
+        }
         walk::walk_call_expression(self, it);
     }
 
@@ -140,6 +143,13 @@ impl Calls {
             }
         }
     }
+}
+
+/// `db.auth.admin.deleteUser(id)`: Supabase deletes the row in `auth.users`, and what references it.
+fn deletes_user(c: &CallExpression) -> bool {
+    let Some(("deleteUser", on)) = method(c) else { return false };
+    let Expression::StaticMemberExpression(admin) = on.without_parentheses() else { return false };
+    admin.property.name == "admin" && matches!(admin.object.without_parentheses(), Expression::StaticMemberExpression(a) if a.property.name == "auth")
 }
 
 fn is_table_name(s: &str) -> bool {

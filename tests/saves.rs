@@ -97,3 +97,44 @@ fn a_table_names_who_reads_it_and_who_saves_to_it() {
     assert_eq!(hits(&v), ["/add confirmed", "/held inferred", "/new confirmed", "/put confirmed"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_delete_goes_on_through_foreign_keys() {
+    let dir = app(
+        "cascade",
+        &[
+            ("leave", "await db.rpc('delete_account')"),
+            ("drop", "await db.from('albums').delete().eq('id', 1)"),
+            ("rename", "await db.from('profiles').update({ name: 'a' })"),
+            ("admin", "await db.auth.admin.deleteUser(1)"),
+        ],
+    );
+    let sql = "create table profiles (id uuid primary key references auth.users (id) on delete cascade, name text);
+create table albums (id uuid primary key, owner uuid references profiles (id) on delete cascade);
+create table photos (id uuid primary key, album uuid references albums (id) on delete cascade);
+create table notes (id uuid primary key, photo uuid references photos (id) on delete set null);
+create function photo_gone() returns trigger language plpgsql as $$ begin return old; end $$;
+create function note_changed() returns trigger language plpgsql as $$ begin return new; end $$;
+create function note_gone() returns trigger language plpgsql as $$ begin return old; end $$;
+create function may_drop() returns boolean language sql as $$ select true $$;
+create trigger photos_gone after delete on photos for each row execute function photo_gone();
+create trigger notes_changed after update on notes for each row execute function note_changed();
+create trigger notes_gone after delete on notes for each row execute function note_gone();
+create policy photos_drop on photos for delete to authenticated using (may_drop());
+create function user_gone() returns trigger language plpgsql as $$ begin return old; end $$;
+create trigger users_gone after delete on auth.users for each row execute function user_gone();
+create function delete_account() returns void language sql as $$ delete from auth.users where id = auth.uid(); $$;
+";
+    std::fs::write(dir.join("supabase/migrations/2_photos.sql"), sql).unwrap();
+    let of = |t: &str| hits(&run_in(&dir, &["--impact", t]).0);
+    // Two and three tables further, also from a table no migration makes.
+    let all = ["/admin confirmed", "/drop confirmed", "/leave confirmed"];
+    assert_eq!(of("db:photo_gone"), all);
+    assert_eq!(of("db:user_gone"), ["/admin confirmed", "/leave confirmed"]);
+    // `set null` updates the row: the trigger for updates runs, the one for deletes does not.
+    assert_eq!(of("db:note_changed"), all);
+    assert_eq!(of("db:note_gone"), [] as [&str; 0]);
+    // The database makes these deletes itself, so no policy is asked.
+    assert_eq!(of("db:may_drop"), [] as [&str; 0]);
+    assert_eq!(of("db:table photos"), ["/admin confirmed save", "/drop confirmed save", "/leave confirmed save"]);
+}
