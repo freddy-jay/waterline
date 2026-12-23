@@ -1257,7 +1257,15 @@ names may ask you to review them again.
 | Before finishing | Claude Code receives a short summary. Codex skips this event. |
 
 The hook, `--brief`, `--review` and `--diff` with no value check the branch against the repo's
-[default branch](#the-default-branch). A branch built on another one also counts the parent's changes.
+[default branch](#the-default-branch). A branch built on another one also counts the parent's changes. The start hook, the
+hooks' summaries, `--brief` and `--review` then say so, and name the command that leaves them out:
+
+```text
+Includes 1 commit of feature/cards; to check this branch alone: waterline base feature/cards
+```
+
+That is the nearest local or `origin/` branch whose last commit this branch contains and the base does not. Nothing is
+said while both branches are at the same commit, or when you chose the base with `waterline base` or `--diff BASE`.
 In that worktree, `waterline base feature/cards` checks against the parent instead, and `waterline base --clear` goes
 back to the default. `waterline base` shows the current base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
 still checks the whole branch. `--conflicts` always compares worktrees against the default branch.

@@ -50,6 +50,8 @@ waterline prints is named here, so this list cannot fall behind the code.
 
 - `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a
   diff
+- `stacked` (only when the branch holds commits of another branch that is not in the base): `on`, the nearest such
+  branch, and `commits`, how many of its commits are counted here. `waterline base ON` leaves them out.
 - `commit`: the commit the graph was built at
 - `files[]`: `file`, `note`; one entry per changed file, however many targets name it
 - `changed[]`: one row per changed declaration, or per whole changed file. Declarations of one file with the same
@@ -98,7 +100,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 
 One line, for an agent's context. The same answer as the review, with fewer keys.
 
-- `base`, `merge_base`, `commit`
+- `base`, `merge_base`, `commit`, `stacked`
 - `changed[]`: `id`, `file`, `declarations` (`id`, `name`, `line`), `timing`, `draws`, `url_count`, `urls`,
   `urls_more`, `layouts_draw`, `layouts_run`, `data`, `types`, `broad`, `changed_keys`
 - `verify`: `ios`, `android`, `web`, each a list of `url`, `covers` (row ids)

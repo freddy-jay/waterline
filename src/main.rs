@@ -31,6 +31,7 @@ mod routes;
 mod scenarios;
 mod scope;
 mod shared;
+mod stacked;
 mod states;
 mod stored;
 mod surfaces;
@@ -347,7 +348,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Some(Cmd::Hook { within: Some(w), .. }) if !hook::is_within(&root, &w) => return Ok(ExitCode::SUCCESS),
         Some(Cmd::Hook { action: HookAction::Start, .. }) => {
-            hook::say("SessionStart", hook::GUIDE);
+            let stacked = base::resolve(&root, cli.config.as_deref(), Ask::Spaced).ok().and_then(|(b, from)| stacked_on(&root, &b, from));
+            let more = stacked.map(|s| format!("\nThis branch is built on another one. {}", s.text())).unwrap_or_default();
+            hook::say("SessionStart", &format!("{}{more}", hook::GUIDE));
             hook::spawn_warm(&root, cli.config.as_deref())?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -469,7 +472,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
         diff_dirs.extend(sys.dirs());
     }
     let ask = if hook.is_some() { Ask::Spaced } else { Ask::Always };
-    let diff_arg = diff_arg.map(|b| base::or_resolved(&root, &b, cli.config.as_deref(), ask)).transpose()?;
+    // Where the base came from; None when it was given with --diff.
+    let mut base_from = None;
+    let diff_arg = match diff_arg {
+        Some(b) if b.is_empty() => {
+            let (b, from) = base::resolve(&root, cli.config.as_deref(), ask)?;
+            base_from = Some(from);
+            Some(b)
+        }
+        given => given,
+    };
+    let stacked = || stacked_on(&root, diff_arg.as_deref()?, base_from?);
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
     let (touched, mut left) = match &since {
@@ -505,7 +518,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(action) = hook {
-        let base = diff_arg.unwrap_or_default();
+        let base = diff_arg.clone().unwrap_or_default();
         let (starts, changed, skipped) = from_diff(&touched, &built, &engine);
         let impact = engine.impact(&starts);
         let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
@@ -525,6 +538,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         if let Some(e) = event {
+            said.extend(stacked().map(|s| s.text()));
             hook::say(e, &said.join("\n"));
         }
         return Ok(ExitCode::SUCCESS);
@@ -784,6 +798,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         lookalikes: cli.lookalikes.then(|| lookalikes::find(&rep, &starts)),
         refresh: (!cfg.refresh.is_empty()).then(|| refresh::find(&rep, &starts)),
         actions,
+        stacked: if cli.review || cli.compact { stacked() } else { None },
     };
     if cli.review || cli.compact {
         let base = match &diff_arg {
@@ -794,7 +809,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.brief {
-        rep.brief(&texts::apart(&rep, &touched, &starts, &changed, since.as_deref()), diff_arg.as_deref());
+        if rep.brief(&texts::apart(&rep, &touched, &starts, &changed, since.as_deref()), diff_arg.as_deref())
+            && let Some(s) = stacked()
+        {
+            println!("{}", s.text());
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let impact = if changed.is_empty() { waterline_core::Impact::default() } else { engine.impact(&starts) };
@@ -824,6 +843,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The branch this one is built on, when nobody chose the base: one set with `waterline base` was meant.
+fn stacked_on(root: &Path, base: &str, from: base::Source) -> Option<stacked::Stacked> {
+    if from == base::Source::Worktree { None } else { stacked::find(root, base) }
 }
 
 /// The queries that check no change: their answer is about the app as it is.

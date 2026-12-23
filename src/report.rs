@@ -63,6 +63,8 @@ pub struct Extras {
     pub refresh: Option<crate::refresh::Refresh>,
     /// Changed store actions and who calls them.
     pub actions: crate::actions::Actions,
+    /// The branch below this one, whose changes a review counts too.
+    pub stacked: Option<crate::stacked::Stacked>,
 }
 
 impl Extras {
@@ -79,6 +81,9 @@ impl Extras {
         }
         if let Some(r) = &self.refresh {
             v["refresh"] = r.json(rep, compact);
+        }
+        if let Some(s) = &self.stacked {
+            v["stacked"] = s.json();
         }
     }
 
@@ -437,14 +442,14 @@ impl Report<'_> {
 
     /// At most three lines for an agent: counts (and the base they are against, for a branch), the first screens,
     /// the layouts. Then a line on changed texts, and one that names the setting for them. Nothing when no screen is
-    /// reached and no text changed.
-    pub fn brief(&self, change: &Apart, base: Option<&str>) {
-        if let Some((text, _)) = self.brief_text(change, base) {
-            println!("{text}");
-            if let Some(h) = &change.hint {
-                println!("{h}");
-            }
+    /// reached and no text changed. Returns whether it said something.
+    pub fn brief(&self, change: &Apart, base: Option<&str>) -> bool {
+        let Some((text, _)) = self.brief_text(change, base) else { return false };
+        println!("{text}");
+        if let Some(h) = &change.hint {
+            println!("{h}");
         }
+        true
     }
 
     /// The brief, and whether the change is broad. `base`: what the changed files were read against, named on the
