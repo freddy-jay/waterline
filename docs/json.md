@@ -506,7 +506,7 @@ not in the locale file), `declaration`, `file`, `line`
 ## Data: `waterline --data [NAME]`
 
 Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store`, `context` or `query`), `name`, `id` (null for
-a query key), `saved_by` and `read_by` (how many declarations).
+a query key), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it).
 
 With a name: `data[]`, one for each kind that has it:
 

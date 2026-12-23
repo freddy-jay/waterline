@@ -23,6 +23,10 @@ const FILES: [(&str, &str); 14] = [
         "create table shops (id uuid primary key);\ncreate table orders (id uuid, shop uuid references shops (id) on delete cascade, total int);\n\
          create function close_day() returns void language sql as $$ update orders set total = 0 $$;\n\
          create function count_orders() returns int language sql as $$ select count(*) from orders $$;\n\
+         create table locks (id uuid);\ncreate table log (id uuid);\n\
+         create function check_lock() returns trigger language plpgsql as $$ begin if exists (select 1 from locks) then raise exception 'no'; end if; insert into log(id) values (new.id); return new; end $$;\n\
+         create trigger lock_first before insert on orders for each row execute function check_lock();\n\
+         create function lock_all() returns void language sql as $$ insert into locks(id) values (null) $$;\n\
          select cron.schedule('nightly', '0 3 * * *', 'select close_day()');\n",
     ),
     ("lib/db.ts", "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('u', 'k');\n"),
@@ -142,10 +146,15 @@ fn the_list_and_the_text() {
     let row = |r: &Value| format!("{} {} {} {}", r["kind"].as_str().unwrap(), r["name"].as_str().unwrap(), r["saved_by"], r["read_by"]);
     assert_eq!(
         rows["list"].as_array().unwrap().iter().map(row).collect::<Vec<_>>(),
-        ["table orders 4 2", "table shops 1 0", "store useCart 1 2", "query ['old'] 1 0", "query ['orders'] 1 1", "query ['orders', 'open'] 1 1"]
+        ["table locks 1 1", "table log 1 0", "table orders 4 2", "table shops 1 0", "store useCart 1 2", "query ['old'] 1 0", "query ['orders'] 1 1", "query ['orders', 'open'] 1 1"]
     );
     let (t, ok) = app.text(&["--data"]);
-    assert!(ok && t.contains("['old']") && t.contains("refreshed by 1, read by 0  no code found that reads it"), "{t}");
+    assert!(ok && t.contains("['old']") && t.contains("refreshed by 1, read by 0  nothing found that reads it"), "{t}");
+    // A function that a trigger runs reads it, and no screen.
+    let line = |name: &str| t.lines().find(|l| l.trim_start().starts_with(name)).unwrap_or_default().trim().to_string();
+    assert!(line("locks ").ends_with("saved by 1, read by 1  only inside the database"), "{t}");
+    assert!(line("log ").ends_with("saved by 1, read by 0  nothing found that reads it"), "{t}");
+    assert_eq!(readers(&app.view("db:locks")["data"][0]), ["supabase/migrations/001.sql:check_lock() /cart /new /stats"]);
     let (t, _) = app.text(&["--data", "db:orders"]);
     assert!(t.starts_with("table orders  supabase/migrations/001.sql:2\n  Saved by 4 declarations\n    reopenOrder  deletes  lib/orders.ts:3\n      started by  Pressable \"Reopen\"  app/orders.tsx:6  on /orders\n"), "{t}");
     assert!(t.contains("      started by  job nightly  ") && t.contains("      started by  when Stats opens  app/stats.tsx:5  on /stats\n"), "{t}");

@@ -128,7 +128,7 @@ fn data() {
     let run = |args: &[&str]| run_in(&fixture("system"), args).0;
     let v = run(&["--data"]);
     starts_with_head(&v);
-    assert_eq!(keys(&v["list"][0]), ["kind", "name", "id", "saved_by", "read_by"]);
+    assert_eq!(keys(&v["list"][0]), ["kind", "name", "id", "saved_by", "read_by", "inside_database"]);
     let v = run(&["--data", "courier_links"]);
     starts_with_head(&v);
     let d = &v["data"][0];

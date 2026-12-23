@@ -155,7 +155,8 @@ impl Reader {
         let mut on = vec![on(rep, &self.screens, first)];
         on.extend((!self.entries.is_empty()).then(|| format!("behind {}", some(self.entries.iter().map(|&i| entry(rep, i)).collect(), first))));
         on.retain(|s| !s.is_empty());
-        let on = if on.is_empty() { rep.d("on no screen found") } else { on.join(", ") };
+        let sql = rep.file(rep.built.graph.node_file[self.node as usize]).ends_with(".sql");
+        let on = if on.is_empty() { rep.d(if sql { "in the database" } else { "on no screen found" }) } else { on.join(", ") };
         let keys = if self.keys.is_empty() { String::new() } else { format!("  {}", some(self.keys.iter().cloned().collect(), first)) };
         // Only for a store, where most reads draw again.
         let once = if self.live || self.keys.is_empty() { "" } else { " (once, when it runs)" };
@@ -223,7 +224,7 @@ pub fn views_json(rep: &Report, views: &[View], locale: Option<&Value>) -> Value
 }
 
 pub fn list_json(rep: &Report, rows: &[Row]) -> Value {
-    let row = |r: &Row| json!({ "kind": r.kind, "name": r.name, "id": r.node.map(|n| rep.decl_id(n)), "saved_by": r.savers, "read_by": r.readers });
+    let row = |r: &Row| json!({ "kind": r.kind, "name": r.name, "id": r.node.map(|n| rep.decl_id(n)), "saved_by": r.savers, "read_by": r.readers, "inside_database": r.inside });
     json!({ "schema": SCHEMA, "waterline": VERSION, "build": BUILD, "commit": rep.commit, "list": rows.iter().map(row).collect::<Vec<_>>() })
 }
 
@@ -242,7 +243,11 @@ pub fn list_text(rep: &Report, rows: &[Row]) {
                 _ => "saved",
             };
             // Only what looks wrong: data that is kept but never shown.
-            let note = if r.readers == 0 && r.savers > 0 { "  no code found that reads it" } else { "" };
+            let note = match r.readers {
+                0 if r.savers > 0 => "  nothing found that reads it",
+                _ if r.inside => "  only inside the database",
+                _ => "",
+            };
             println!("  {:wide$}  {}", r.name, rep.d(&format!("{saved} by {}, read by {}{note}", r.savers, r.readers)));
         }
     }

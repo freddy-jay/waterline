@@ -1164,8 +1164,10 @@ save without a control is an effect ("when Stats opens"), an entry point, or cod
 control found" is a component that uses the save in a way waterline can't read, such as a prop that is not called
 `on...`. A label comes from the text of the control, or from the locale file of `[surfaces]`.
 
-In the list, "no code found that reads it" is worth a look: a query key that saves refresh and no query has, or a table
-that is written and never shown. It can also mean a name that is put together at run time.
+In the list, "nothing found that reads it" is worth a look: a query key that saves refresh and no query has, or a table
+that is written and never read. It can also mean a name that is put together at run time, or a save that gives the row
+back (`returning`), which does not count as a read. "Only inside the database" is a table that no code reads, but a
+function, a trigger or a policy does, such as a lock that is checked before a save.
 
 A store is read by a hook (`useCart((s) => s.items)`), or once by code that calls `getState()`, which is marked "once,
 when it runs". Code that only takes an action from the store does not count as a reader.
