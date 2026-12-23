@@ -17,9 +17,9 @@ use super::{Edit, Test, Val, Want};
 
 /// One hunk of `git diff -U0`: the first new line (1-based), how many, and the old lines.
 pub struct Hunk {
-    start: usize,
-    count: usize,
-    old: Vec<String>,
+    pub start: usize,
+    pub count: usize,
+    pub old: Vec<String>,
 }
 
 pub fn hunks<'f>(root: &Path, base: &'f str, files: impl Iterator<Item = &'f str>) -> Result<HashMap<String, Vec<Hunk>>> {

@@ -8,6 +8,7 @@ mod built;
 mod cache;
 mod callers;
 mod compare;
+mod comment_lines;
 mod config;
 mod conflicts;
 mod default_branch;

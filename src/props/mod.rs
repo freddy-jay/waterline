@@ -10,7 +10,7 @@
 mod calls;
 mod edit;
 
-pub use edit::{declared, parse as hunks, undo};
+pub use edit::{Hunk, declared, parse as hunks, undo};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

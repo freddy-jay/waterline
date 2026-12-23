@@ -1,6 +1,7 @@
 //! Declarations a diff touches without changing their code: only comments, spacing or their place in the file differ
 //! from the base version. Their lines are left out of the diff, so they reach nothing. On the way, a `const` object
-//! that only gained members is noted for `members`, which finds out whether anything reads them.
+//! that only gained members is noted for `members`, which finds out whether anything reads them. In a declaration whose
+//! code did change, the lines that hold only comments are left out (`comment_lines`).
 //!
 //! Both versions are parsed and compared as syntax trees, so `//` inside a string or a changed space inside a text is
 //! still a change.
@@ -18,6 +19,7 @@ use rayon::prelude::*;
 use crate::deletions::Ranges;
 use crate::diff::Touched;
 use crate::members::{self, Added};
+use crate::props::Hunk;
 
 /// Takes the lines of declarations whose code is the same out of `touched`. `diff`: the text it came from, which also
 /// gives the base version of each file.
@@ -39,8 +41,9 @@ pub fn leave_out(root: &Path, diff: &str, ranges: &Ranges, touched: &mut Touched
         .into_par_iter()
         .map(|(f, lines)| {
             let Ok(now) = std::fs::read_to_string(root.join(f)) else { return Vec::new() };
-            let Some(was) = hunks.get(f).and_then(|h| crate::props::undo(&now, h)) else { return Vec::new() };
-            in_file(f, &was, &now, lines)
+            let Some(hunks) = hunks.get(f) else { return Vec::new() };
+            let Some(was) = crate::props::undo(&now, hunks) else { return Vec::new() };
+            in_file(f, &was, &now, hunks, lines)
         })
         .collect();
     added.into_iter().flatten().collect()
@@ -101,7 +104,7 @@ fn by_name<'p, 'a>(program: &'p Program<'a>) -> HashMap<String, Vec<&'p Statemen
     out
 }
 
-fn in_file(file: &str, was: &str, now: &str, lines: &mut Vec<u32>) -> Vec<Added> {
+fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32>) -> Vec<Added> {
     let alloc = Allocator::default();
     let source = SourceType::from_path(Path::new(file)).unwrap_or_default();
     let read = |text| {
@@ -114,10 +117,10 @@ fn in_file(file: &str, was: &str, now: &str, lines: &mut Vec<u32>) -> Vec<Added>
         JsxSpace { alloc: &alloc }.visit_program(&mut program);
         Some(program)
     };
-    let (Some(was), Some(program)) = (read(was), read(now)) else { return Vec::new() };
+    let (Some(base), Some(program)) = (read(was), read(now)) else { return Vec::new() };
     let line_starts: Vec<u32> = std::iter::once(0).chain(now.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
-    let (before, after) = (by_name(&was), by_name(&program));
+    let (before, after) = (by_name(&base), by_name(&program));
 
     let mut same: HashSet<&str> = HashSet::new();
     let mut gained: HashMap<&str, Added> = HashMap::new();
@@ -145,6 +148,11 @@ fn in_file(file: &str, was: &str, now: &str, lines: &mut Vec<u32>) -> Vec<Added>
         let mut on = spans.iter().filter(|(a, b, _)| (*a..=*b).contains(&l)).peekable();
         on.peek().is_none() || !on.all(|s| s.2)
     });
+    let comments = crate::comment_lines::of((was, &base), (now, &program), hunks);
+    let code: Vec<u32> = lines.iter().copied().filter(|l| !comments.contains(l)).collect();
+    // A changed declaration keeps its lines when no other line shows the change.
+    let shown = |l: u32| spans.iter().filter(|(a, b, _)| (*a..=*b).contains(&l)).all(|(a, b, _)| code.iter().any(|c| (a..=b).contains(&c)));
+    lines.retain(|&l| !comments.contains(&l) || !shown(l));
     let alone = |a: &Added| spans.iter().filter(|(x, y, same)| !same && *x <= a.lines.1 && a.lines.0 <= *y).count() == 1;
     let mut gained: Vec<Added> = gained.into_values().filter(alone).collect();
     gained.sort_by_key(|a| a.lines);
@@ -190,7 +198,7 @@ mod tests {
     /// The lines left of a change to every line, and the members only added.
     fn left(was: &str, now: &str) -> (Vec<u32>, Vec<String>) {
         let mut lines: Vec<u32> = (1..=now.lines().count() as u32).collect();
-        let added = in_file("a.tsx", was, now, &mut lines);
+        let added = in_file("a.tsx", was, now, &[], &mut lines);
         (lines, added.iter().flat_map(Added::names).collect())
     }
 
