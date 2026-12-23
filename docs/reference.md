@@ -1108,9 +1108,9 @@ Every answer says how sure it is:
   A function in a `hubs` file is not state: when every call of it uses the change (`undo` calls `apply`), its callers
   count as confirmed. An action inside a store, or one of several in an object a hook returns, stays here.
 - **types only**: only type imports reach it, the generated database types for one. A type check covers it.
-- **unknown**: a call the readers could not follow: `.rpc(name)` with a name built at runtime, a function no migration
-  defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns near the change are listed as
-  missing evidence. They never count as a break.
+- **unknown**: a call the readers could not follow: `.rpc(name)` or `.from(table).select()` with a name only known at
+  runtime, a function no migration defines, `execute format(...)`, an HTTP call to a URL read from a secret. Unknowns
+  near the change are listed as missing evidence. They never count as a break.
 
 Tests are judged the same way. A code test is walked from its own code without the modules it mocks (`vi.mock`,
 `jest.mock`, as `--tests` sorts them): a test that reaches the change only through a mock never runs it, so it is
@@ -1123,6 +1123,11 @@ A test is **conditional** when every sure way to the change sits behind a branch
 `showBadge ? <Badge/> : null`: it runs the change only if it makes the branch hold, and the source does not say that it
 does. The branch and its line are listed under the test, which stays in the run. One way free of branches makes it
 confirmed.
+
+The name does not have to be written in the call. `.from(ORDERS)`, `.from(TABLES.orders)` and `.rpc(Fn.Save)` are
+followed to the constant, the object or the enum, across files. In `const call = (name) => db.rpc(name)` the function
+reaches nothing itself: `call('list_orders')` counts as a call of `list_orders` in the code that writes it, through
+three such functions at most. A choice between two names links both as inferred.
 
 A `.rpc('f', { p_id, p_day })` call runs the overload whose parameter names fit its argument names (parameters with a
 default may be left out), the way PostgREST picks one. When one overload fits, the link is confirmed. When several

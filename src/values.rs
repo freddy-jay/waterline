@@ -57,6 +57,25 @@ pub enum Expr {
     Unknown,
 }
 
+impl Expr {
+    /// Every parameter named in it.
+    fn params(&self, on: &mut impl FnMut(u32)) {
+        match self {
+            Expr::Param(p) => on(*p),
+            Expr::Join(l) | Expr::Either(l) => l.iter().for_each(|e| e.params(on)),
+            Expr::List(l) => l.iter().for_each(|e| e.1.params(on)),
+            Expr::Object(l) => l.iter().for_each(|e| e.1.params(on)),
+            Expr::Member(e, _) | Expr::Any(e) => e.params(on),
+            Expr::Call(f, args) => {
+                f.params(on);
+                args.iter().for_each(|e| e.params(on));
+            }
+            Expr::Func(f) => f.1.params(on),
+            Expr::Text(_) | Expr::Nothing | Expr::Name(_) | Expr::File(_) | Expr::Package(_) | Expr::Unknown => {}
+        }
+    }
+}
+
 /// A parameter: its name's number, or the fields taken from it.
 #[derive(Debug, Clone)]
 pub enum Param {
@@ -238,6 +257,11 @@ impl<'a> Lower<'a, '_> {
             Expression::AwaitExpression(a) => of(&a.argument),
             _ => Expr::Unknown,
         }
+    }
+
+    /// A call, as `Values::enter` takes it.
+    pub fn called(&self, c: &CallExpression<'a>) -> Expr {
+        self.call(c, 0)
     }
 
     fn call(&self, c: &CallExpression<'a>, depth: u8) -> Expr {
@@ -476,6 +500,48 @@ impl Value {
         Some(l.iter().map(|(s, e)| (*s, self.with(e.clone()))).collect())
     }
 
+    /// What the function `func`, found at `h`, returns when this call gives it `args`.
+    fn give(&self, h: &Value, func: &(Vec<Param>, Expr), args: &[Expr]) -> Value {
+        let mut given = (*h.given).clone();
+        for (i, p) in func.0.iter().enumerate() {
+            let arg = args.get(i).map_or(self.with(Expr::Nothing), |a| self.with(a.clone()));
+            match p {
+                Param::Whole(s) => drop(given.insert(*s, arg)),
+                Param::Fields(fs) => given.extend(fs.iter().map(|(k, s)| (*s, arg.member(k)))),
+                Param::Other => {}
+            }
+        }
+        Value { expr: func.1.clone(), file: h.file.clone(), given: Arc::new(given) }
+    }
+
+    /// The parameters it depends on whose functions nobody has called yet: (file, number).
+    pub fn open(&self) -> Vec<(Arc<str>, u32)> {
+        let mut out = Vec::new();
+        self.expr.params(&mut |p| match self.given.get(&p) {
+            Some(v) => out.extend(v.open()),
+            None => out.push((self.file.clone(), p)),
+        });
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The same value inside the call `entered` (see `Values::enter`): its open parameters get what the call gives them.
+    pub fn inside(&self, entered: &Value) -> Value {
+        let mut given: HashMap<u32, Value> = self.given.iter().map(|(p, v)| (*p, v.inside(entered))).collect();
+        if self.file == entered.file {
+            for (p, v) in entered.given.iter() {
+                given.entry(*p).or_insert_with(|| v.clone());
+            }
+        }
+        Value { given: Arc::new(given), ..self.clone() }
+    }
+
+    /// Whether this call (see `Values::enter`) gives the parameter something.
+    pub fn gives(&self, p: &(Arc<str>, u32)) -> bool {
+        self.file == p.0 && self.given.contains_key(&p.1)
+    }
+
     /// What `x.map(f)` gives for each item, when this is such a call; true: `flatMap`, so each is a list itself.
     fn mapped(&self) -> Option<(bool, Value)> {
         let Expr::Call(f, args) = &self.expr else { return None };
@@ -568,18 +634,7 @@ impl<'r> Values<'r> {
                 let same = |n: &str| SAME.contains(&n);
                 for h in heads(f) {
                     match (&h.expr, args.first()) {
-                        (Expr::Func(func), _) => {
-                            let mut given = (*h.given).clone();
-                            for (i, p) in func.0.iter().enumerate() {
-                                let arg = args.get(i).map_or(v.with(Expr::Nothing), |a| v.with(a.clone()));
-                                match p {
-                                    Param::Whole(s) => drop(given.insert(*s, arg)),
-                                    Param::Fields(fs) => given.extend(fs.iter().map(|(k, s)| (*s, arg.member(k)))),
-                                    Param::Other => {}
-                                }
-                            }
-                            self.step(&Value { expr: func.1.clone(), file: h.file.clone(), given: Arc::new(given) }, left - 1, out);
-                        }
+                        (Expr::Func(func), _) => self.step(&v.give(&h, func, args), left - 1, out),
                         (Expr::Package(n), Some(a)) if same(n) => self.step(&v.with(a.clone()), left - 1, out),
                         (Expr::Package(n), Some(Expr::Func(memo))) if n == "useMemo" => self.step(&v.with(memo.1.clone()), left - 1, out),
                         (_, Some(a)) if matches!(&**f, Expr::Member(_, m) if same(m)) => self.step(&v.with(a.clone()), left - 1, out),
@@ -589,6 +644,13 @@ impl<'r> Values<'r> {
             }
             _ => out.push(v.clone()),
         }
+    }
+
+    /// Inside the functions a call runs: what each returns, with its parameters given.
+    pub fn enter(&self, call: &Value) -> Vec<Value> {
+        let Expr::Call(f, args) = &call.expr else { return Vec::new() };
+        let heads = self.follow(&call.with((**f).clone()));
+        heads.iter().filter_map(|h| if let Expr::Func(func) = &h.expr { Some(call.give(h, func, args)) } else { None }).collect()
     }
 
     /// The property `k` of an object, or the export `k` of a file.
