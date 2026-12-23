@@ -123,11 +123,11 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     it.
   - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, the query cache or
     a table, and screens outside this platform's list show what they wrote. Inferred. One entry per store, one for the
-    cache and one for tables, the nearest writes first: `kind` (`store`, `query cache`, `tables`), `store` (id, else
+    cache and one for tables, those with a screen from `[verify.shown_on]` first, then the nearest writes: `kind` (`store`, `query cache`, `tables`), `store` (id, else
     `null`), `keys` (written, and read on the screens below: keys of the store or the cache, or names of tables), `any_key` (`true` when a write names no key waterline can read), `calls` (how many
     calls away the nearest write is; `0` is in the changed function itself), `on_suggested` (`true`: a screen of the list
     reads these keys too), `written_by` (ids of the changes),
-    `after[]` (ids of functions that call a change and then write it for them, or write what it gives; usually empty), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
+    `after[]` (ids of functions that call a change and then write it for them, or write what it gives; usually empty), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first: those from `[verify.shown_on]`, then those that may draw the value)
     and `screens_more`
   - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
     screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
@@ -607,7 +607,7 @@ With `--diff BASE`, only the screens and popups with a change of their own:
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found, or a `[[layout]]` that names no source file or wraps no screen,
-  or an `[addresses]` entry that matches no screen
+  or an `[addresses]` entry that matches no screen, or a `[verify.shown_on]` entry that names no store or no screen
 - `no_known_opener` (when there are screens): `screens_not_linked` (URLs no code links to), `screens_without_control`
   (URLs in the code of another screen, with no known move) and `popups_without_opener` (surface ids)
 - `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when

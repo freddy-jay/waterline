@@ -9,6 +9,7 @@
 //! Source files are read again only for a change to a store, so other runs pay nothing.
 
 pub mod carry;
+mod drawn;
 mod read;
 pub mod results;
 pub mod state;

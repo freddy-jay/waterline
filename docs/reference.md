@@ -359,6 +359,10 @@ What to check: 1 screen covers the changes that reach a screen
   [`--impact`](#across-the-system---impact), three calls away at most.
 - A key that at least half of the screens read, such as `busy` in a header, is only counted (`+1 more store`) when
   something else is written that fewer screens read.
+- Screens that may draw a store's value come before those that only decide something with it: `disabled={!orders.length}`,
+  a condition, or code in an `on...` handler. A value that goes to a function or another component may be drawn.
+- Many screens may read the main data of an app. [`[verify.shown_on]`](#the-screen-that-shows-the-main-data) says which
+  one people look at.
 - When the change saves and nothing shows it, the review says `no screen found that shows what it saves`.
 - A write to a store is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
@@ -367,6 +371,20 @@ What to check: 1 screen covers the changes that reach a screen
   sync that can clear every store says nothing about the screens that read them. When it is the changed function, it is.
 - The first line is given for any change a screen runs only on an event or effect, with or without a store.
 - Not covered: other state libraries, databases and caches.
+
+#### The screen that shows the main data
+
+When most screens read a store and only one or two are where people look at it, name those in `waterline.toml`:
+
+```toml
+[verify.shown_on]
+"src/store/orders.ts:useOrders" = ["/orders"]    # a Zustand store, and URLs as `--review` prints them
+```
+
+Those screens then come first in the line, and the line comes before the ones for other stores. It is always printed,
+however many screens read the store and however far away the write is. A screen is only named when it reads what the
+change writes. When a suggested screen reads the store too, but is not one of these, the review still says that opening
+it may not show the change. `--doctor` lists entries that name no store or no screen.
 
 ### Changed translations
 
@@ -2034,7 +2052,8 @@ platforms = ["web", "ios", "android", "native"]
   the imported source files.
 - `[translations]` names the JSON dictionaries and the functions that read them. See
   [Changed translations](#changed-translations).
-- `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
+- `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios). `[verify.shown_on]` names
+  [the screen that shows the main data](#the-screen-that-shows-the-main-data) for `--review`.
 - `[tests]` names Maestro flows, lists of manual checks and [packages to check on a device](#plan-the-tests). See
   [Maestro flows and manual checks](#maestro-flows-and-manual-checks).
 - `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See

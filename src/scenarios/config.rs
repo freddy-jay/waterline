@@ -22,6 +22,9 @@ pub struct Verify {
     /// Extreme values to type, by a word in the field's name: `quantity = "9999"`.
     #[serde(default)]
     pub values: BTreeMap<String, String>,
+    /// The screens where people look at what a store holds: `"src/orders.ts:useOrders" = ["/orders"]`.
+    #[serde(default)]
+    pub shown_on: BTreeMap<String, Vec<String>>,
     /// For Maestro flows: the app's id and its link scheme, in place of the ones in `app.json`.
     pub app_id: Option<String>,
     pub scheme: Option<String>,
