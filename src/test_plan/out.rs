@@ -338,9 +338,10 @@ impl Plan {
         self.playwright.text(rep, all, "  ", few);
         self.end_to_end.text(rep, all, self.screens.len());
         self.guards.text(rep, all);
-        if !self.packages.is_empty() {
+        if !self.packages.is_empty() || !self.device.is_empty() {
             println!("\n{}", rep.b("Before you rely on the tests"));
             super::packages::text(rep, &self.packages, &self.items, few);
+            super::device::text(rep, &self.device, few);
         }
         if let Some(c) = &self.covered {
             println!("\n{}  {}", rep.b("Coverage"), rep.d(&format!("known for {} of {}", c.files.len(), count(c.files.len() + c.missing.len() + c.stale.len(), "file"))));
@@ -368,6 +369,7 @@ impl Plan {
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
+            "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
             "coverage": self.covered.as_ref().map(|c| json!({ "files": c.files, "missing": c.missing, "stale": c.stale })),
             "guide": self.guide(),

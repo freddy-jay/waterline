@@ -321,3 +321,35 @@ fn packages_the_tests_mock() {
     assert_eq!(m["without"], json!([{ "file": "test/Row.test.tsx", "packages": ["@acme/state"] }]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn what_only_a_device_shows() {
+    let dir = app("device");
+    for (f, t) in [
+        ("waterline.toml", "adapter = \"expo-router\"\n[tests.device]\n\"@acme/scanner\" = \"barcode scanner\"\n\"expo-sharing\" = \"\"\n"),
+        ("lib/tap.ts", "import * as Haptics from 'expo-haptics';\nexport const tap = () => Haptics.impactAsync();\n"),
+        ("components/Drag.tsx", "import { GestureDetector } from 'react-native-gesture-handler';\nimport { Keyboard, View } from 'react-native';\nimport { scan } from '@acme/scanner/fast';\nimport { share } from 'expo-sharing';\nimport { tap } from '../lib/tap';\nexport const Drag = () => <GestureDetector onEnd={() => { tap(); scan(); share(); Keyboard.dismiss(); }}><View /></GestureDetector>;\n"),
+        // Draws a gesture, and changes none.
+        ("components/Card.tsx", "import { GestureHandlerRootView } from 'react-native-gesture-handler';\nimport { Drag } from './Drag';\nexport const Card = () => <GestureHandlerRootView><Drag /></GestureHandlerRootView>;\n"),
+        ("components/Bar.ios.tsx", "export const Bar = () => <View />;\n"),
+        ("components/Bar.web.tsx", "export const Bar = () => <div />;\n"),
+    ] {
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let checks = |f: &str| {
+        let v = plan(&dir, &[f])["device_checks"].clone();
+        v.as_array().unwrap().iter().map(|c| format!("{} {}", c["feature"].as_str().unwrap(), c["package"].as_str().unwrap_or("-"))).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        checks("components/Drag.tsx"),
+        ["barcode scanner @acme/scanner/fast", "gestures react-native-gesture-handler", "haptics expo-haptics", "on-screen keyboard react-native"]
+    );
+    assert_eq!(plan(&dir, &["components/Drag.tsx"])["device_checks"][2]["used_by"], json!(["components/Drag.tsx:Drag"]));
+    assert!(checks("components/Card.tsx").is_empty());
+    assert_eq!(checks("components/Bar.ios.tsx"), ["iOS only -"]);
+    assert!(checks("components/Bar.web.tsx").is_empty());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "components/Drag.tsx"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Before you rely on the tests\n  Check on a device\n"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
