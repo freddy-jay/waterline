@@ -9,6 +9,7 @@ mod out;
 pub mod same;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
 use waterline_core::{INIT, Timing};
@@ -16,11 +17,13 @@ use waterline_core::{INIT, Timing};
 use crate::actions::results::{Results, tables};
 use crate::actions::{Actions, makes_store};
 use crate::contexts::Contexts;
+use crate::device_storage::{self, Does, Shelf};
 use crate::query_cache::{Key, Lib, QueryCache, What as Refreshed, Write};
 use crate::report::Report;
 use crate::surfaces::triggers::Trigger;
 use crate::system::sql::{Kind, op};
 use crate::system::{Role, SystemBuilt};
+use crate::values::Text;
 use control::{What, Words};
 
 /// How many declarations may stand between a control and the save.
@@ -35,6 +38,8 @@ pub enum Data {
     /// Every key of the query cache that starts with this text.
     Query(String),
     Context(u32),
+    /// A key on the device.
+    Device(Shelf, Text),
 }
 
 /// What makes a save run.
@@ -112,6 +117,7 @@ pub struct Views<'r> {
     results: Results<'r>,
     cache: Option<QueryCache<'r>>,
     contexts: Option<Contexts<'r>>,
+    device: Option<Rc<Vec<device_storage::Use>>>,
     users: Vec<Vec<u32>>,
     entries: HashMap<u32, usize>,
     screens: HashMap<u32, Screens>,
@@ -134,6 +140,7 @@ impl<'r> Views<'r> {
             results: Results::new(rep, actions, files),
             cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
             contexts: None,
+            device: None,
             users: crate::test_reach::users(rep),
             entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
             screens: HashMap::new(),
@@ -174,6 +181,18 @@ impl<'r> Views<'r> {
         out
     }
 
+    /// The keys on the device, and who reads and saves each.
+    fn device(&mut self) -> Rc<Vec<device_storage::Use>> {
+        let rep = self.rep;
+        self.device.get_or_insert_with(|| Rc::new(device_storage::uses(rep).into_iter().filter(|u| u.is_known()).collect())).clone()
+    }
+
+    /// The uses of a key, and of the ones that may be the same: `draft:*` and `draft:7`.
+    fn device_uses(&mut self, shelf: Shelf, key: &Text, saves: bool) -> Vec<device_storage::Use> {
+        let own = |u: &&device_storage::Use| u.shelf == shelf && (u.does != Does::Read) == saves && u.key.same(key).is_some();
+        self.device().iter().filter(own).cloned().collect()
+    }
+
     /// Who gives a context its value, and who takes it.
     fn around(&mut self, context: u32) -> (BTreeSet<u32>, BTreeSet<u32>) {
         let rep = self.rep;
@@ -189,6 +208,9 @@ impl<'r> Views<'r> {
         }
         out.extend(self.stores().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Store));
         out.extend(self.contexts_made().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Context));
+        // `draft`, or as the list prints it: `AsyncStorage 'draft'`.
+        let keys: BTreeSet<(Shelf, Text)> = self.device().iter().map(|u| (u.shelf, u.key.clone())).collect();
+        out.extend(keys.into_iter().filter(|(s, k)| k.head == name || format!("{} {k}", s.name()) == name || k.to_string() == name).map(|(s, k)| Data::Device(s, k)));
         if self.query_keys().iter().any(|k| asks(name, k)) {
             out.push(Data::Query(name.to_string()));
         }
@@ -379,6 +401,22 @@ impl<'r> Views<'r> {
                 savers.extend(givers.into_iter().map(|node| Saver { node, does: vec!["give"], keys: BTreeSet::new(), starts: Vec::new() }));
                 reads.extend(takers.into_iter().map(|n| (n, (BTreeSet::new(), true))));
             }
+            Data::Device(shelf, key) => {
+                let mut by: BTreeMap<u32, Vec<device_storage::Use>> = BTreeMap::new();
+                for u in self.device_uses(*shelf, key, true) {
+                    by.entry(u.node).or_default().push(u);
+                }
+                for (node, uses) in by {
+                    let does = uses.iter().map(|u| u.does).collect::<BTreeSet<_>>().into_iter().map(Does::word).collect();
+                    let keys = uses.iter().map(|u| u.key.to_string()).filter(|k| *k != key.to_string()).collect();
+                    let starts = self.starts(node, Words { at: uses.iter().map(|u| u.at.1).collect(), ..Default::default() });
+                    savers.push(Saver { node, does, keys, starts });
+                }
+                for u in self.device_uses(*shelf, key, false) {
+                    let e = reads.entry(u.node).or_default();
+                    e.0.extend(Some(u.key.to_string()).filter(|k| *k != key.to_string()));
+                }
+            }
             Data::Query(name) => {
                 let Some(mut cache) = self.cache.take() else { return View { data, savers, readers: Vec::new(), unread } };
                 let mut by: BTreeMap<u32, Vec<Write>> = BTreeMap::new();
@@ -429,6 +467,11 @@ impl<'r> Views<'r> {
             let (givers, takers) = self.around(c);
             out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len(), inside: false });
         }
+        let keys: BTreeSet<(Shelf, Text)> = self.device().iter().map(|u| (u.shelf, u.key.clone())).collect();
+        for (s, k) in keys {
+            let mut of = |saves| self.device_uses(s, &k, saves).iter().map(|u| u.node).collect::<BTreeSet<_>>().len();
+            out.push(Row { kind: "device", name: format!("{} {k}", s.name()), node: None, savers: of(true), readers: of(false), inside: false });
+        }
         let keys = self.query_keys();
         if let Some(c) = &mut self.cache {
             let writes = c.all_writes();
@@ -460,7 +503,7 @@ pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
     }
     let found = views.named(name);
     if found.is_empty() {
-        bail!("no table, store or query key {name}: `waterline --data` lists them");
+        bail!("no table, store, key or context {name}: `waterline --data` lists them");
     }
     let found: Vec<View> = found.into_iter().map(|d| views.view(d)).collect();
     let locale = crate::surfaces::locale(rep);
