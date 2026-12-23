@@ -44,7 +44,7 @@ fn shop(tag: &str) -> PathBuf {
     w("src/state/bag.ts", "import { create } from 'zustand';\nimport { sync } from '../lib/sync';\nexport const useBag = create(() => ({ at: '', sync }));\n");
     w("src/lib/sync.ts", "export function sync() {\n  return 1;\n}\n");
     w("src/lib/i18n.ts", "import en from '../locales/en.json';\nexport function t(k: string) { return en[k]; }\n");
-    w("src/locales/en.json", "{\n  \"cart.title\": \"Bag\",\n  \"about.title\": \"About\"\n}\n");
+    w("src/locales/en.json", "{\n  \"cart\": { \"title\": \"Bag\" },\n  \"about\": { \"title\": \"About\" }\n}\n");
     w("src/lib/db.ts", "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('u', 'k');\n");
     w(
         "src/lib/orders.ts",
@@ -139,6 +139,9 @@ fn a_text_counts_where_it_is_asked_for_and_a_layout_apart() {
     let dir = shop("texts");
     edit(&dir, "src/locales/en.json", "\"Bag\"", "\"Cart\"");
     commit(&dir, "call it a cart");
+    // Another changed key ends in the same word.
+    edit(&dir, "src/locales/en.json", "\"About\"", "\"About us\"");
+    commit(&dir, "say us");
     edit(&dir, "src/ui/Header.tsx", "Shop", "Tea shop");
     commit(&dir, "new name");
     let cart = screen(&dir, "/cart");
