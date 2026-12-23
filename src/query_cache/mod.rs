@@ -124,17 +124,39 @@ impl<'r> QueryCache<'r> {
     pub fn writes(&mut self, node: u32) -> &[Write] {
         let file = self.rep.built.graph.node_file[node as usize];
         if self.done.insert(file) {
-            for (node, u, what) in self.read(&[file], &read::WRITES, false) {
-                let of = self.writes.entry(node).or_default();
-                of.extend(what.into_iter().map(|what| Write { node, at: u.at, line: u.line, lib: u.lib, what }));
-            }
+            self.keep_writes(&[file]);
         }
         self.writes.get(&node).map_or(&[], Vec::as_slice)
     }
 
+    fn keep_writes(&mut self, files: &[u32]) {
+        for (node, u, what) in self.read(files, &read::WRITES, false) {
+            let of = self.writes.entry(node).or_default();
+            of.extend(what.into_iter().map(|what| Write { node, at: u.at, line: u.line, lib: u.lib, what }));
+        }
+    }
+
+    fn code_files(&self) -> Vec<u32> {
+        (0..self.rep.built.graph.files.len() as u32).filter(|&f| !crate::config::is_test_file(self.rep.file(f))).collect()
+    }
+
+    /// Every refresh in the app, in the order of the graph.
+    pub fn all_writes(&mut self) -> Vec<Write> {
+        let files: Vec<u32> = self.code_files().into_iter().filter(|&f| self.done.insert(f)).collect();
+        self.keep_writes(&files);
+        let mut out: Vec<Write> = self.writes.values().flatten().cloned().collect();
+        out.sort_by_key(|w| (w.node, w.at));
+        out
+    }
+
+    /// Every query in the app: the declaration that reads it and its key, None when that could not be read.
+    pub fn reads(&mut self) -> Vec<(u32, Lib, Option<Key>)> {
+        self.readers().iter().map(|r| (r.node, r.lib, r.key.clone())).collect()
+    }
+
     fn readers(&mut self) -> &[Reader] {
         if self.readers.is_none() {
-            let files: Vec<u32> = (0..self.rep.built.graph.files.len() as u32).filter(|&f| !crate::config::is_test_file(self.rep.file(f))).collect();
+            let files = self.code_files();
             let mut out = Vec::new();
             for (node, u, what) in self.read(&files, &read::READS, true) {
                 out.extend(what.into_iter().map(|w| Reader { node, lib: u.lib, key: if let What::Key(k, _) = w { Some(k) } else { None } }));
@@ -168,7 +190,7 @@ impl<'r> QueryCache<'r> {
     }
 
     /// The declarations with a query of this library whose key could not be read.
-    fn unread(&mut self, lib: Lib) -> Vec<u32> {
+    pub fn unread(&mut self, lib: Lib) -> Vec<u32> {
         let mut out: Vec<u32> = self.readers().iter().filter(|r| r.lib == lib && r.key.is_none()).map(|r| r.node).collect();
         out.sort();
         out.dedup();

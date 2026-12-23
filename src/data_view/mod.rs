@@ -1,0 +1,441 @@
+//! `--data NAME`: one piece of data and everything around it. Who saves a table, a store or a key of the query cache,
+//! which control starts that save, and which screens show the data. Without a name: everything the app keeps.
+//!
+//! Made of what the other reports know: the reads and saves of the SQL (`system`), the keys of the query cache
+//! (`query_cache`), the uses of a store (`actions`). The controls are read from the source (`control`).
+
+mod control;
+mod out;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
+use anyhow::{Result, bail};
+use waterline_core::{INIT, Timing};
+
+use crate::actions::results::{Results, tables};
+use crate::actions::{Actions, makes_store};
+use crate::query_cache::{Key, Lib, QueryCache, What as Refreshed, Write};
+use crate::report::Report;
+use crate::surfaces::triggers::Trigger;
+use crate::system::sql::{Kind, op};
+use crate::system::{Role, SystemBuilt};
+use control::{What, Words};
+
+/// How many declarations may stand between a control and the save.
+const DEPTH: u32 = 8;
+
+/// A piece of data the app keeps.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Data {
+    /// A table or a view, by its node.
+    Table(u32),
+    Store(u32),
+    /// Every key of the query cache that starts with this text.
+    Query(String),
+}
+
+/// What makes a save run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Cause {
+    /// The element, and the prop that holds the handler.
+    Control(Trigger, String),
+    Effect,
+    /// An endpoint, a webhook, a worker or a job, by its place in `SystemBuilt::entries`.
+    Entry(usize),
+    /// Top-level code, which runs when its file loads.
+    Load,
+    /// A component or a function that nothing was found to start.
+    Code,
+}
+
+/// What starts a save, and where.
+pub struct Start {
+    pub cause: Cause,
+    pub node: u32,
+    pub line: Option<u32>,
+    pub screens: Screens,
+}
+
+/// The screens that draw a declaration.
+#[derive(Default, Clone)]
+pub struct Screens {
+    pub list: Vec<u32>,
+    /// Of these, the ones that use it only on an event or in an effect.
+    pub later: Vec<u32>,
+    /// Shared layouts that draw it.
+    pub layouts: usize,
+}
+
+pub struct Saver {
+    pub node: u32,
+    /// `insert`, `update`, `delete`, `write` for a store, `refresh` for a query.
+    pub does: Vec<&'static str>,
+    /// The keys of the store or of the query cache; empty for a table.
+    pub keys: BTreeSet<String>,
+    pub starts: Vec<Start>,
+}
+
+pub struct Reader {
+    pub node: u32,
+    pub keys: BTreeSet<String>,
+    /// It draws again when the data changes. A table is read once, when the code runs.
+    pub live: bool,
+    pub screens: Screens,
+    /// Entry points that run it.
+    pub entries: Vec<usize>,
+}
+
+pub struct View {
+    pub data: Data,
+    pub savers: Vec<Saver>,
+    pub readers: Vec<Reader>,
+    /// Queries whose key could not be read: they may read it too.
+    pub unread: Vec<u32>,
+}
+
+/// One line of the list of everything: how many declarations save and read it.
+pub struct Row {
+    pub kind: &'static str,
+    pub name: String,
+    pub node: Option<u32>,
+    pub savers: usize,
+    pub readers: usize,
+}
+
+pub struct Views<'r> {
+    rep: &'r Report<'r>,
+    results: Results<'r>,
+    cache: Option<QueryCache<'r>>,
+    users: Vec<Vec<u32>>,
+    entries: HashMap<u32, usize>,
+    screens: HashMap<u32, Screens>,
+}
+
+fn def(s: &SystemBuilt, n: u32) -> Option<Kind> {
+    s.info.get(&n).filter(|i| i.role == Role::Def).map(|i| i.kind)
+}
+
+/// Whether a key of the query cache is what `name` asks for: its first text, or the start of the key as written.
+fn asks(name: &str, k: &Key) -> bool {
+    let first = k.parts.first().is_some_and(|p| p.whole && p.head == name);
+    first || name.starts_with('[') && k.to_string().trim_end_matches(']').starts_with(name.trim_end_matches(']'))
+}
+
+impl<'r> Views<'r> {
+    pub fn new(rep: &'r Report<'r>, actions: &'r Actions, files: &'r HashSet<String>) -> Views<'r> {
+        Views {
+            rep,
+            results: Results::new(rep, actions, files),
+            cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
+            users: crate::test_reach::users(rep),
+            entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
+            screens: HashMap::new(),
+        }
+    }
+
+    fn name(&self, n: u32) -> &'r str {
+        &self.rep.built.graph.node_name[n as usize]
+    }
+
+    fn file(&self, n: u32) -> &'r str {
+        self.rep.file(self.rep.built.graph.node_file[n as usize])
+    }
+
+    fn is_sql(&self, n: u32) -> bool {
+        self.file(n).ends_with(".sql")
+    }
+
+    fn is_test(&self, n: u32) -> bool {
+        crate::config::is_test_file(self.file(n)) || self.rep.built.system.as_ref().is_some_and(|s| s.sql_tests.contains(&n))
+    }
+
+    /// The tables and views, with their names.
+    fn tables(&self) -> Vec<(u32, &'r str)> {
+        let all = self.rep.built.system.iter().flat_map(|s| &s.info);
+        let mut out: Vec<_> = all.filter(|(_, i)| i.role == Role::Def && matches!(i.kind, Kind::Table | Kind::View)).map(|(&n, i)| (n, i.key.as_str())).collect();
+        out.sort_by_key(|t| t.1);
+        out
+    }
+
+    fn stores(&self) -> Vec<u32> {
+        (0..self.rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(self.rep, n) && !self.is_test(n)).collect()
+    }
+
+    /// What a name stands for: `orders`, `db:orders`, `useCart`, `store/cart.ts:useCart`, `['orders', 'open']`.
+    pub fn named(&mut self, name: &str) -> Vec<Data> {
+        let table = name.strip_prefix("db:").unwrap_or(name);
+        let mut out: Vec<Data> = self.tables().into_iter().filter(|(_, k)| *k == table || k.strip_prefix("public.") == Some(table) || table.strip_prefix("public.") == Some(*k)).map(|t| Data::Table(t.0)).collect();
+        if name.starts_with("db:") {
+            return out;
+        }
+        out.extend(self.stores().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Store));
+        if self.query_keys().iter().any(|k| asks(name, k)) {
+            out.push(Data::Query(name.to_string()));
+        }
+        out
+    }
+
+    /// Every key that a query reads or a save refreshes.
+    fn query_keys(&mut self) -> BTreeSet<Key> {
+        let Some(c) = &mut self.cache else { return BTreeSet::new() };
+        let written: Vec<Key> = c.all_writes().into_iter().filter_map(|w| if let Refreshed::Key(k, _) = w.what { Some(k) } else { None }).collect();
+        c.reads().into_iter().filter_map(|r| r.2).chain(written).collect()
+    }
+
+    fn screens(&mut self, n: u32) -> Screens {
+        if let Some(s) = self.screens.get(&n) {
+            return s.clone();
+        }
+        let hit = self.rep.engine.impact(&[n]);
+        // A screen that uses it both ways shows it at once.
+        let mut by: BTreeMap<u32, bool> = BTreeMap::new();
+        for h in &hit.draws {
+            let later = h.timing == Timing::Later;
+            by.entry(h.screen).and_modify(|l| *l &= later).or_insert(later);
+        }
+        let layouts = hit.layouts.iter().filter(|l| l.tier == waterline_core::Tier::Draws).map(|l| l.layout).collect::<BTreeSet<_>>().len();
+        let s = Screens { list: by.keys().copied().collect(), later: by.iter().filter(|b| *b.1).map(|b| *b.0).collect(), layouts };
+        self.screens.insert(n, s.clone());
+        s
+    }
+
+    /// The entry points that run a declaration.
+    fn behind(&self, n: u32) -> Vec<usize> {
+        let (mut seen, mut todo, mut out) = (HashSet::from([n]), vec![n], BTreeSet::new());
+        while let Some(n) = todo.pop() {
+            match self.entries.get(&n) {
+                // What requests an entry point does not run its code.
+                Some(&i) => drop(out.insert(i)),
+                None => todo.extend(self.users[n as usize].iter().copied().filter(|&u| seen.insert(u))),
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// The words the code that uses `n` has for it.
+    fn words(&self, n: u32, so_far: &Words) -> Words {
+        let Some(s) = &self.rep.built.system else { return Words::name(self.name(n)) };
+        if let Some(&i) = self.entries.get(&n) {
+            return Words::text(&s.entries[i].name);
+        }
+        match s.info.get(&n) {
+            // An overload has its number of arguments in its key: `save_order/2`.
+            Some(i) if i.kind == Kind::Function => Words::text(i.key.split('/').next().unwrap_or(&i.key)),
+            // A trigger or a policy: what saves to its table runs it. The next node says which one.
+            Some(_) => Words::default(),
+            None => match self.name(n).rsplit_once(" on ").filter(|_| self.is_sql(n)) {
+                Some((_, table)) => Words::text(table),
+                None if self.rep.built.reexports.contains(&n) => {
+                    let mut w = so_far.clone();
+                    w.names.insert(self.name(n).to_string());
+                    w
+                }
+                None => Words::name(self.name(n)),
+            },
+        }
+    }
+
+    /// What starts a save made in `saver`, the nearest first.
+    fn starts(&mut self, saver: u32, first: Words) -> Vec<Start> {
+        let mut out: Vec<Start> = Vec::new();
+        let mut seen = HashSet::from([saver]);
+        // The last: an effect on the way starts it already, so a component without a control says nothing more.
+        let mut todo: VecDeque<(u32, Words, u32, bool)> = VecDeque::from([(saver, first, 0, false)]);
+        while let Some((n, words, depth, mut started)) = todo.pop_front() {
+            let mut add = |me: &mut Self, cause: Cause, line: Option<u32>| {
+                let screens = if matches!(cause, Cause::Entry(_)) { Screens::default() } else { me.screens(n) };
+                out.push(Start { cause, node: n, line, screens });
+            };
+            if let Some(&i) = self.entries.get(&n) {
+                add(self, Cause::Entry(i), self.rep.line_of(n));
+            } else if self.name(n) == INIT {
+                add(self, Cause::Load, None);
+                continue;
+            } else if let Some(runs) = self.results.runs(n, &words.names.iter().chain(&words.texts).map(String::as_str).collect::<Vec<_>>()) {
+                // An action of a store: the code that calls that action.
+                if runs.is_empty() && !started {
+                    add(self, Cause::Code, self.rep.line_of(n));
+                }
+                for (u, fields) in runs {
+                    if depth < DEPTH && !self.is_test(u) && seen.insert(u) {
+                        todo.push_back((u, Words { fields, ..Default::default() }, depth + 1, started));
+                    }
+                }
+                continue;
+            } else if !self.is_sql(n) && !self.rep.built.reexports.contains(&n) {
+                let found = self.controls(n, words.clone());
+                let (draws, effect) = (found.draws, found.starts.iter().any(|s| s.1 == What::Effect));
+                let none = found.starts.is_empty();
+                started |= effect;
+                for (line, what) in found.starts {
+                    add(self, if let What::Control(t, p) = what { Cause::Control(t, p) } else { Cause::Effect }, Some(line));
+                }
+                if draws {
+                    if none && !started {
+                        add(self, Cause::Code, self.rep.line_of(n));
+                    }
+                    continue;
+                }
+                // A hook whose effect saves, and that gives no save to its caller.
+                if effect && !found.given {
+                    continue;
+                }
+            }
+            let next = self.words(n, &words);
+            let users: Vec<u32> = self.users[n as usize].iter().copied().filter(|&u| !self.is_test(u)).collect();
+            if users.is_empty() && !self.entries.contains_key(&n) && n != saver && !self.is_sql(n) {
+                out.push(Start { cause: Cause::Code, node: n, line: self.rep.line_of(n), screens: Screens::default() });
+            }
+            if depth < DEPTH {
+                todo.extend(users.into_iter().filter(|&u| seen.insert(u)).map(|u| (u, next.clone(), depth + 1, started)));
+            }
+        }
+        out
+    }
+
+    fn controls(&self, n: u32, words: Words) -> control::Found {
+        let file = self.file(n);
+        let Some(&(_, a, b)) = self.rep.built.ranges.get(file).and_then(|r| r.iter().find(|r| r.0 == self.name(n))) else { return Default::default() };
+        std::fs::read_to_string(self.rep.cfg.root.join(file)).map(|t| control::find(file, &t, (a, b), words)).unwrap_or_default()
+    }
+
+    /// The declarations that save to a table themselves, with what they do to it.
+    fn table_savers(&self, t: u32) -> Vec<(u32, u8)> {
+        let Some(s) = &self.rep.built.system else { return Vec::new() };
+        let mut out: Vec<(u32, u8)> = s.access.iter().filter(|((_, to), a)| *to == t && *a & op::SAVE != 0).map(|(&(from, _), &a)| (from, a & op::SAVE)).collect();
+        // A change of the schema is no save the app makes.
+        out.retain(|&(n, _)| !self.is_test(n) && s.info.get(&n).is_none_or(|i| i.role == Role::Def));
+        out.sort_by_key(|&(n, _)| (s.info.contains_key(&n), self.rep.decl_id(n)));
+        out
+    }
+
+    fn table_readers(&self, t: u32) -> Vec<u32> {
+        let mut out: Vec<u32> = tables::readers(self.rep, t, &self.users).into_iter().filter(|&n| !self.is_test(n)).collect();
+        out.sort_by_key(|&n| self.rep.decl_id(n));
+        out
+    }
+
+    pub fn view(&mut self, data: Data) -> View {
+        let mut savers: Vec<Saver> = Vec::new();
+        // The keys, and whether what reads it draws again when the data changes.
+        let mut reads: BTreeMap<u32, (BTreeSet<String>, bool)> = BTreeMap::new();
+        let mut unread = Vec::new();
+        match &data {
+            &Data::Table(t) => {
+                let key = self.rep.built.system.as_ref().map_or("", |s| s.info[&t].key.as_str());
+                for (node, ops) in self.table_savers(t) {
+                    let does = op::SAVES.iter().filter(|(o, _)| ops & o != 0).map(|(_, w)| *w).collect();
+                    let starts = self.starts(node, Words::text(key));
+                    savers.push(Saver { node, does, keys: BTreeSet::new(), starts });
+                }
+                reads.extend(self.table_readers(t).into_iter().map(|n| (n, (BTreeSet::new(), false))));
+            }
+            &Data::Store(s) => {
+                let used = self.results.of_store(s);
+                let any = |k: &crate::actions::state::StateKeys| if k.any { BTreeSet::from(["*".to_string()]) } else { k.named.clone() };
+                for w in used.writes.iter().filter(|w| !w.keys.is_empty()) {
+                    if self.is_test(w.node) {
+                        continue;
+                    }
+                    // Several actions in one place, each with its own keys, count as one save.
+                    let words = if w.actions.is_empty() { Words::name(self.name(s)) } else { Words { fields: w.actions.clone(), ..Default::default() } };
+                    let starts = self.starts(w.node, words);
+                    savers.push(Saver { node: w.node, does: vec!["write"], keys: any(&w.keys), starts });
+                }
+                for r in used.reads.iter().filter(|r| !self.is_test(r.node)) {
+                    let e = reads.entry(r.node).or_default();
+                    e.0.extend(any(&r.keys));
+                    e.1 |= r.live;
+                }
+            }
+            Data::Query(name) => {
+                let Some(mut cache) = self.cache.take() else { return View { data, savers, readers: Vec::new(), unread } };
+                let mut by: BTreeMap<u32, Vec<Write>> = BTreeMap::new();
+                for w in cache.all_writes() {
+                    if matches!(&w.what, Refreshed::Key(k, _) if asks(name, k)) {
+                        by.entry(w.node).or_default().push(w);
+                    }
+                }
+                let mut libs: BTreeSet<Lib> = by.values().flatten().map(|w| w.lib).collect();
+                for (n, lib, key) in cache.reads() {
+                    if let Some(k) = key.filter(|k| asks(name, k)) {
+                        libs.insert(lib);
+                        let e = reads.entry(n).or_default();
+                        e.0.insert(k.to_string());
+                        e.1 = true;
+                    }
+                }
+                unread = libs.into_iter().flat_map(|l| cache.unread(l)).collect();
+                self.cache = Some(cache);
+                for (node, writes) in by {
+                    let keys = writes.iter().map(|w| w.what.name()).collect();
+                    let starts = self.starts(node, Words { at: writes.iter().map(|w| w.at).collect(), ..Default::default() });
+                    savers.push(Saver { node, does: vec!["refresh"], keys, starts });
+                }
+            }
+        }
+        let readers = reads.into_iter().map(|(node, (keys, live))| Reader { node, keys, live, screens: self.screens(node), entries: self.behind(node) }).collect();
+        View { data, savers, readers, unread }
+    }
+
+    /// Everything the app keeps, with how many declarations save and read it.
+    pub fn list(&mut self) -> Vec<Row> {
+        let mut out: Vec<Row> = Vec::new();
+        let kind = |me: &Self, n: u32| if me.rep.built.system.as_ref().and_then(|s| def(s, n)) == Some(Kind::View) { "view" } else { "table" };
+        for (n, name) in self.tables() {
+            out.push(Row { kind: kind(self, n), name: name.to_string(), node: Some(n), savers: self.table_savers(n).len(), readers: self.table_readers(n).len() });
+        }
+        for s in self.stores() {
+            let used = self.results.of_store(s);
+            let of = |l: Vec<u32>| l.into_iter().filter(|&n| !self.is_test(n)).collect::<BTreeSet<_>>().len();
+            let savers = of(used.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect());
+            let readers = of(used.reads.iter().map(|r| r.node).collect());
+            out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers });
+        }
+        let keys = self.query_keys();
+        if let Some(c) = &mut self.cache {
+            let writes = c.all_writes();
+            let reads = c.reads();
+            for k in keys {
+                // A key alone is refreshed by a save of a shorter one too.
+                let refreshes = |w: &&Write| match &w.what {
+                    Refreshed::Key(x, exact) => x == &k || x.reaches(&k, *exact).is_some(),
+                    _ => false,
+                };
+                let savers = writes.iter().filter(refreshes).map(|w| w.node).collect::<BTreeSet<_>>().len();
+                let readers = reads.iter().filter(|r| r.2.as_ref().is_some_and(|q| q == &k || k.reaches(q, false).is_some())).map(|r| r.0).collect::<BTreeSet<_>>().len();
+                out.push(Row { kind: "query", name: k.to_string(), node: None, savers, readers });
+            }
+        }
+        out
+    }
+}
+
+/// The report. `name`: empty for the list of everything.
+pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
+    let (actions, files) = (Actions::default(), rep.built.graph.files.iter().cloned().collect());
+    let mut views = Views::new(rep, &actions, &files);
+    let print = |v: serde_json::Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    if name.is_empty() {
+        let rows = views.list();
+        if json { print(out::list_json(rep, &rows)) } else { out::list_text(rep, &rows) }
+        return Ok(());
+    }
+    let found = views.named(name);
+    if found.is_empty() {
+        bail!("no table, store or query key {name}: `waterline --data` lists them");
+    }
+    let found: Vec<View> = found.into_iter().map(|d| views.view(d)).collect();
+    let locale = crate::surfaces::locale(rep);
+    if json {
+        print(out::views_json(rep, &found, locale.as_ref()));
+        return Ok(());
+    }
+    for (i, v) in found.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        v.text(rep, locale.as_ref(), all);
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@
 //! Inferred, not proven: the function writes a key, itself or through functions it calls, and a component reads that key.
 //! A changed component gets no answer, since the edit is often to what it draws.
 
-mod tables;
+pub mod tables;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -101,6 +101,35 @@ struct By {
 struct Uses {
     writes: HashMap<u32, StateKeys>,
     reads: Vec<(u32, StateKeys)>,
+    /// Read once, when the code runs (`getState()`).
+    asks: Vec<(u32, StateKeys)>,
+    /// The names of the store's actions.
+    actions: BTreeSet<String>,
+    /// The actions that write some of its state, by name.
+    writing: BTreeSet<String>,
+    /// The actions each declaration runs, by name (`cart.add`).
+    runs: HashMap<u32, BTreeSet<String>>,
+}
+
+/// What the app does with one store, declaration by declaration.
+pub struct StoreUses {
+    pub writes: Vec<StoreWrite>,
+    pub reads: Vec<StoreRead>,
+}
+
+pub struct StoreRead {
+    pub node: u32,
+    /// Of the state; a declaration that only takes an action from the store reads nothing.
+    pub keys: StateKeys,
+    /// It draws again when the state changes. Else it reads once, when it runs.
+    pub live: bool,
+}
+
+pub struct StoreWrite {
+    pub node: u32,
+    pub keys: StateKeys,
+    /// The last names of the actions that write for it; none when it writes the state itself.
+    pub actions: BTreeSet<String>,
 }
 
 pub struct Results<'r> {
@@ -210,7 +239,7 @@ impl<'r> Results<'r> {
                 Some((file, touches, runs))
             })
             .collect();
-        let mut out = Uses::default();
+        let mut out = Uses { actions: paths.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()).collect(), ..Default::default() };
         let mut of_action: HashMap<usize, StateKeys> = HashMap::new();
         for (file, touches, runs) in read {
             let nodes = &rep.engine.file_nodes[rep.built.file_index[file] as usize];
@@ -221,9 +250,14 @@ impl<'r> Results<'r> {
                 }
             }
             out.reads.extend(touches.reads.into_iter().filter_map(|(decl, keys)| Some((named(&decl)?, keys))));
+            out.asks.extend(touches.asks.into_iter().filter_map(|(decl, keys)| Some((named(&decl)?, keys))));
             for (decl, i) in runs {
                 if let Some(n) = named(&decl) {
+                    out.runs.entry(n).or_default().insert(paths[i].join("."));
                     let keys = of_action.entry(i).or_insert_with(|| self.action_keys(store, &paths[i]));
+                    if !keys.is_empty() {
+                        out.writing.insert(paths[i].join("."));
+                    }
                     out.writes.entry(n).or_default().add(keys);
                 }
             }
@@ -234,6 +268,45 @@ impl<'r> Results<'r> {
         let out = Rc::new(out);
         self.uses.insert(store, out.clone());
         out
+    }
+
+    /// The code that writes and reads a store.
+    pub fn of_store(&mut self, store: u32) -> StoreUses {
+        let u = self.uses(store);
+        let last = |a: &String| a.rsplit('.').next().unwrap_or(a).to_string();
+        let write = |(&node, keys): (&u32, &StateKeys)| StoreWrite { node, keys: keys.clone(), actions: u.runs.get(&node).into_iter().flatten().filter(|a| u.writing.contains(*a)).map(last).collect() };
+        let mut writes: Vec<StoreWrite> = u.writes.iter().map(write).collect();
+        writes.sort_by_key(|w| self.rep.decl_id(w.node));
+        let state = |(node, k): &(u32, StateKeys), live| {
+            let named: BTreeSet<String> = k.named.iter().filter(|k| !u.actions.contains(k.strip_suffix(CALLED).unwrap_or(k))).cloned().collect();
+            StoreRead { node: *node, keys: StateKeys { named, any: k.any }, live }
+        };
+        let reads = u.reads.iter().map(|r| state(r, true)).chain(u.asks.iter().map(|r| state(r, false))).filter(|r| !r.keys.is_empty()).collect();
+        StoreUses { writes, reads }
+    }
+
+    /// When `n` is a store or a slice of one: the code that runs its actions whose source has one of `words`, with the
+    /// last names of these actions. None when it is neither.
+    pub fn runs(&mut self, n: u32, words: &[&str]) -> Option<Vec<(u32, BTreeSet<String>)>> {
+        let stores = self.fd.stores_of(n);
+        if stores.is_empty() {
+            return None;
+        }
+        let (def, text) = (self.fd.def(n)?, self.fd.text(self.fd.file(n))?);
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let names = |src: &str| words.iter().any(|w| src.match_indices(w).any(|(i, _)| !src[..i].ends_with(word) && !src[i + w.len()..].starts_with(word)));
+        let actions: HashSet<String> =
+            def.actions().filter(|m| m.spans.iter().any(|&(a, b)| names(&text[a as usize..b as usize]))).map(|m| m.path.join(".")).collect();
+        let mut out: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+        for s in stores {
+            for (&d, run) in &self.uses(s).runs {
+                for a in run.iter().filter(|a| actions.contains(*a)) {
+                    out.entry(d).or_default().insert(a.rsplit('.').next().unwrap_or(a).to_string());
+                }
+            }
+        }
+        out.remove(&n);
+        Some(out.into_iter().collect())
     }
 
     /// A function that can be followed: not a component, not a store.

@@ -176,6 +176,7 @@ Waterline uses static analysis. It can miss paths assembled at runtime. Review u
 ## More ways to use Waterline
 
 - [Configure adapters, aliases and shared state](docs/reference.md#config) or [model feature boundaries and import cycles](docs/reference.md#architecture).
+- [Follow a table, store or query key](docs/reference.md#follow-one-piece-of-data---data) from the button that saves it to the screens that show it.
 - [Set a CI threshold](docs/reference.md#ci-and-exit-codes) or [integrate the JSON output](docs/json.md).
 - [Build the CLI and WebAssembly engine](docs/reference.md#how-it-is-built) or [inspect the design](docs/design/2026-12-20/architecture.md).
 
