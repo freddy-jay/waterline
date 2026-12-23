@@ -27,6 +27,7 @@ pub mod scope;
 pub mod texts;
 pub mod titles;
 pub mod triggers;
+pub mod unfollowed;
 pub mod wrappers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -714,8 +715,10 @@ impl Surfaces {
         let on = self.on_screen(rep, si);
         if !on.is_empty() {
             out += &format!("\n{}\n", rep.b(&format!("Popups and cards: {}", on.len())));
+            let here = edges.made_on(rep, si);
             for s in on {
-                out += &format!("  {}  {}\n", s.id, rep.d(&Self::at(rep, s.nodes[0])));
+                let unknown = if !here.iter().any(|e| e.to == To::Surface(self.index(s))) { "  no known opener" } else { "" };
+                out += &format!("  {}  {}{unknown}\n", s.id, rep.d(&Self::at(rep, s.nodes[0])));
             }
         }
         let opens = edges.made_on(rep, si);
@@ -753,11 +756,20 @@ impl Surfaces {
                 );
             }
         }
+        let rest = unfollowed::openers(rep, self, si, edges);
+        if !rest.is_empty() {
+            let more = rest.len().saturating_sub(12);
+            let more = if more > 0 { format!(" +{more}") } else { String::new() };
+            out += &format!("\n{}\n  {}{more}\n", rep.b(&format!("Linked from, control not found: {}", rest.len())), rest[..rest.len().min(12)].join(", "));
+        }
         out
     }
 
     pub fn screen_json(&self, rep: &Report, si: u32, edges: &Edges) -> (Value, Value, Value) {
-        let popups = self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name })).collect();
+        let here = edges.made_on(rep, si);
+        let opened = |s: &Surface| here.iter().any(|e| e.to == To::Surface(self.index(s)));
+        let popups =
+            self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name, "opener_found": opened(s) })).collect();
         let mut cache = HashMap::new();
         let opens = edges.made_on(rep, si).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
         let into = edges.reaching(To::Screen(si)).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();

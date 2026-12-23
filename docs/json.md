@@ -415,7 +415,8 @@ With `--compact` the `reached` rows have no `chain`.
 - `graph`
 - `screens[]`: a screen plus `components`, `logic`, `state`, `context`, `shared_ui` (each a list of `id`, `name`,
   `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs), `popups` (the surfaces it can show: `id`,
-  `kind`, `name`), `opens` and `reached_from` (edges, below) and, with `--all`, `built_from`
+  `kind`, `name`, and `opener_found`: whether a control on this screen is known to open it), `opens` and `reached_from`
+  (edges, below), `control_not_found` (the URLs in `opened_from` that no edge of `reached_from` leaves from) and, with `--all`, `built_from`
 
 ## Texts: `waterline --screen <url> --texts` and `--surface <id> --texts`
 
@@ -479,6 +480,8 @@ not in the locale file), `declaration`, `file`, `line`
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found, or a `[[layout]]` that names no source file or wraps no screen,
   or an `[addresses]` entry that matches no screen
+- `no_known_opener` (when there are screens): `screens_not_linked` (URLs no code links to), `screens_without_control`
+  (URLs in the code of another screen, with no known move) and `popups_without_opener` (surface ids)
 - `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when
   `[system]` is written), `migrations` (files read), `definitions` (count per kind), `entries` (count per
   kind), `sql_tests`, `unknown`
