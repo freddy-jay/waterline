@@ -168,6 +168,7 @@ impl Item {
             };
             println!("    {}", rep.b(&format!("no test uses it directly{at}")));
         }
+        self.saves.text(rep, g.node_file[self.node as usize], all);
         if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
             println!("  {}", rep.b("Integration"));
             for m in self.meets.iter().take(limit(8)) {
@@ -267,6 +268,7 @@ impl Item {
             "level": self.level().map(Level::word),
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
             "paths_unchanged": self.paths.len() - paths.len(),
+            "saves": self.saves.json(rep),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),
                 "reach": match t.kind { Kind::Direct => "direct", Kind::Integration => "integration", Kind::Mocked => "mocked" },
@@ -295,6 +297,11 @@ impl Item {
 impl Plan {
     fn guide(&self) -> String {
         format!("{GUIDE}{}", if self.covered.is_some() { COVERED } else { NOT_KNOWN })
+    }
+
+    /// The declarations that save over the network.
+    fn run_twice(&self, rep: &Report) -> Vec<String> {
+        self.items.iter().filter(|i| i.saves.network).map(|i| i.id(rep)).collect()
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
@@ -341,6 +348,7 @@ impl Plan {
         self.guards.text(rep, all);
         println!("\n{}", rep.b("Before you rely on the tests"));
         self.risk.text(rep, &self.items, few);
+        super::steps::run_twice(rep, &self.run_twice(rep), few);
         super::packages::text(rep, &self.packages, &self.items, few);
         super::device::text(rep, &self.device, few);
         if let Some(c) = &self.covered {
@@ -370,6 +378,7 @@ impl Plan {
             "guards": self.guards.json(rep),
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "risk": self.risk.json(rep, &self.items),
+            "run_twice": self.run_twice(rep),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),

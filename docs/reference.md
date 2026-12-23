@@ -785,6 +785,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
   With a diff, paths that no changed line is in are only counted.
+- **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed. The changed columns, policies, triggers, grants and later changes of a table are named with the table,
   as `with`, or as `changed only` when the table itself did not change. Its SQL tests are under **tested by**.
@@ -857,6 +858,38 @@ flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
 it should: take expected results from the requirement. A symbol that does not exist yet is not seen.
+
+### A save that stops halfway
+
+For a function that saves more than once, the plan lists the saves in the order they run, and what stays when a later one
+fails:
+
+```text
+  Saves in 3 steps
+    :12  insert orders
+    :14  takeStock: update stock (lib/stock.ts:8)   if this fails, the insert into orders at :12 stays, unless :16 undoes it
+    :16  delete orders   only after a failure
+    :19  POST /api/receipt   if this fails, what :12 and :14 saved stays
+```
+
+The one to test is a failure of the second step or a later one. Waterline does not say whether what stays is a problem:
+the next sync may repair it.
+
+- A save counts as for the [risk level](#the-risk-level), also in a function that is called, at most two calls away.
+  What such a function keeps on the device is left out: that is mostly a cache or a log. Saves on the device alone are
+  not listed.
+- Both sides of a condition are followed: a save in the `else` does not come after the one in the `if`. `if it ran` means
+  that some way to this step skips the other one.
+- A save once per item of a loop is listed even when it is the only one: what was saved for earlier items stays.
+- The saves of a transaction (`db.transaction(...)`, `prisma.$transaction(...)`, `BEGIN` to `COMMIT`) are one step. The ones in a
+  `Promise.all` run at the same time: one can fail and the other stay.
+- Code in a `catch`, or under `if (error)` and `if (!res.ok)`, runs `only after a failure`. When it saves to the same place as
+  an earlier step, it is said to undo it. Whether it does so rightly is for the test to show.
+- Not seen: a save started through a hook (`mutate()`), an action of a store, or a callback that is kept for later, as in
+  `server.on('order', async () => ...)`. A handler is listed as a function of its own.
+
+**Safe to run twice?**, under **Before you rely on the tests**, names the declarations that save over the network, also with a
+single save. Such a save can succeed while its answer is lost, and the app then tries again.
 
 ### The risk level
 

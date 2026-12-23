@@ -287,6 +287,16 @@ With `--compact` the rows have no `chain`.
     `default`, `left out`, `an item`, `it fails`). `null` when the report does not know the path. A report does not
     tell a default that was given, or a loop over nothing
   - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
+  - `saves[]`: the functions in it that can stop with a part saved: `function` (its name, or `null`), `line` and `steps[]`, in
+    the order they run:
+    - `line`, `through` (the function called for it, else `null`), `transaction` (its saves are one transaction)
+    - `saves[]`: `what` (`update orders`), `target` (`orders`, or `null`), `file`, `line`, `sure` (`false` when the source does
+      not say whether the call saves)
+    - `stays[]`: the steps that stay saved when this one fails: `line`, `sure` (`false`: only if that step ran)
+    - `looped`: it runs once per item, so what was saved for earlier items stays too
+    - `together[]`: lines of the steps that run at the same time
+    - `after_failure`: it runs only when another step failed; `undone_by[]`: lines of such steps that save to the same place
+      as one in `stays[]`
   - `tests[]`: `file`, `reach` (`direct`, `integration`, `mocked`: the test replaces the declaration), `via` (for
     `integration`: the first declaration the test itself uses), `mock` (for `mocked`: what it replaces), `needs[]` (as
     in [`--tests`](#tests---tests)) and `needs_more`, `cases[]` (`title`, `line`, `skipped`) and `cases_more`. `cases`
@@ -321,6 +331,7 @@ With `--compact` the rows have no `chain`.
     does not say whether the call writes); else `null`
   - `reaches[]`: `shared state`, `the database`, `an endpoint`, `a shared layout`, `24 screens` (more than 10)
   - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
+- `run_twice[]`: ids of the declarations that save over the network, where a save can succeed while its answer is lost
 - `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
   declarations that use it: a changed one, or one at most two steps from it), `mocked` and `unmocked` (the tests that
   run what uses it, by whether it is seen to be replaced for them), and `in_setup` (those of `mocked` where a setup file,

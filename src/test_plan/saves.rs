@@ -125,7 +125,7 @@ impl Facts {
 }
 
 /// `a.b.c` as its names, through calls and parentheses: `db.from('t').insert` is `[db, from, insert]`.
-fn chain(e: &Expression, out: &mut Vec<String>) {
+pub(super) fn chain(e: &Expression, out: &mut Vec<String>) {
     match e.get_inner_expression() {
         Expression::Identifier(i) => out.push(i.name.to_string()),
         Expression::ThisExpression(_) => out.push("this".into()),
@@ -160,12 +160,12 @@ fn sends(c: &CallExpression) -> bool {
     })
 }
 
-fn writes_sql(text: &str) -> bool {
+pub(super) fn writes_sql(text: &str) -> bool {
     let t = text.trim_start().to_ascii_lowercase();
     ["insert into ", "insert or ", "update ", "delete from ", "replace into "].iter().any(|v| t.starts_with(v))
 }
 
-fn how(c: &CallExpression) -> Option<How> {
+pub(super) fn how(c: &CallExpression) -> Option<How> {
     let mut names = Vec::new();
     chain(&c.callee, &mut names);
     let last = names.last()?.as_str();

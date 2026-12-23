@@ -1,0 +1,249 @@
+//! A save in several steps: the steps in the order they run, and what stays saved when a later one fails. It counts the
+//! saves the function makes itself (`read`), and the ones of functions it calls, at most two calls away.
+
+mod out;
+mod read;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+
+use waterline_core::{INIT, TYPE_ONLY};
+
+use super::Item;
+use super::paths::{Form, Lines};
+use super::risk::{self, Source};
+use super::saves::How;
+use crate::diff::Touched;
+use crate::report::Report;
+use crate::system::sql;
+pub use out::run_twice;
+use read::{Act, Function, Write};
+
+/// How many calls may stand between the function and the save.
+const DEPTH: usize = 2;
+
+/// A save, where it is made.
+#[derive(Clone)]
+pub struct Save {
+    write: Write,
+    file: u32,
+    line: u32,
+    /// False when the source does not say whether the call saves.
+    sure: bool,
+}
+
+pub struct Step {
+    pub line: u32,
+    /// The function that is called for it, when the declaration does not save itself.
+    pub through: Option<String>,
+    /// More than one when that function makes several, or for a transaction.
+    pub saves: Vec<Save>,
+    /// Steps (indexes) that stay when this one fails, and whether each one always ran by then.
+    pub stays: Vec<(usize, bool)>,
+    /// Once per item of a loop: the ones before a failure stay.
+    pub looped: bool,
+    /// Steps that start at the same time.
+    pub together: Vec<usize>,
+    pub transaction: bool,
+    /// It runs only after another step failed.
+    pub after_failure: bool,
+    /// Steps that run when this one fails, and save to a place where one of `stays` did.
+    pub undone_by: Vec<usize>,
+}
+
+/// One function that saves in several steps.
+pub struct Sequence {
+    /// None for the declaration itself.
+    pub name: Option<String>,
+    pub line: u32,
+    pub nested: bool,
+    pub steps: Vec<Step>,
+}
+
+/// What a declaration saves.
+#[derive(Default)]
+pub struct Saves {
+    pub sequences: Vec<Sequence>,
+    /// One of its saves goes over the network, where the answer can be lost.
+    pub network: bool,
+}
+
+type File = Rc<Vec<Function>>;
+
+struct Finder<'a, 'r> {
+    src: &'a mut Source<'r>,
+    rep: &'r Report<'r>,
+    files: HashMap<u32, File>,
+}
+
+impl Finder<'_, '_> {
+    fn file(&mut self, file: u32) -> File {
+        if let Some(f) = self.files.get(&file) {
+            return f.clone();
+        }
+        let rep = self.rep;
+        let g = &rep.built.graph;
+        let uses = rep.engine.file_nodes[file as usize].iter().flat_map(|&n| rep.engine.deps(n));
+        let known: HashSet<String> = uses.filter(|(_, f)| f & TYPE_ONLY == 0).map(|(to, _)| g.node_name[super::named(rep, to) as usize].clone()).filter(|n| n != INIT && risk::is_function(n)).collect();
+        let path = rep.file(file);
+        let text = std::fs::read_to_string(rep.cfg.root.join(path)).unwrap_or_default();
+        let out = Rc::new(read::read(path, &text, &known));
+        self.files.insert(file, out.clone());
+        out
+    }
+
+    /// The save as the plan shows it. None when it only reads.
+    fn save(&self, w: &Write, file: u32, line: u32) -> Option<Save> {
+        let sure = match &w.how {
+            How::Rpc(name) => match self.src.writes(&sql::norm(name)) {
+                Some(writes) => writes.then_some(true)?,
+                None if risk::reads(name) => return None,
+                None => false,
+            },
+            How::Invoke(name) if risk::reads(name) => return None,
+            How::Invoke(_) => false,
+            _ => true,
+        };
+        Some(Save { write: w.clone(), file, line, sure })
+    }
+
+    /// The function `name` that code of `node` calls: one inside the declaration, or another declaration.
+    fn callee(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str) -> Option<(u32, u32, Vec<Lines>, usize)> {
+        let rep = self.rep;
+        let functions = self.file(file);
+        let inside = functions.iter().position(|f| f.name.as_deref() == Some(name) && f.nested && within(f.lines, ranges));
+        if let Some(i) = inside {
+            return Some((node, file, ranges.to_vec(), i));
+        }
+        let g = &rep.built.graph;
+        let to = rep.engine.deps(node).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(to, _)| super::named(rep, to)).find(|&n| g.node_name[n as usize] == name)?;
+        if rep.built.system.as_ref().is_some_and(|s| s.info.contains_key(&to)) {
+            return None;
+        }
+        let file = g.node_file[to as usize];
+        let ranges = super::ask(rep, to).ranges;
+        let i = self.file(file).iter().position(|f| !f.nested && within(f.lines, &ranges))?;
+        Some((to, file, ranges, i))
+    }
+
+    /// What a call of `name` saves when all goes well.
+    fn through(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, depth: usize) -> Vec<Save> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        let Some((node, file, ranges, i)) = self.callee(node, file, ranges, name) else { return Vec::new() };
+        let functions = self.file(file);
+        let mut out = Vec::new();
+        for s in functions[i].steps.iter().filter(|s| s.handles.is_none()) {
+            match &s.act {
+                // What a helper keeps on the device is mostly a cache or a log.
+                Act::Save(w) if w.how == How::Device => {}
+                Act::Save(w) => out.extend(self.save(w, file, s.line)),
+                Act::Call(n) if n != name => out.extend(self.through(node, file, &ranges, n, depth - 1)),
+                Act::Call(_) => {}
+            }
+        }
+        out
+    }
+
+    fn sequence(&mut self, node: u32, file: u32, ranges: &[Lines], f: &Function) -> Sequence {
+        // The steps that save, and where each one of the source went: a transaction is one step.
+        let mut steps: Vec<Step> = Vec::new();
+        let mut at: Vec<Option<usize>> = Vec::with_capacity(f.steps.len());
+        let mut open: HashMap<u32, usize> = HashMap::new();
+        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+        for s in &f.steps {
+            let (through, saves) = match &s.act {
+                Act::Save(w) => (None, self.save(w, file, s.line).into_iter().collect()),
+                Act::Call(n) => (Some(n.clone()), self.through(node, file, ranges, n, DEPTH)),
+            };
+            if saves.is_empty() {
+                at.push(None);
+                continue;
+            }
+            // What is sent somewhere else, or kept on the device, a transaction does not take back.
+            let atomic = s.transaction.filter(|_| saves.iter().all(|s| matches!(s.write.how, How::Database | How::Rpc(_))));
+            if let Some(&i) = atomic.and_then(|t| open.get(&t)) {
+                steps[i].saves.extend(saves);
+                at.push(Some(i));
+                continue;
+            }
+            let i = steps.len();
+            atomic.map(|t| open.insert(t, i));
+            if let Some(t) = s.together {
+                groups.entry(t).or_default().push(i);
+            }
+            let mut stays: Vec<(usize, bool)> = Vec::new();
+            for (d, sure) in s.done.iter().filter_map(|(&d, &sure)| Some((at[d]?, sure))) {
+                match stays.iter_mut().find(|(k, _)| *k == d) {
+                    Some(known) => known.1 |= sure,
+                    None => stays.push((d, sure)),
+                }
+            }
+            steps.push(Step { line: s.line, through: through.filter(|_| atomic.is_none()), saves, stays, looped: s.looped, together: Vec::new(), transaction: atomic.is_some(), after_failure: s.handles.is_some(), undone_by: Vec::new() });
+            at.push(Some(i));
+        }
+        for g in groups.values().filter(|g| g.len() > 1) {
+            for &i in g {
+                steps[i].together = g.iter().copied().filter(|&o| o != i && !steps[i].stays.iter().any(|(s, _)| *s == o)).collect();
+            }
+        }
+        // A step that runs after a failure may take back what stays.
+        for (i, s) in f.steps.iter().enumerate() {
+            let (Some(undo), Some(handles)) = (at[i], &s.handles) else { continue };
+            let places: BTreeSet<&str> = steps[undo].targets().collect();
+            let undoes: BTreeSet<usize> = handles.iter().filter_map(|&h| at[h]).filter(|&h| h != undo && steps[h].stays.iter().any(|&(k, _)| steps[k].targets().any(|t| places.contains(t)))).collect();
+            for h in undoes {
+                if !steps[h].undone_by.contains(&undo) {
+                    steps[h].undone_by.push(undo);
+                }
+            }
+        }
+        Sequence { name: f.name.clone(), line: f.lines.0, nested: f.nested, steps }
+    }
+}
+
+impl Step {
+    fn targets(&self) -> impl Iterator<Item = &str> {
+        self.saves.iter().filter_map(|s| s.write.target.as_deref())
+    }
+}
+
+impl Sequence {
+    /// Whether it can stop with a part saved. Storage on the device alone hardly ever does.
+    fn can_stop_halfway(&self) -> bool {
+        self.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.how != How::Device) && self.steps.iter().any(|s| s.looped || (!s.after_failure && (!s.stays.is_empty() || !s.together.is_empty())))
+    }
+}
+
+fn within(l: Lines, ranges: &[Lines]) -> bool {
+    ranges.iter().any(|&(a, b)| a <= l.0 && l.1 <= b)
+}
+
+/// What each item saves, in the order of `items`.
+pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touched: Option<&Touched>) -> Vec<Saves> {
+    let g = &rep.built.graph;
+    let mut finder = Finder { src, rep, files: HashMap::new() };
+    items
+        .iter()
+        .map(|it| {
+            if matches!(it.form, None | Some(Form::Value | Form::Data | Form::Sql)) {
+                return Saves::default();
+            }
+            let file = g.node_file[it.node as usize];
+            let changed = touched.and_then(|t| t.get(rep.file(file))).and_then(|l| l.as_deref());
+            // With a diff, only the functions a changed line is in.
+            let Some(lines) = finder.src.facts(file).map(|f| f.around(&it.ranges, changed)) else { return Saves::default() };
+            let functions = finder.file(file);
+            let mut out = Saves::default();
+            for f in functions.iter().filter(|f| within(f.lines, &it.ranges) && f.steps.iter().any(|s| lines.contains(&s.line))) {
+                let s = finder.sequence(it.node, file, &it.ranges, f);
+                out.network |= s.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.network);
+                if s.can_stop_halfway() {
+                    out.sequences.push(s);
+                }
+            }
+            out
+        })
+        .collect()
+}

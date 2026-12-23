@@ -1,6 +1,7 @@
 //! `--test-plan`: what a test author needs to know about a change, by the level of the test pyramid that can see it.
 //!
 //! - **Unit**: the ways through each changed declaration (`paths`), and the test cases that already use it (`cases`).
+//!   For a save in several steps, what stays when it stops halfway (`steps`).
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
@@ -20,6 +21,7 @@ mod packages;
 mod paths;
 mod risk;
 mod saves;
+mod steps;
 
 use crate::data_view::same;
 pub use risk::{reads, saves_itself};
@@ -116,6 +118,7 @@ pub struct Item {
     pub meets: Vec<Meet>,
     /// Test files that use something else of the same file: where a first test of it would fit.
     pub beside: Vec<u32>,
+    pub saves: steps::Saves,
 }
 
 impl Item {
@@ -254,7 +257,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         .map(|(i, a)| {
             let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default() }
         })
         .collect();
     // The graph knows what a store uses, not which action does: an action uses what its lines name.
@@ -285,7 +288,10 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
     let packages = packages::find(rep, &items, &said);
     let device = device::find(rep, &items, &said);
-    let risk = risk::find(rep, &items, &users, touched);
+    let mut source = risk::Source::new(rep);
+    let risk = risk::find(rep, &mut source, &items, &users, touched);
+    let saves = steps::find(rep, &mut source, &items, touched);
+    items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
     let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
     let same_data = same::find(rep, &changes, all);
     Plan { items, same_data, packages, device, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
