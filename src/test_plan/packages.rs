@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use waterline_core::{INIT, TYPE_ONLY};
 
 use super::Item;
-use crate::graph::PackageUse;
+use crate::graph::{PackageMock, PackageUse};
 use crate::report::Report;
 use crate::test_reach::Kind;
 
@@ -32,6 +32,8 @@ pub struct Package {
     /// Among the tests looked at that run it: the test files that mock what is used, and those that do not.
     pub mocked: BTreeSet<u32>,
     pub unmocked: BTreeSet<u32>,
+    /// Those of `mocked` where a setup file or the test config does it.
+    pub setup: BTreeSet<u32>,
 }
 
 impl Package {
@@ -53,15 +55,21 @@ impl Package {
             "used_by": self.used_by.iter().map(|&n| rep.decl_id(n)).collect::<Vec<_>>(),
             "mocked": files(&self.mocked),
             "unmocked": files(&self.unmocked),
+            "in_setup": files(&self.setup),
         })
     }
 }
 
+/// The mock in effect in a test file for what is used of a package.
+pub fn mock_of<'r>(rep: &'r Report, test: u32, used: &PackageUse) -> Option<&'r PackageMock> {
+    let list = rep.built.package_mocks.get(&test).into_iter().flatten();
+    list.filter(|m| m.spec == used.spec).find(|m| m.names.as_ref().is_none_or(|l| l.contains(&used.imported)))
+}
+
 /// Whether the test file mocks what is used of a package. A factory that keeps the rest of the package real replaces only
 /// the names it gives, and what `import * as db` uses is not known, so that is not called mocked.
-pub fn mocks(rep: &Report, test: u32, used: &PackageUse) -> bool {
-    let list = rep.built.package_mocks.get(&test).into_iter().flatten();
-    list.filter(|(spec, _)| *spec == used.spec).any(|(_, names)| names.as_ref().is_none_or(|l| l.contains(&used.imported)))
+fn mocks(rep: &Report, test: u32, used: &PackageUse) -> bool {
+    mock_of(rep, test, used).is_some()
 }
 
 /// The packages `node` uses itself that the test file mocks.
@@ -106,9 +114,8 @@ pub fn find(rep: &Report, items: &[Item], said: &[Option<HashSet<String>>]) -> V
         // Tests that mock the same modules run the same code.
         let mut read: HashMap<Vec<u32>, Vec<(u32, PackageUse)>> = HashMap::new();
         for t in tests {
-            let mut blocked = rep.built.mocks.get(&t).cloned().unwrap_or_default();
+            let mut blocked: Vec<u32> = rep.built.replaced_in(t).into_iter().collect();
             blocked.sort_unstable();
-            blocked.dedup();
             let uses = read.entry(blocked).or_insert_with_key(|b| near(rep, it.node, said.as_ref(), &b.iter().copied().collect(), DEPTH));
             for (n, u) in uses.iter().filter(|(_, u)| !is_framework(&u.spec)) {
                 let p = out.entry(u.spec.clone()).or_insert_with(|| Package {
@@ -116,9 +123,20 @@ pub fn find(rep: &Report, items: &[Item], said: &[Option<HashSet<String>>]) -> V
                     used_by: BTreeSet::new(),
                     mocked: BTreeSet::new(),
                     unmocked: BTreeSet::new(),
+                    setup: BTreeSet::new(),
                 });
                 p.used_by.insert(*n);
-                if mocks(rep, t, u) { p.mocked.insert(t) } else { p.unmocked.insert(t) };
+                match mock_of(rep, t, u) {
+                    Some(m) => {
+                        p.mocked.insert(t);
+                        if m.setup {
+                            p.setup.insert(t);
+                        }
+                    }
+                    None => {
+                        p.unmocked.insert(t);
+                    }
+                }
             }
         }
     }
@@ -137,14 +155,21 @@ pub fn text(rep: &Report, list: &[Package], items: &[Item], few: usize) {
     let changed: HashSet<u32> = items.iter().map(|i| i.node).collect();
     println!("  Mocked packages");
     let (every, part): (Vec<&Package>, Vec<&Package>) = list.iter().partition(|p| p.unmocked.is_empty());
+    // Replaced for every test alike: one line says it for all such packages.
+    let (setup, every): (Vec<&Package>, Vec<&Package>) = every.into_iter().partition(|p| p.setup.len() == p.mocked.len());
     for p in every.iter().take(few) {
         println!("    {}", p.text(rep, &changed));
     }
     if every.len() > few {
         println!("    {}", rep.d(&format!("+{} more (--all lists them)", every.len() - few)));
     }
+    if !setup.is_empty() {
+        let names: Vec<&str> = setup.iter().map(|p| p.spec.as_str()).collect();
+        println!("    {}{}", rep.d("replaced in the test setup, so no test looked at runs them: "), super::out::some(&names, few));
+    }
     if !part.is_empty() {
         let names: Vec<String> = part.iter().map(|p| format!("{} ({} of {})", p.spec, p.mocked.len(), p.mocked.len() + p.unmocked.len())).collect();
         println!("    {}{}", rep.d("mocked by some of the tests looked at: "), super::out::some(&names, few));
+        println!("    {}", rep.d("The others may still not run it: a replacement that the test setup computes is not seen."));
     }
 }

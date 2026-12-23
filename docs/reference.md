@@ -721,11 +721,17 @@ Here the edges of the range and the empty list are worth a look, and no test run
       lib/orders.ts:saveOrder  writes to the database (lib/orders.ts:5); all 3 tests that run it mock lib/client.ts:db
     Mocked packages
       @acme/db  used through lib/client.ts:db, mocked by all 3 tests looked at: test/orders.test.ts, test/cart.test.ts, +1 more
+      replaced in the test setup, so no test looked at runs them: @acme/haptics
       mocked by some of the tests looked at: @acme/errors (1 of 3)
   ```
 
   Those tests run the change, but not its database call. A package counts when a changed declaration uses it, or one at
   most two steps from it. React, React Native and the router packages are left out: most tests of an app replace them.
+
+  The test setup counts too. Waterline reads the nearest Vitest or Jest config: the mocks in its `setupFiles` (and
+  `setupFilesAfterEnv`), an `alias` or `moduleNameMapper` entry that points one package at a file of the repo, and Jest's
+  `__mocks__` folder next to the config. The config is read, not run, so a value it computes, a preset, a pattern that
+  matches several packages and a config with another file name are not seen.
 
   It also lists what only a phone or tablet can show:
 
@@ -750,8 +756,7 @@ Take each path at the lowest level that can, and a dependency one level up. A sc
 flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
-it should: take expected results from the requirement. A mock in a setup file or a `__mocks__` folder and a symbol that
-does not exist yet are not seen.
+it should: take expected results from the requirement. A symbol that does not exist yet is not seen.
 
 ### The risk level
 
@@ -771,7 +776,8 @@ is judged alone, and the plan gives the worst one:
 - **Reaches far**: it is a store (in `hubs`), it uses or is the database or an endpoint, a shared layout draws it, or it
   is drawn on more than 10 screens.
 - **Test gap**: no test runs it, or every test that does mocks what it saves through, a store, context or endpoint it
-  uses, or a package it uses itself. A mocked child component, constant or router is no gap. Every test counts here, not
+  uses, or a package it uses itself. A mocked child component, constant or router is no gap,
+  nor is a package that the test setup replaces for every test. Every test counts here, not
   only the nearest.
 
 With a diff, only the changed functions of a declaration count: a change in one handler of a screen is not risky

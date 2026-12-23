@@ -395,7 +395,7 @@ fn meets(rep: &Report, node: u32, said: Option<&HashSet<String>>, tests: &[Test]
         .iter()
         .enumerate()
         .filter(|(_, t)| t.kind != Kind::Mocked)
-        .map(|(i, t)| (i, rep.built.mocks.get(&t.file).into_iter().flatten().copied().collect()))
+        .map(|(i, t)| (i, rep.built.replaced_in(t.file)))
         .collect();
     let mut out: BTreeMap<u32, Meet> = BTreeMap::new();
     for (to, flags) in rep.engine.deps(node) {

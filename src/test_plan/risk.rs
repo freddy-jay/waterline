@@ -321,7 +321,8 @@ fn gap(rep: &Report, it: &Item, users: &[Vec<u32>], said: &HashSet<String>, data
         }
     };
     for u in rep.built.package_uses.get(&it.node).into_iter().flatten().filter(|u| said.contains(&u.local) && !packages::is_framework(&u.spec)) {
-        check(u.spec.clone(), &|t| packages::mocks(rep, t, u));
+        // One that the setup replaces for every test says nothing about this change.
+        check(u.spec.clone(), &|t| packages::mock_of(rep, t, u).is_some_and(|m| !m.setup));
     }
     // The way to the save, then what its call starts from: `getDb` of `getDb().insert()`.
     let from = data.map(|d| (d.through.last().copied().unwrap_or(it.node), d.root.as_str()));
@@ -343,7 +344,7 @@ fn gap(rep: &Report, it: &Item, users: &[Vec<u32>], said: &HashSet<String>, data
         }
     }
     for (to, n) in matter {
-        check(rep.decl_id(n), &|t| rep.built.mocks.get(&t).is_some_and(|m| m.contains(&to) || m.contains(&n)));
+        check(rep.decl_id(n), &|t| rep.built.replaces(t, to) || rep.built.replaces(t, n));
     }
     (!out.is_empty()).then(|| Gap::Mocked(every().len(), out.into_iter().collect()))
 }

@@ -27,6 +27,15 @@ pub struct PackageUse {
     pub local: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageMock {
+    pub spec: String,
+    /// The names replaced; None for every name.
+    pub names: Option<Vec<String>>,
+    /// Not by the test itself, but in a setup file or the test config.
+    pub setup: bool,
+}
+
 /// The graph plus what the CLI needs beside the engine.
 pub struct Built {
     pub graph: Graph,
@@ -63,10 +72,12 @@ pub struct Built {
     /// the calls that may open a popup, and the object literals it holds in a `const` (name, keys, the components each
     /// value draws).
     pub packages: HashMap<u32, Vec<(String, String)>>,
-    /// With `--tests`: per node, the package names it uses at runtime, and per test file, the packages it mocks: (spec,
-    /// the names replaced, None for every name).
+    /// With `--tests`: per node, the package names it uses at runtime, and per test file, the packages mocked in it.
     pub package_uses: HashMap<u32, Vec<PackageUse>>,
-    pub package_mocks: HashMap<u32, Vec<(String, Option<Vec<String>>)>>,
+    pub package_mocks: HashMap<u32, Vec<PackageMock>>,
+    /// With `--tests`: per test file, the nodes that a setup file or the test config replaces (`test_setup`). Only the
+    /// test plan counts them: to pick the tests to run, one too many is safer.
+    pub setup_mocks: HashMap<u32, Vec<u32>>,
     pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
     pub objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>>,
     /// Per node, the capitalised elements it draws: (name, how many elements it is inside, `title`).
@@ -85,6 +96,16 @@ pub struct Built {
 }
 
 impl Built {
+    /// Whether a node does not run in a test file: it mocks the node, or its setup does.
+    pub fn replaces(&self, test: u32, node: u32) -> bool {
+        [&self.mocks, &self.setup_mocks].into_iter().filter_map(|m| m.get(&test)).any(|l| l.contains(&node))
+    }
+
+    /// All nodes that do not run in a test file.
+    pub fn replaced_in(&self, test: u32) -> HashSet<u32> {
+        [&self.mocks, &self.setup_mocks].into_iter().filter_map(|m| m.get(&test)).flatten().copied().collect()
+    }
+
     /// `[system]` is configured and its SQL is not read yet: the graph holds the app and the entry points' code only.
     pub fn is_unlinked(&self) -> bool {
         self.unlinked.is_some()
@@ -883,15 +904,26 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         Vec::new()
     };
     let mut mocks: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut package_mocks: HashMap<u32, Vec<(String, Option<Vec<String>>)>> = HashMap::new();
-    let mut whole_mocks: Vec<(u32, u32)> = Vec::new();
+    let mut package_mocks: HashMap<u32, Vec<PackageMock>> = HashMap::new();
+    let mut setup_mocks: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut whole_mocks: Vec<(u32, u32, bool)> = Vec::new();
+    let mut setups = crate::test_setup::Setups::new(&cfg.root);
     for &t in &tests {
         let file = b.file_names[t as usize].clone();
-        for (spec, names) in &mods[file.as_str()].mocks {
-            let targets = b.resolve(&file, spec);
-            if targets.is_empty() && !resolver.is_local(spec) {
-                package_mocks.entry(t).or_default().push((spec.clone(), names.clone()));
+        let own = &mods[file.as_str()].mocks;
+        // The test's own mock of a module wins over the one in a setup file.
+        let mine: HashSet<String> = own.iter().flat_map(|(s, _)| b.resolve(&file, s).into_iter().chain([s.clone()])).collect();
+        let own = own.iter().map(|(s, n)| (file.clone(), s, n, false));
+        let shared = setups.of(&file).iter().map(|r| (r.from.clone(), &r.spec, &r.names, true));
+        for (from, spec, names, setup) in own.chain(shared) {
+            let targets = b.resolve(&from, spec);
+            if setup && (mine.contains(spec) || targets.iter().any(|t| mine.contains(t))) {
+                continue;
             }
+            if targets.is_empty() && !resolver.is_local(spec) {
+                package_mocks.entry(t).or_default().push(PackageMock { spec: spec.clone(), names: names.clone(), setup });
+            }
+            let mocks = if setup { &mut setup_mocks } else { &mut mocks };
             for target in targets {
                 match names {
                     Some(names) => {
@@ -900,7 +932,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                             mocks.entry(t).or_default().extend(nodes);
                         }
                     }
-                    None => whole_mocks.push((t, b.file(&target))),
+                    None => whole_mocks.push((t, b.file(&target), setup)),
                 }
             }
         }
@@ -1088,7 +1120,8 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         })
         .map(|(f, _)| f.clone())
         .collect();
-    for (t, f) in whole_mocks {
+    for (t, f, setup) in whole_mocks {
+        let mocks = if setup { &mut setup_mocks } else { &mut mocks };
         let nodes = (0..b.node_file.len() as u32).filter(|&n| b.node_file[n as usize] == f);
         mocks.entry(t).or_default().extend(nodes);
     }
@@ -1135,6 +1168,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         packages,
         package_uses,
         package_mocks,
+        setup_mocks,
         calls,
         objects,
         elements,

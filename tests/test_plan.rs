@@ -300,8 +300,8 @@ fn packages_the_tests_mock() {
     }
     let v = plan(&dir, &["lib/orders.ts:saveOrder"]);
     assert_eq!(v["mocked_packages"], json!([
-        { "package": "@acme/db", "used_by": ["lib/client.ts:db"], "mocked": ["test/a.test.ts", "test/b.test.ts"], "unmocked": [] },
-        { "package": "@acme/errors", "used_by": ["lib/orders.ts:saveOrder"], "mocked": ["test/a.test.ts"], "unmocked": ["test/b.test.ts"] },
+        { "package": "@acme/db", "used_by": ["lib/client.ts:db"], "mocked": ["test/a.test.ts", "test/b.test.ts"], "unmocked": [], "in_setup": [] },
+        { "package": "@acme/errors", "used_by": ["lib/orders.ts:saveOrder"], "mocked": ["test/a.test.ts"], "unmocked": ["test/b.test.ts"], "in_setup": [] },
     ]));
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/orders.ts:saveOrder"]).output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
@@ -408,5 +408,40 @@ fn risk_and_its_reasons() {
     std::fs::write(dir.join("lib/uses.ts"), "import { usePlayer } from './store';\nexport const next = () => usePlayer.getState().add(1);\n").unwrap();
     let r = risk("lib/uses.ts:next");
     assert_eq!((&r["level"], &r["reasons"][0]["reaches"]), (&json!("medium"), &json!([])), "{r}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the test setup replaces, no test runs for real.
+#[test]
+fn packages_the_test_setup_replaces() {
+    let dir = app("setup");
+    let test = |mock: &str| format!("import {{ saveOrder }} from '../lib/orders';\n{mock}\nit('saves', () => saveOrder(1));\n");
+    for (f, t) in [
+        ("vitest.config.ts", "export default defineConfig({ resolve: { alias: { '@acme/log': resolve(__dirname, 'test/log.ts') } }, test: { setupFiles: ['./test/setup.ts'] } });\n".to_string()),
+        ("test/setup.ts", "vi.mock('@acme/db', () => ({}));\nvi.mock('@acme/errors');\nvi.mock('../lib/audit');\n".into()),
+        ("test/log.ts", "export const log = () => {};\n".into()),
+        ("lib/audit.ts", "import { note } from '@acme/audit';\nexport const audit = (n) => note(n);\n".into()),
+        ("lib/orders.ts", "import { insert } from '@acme/db';\nimport { report } from '@acme/errors';\nimport { log } from '@acme/log';\nimport { audit } from './audit';\nexport const saveOrder = (n) => { log(n); report(n); audit(n); return insert(n); };\n".into()),
+        ("test/a.test.ts", test("vi.mock('@acme/errors');\nvi.mock('@acme/audit');")),
+        // Its own mock, which keeps the rest real, wins over the setup's.
+        ("test/b.test.ts", test("vi.mock('@acme/db', async (load) => ({ ...(await load()), close: 1 }));")),
+    ] {
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let v = plan(&dir, &["lib/orders.ts:saveOrder"]);
+    let p = v["mocked_packages"].as_array().unwrap();
+    let row = |name: &str| p.iter().find(|p| p["package"] == name).map(|p| (p["mocked"].clone(), p["unmocked"].clone(), p["in_setup"].clone()));
+    let (a, b, both) = (json!(["test/a.test.ts"]), json!(["test/b.test.ts"]), json!(["test/a.test.ts", "test/b.test.ts"]));
+    assert_eq!(row("@acme/log"), Some((both.clone(), json!([]), both.clone())));
+    assert_eq!(row("@acme/errors"), Some((both, json!([]), b.clone())));
+    assert_eq!(row("@acme/db"), Some((a.clone(), b, a)));
+    // The setup replaces the module that uses it.
+    assert_eq!(row("@acme/audit"), None);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/orders.ts:saveOrder"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Replaced for every test of the app: no gap of this change.
+    assert_eq!(v["risk"], json!({ "level": "low", "reasons": [] }));
+    assert!(text.contains("@acme/errors  mocked by all 2 tests looked at"), "{text}");
+    assert!(text.contains("replaced in the test setup, so no test looked at runs them: @acme/log\n"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
