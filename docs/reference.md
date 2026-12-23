@@ -890,7 +890,8 @@ the next sync may repair it.
 - A save once per item of a loop is listed even when it is the only one: what was saved for earlier items stays.
 - The saves of a transaction (`db.transaction(...)`, `prisma.$transaction(...)`, `BEGIN` to `COMMIT`) are one step. The ones in a
   `Promise.all` run at the same time: one can fail and the other stay.
-- Code in a `catch`, or under `if (error)` and `if (!res.ok)`, runs `only after a failure`. When it saves to the same place as
+- Code in a `catch`, or under `if (error)`, `if (error?.code === '23505')` and `if (!res.ok)`, runs
+  `only after a failure`. When it saves to the same place as
   an earlier step, it is said to undo it. Whether it does so rightly is for the test to show.
 - Not seen: a save started through a hook (`mutate()`), an action of a store, or a callback that is kept for later, as in
   `server.on('order', async () => ...)`. A handler is listed as a function of its own.
@@ -914,8 +915,8 @@ gap found)`. A wrong condition in a function that saves nothing itself can still
 
 - **Saves data**: a database write (`.from('orders').insert(...)`, `db.update(...)`, an SQL string), a request that
   sends something (`method: 'POST'`), or a write to storage on the device, in the changed function or at most two
-  calls from it. A database function counts when its SQL in the [migrations](#across-the-system---impact) writes. When
-  the source does not say, the reason says "may".
+  calls from it. A database function counts when its SQL in the [migrations](#across-the-system---impact)
+  writes, itself or through another function that it calls. When the source does not say, the reason says "may".
 - **Reaches far**: it is a store (in `hubs`), it uses or is the database or an endpoint, a shared layout draws it, or it
   is drawn on more than 10 screens.
 - **Test gap**: no test runs it, or every test that does mocks what it saves through, a store, context or endpoint it

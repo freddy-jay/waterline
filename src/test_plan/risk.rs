@@ -102,14 +102,15 @@ pub fn saves_itself(rep: &Report, node: u32) -> bool {
 pub(super) struct Source<'r> {
     rep: &'r Report<'r>,
     files: HashMap<u32, Option<Facts>>,
-    /// Database functions by name, with whether their body writes.
+    /// Database functions by name, with whether they write: in their body, or in a function that it calls.
     functions: HashMap<String, bool>,
 }
 
 impl<'r> Source<'r> {
     pub fn new(rep: &'r Report<'r>) -> Self {
         let g = &rep.built.graph;
-        let mut functions: HashMap<String, bool> = HashMap::new();
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let mut writes: HashSet<u32> = HashSet::new();
         let mut texts: HashMap<u32, String> = HashMap::new();
         for (&n, i) in rep.built.system.iter().flat_map(|s| &s.info).filter(|(_, i)| i.kind == sql::Kind::Function && i.role == Role::Def) {
             let f = g.node_file[n as usize];
@@ -117,13 +118,30 @@ impl<'r> Source<'r> {
             let ranges = rep.built.ranges.get(rep.file(f)).into_iter().flatten().filter(|r| r.0 == g.node_name[n as usize]);
             let ranges: Vec<Lines> = ranges.map(|r| (r.1, r.2)).collect();
             let body: Vec<&str> = text.lines().zip(1u32..).filter(|(_, l)| ranges.iter().any(|(a, b)| a <= l && l <= b)).map(|(t, _)| t.split("--").next().unwrap_or_default()).collect();
-            let name = i.key.split('/').next().unwrap_or(&i.key).to_string();
-            *functions.entry(name).or_default() |= sql_writes(&body.join(" "));
+            names.insert(n, i.key.split('/').next().unwrap_or(&i.key).to_string());
+            if sql_writes(&body.join(" ")) {
+                writes.insert(n);
+            }
+        }
+        // From each function that writes to the ones that call it.
+        let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &n in names.keys() {
+            for (to, _) in rep.engine.deps(n).filter(|(to, _)| names.contains_key(to)) {
+                callers.entry(to).or_default().push(n);
+            }
+        }
+        let mut queue: Vec<u32> = writes.iter().copied().collect();
+        while let Some(n) = queue.pop() {
+            queue.extend(callers.get(&n).into_iter().flatten().copied().filter(|&c| writes.insert(c)));
+        }
+        let mut functions: HashMap<String, bool> = HashMap::new();
+        for (n, name) in names {
+            *functions.entry(name).or_default() |= writes.contains(&n);
         }
         Source { rep, files: HashMap::new(), functions }
     }
 
-    /// Whether the body of a database function writes. None when no migration defines it.
+    /// Whether a database function writes, itself or through another one. None when no migration defines it.
     pub fn writes(&self, function: &str) -> Option<bool> {
         self.functions.get(function).copied()
     }

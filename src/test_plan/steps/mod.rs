@@ -133,17 +133,19 @@ impl Finder<'_, '_> {
         }
         let Some((node, file, ranges, i)) = self.callee(node, file, ranges, name) else { return Vec::new() };
         let functions = self.file(file);
-        let mut out = Vec::new();
-        for s in functions[i].steps.iter().filter(|s| s.handles.is_none()) {
-            match &s.act {
+        let mut steps = functions[i].steps.clone();
+        let saves: Vec<Vec<Save>> = steps
+            .iter()
+            .map(|s| match &s.act {
                 // What a helper keeps on the device is mostly a cache or a log.
-                Act::Save(w) if w.how == How::Device => {}
-                Act::Save(w) => out.extend(self.save(w, file, s.line)),
-                Act::Call(n) if n != name => out.extend(self.through(node, file, &ranges, n, depth - 1)),
-                Act::Call(_) => {}
-            }
-        }
-        out
+                Act::Save(w) if w.how == How::Device => Vec::new(),
+                Act::Save(w) => self.save(w, file, s.line).into_iter().collect(),
+                Act::Call(n) if n != name => self.through(node, file, &ranges, n, depth - 1),
+                Act::Call(_) => Vec::new(),
+            })
+            .collect();
+        read::settle(&mut steps, &saves.iter().map(|s| !s.is_empty()).collect::<Vec<_>>());
+        steps.iter().zip(saves).filter(|(s, _)| s.handles.is_none()).flat_map(|(_, s)| s).collect()
     }
 
     fn sequence(&mut self, node: u32, file: u32, ranges: &[Lines], f: &Function) -> Sequence {
@@ -152,11 +154,17 @@ impl Finder<'_, '_> {
         let mut at: Vec<Option<usize>> = Vec::with_capacity(f.steps.len());
         let mut open: HashMap<u32, usize> = HashMap::new();
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
-        for s in &f.steps {
-            let (through, saves) = match &s.act {
+        let found: Vec<(Option<String>, Vec<Save>)> = f
+            .steps
+            .iter()
+            .map(|s| match &s.act {
                 Act::Save(w) => (None, self.save(w, file, s.line).into_iter().collect()),
                 Act::Call(n) => (Some(n.clone()), self.through(node, file, ranges, n, DEPTH)),
-            };
+            })
+            .collect();
+        let mut source = f.steps.clone();
+        read::settle(&mut source, &found.iter().map(|(_, s)| !s.is_empty()).collect::<Vec<_>>());
+        for (s, (through, saves)) in source.iter().zip(found) {
             if saves.is_empty() {
                 at.push(None);
                 continue;
@@ -174,7 +182,9 @@ impl Finder<'_, '_> {
                 groups.entry(t).or_default().push(i);
             }
             let mut stays: Vec<(usize, bool)> = Vec::new();
-            for (d, sure) in s.done.iter().filter_map(|(&d, &sure)| Some((at[d]?, sure))) {
+            // Another try stands for the one that failed: one of the two is saved.
+            let again = |d: usize| !source[d].caught && source[d].handles.as_ref().is_some_and(|h| h.iter().any(|f| s.done.contains_key(f)));
+            for (d, sure) in s.done.iter().filter(|(d, _)| !again(**d)).filter_map(|(&d, &sure)| Some((at[d]?, sure))) {
                 match stays.iter_mut().find(|(k, _)| *k == d) {
                     Some(known) => known.1 |= sure,
                     None => stays.push((d, sure)),
@@ -189,7 +199,7 @@ impl Finder<'_, '_> {
             }
         }
         // A step that runs after a failure may take back what stays.
-        for (i, s) in f.steps.iter().enumerate() {
+        for (i, s) in source.iter().enumerate() {
             let (Some(undo), Some(handles)) = (at[i], &s.handles) else { continue };
             let places: BTreeSet<&str> = steps[undo].targets().collect();
             let undoes: BTreeSet<usize> = handles.iter().filter_map(|&h| at[h]).filter(|&h| h != undo && steps[h].stays.iter().any(|&(k, _)| steps[k].targets().any(|t| places.contains(t)))).collect();
