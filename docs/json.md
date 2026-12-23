@@ -253,11 +253,15 @@ With `--compact` the rows have no `chain`.
 ## Test plan: `waterline --test-plan`
 
 - `commit`, `changed[]` (`file`, `names`, `note`), `skipped[]` (`file`, `reason`)
-- `plan[]`, one per changed declaration, or per changed action of a store:
+- `plan[]`, one per changed declaration, per changed action of a store, or per database object:
   - `id`, `file`, `line`
+  - `parts[]`: for a database object, the ids of its changed columns, policies, triggers, grants and later changes, which
+    have no row of their own; else empty. `parts_only`: only those changed, not the object itself
   - `form`: `component` (it holds JSX), `hook` (it calls hooks), `code` (any other function, class or object of
-    functions), `value` (nothing in it runs); `null` when the source could not be read
-  - `level`: the lowest level that can take its paths: `unit` (call it) or `component` (draw it); `null` for a value
+    functions), `value` (nothing in it runs), `sql` (a database object, whose paths are not read), `data` (a JSON file, which
+    has none); `null` when the source could not be read
+  - `level`: the lowest level that can take its paths: `unit` (call it) `component` (draw it) or
+    `database` (run it in a database); `null` for a value or data
   - `paths[]`: the ways through it. `kind` (`if`, `ternary`, `and`, `or`, `fallback` for `??`, `switch`, `loop`,
     `catch`, `default` for a default value, `compare` for an order comparison outside a condition), `text` and `line` as
     written, `parts` (the operands when a condition joins several), `cases` and `has_default` (of a `switch`; else empty

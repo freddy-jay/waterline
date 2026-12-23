@@ -19,6 +19,7 @@ impl Level {
         match self {
             Level::Unit => "unit",
             Level::Component => "component",
+            Level::Database => "database",
         }
     }
 }
@@ -30,6 +31,8 @@ impl Form {
             Form::Hook => "hook",
             Form::Code => "code",
             Form::Value => "value",
+            Form::Sql => "sql",
+            Form::Data => "data",
         }
     }
 }
@@ -115,9 +118,18 @@ impl Item {
             Some(Form::Component) => "a component: draw it",
             Some(Form::Hook) => "a hook: call it from a component",
             Some(Form::Code) => "plain code: call it",
-            Some(Form::Value) => "a value",
+            Some(Form::Value | Form::Data) => "a value",
+            Some(Form::Sql) => "SQL: its paths are not read; run it in a database test",
         };
-        println!("  {}  {}", rep.b(if self.level() == Some(Level::Component) { "Component" } else { "Unit" }), rep.d(how));
+        println!("  {}  {}", rep.b(match self.level() {
+            Some(Level::Component) => "Component",
+            Some(Level::Database) => "Database",
+            _ => "Unit",
+        }), rep.d(how));
+        if !self.parts.is_empty() {
+            let names: Vec<&str> = self.parts.iter().map(|&p| g.node_name[p as usize].as_str()).collect();
+            println!("    {}{}", rep.d(if self.parts_only { "changed only: " } else { "with " }), some(&names, limit(8)));
+        }
         // With a diff, the paths in unchanged code are only counted.
         let shown: Vec<&PathPoint> = self.paths.iter().filter(|p| all || p.changed != Some(false)).collect();
         for p in shown.iter().take(limit(20)) {
@@ -145,7 +157,7 @@ impl Item {
         }
         if shown.len() < self.paths.len() {
             println!("    {}", rep.d(&format!("+{} in unchanged lines (--all lists them)", self.paths.len() - shown.len())));
-        } else if self.paths.is_empty() && self.level().is_some() {
+        } else if self.paths.is_empty() && self.form != Some(Form::Sql) && self.level().is_some() {
             println!("    {}", rep.d("no condition: one way through"));
         }
         self.tests_text(rep, Kind::Direct, "tested by", limit(4), limit(8));
@@ -235,6 +247,8 @@ impl Item {
             "id": self.id(rep),
             "file": rep.file(rep.built.graph.node_file[self.node as usize]),
             "line": self.line,
+            "parts": self.parts.iter().map(|&p| rep.decl_id(p)).collect::<Vec<_>>(),
+            "parts_only": self.parts_only,
             "form": self.form.map(Form::word),
             "level": self.level().map(Level::word),
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
@@ -272,12 +286,17 @@ impl Plan {
         println!("{}", rep.b(&format!("Test plan · {}", count(self.items.len(), "declaration"))));
         let few = if all { usize::MAX } else { 5 };
         let values: Vec<&Item> = self.items.iter().filter(|i| i.form == Some(Form::Value)).collect();
-        for it in self.items.iter().filter(|i| i.form != Some(Form::Value)) {
+        let data: Vec<&Item> = self.items.iter().filter(|i| i.form == Some(Form::Data)).collect();
+        for it in self.items.iter().filter(|i| !matches!(i.form, Some(Form::Value | Form::Data))) {
             it.text(rep, all);
         }
         if !values.is_empty() {
             let ids: Vec<String> = values.iter().map(|i| i.id(rep)).collect();
             println!("\n{}  {}", rep.b("Values: nothing in them runs, so test what uses them"), some(&ids, few));
+        }
+        if !data.is_empty() {
+            let ids: Vec<String> = data.iter().map(|i| i.id(rep)).collect();
+            println!("\n{}  {}", rep.b("Data: a JSON file has no paths, so test what reads it"), some(&ids, few));
         }
         if !self.types.is_empty() {
             let ids: Vec<String> = self.types.iter().map(|&n| rep.decl_id(n)).collect();

@@ -645,6 +645,10 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
   With a diff, paths that no changed line is in are only counted.
+- **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
+  none are listed. The changed columns, policies, triggers, grants and later changes of a table are named with the table,
+  as `with`, or as `changed only` when the table itself did not change. Its SQL tests are under **tested by**.
+- **Data** is a JSON file. It has no paths: test what reads it.
 - **tested by** names the cases (`it`, `test`) that use the declaration, also through a helper or a `beforeEach` in the
   same file. For an action of a store (`store.ts:useBag.add`), only the cases that name the action.
 - **meets** lists what the declaration uses itself: [shared state](#config) (`hubs`), a context, an endpoint, the

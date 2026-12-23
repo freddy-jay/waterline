@@ -11,6 +11,7 @@
 
 mod cases;
 mod coverage;
+mod database;
 mod out;
 mod paths;
 
@@ -42,6 +43,8 @@ pub enum Level {
     Unit,
     /// Draw it, or a component that calls it.
     Component,
+    /// Run it in a database.
+    Database,
 }
 
 pub struct Test {
@@ -89,6 +92,10 @@ pub struct Item {
     pub action: Option<String>,
     pub line: Option<u32>,
     ranges: Vec<Lines>,
+    /// For a database object: its changed columns, policies, triggers, grants and later changes.
+    pub parts: Vec<u32>,
+    /// The object itself did not change, only these.
+    pub parts_only: bool,
     /// None when the source could not be read.
     pub form: Option<Form>,
     pub paths: Vec<PathPoint>,
@@ -106,7 +113,8 @@ impl Item {
         match self.form? {
             Form::Component | Form::Hook => Some(Level::Component),
             Form::Code => Some(Level::Unit),
-            Form::Value => None,
+            Form::Sql => Some(Level::Database),
+            Form::Value | Form::Data => None,
         }
     }
 }
@@ -137,7 +145,9 @@ impl Plan {
     pub fn cover(&mut self, rep: &Report, reports: &[std::path::PathBuf]) -> anyhow::Result<()> {
         let g = &rep.built.graph;
         let file = |it: &Item| rep.file(g.node_file[it.node as usize]);
-        let wanted: BTreeSet<&str> = self.items.iter().map(file).collect();
+        // A report of JavaScript knows no SQL and no JSON.
+        let code = |it: &&Item| !matches!(it.form, Some(Form::Sql | Form::Data));
+        let wanted: BTreeSet<&str> = self.items.iter().filter(code).map(file).collect();
         let wanted: Vec<&str> = wanted.into_iter().collect();
         let c = coverage::read(&rep.cfg.root, reports, &wanted)?;
         for it in &mut self.items {
@@ -168,22 +178,28 @@ struct Ask {
     action: Option<String>,
     line: Option<u32>,
     ranges: Vec<Lines>,
+    parts: Vec<u32>,
+    parts_only: bool,
+}
+
+/// A whole declaration.
+fn ask(rep: &Report, n: u32) -> Ask {
+    let g = &rep.built.graph;
+    let ranges = rep.built.ranges.get(rep.file(g.node_file[n as usize])).into_iter().flatten();
+    let ranges: Vec<Lines> = ranges.filter(|r| r.0 == g.node_name[n as usize]).map(|r| (r.1, r.2)).collect();
+    Ask { node: n, action: None, line: ranges.first().map(|r| r.0), ranges, parts: Vec::new(), parts_only: false }
 }
 
 fn asks(rep: &Report, starts: &[u32], actions: &Actions) -> Vec<Ask> {
-    let g = &rep.built.graph;
     let mut out = Vec::new();
     for &n in starts {
-        let name = &g.node_name[n as usize];
         for a in actions.list.iter().filter(|a| a.node == n) {
-            out.push(Ask { node: n, action: Some(a.name.clone()), line: Some(a.line), ranges: a.lines.clone() });
+            out.push(Ask { node: n, action: Some(a.name.clone()), line: Some(a.line), ranges: a.lines.clone(), parts: Vec::new(), parts_only: false });
         }
         if actions.replaces(n) && actions.list.iter().any(|a| a.node == n) {
             continue;
         }
-        let ranges: Vec<Lines> =
-            rep.built.ranges.get(rep.file(g.node_file[n as usize])).into_iter().flatten().filter(|r| r.0 == *name).map(|r| (r.1, r.2)).collect();
-        out.push(Ask { node: n, action: None, line: ranges.first().map(|r| r.0), ranges });
+        out.push(ask(rep, n));
     }
     out
 }
@@ -198,9 +214,9 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let code: Vec<u32> = code.into_iter().filter(|&n| g.node_name[n as usize] != INIT && !rep.built.reexports.contains(&n)).collect();
     let files: HashSet<String> = g.files.iter().cloned().collect();
     let resolver = Resolver::new(rep.cfg, &files);
-    let asks = asks(rep, &code, actions);
+    let asks = database::fold(rep, asks(rep, &code, actions));
     let mut by_file: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    for (i, a) in asks.iter().enumerate() {
+    for (i, a) in asks.iter().enumerate().filter(|(_, a)| database::form(rep, a.node).is_none()) {
         by_file.entry(g.node_file[a.node as usize]).or_default().push(i);
     }
     let mut shapes: HashMap<usize, paths::Shape> = by_file
@@ -218,14 +234,20 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         .enumerate()
         .map(|(i, a)| {
             let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new() }
+            let form = form.or_else(|| database::form(rep, a.node));
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new() }
         })
         .collect();
     items.par_iter_mut().for_each(|it| {
         (it.tests, it.further) = tests(rep, it, &users, &resolver, all);
-        it.meets = meets(rep, it, &users);
+        // The graph knows what a store uses, not which action does: an action uses what its lines name.
+        let said = it.action.is_some().then(|| words(rep, rep.file(g.node_file[it.node as usize]), &it.ranges));
+        it.meets = if it.parts_only { Vec::new() } else { meets(rep, it.node, said, &it.tests, &users) };
         if !it.tests.iter().any(|t| t.kind == Kind::Direct) {
             it.beside = beside(rep, it.node, &users);
+        }
+        if it.form == Some(Form::Sql) {
+            database::complete(rep, it, &users);
         }
     });
 
@@ -340,31 +362,30 @@ fn words(rep: &Report, file: &str, ranges: &[Lines]) -> HashSet<String> {
     lines.flat_map(|(l, _)| l.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))).map(String::from).collect()
 }
 
-/// What the declaration uses itself that a test can leave real or replace.
-fn meets(rep: &Report, it: &Item, users: &[Vec<u32>]) -> Vec<Meet> {
+/// What the declaration uses itself that a test can leave real or replace. `said`: only what these words name.
+fn meets(rep: &Report, node: u32, said: Option<HashSet<String>>, tests: &[Test], users: &[Vec<u32>]) -> Vec<Meet> {
     let g = &rep.built.graph;
-    let file = g.node_file[it.node as usize];
-    // The graph knows what a store uses, not which action does: an action uses what its lines name.
-    let said = it.action.is_some().then(|| words(rep, rep.file(file), &it.ranges));
+    let file = g.node_file[node as usize];
     let says = |n: u32| {
         let name = g.node_name[n as usize].split('(').next().unwrap_or_default().rsplit(' ').next().unwrap_or_default();
         said.as_ref().is_none_or(|w| w.contains(name))
     };
-    let mocks: Vec<(usize, HashSet<u32>)> = it
-        .tests
+    // A migration is no module: what it defines side by side meets like the rest.
+    let sql = |n: u32| rep.built.system.as_ref().is_some_and(|s| s.info.contains_key(&n));
+    let mocks: Vec<(usize, HashSet<u32>)> = tests
         .iter()
         .enumerate()
         .filter(|(_, t)| t.kind != Kind::Mocked)
         .map(|(i, t)| (i, rep.built.mocks.get(&t.file).into_iter().flatten().copied().collect()))
         .collect();
     let mut out: BTreeMap<u32, Meet> = BTreeMap::new();
-    for (to, flags) in rep.engine.deps(it.node) {
+    for (to, flags) in rep.engine.deps(node) {
         let n = named(rep, to);
-        if flags & TYPE_ONLY != 0 || g.node_file[n as usize] == file || rep.built.types.contains(&n) || !says(n) {
+        if flags & TYPE_ONLY != 0 || (g.node_file[n as usize] == file && !sql(n)) || rep.built.types.contains(&n) || !says(n) {
             continue;
         }
         let (mocked, unmocked): (Vec<_>, Vec<_>) = mocks.iter().partition(|(_, m)| m.contains(&to) || m.contains(&n));
-        let Some(seam) = seam(rep, it.node, n).or((!mocked.is_empty()).then_some(Seam::Code)) else { continue };
+        let Some(seam) = seam(rep, node, n).or((!mocked.is_empty()).then_some(Seam::Code)) else { continue };
         let of = |l: Vec<&(usize, HashSet<u32>)>| l.into_iter().map(|(i, _)| *i).collect();
         out.entry(n).or_insert_with(|| match seam {
             Seam::Database(_) | Seam::Endpoint => Meet { node: n, seam, unmocked: Vec::new(), mocked: Vec::new(), own_tests: own_tests(rep, n, users) },

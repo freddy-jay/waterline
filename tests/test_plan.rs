@@ -134,6 +134,64 @@ fn a_diff_leaves_unchanged_paths_and_test_helpers_out() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_table_is_one_item_and_json_is_data() {
+    let dir = app("sql");
+    for (f, t) in [
+        ("waterline.toml", "adapter = \"expo-router\"\n[system]\nmigrations = [\"migrations\"]\nsql_tests = [\"db\"]\n"),
+        ("migrations/1_old.sql", "create table public.old (id uuid);\n"),
+        ("db/total.test.sql", "select plan(1);\nselect order_total();\n"),
+        ("locales/en.json", "{ \"a\": \"b\" }"),
+        ("app/index.tsx", "import en from '../locales/en.json';\nexport default function Home() { return <Text>{en.a}</Text>; }\n"),
+    ] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(dir.join("locales/en.json"), "{ \"a\": \"c\" }").unwrap();
+    std::fs::write(
+        dir.join("migrations/2_orders.sql"),
+        "create table public.orders (id uuid, total numeric);
+create policy \"own\" on public.orders for select to authenticated using (true);
+grant select on public.orders to authenticated;
+alter table public.old add column extra text;
+create function public.order_total() returns numeric language plpgsql as $$
+begin
+  if not exists (select 1 from public.orders) then return 0; end if;
+  return (select sum(total) from public.orders);
+end $$;
+grant execute on function public.order_total() to authenticated;
+",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    let v = plan(&dir, &["--diff", "HEAD"]);
+    let row = |id: &str| v["plan"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id}: {v}")).clone();
+    assert_eq!(v["plan"].as_array().unwrap().len(), 4, "{v}");
+    let t = row("migrations/2_orders.sql:table orders");
+    assert_eq!((&t["form"], &t["level"], &t["parts_only"]), (&json!("sql"), &json!("database"), &json!(false)));
+    assert_eq!(t["parts"].as_array().unwrap().len(), 4, "{t}");
+    let old = row("migrations/1_old.sql:table old");
+    assert_eq!((&old["parts"], &old["parts_only"]), (&json!(["migrations/2_orders.sql:old.extra"]), &json!(true)));
+    let f = row("migrations/2_orders.sql:order_total()");
+    assert_eq!(f["parts"], json!(["migrations/2_orders.sql:grant order_total()"]));
+    assert_eq!(list(&f["tests"], "file"), ["db/total.test.sql"]);
+    assert_eq!(list(&f["meets"], "id"), ["migrations/2_orders.sql:table orders"]);
+    let data = row("locales/en.json");
+    assert_eq!((&data["form"], &data["level"]), (&json!("data"), &Value::Null));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "--diff", "HEAD"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("could not be read"), "{text}");
+    assert!(text.contains("changed only: old.extra"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A report of one run of `moveTrack([], 0, 0)`: the range check returned, on its second operand.
 fn report(dir: &Path, key: &str) -> PathBuf {
     let at = |l: u32, c: u32, e: u32| json!({ "start": { "line": l, "column": c }, "end": { "line": e, "column": null } });
