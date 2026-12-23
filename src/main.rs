@@ -85,6 +85,14 @@ struct Cli {
     #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = surfaces::journeys::DEFAULT_FILE,
         conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface"])]
     journeys: Option<std::path::PathBuf>,
+    /// Check a list that should be complete (drawings, manual test cases, help pages) against the app: which screens
+    /// and popups the FILE neither covers nor skips, each with what opens it. Works with --json and --all.
+    #[arg(long, value_name = "FILE",
+        conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys"])]
+    covers: Option<PathBuf>,
+    /// With --covers: exit with code 2 when a screen or popup is in neither list, or an entry names nothing.
+    #[arg(long, requires = "covers")]
+    fail_uncovered: bool,
     /// List the files (or declarations, with --by-declaration) the most screens draw from.
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "25")]
     top: Option<usize>,
@@ -186,7 +194,7 @@ struct Cli {
     /// the database and whether a test runs that for real or mocks it, and the screens and specs. Evidence only: it
     /// writes no cases and no expected results. With files, file:symbol, --diff, or alone (the branch). Works with
     /// --json and --all.
-    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact", "scenarios", "surfaces", "surface", "journeys", "fail_over"])]
+    #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "compare", "impact", "scenarios", "surfaces", "surface", "journeys", "covers", "fail_over"])]
     test_plan: bool,
     /// With --test-plan: say which paths the tests took, from a coverage report: `coverage-final.json`, which Jest
     /// writes and Vitest with `--coverage.reporter=json`. Repeat it for several packages. A file changed after the
@@ -205,7 +213,7 @@ struct Cli {
     /// Compare two folders a build of the site wrote, OLD and NEW: the pages whose text, title, address, images or markup
     /// changed, the same change on many pages once, a few pages to open that show them all, and the changed files the
     /// pages name. Reads only the folders: any site generator, no config. Works with --json and --all.
-    #[arg(long, value_names = ["OLD", "NEW"], num_args = 2, conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "impact", "scenarios", "surfaces", "surface", "journeys", "fail_over"])]
+    #[arg(long, value_names = ["OLD", "NEW"], num_args = 2, conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "tests", "lookalikes", "impact", "scenarios", "surfaces", "surface", "journeys", "covers", "fail_over"])]
     built: Option<Vec<PathBuf>>,
     /// The repo root (default: the git root of the current directory).
     #[arg(long, value_name = "DIR", global = true)]
@@ -563,6 +571,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         return Ok(if checked.iter().all(|c| c.ok()) { ExitCode::SUCCESS } else { ExitCode::from(2) });
     }
+    if let Some(path) = &cli.covers {
+        // As typed, from the current directory; else from the repo root, as a journeys file is.
+        let path = if path.exists() { path.clone() } else { rep.cfg.root.join(path) };
+        let file = surfaces::covers::load(&path)?;
+        let found = surfaces::find(&rep);
+        let edges = surfaces::edges::resolve(&rep, &found);
+        let covered = surfaces::covers::check(&rep, &found, &file);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&covered.json(&rep, &found, &edges)).unwrap());
+        } else {
+            covered.text(&rep, &found, &edges, cli.all);
+        }
+        return Ok(if cli.fail_uncovered && !covered.ok() { ExitCode::from(2) } else { ExitCode::SUCCESS });
+    }
     if cli.surfaces || cli.surface.is_some() {
         let found = surfaces::find(&rep);
         let edges = surfaces::edges::resolve(&rep, &found);
@@ -811,6 +833,7 @@ fn asks_no_change(cli: &Cli) -> bool {
         || cli.html.is_some()
         || cli.top.is_some()
         || cli.journeys.is_some()
+        || cli.covers.is_some()
         || cli.surfaces
         || cli.surface.is_some()
         || cli.screen.is_some()
@@ -834,7 +857,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if cli.impact || cli.test_plan || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
         return true;
     }
-    if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() {
+    if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {
         return need::surfaces(rep);
     }
     if let Some(url) = &cli.screen {

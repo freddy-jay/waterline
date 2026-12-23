@@ -808,7 +808,7 @@ impl Report<'_> {
     }
 
     /// Screens with a link that opens this one.
-    fn openers_of(&self, si: u32) -> Vec<u32> {
+    pub(crate) fn openers_of(&self, si: u32) -> Vec<u32> {
         let r = self.engine.impact(&self.built.graph.screens[si as usize].nodes);
         let mut o: Vec<u32> = r.linked_from.iter().filter(|l| l.screen == si).flat_map(|l| l.from.iter().map(|(s, _)| *s)).collect();
         o.sort_unstable();

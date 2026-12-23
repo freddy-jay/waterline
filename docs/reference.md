@@ -37,6 +37,7 @@ Use `--doctor` to troubleshoot.
 | What does a route use, and what links to it? | `waterline --screen URL` |
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
+| Which screens and popups does a list of drawings or test cases leave out? | `waterline --covers FILE` ([how](#check-that-a-list-is-complete)) |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
 | Which individual declarations reach the most screens? | `waterline --top 10 --by-declaration` |
 | Which pages of a static or generated site changed between two builds? | `waterline --built OLD NEW` ([how](#compare-two-builds)) |
@@ -1072,12 +1073,48 @@ BROKEN Finish a workout  (lifter)
   3. alert:Workout/Finish this workout?  <- no edge from screen:/workout
 ```
 
+### Check that a list is complete
+
+A redesign, a manual test plan or a set of help pages is a list that should leave no screen out. Write down which
+screens and popups each entry covers, and which are left out on purpose:
+
+```json
+{
+  "covers": [
+    { "name": "Workout", "is": ["screen:/workout", "sheet:FinishSheet"] },
+    { "name": "Discard", "is": "alert:Workout/Discard this workout?" }
+  ],
+  "skip": [{ "is": "screen:/privacy", "why": "public page, not changed" }]
+}
+```
+
+`waterline --covers FILE` lists the ones in neither list, each with what opens it (or, when no control is known to,
+the screens that show it):
+
+```text
+Coverage: 2 missing
+  screens: 1 of 3 covered, 1 skipped, 1 missing
+  popups: 2 of 3 covered, 0 skipped, 1 missing
+
+Screens in neither list: 1
+  screen:/history  app/history.tsx  opened from screen:/workout
+
+Popups in neither list: 1
+  sheet:EndSheet  components/EndSheet.tsx:2  on screen:/workout
+```
+
+The ids, and the other names a popup goes by, are the ones `--journeys` takes. An entry that names no screen or popup
+any more, or one that is both covered and skipped, is listed under "Entries to fix". Several screens at one URL count
+as one. `--all` also lists what is skipped, with the reasons. The exit code is 0 unless you add `--fail-uncovered`,
+which exits with 2 when something is missing or an entry needs a fix. The file is not read by any other command.
+
 ## CI and exit codes
 
 ```sh
 waterline --diff origin/main --fail-over 10
 waterline --conflicts --all-worktrees --fail-on builds-on
 waterline --journeys
+waterline --covers drawings.json --fail-uncovered
 ```
 
 Use `--fail-over N` with the standard impact report. The first example exits with code 2 when **more than ten**
