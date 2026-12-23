@@ -71,6 +71,7 @@ pub fn json(rep: &Report, imp: &Impact, changed: Value, skipped: usize) -> Value
         "contexts": imp.contexts.json(rep, true),
         "fills": imp.fills.json(rep, true),
         "kept": imp.kept.json(rep, true),
+        "passes": imp.passes.json(rep, true),
         "through_shared_state": hits(Sure::Shared),
         "types_only": hits(Sure::Types),
         "verify": {

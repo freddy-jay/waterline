@@ -1101,6 +1101,21 @@ A key is followed to its constant, and through functions of your own that take i
 part that is only known at runtime (`draft:${id}`) is "if the key matches". One that starts with such a part is left
 out, and so is a store that a library writes to the device by itself (`persist`), and MMKV.
 
+An address takes data too, and the types rarely tell when the two sides use another name. For a change that goes to a
+screen with parameters, itself or in functions it calls, `--impact` names what it passes and who reads it there:
+
+```text
+What it passes to screens (inferred)
+  /orders/[id]: from, id  in lib/open.ts:4
+    read by Order  app/orders/[id].tsx:5
+    nothing found there that reads from
+```
+
+It reads `{ pathname, params }`, `{ pathname, query }`, `/orders/${id}?from=home`, and the names in the address of the
+screen. On the screen it reads `useLocalSearchParams`, `useGlobalSearchParams`, `useSearchParams`, `useParams` and
+`useRoute`, in the code that the screen uses up to four steps away. The last line is left out when a reader takes all
+of them (`show(params)`), or when no reader was found. Parameters that a Next page gets as a prop are not read.
+
 A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
 functions it calls, `--impact` names the screens that read them:
 

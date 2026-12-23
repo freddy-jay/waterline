@@ -92,6 +92,8 @@ pub struct Impact {
     pub fills: crate::store_fills::Shown,
     /// The keys it saves on the device, and the screens that read them.
     pub kept: crate::device_storage::Kept,
+    /// The route parameters it gives to screens, and what reads them there.
+    pub passes: crate::route_params::Passed,
     pub tests: Vec<TestHit>,
     /// Code tests that reach the change only through a module they mock: they never run it.
     pub mocked: Vec<TestHit>,
@@ -438,7 +440,8 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     let contexts = crate::contexts::find(rep, starts);
     let fills = crate::store_fills::find(rep, starts);
     let kept = crate::device_storage::find(rep, starts);
-    Impact { hits, layouts, depends, unknown, refreshes, contexts, fills, kept, tests, mocked, playwright, guards, test_total }
+    let passes = crate::route_params::find(rep, starts);
+    Impact { hits, layouts, depends, unknown, refreshes, contexts, fills, kept, passes, tests, mocked, playwright, guards, test_total }
 }
 
 /// For a change to tables or columns: which entry points read them and which save to them. The walk back is made again
@@ -687,6 +690,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
     imp.contexts.text(rep, all);
     imp.fills.text(rep, all);
     imp.kept.text(rep, all);
+    imp.passes.text(rep, all);
 
     println!("\n{}", rep.b("Who would notice"));
     let mut said: BTreeSet<String> = BTreeSet::new();
@@ -903,6 +907,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
         "contexts": imp.contexts.json(rep, false),
         "fills": imp.fills.json(rep, false),
         "kept": imp.kept.json(rep, false),
+        "passes": imp.passes.json(rep, false),
         "through_shared_state": imp.hits.iter().filter(|h| h.sure == Sure::Shared).map(hit).collect::<Vec<_>>(),
         "types_only": imp.hits.iter().filter(|h| h.sure == Sure::Types).map(hit).collect::<Vec<_>>(),
         "verify": {
