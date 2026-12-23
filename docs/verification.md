@@ -64,4 +64,5 @@ These are modelling choices that waterline and the oracle share, so agreement do
 - **Hubs.** Which files count as shared state is configured, not inferred; `--doctor` suggests candidates.
 - **Links come from string literals.** A path built at runtime from parts is not found, and waterline says so in its
   output.
-- **A layout wraps every screen under its folder.** This is how expo-router and Next.js nest layouts.
+- **A layout wraps every screen under its folder.** This is how expo-router and Next.js nest layouts. In expo-router a
+  folder such as `(a,b)` stands for both `(a)` and `(b)`.
