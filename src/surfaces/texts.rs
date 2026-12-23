@@ -191,6 +191,10 @@ impl<'r> Reader<'r> {
         // The same words at one place count once per group.
         let mut told: HashSet<(Group, bool, u32, u32, Words, Option<String>)> = HashSet::new();
         while let Some((group, aside, n)) = queue.pop_front() {
+            // The keys a translator treats apart, in its own body or in what it calls, are not on every screen that calls it.
+            if self.is_translator(n) {
+                continue;
+            }
             for f in self.texts.get(&n).into_iter().flatten() {
                 let to = self.popup(n, &f.frames).map_or((group, aside), |p| (Group::Popup(p), false));
                 if to.0 != Group::Around
@@ -199,10 +203,6 @@ impl<'r> Reader<'r> {
                 {
                     out.entry(to).or_default().push(t);
                 }
-            }
-            // The keys a translator treats apart are not on every screen that calls it.
-            if self.is_translator(n) {
-                continue;
             }
             for (t, flags) in self.rep.engine.deps(n).filter(|(_, f)| f & TYPE_ONLY == 0) {
                 let key = (n, g.node_name[t as usize].clone());
@@ -259,9 +259,6 @@ impl<'r> Reader<'r> {
         let named = |s: &String| self.words.has(s).then(|| Asked::literal(s));
         let asked = match &f.words {
             Words::Ask(a, call) => {
-                if a.built && !a.text.contains(char::is_alphanumeric) && self.is_translator(node) {
-                    return None;
-                }
                 t.call = Some(call.clone());
                 a.clone()
             }
