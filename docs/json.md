@@ -58,6 +58,21 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `unsure[]`: calls with the name of a changed method, on a value whose type is not clear: `id`, `line`, `name`
 - `parse_errors[]`: `file`, `error`
 
+### `waterline --review`
+
+A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside an app, `rust` is one more key of the
+[review](#review-waterline---review), only when Rust code changed. With `--compact` there are no chains.
+
+- `changed[]`: the keys above, plus `new` (the base does not have it)
+- `removed[]`: ids only the base has
+- `no_code_change[]`: changed Rust files in which nothing runs differently: comments, imports, layout, or code moved word
+  for word
+- `other_files[]`: changed files that are not Rust code, or did not parse
+- `usual_check`: the command whose gaps `builds_skipped` lists
+- `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and
+  `holds`, the code only that build has and that uses the change: `id`, `line`, `chain`
+- `parse_errors[]`, and `ms` (build time)
+
 ## Review: `waterline --review`
 
 - `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a

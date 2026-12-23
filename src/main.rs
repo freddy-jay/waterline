@@ -489,6 +489,29 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         rust::callers(&cfg, &cli.targets, cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
     }
+    // Rust beside an app: reviewed after it, when the branch changed Rust.
+    let mut rust_part = None;
+    if (cli.review || cli.compact) && hook.is_none() && !cli.compare {
+        let only = if cli.targets.is_empty() { rust::is_all(&cfg) } else { cli.targets.iter().all(|t| rust::is_target(t)) };
+        if only || cli.targets.is_empty() {
+            let base = if cli.targets.is_empty() {
+                let base = base::or_resolved(&root, cli.diff.as_deref().unwrap_or_default(), cli.config.as_deref(), Ask::Always)?;
+                let since = diff::merge_base(&root, &base);
+                Some((base, since))
+            } else {
+                None
+            };
+            // An app's repo without a changed `.rs` file pays only for asking git.
+            if only || rust::is_touched(&root, base.as_ref().map_or("HEAD", |b| &b.1))? {
+                rust_part = rust::review(&cfg, &cli.targets, base)?;
+            }
+        }
+        if let (true, Some(r)) = (only, &rust_part) {
+            if cli.json { r.print_json(cli.compact)? } else { r.text(cli.all) }
+            return Ok(ExitCode::SUCCESS);
+        }
+        rust_part = rust_part.filter(|r| !r.is_empty());
+    }
     if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
     }
@@ -954,6 +977,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         actions,
         same,
         stacked: if cli.review || cli.compact { stacked() } else { None },
+        rust: rust_part,
     };
     if cli.review || cli.compact {
         let base = match &diff_arg {
@@ -1005,13 +1029,13 @@ fn stacked_on(root: &Path, base: &str, from: base::Source) -> Option<stacked::St
     if from == base::Source::Worktree { None } else { stacked::find(root, base) }
 }
 
-/// A `--covers` file as typed, from the current directory; else from the repo root, as a journeys file is.
 /// `waterline TARGET...` with no option that asks for another report.
 fn asks_only_targets(cli: &Cli) -> bool {
     let other = cli.diff.is_some() || cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.impact || cli.scenarios || cli.test_plan || cli.architecture || cli.html.is_some() || cli.fail_over.is_some() || cli.top.is_some() || cli.doctor;
     !cli.targets.is_empty() && !other
 }
 
+/// A `--covers` file as typed, from the current directory; else from the repo root, as a journeys file is.
 fn covers_path(root: &Path, path: &Path) -> PathBuf {
     if path.exists() { path.to_path_buf() } else { root.join(path) }
 }

@@ -28,9 +28,8 @@ pub struct Target {
     /// The root file, relative to the repo.
     pub root: String,
     pub required: Vec<String>,
-    /// `test = false` leaves its unit tests out of `cargo test`, `harness = false` runs its `main`.
+    /// `cargo test` builds its unit tests.
     pub test: bool,
-    pub harness: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -56,13 +55,12 @@ pub struct Package {
     pub workspace: String,
     /// A plain `cargo test` in the workspace directory builds it.
     pub default_member: bool,
-    pub proc_macro: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Workspace {
     pub packages: Vec<Package>,
-    /// Every `.rs` file git does not ignore.
+    /// Every `.rs` file git does not ignore, but those under `fixtures`.
     pub files: Vec<String>,
 }
 
@@ -96,7 +94,8 @@ impl Workspace {
     pub fn read(cfg: &Config) -> Result<Option<Workspace>> {
         let root = &cfg.root;
         let (mut files, mut manifests) = (Vec::new(), Vec::new());
-        let walk = WalkBuilder::new(root).filter_entry(|e| !matches!(e.file_name().to_str(), Some("node_modules" | "target"))).require_git(false).build();
+        // Packages under `fixtures` are what tests read, not code of the project.
+        let walk = WalkBuilder::new(root).filter_entry(|e| e.depth() == 0 || !matches!(e.file_name().to_str(), Some("node_modules" | "target" | "fixtures" | "testdata"))).require_git(false).build();
         for e in walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
             let Ok(rel) = e.path().strip_prefix(root) else { continue };
             let rel = rel.to_string_lossy().replace('\\', "/");
@@ -193,7 +192,6 @@ fn packages(manifests: &[Manifest], files: &[String]) -> Vec<Package> {
             deps,
             workspace: m.dir.clone(),
             default_member: true,
-            proc_macro: table(&m.toml, "lib").and_then(|l| l.get("proc-macro").or(l.get("proc_macro"))).and_then(Value::as_bool) == Some(true),
         });
     }
     for w in &workspaces {
@@ -256,7 +254,7 @@ fn targets(m: &Manifest, package: &str, p: &Table, files: &[String]) -> Vec<Targ
     let root = join(&m.dir, &written(lib, "path").unwrap_or("src/lib.rs".into()));
     if has(&root) {
         let name = written(lib, "name").unwrap_or(package.to_string()).replace('-', "_");
-        out.push(Target { kind: Kind::Lib, name, root, required: Vec::new(), test: flag(lib, "test", true), harness: flag(lib, "harness", true) });
+        out.push(Target { kind: Kind::Lib, name, root, required: Vec::new(), test: flag(lib, "test", true) });
     }
     for (kind, key, auto, dir) in [(Kind::Bin, "bin", "autobins", "src/bin"), (Kind::Example, "example", "autoexamples", "examples"), (Kind::Test, "test", "autotests", "tests"), (Kind::Bench, "bench", "autobenches", "benches")] {
         let mut found: BTreeMap<String, String> = BTreeMap::new();
@@ -283,13 +281,13 @@ fn targets(m: &Manifest, package: &str, p: &Table, files: &[String]) -> Vec<Targ
             let Some(root) = written(Some(t), "path").map(|x| join(&m.dir, &x)).or_else(guess) else { continue };
             found.retain(|_, f| *f != root);
             let on = matches!(kind, Kind::Bin | Kind::Test);
-            out.push(Target { kind, name, root, required: strings(t.get("required-features")), test: flag(Some(t), "test", on), harness: flag(Some(t), "harness", true) });
+            out.push(Target { kind, name, root, required: strings(t.get("required-features")), test: flag(Some(t), "test", on) });
         }
-        out.extend(found.into_iter().map(|(name, root)| Target { kind, name, root, required: Vec::new(), test: matches!(kind, Kind::Bin | Kind::Test), harness: true }));
+        out.extend(found.into_iter().map(|(name, root)| Target { kind, name, root, required: Vec::new(), test: matches!(kind, Kind::Bin | Kind::Test) }));
     }
     let build = join(&m.dir, p.get("build").and_then(Value::as_str).unwrap_or("build.rs"));
     if has(&build) {
-        out.push(Target { kind: Kind::Build, name: "build script".into(), root: build, required: Vec::new(), test: false, harness: true });
+        out.push(Target { kind: Kind::Build, name: "build script".into(), root: build, required: Vec::new(), test: false });
     }
     out
 }

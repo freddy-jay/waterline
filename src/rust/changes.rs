@@ -1,0 +1,108 @@
+//! Which Rust declarations a branch changed: the two versions of each file are read and their code compared, so a
+//! comment, the layout, or code moved word for word is no change.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use anyhow::Result;
+
+use super::graph::Graph;
+use super::read::{self, Source};
+use crate::diff::{blobs, git};
+
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Declarations here whose code is not what it was, new ones included.
+    pub nodes: Vec<u32>,
+    /// Those of `nodes` the base does not have.
+    pub added: BTreeSet<u32>,
+    /// Declarations only the base has: (file, path).
+    pub removed: Vec<(String, String)>,
+    /// Rust files that changed in no declaration: comments, imports or layout, or moved code.
+    pub quiet: Vec<String>,
+    /// Changed files that are not Rust code, or did not parse.
+    pub other: Vec<String>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// What changed since the commit `since`, the worktree and untracked files included.
+pub fn since(root: &Path, g: &Graph, since: &str) -> Result<Changes> {
+    let names = |t: String| t.lines().filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+    let mut files: BTreeSet<String> = names(git(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "--no-ext-diff", since])?).into_iter().collect();
+    files.extend(names(git(root, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "--", "*.rs"])?));
+    files.retain(|f| !f.split('/').any(|d| matches!(d, "fixtures" | "testdata")));
+    let (rust, other): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| f.ends_with(".rs"));
+    let old = blobs(root, since, &rust.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let new: Vec<String> = rust.iter().map(|f| std::fs::read(root.join(f)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
+    let mut out = Changes { other, ..Changes::default() };
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    for ((f, old), new) in rust.iter().zip(&old).zip(&new) {
+        let (Ok((was, _)), Ok((is, _))) = (read::read(old.as_deref().unwrap_or_default(), true), read::read(new, true)) else {
+            out.other.push(f.clone());
+            continue;
+        };
+        compare(g, f, &was, &is, &mut out, &mut gone, &mut came);
+    }
+    // The same code under the same name in another file has moved.
+    for (nd, code) in came {
+        let name = &g.names.decl(nd).name;
+        match gone.iter().position(|(_, n, _, c)| n == name && *c == code) {
+            Some(i) => {
+                gone.remove(i);
+            }
+            None => {
+                out.nodes.push(nd);
+                out.added.insert(nd);
+            }
+        }
+    }
+    out.removed = gone.into_iter().map(|(f, _, path, _)| (f, path)).collect();
+    out.nodes.sort_unstable();
+    let told: BTreeSet<&str> = out.nodes.iter().map(|&n| g.names.file(n)).chain(out.removed.iter().map(|(f, _)| f.as_str())).chain(out.other.iter().map(String::as_str)).collect();
+    out.quiet = rust.iter().filter(|f| !told.contains(f.as_str())).cloned().collect();
+    Ok(out)
+}
+
+type Gone = (String, String, String, String);
+
+fn compare(g: &Graph, file: &str, was: &Source, is: &Source, out: &mut Changes, gone: &mut Vec<Gone>, came: &mut Vec<(u32, String)>) {
+    let Some(f) = g.names.files.iter().position(|x| x == file) else {
+        gone.extend(was.decls.iter().map(|d| (file.to_string(), d.name.clone(), d.path.clone(), format!("{:?}{}", d.cfg, d.code))));
+        return;
+    };
+    // Several of one name: two that `cfg` picks from, or calls of one macro, which are named by their line.
+    let key = |d: &read::Decl| d.path.split('@').next().unwrap_or_default().to_string();
+    let mut old: BTreeMap<String, Vec<(String, &read::Decl)>> = BTreeMap::new();
+    for d in &was.decls {
+        old.entry(key(d)).or_default().push((format!("{:?}{}", d.cfg, d.code), d));
+    }
+    let mut left = Vec::new();
+    for (i, d) in is.decls.iter().enumerate() {
+        let code = format!("{:?}{}", d.cfg, d.code);
+        let of = old.entry(key(d)).or_default();
+        match of.iter().position(|(c, _)| *c == code) {
+            Some(at) => {
+                of.remove(at);
+            }
+            None => left.push((g.names.start[f] + i as u32, code, key(d))),
+        }
+    }
+    for (nd, code, key) in left {
+        match old.get_mut(&key).and_then(Vec::pop) {
+            Some(_) => out.nodes.push(nd),
+            None => came.push((nd, code)),
+        }
+    }
+    gone.extend(old.into_values().flatten().map(|(code, d)| (file.to_string(), d.name.clone(), d.path.clone(), code)));
+}
+
+/// Whether a Rust file changed since a commit, untracked ones included.
+pub fn is_touched(root: &Path, since: &str) -> Result<bool> {
+    let changed = git(root, &["diff", "--name-only", "--no-ext-diff", since, "--", "*.rs"])?;
+    Ok(!changed.is_empty() || !git(root, &["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?.is_empty())
+}

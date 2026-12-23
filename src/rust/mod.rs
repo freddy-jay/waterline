@@ -2,23 +2,29 @@
 //! which holds JavaScript and TypeScript, and shares only the way changes are asked for.
 
 mod body;
+mod builds;
 mod callers;
-// Which builds hold a use is read, and nothing asks for it yet.
-#[allow(dead_code)]
+mod changes;
 mod cfg;
 mod graph;
-#[allow(dead_code)]
 mod names;
 mod outside;
-#[allow(dead_code)]
 mod read;
+mod review;
 mod types;
-#[allow(dead_code)]
 mod workspace;
 
 pub use callers::run as callers;
+pub use changes::is_touched;
+pub use review::{Review, find as review};
 
 /// Whether every target is Rust code: a `.rs` file, `file.rs:name`, or a path as code writes it (`shop::cart::total`).
 pub fn is_target(t: &str) -> bool {
     t.ends_with(".rs") || t.contains(".rs:") || (t.contains("::") && !t.contains(['/', '.']))
+}
+
+/// Whether the repo is a Cargo package or workspace and nothing says that an app is in it too.
+pub fn is_all(cfg: &crate::config::Config) -> bool {
+    let app = !cfg.app.is_empty() || cfg.adapter != "glob" || !cfg.screens.is_empty() || cfg.routes_explicit;
+    !app && cfg.root.join("Cargo.toml").is_file() && !cfg.root.join("package.json").is_file()
 }

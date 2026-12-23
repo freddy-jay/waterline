@@ -67,6 +67,8 @@ pub struct Extras {
     pub same: crate::unchanged::Unchanged,
     /// The branch below this one, whose changes a review counts too.
     pub stacked: Option<crate::stacked::Stacked>,
+    /// The review of the Rust code beside the app; None when none of it changed.
+    pub rust: Option<crate::rust::Review>,
 }
 
 impl Extras {
@@ -93,6 +95,9 @@ impl Extras {
         if let Some(s) = &self.stacked {
             v["stacked"] = s.json();
         }
+        if let Some(r) = &self.rust {
+            v["rust"] = r.json(compact);
+        }
     }
 
     pub fn text(&self, rep: &Report, all: bool) {
@@ -106,6 +111,10 @@ impl Extras {
         }
         if let Some(r) = &self.refresh {
             r.text(rep, all);
+        }
+        if let Some(r) = &self.rust {
+            println!();
+            r.text(all);
         }
     }
 }

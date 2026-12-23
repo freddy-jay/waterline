@@ -15,7 +15,6 @@ use super::workspace::{Kind, Workspace};
 pub struct Module {
     pub parent: Option<usize>,
     pub krate: usize,
-    pub file: usize,
     pub within: Vec<String>,
     pub cfg: Cfg,
     decls: HashMap<String, Vec<u32>>,
@@ -210,7 +209,7 @@ impl Names {
             }
         }
         let mods: Vec<_> = src.modules.iter().filter(|m| m.within == within).cloned().collect();
-        self.modules.push(Module { parent, krate, file, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::new(), named, globs });
+        self.modules.push(Module { parent, krate, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::new(), named, globs });
         self.of_file[file].push(me);
         // A file that loads itself would never end.
         if within.is_empty() && !open.insert(file) {

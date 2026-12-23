@@ -15,20 +15,7 @@ const SHOWN: usize = 20;
 
 pub fn run(cfg: &Config, targets: &[String], as_json: bool, all: bool) -> Result<()> {
     let Some(g) = graph::build(cfg)? else { bail!("no Cargo package found under {}", cfg.root.display()) };
-    let mut starts = Vec::new();
-    for t in targets {
-        let found = g.find(t);
-        if found.is_empty() {
-            let file = t.find(".rs").map_or(t.as_str(), |i| &t[..i + 3]);
-            if let Some((_, why)) = g.errors.iter().find(|(f, _)| f == file) {
-                bail!("{file} did not parse: {why}");
-            }
-            bail!("{t}: no such Rust declaration. Write path/file.rs, path/file.rs:name, path/file.rs:Type::name or crate::module::name");
-        }
-        starts.extend(found);
-    }
-    starts.sort_unstable();
-    starts.dedup();
+    let starts = g.targets(targets)?;
     let r = g.reach(&starts);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&json_of(&g, &starts, &r))?);
@@ -45,12 +32,11 @@ fn unsure<'g>(g: &'g Graph, starts: &[u32]) -> Vec<&'g super::body::Unsure> {
 }
 
 pub fn krate(g: &Graph, nd: u32) -> &str {
-    let n = &g.names;
-    n.of_file[n.node_file[nd as usize] as usize].first().map_or("", |&m| &g.ws.packages[n.crates[n.modules[m].krate].package].name)
+    g.package(nd).map_or("", |p| &g.ws.packages[p].name)
 }
 
 /// The way from a declaration that was reached down to the start: each step with the line where it uses the next.
-fn chain(g: &Graph, r: &Reach, from: u32) -> Vec<Value> {
+pub fn chain(g: &Graph, r: &Reach, from: u32) -> Vec<Value> {
     let mut out = Vec::new();
     let mut at = Some(from);
     while let Some(nd) = at {
@@ -61,10 +47,13 @@ fn chain(g: &Graph, r: &Reach, from: u32) -> Vec<Value> {
     out
 }
 
+pub fn row(g: &Graph, nd: u32) -> Value {
+    json!({ "id": g.names.id(nd), "path": g.full(nd), "kind": g.what(nd), "line": g.names.decl(nd).first, "package": krate(g, nd) })
+}
+
 fn json_of(g: &Graph, starts: &[u32], r: &Reach) -> Value {
-    let row = |nd: u32| json!({ "id": g.names.id(nd), "path": g.full(nd), "kind": g.what(nd), "line": g.names.decl(nd).first, "package": krate(g, nd) });
     let users: Vec<Value> = r.order.iter().filter(|n| r.far[n] > 0).map(|&nd| {
-        let mut v = row(nd);
+        let mut v = row(g, nd);
         v["test"] = json!(g.names.decl(nd).test);
         v["distance"] = json!(r.far[&nd]);
         v["sure"] = json!(r.sure[&nd].word());
@@ -76,7 +65,7 @@ fn json_of(g: &Graph, starts: &[u32], r: &Reach) -> Value {
         "waterline": VERSION,
         "build": BUILD,
         "rust": { "packages": g.ws.packages.len(), "files": g.ws.files.len(), "declarations": g.names.node_file.len(), "ms": g.ms as u64 },
-        "changed": starts.iter().map(|&n| row(n)).collect::<Vec<_>>(),
+        "changed": starts.iter().map(|&n| row(g, n)).collect::<Vec<_>>(),
         "users": users,
         "unsure": unsure(g, starts).iter().map(|u| json!({ "id": g.names.id(u.from), "line": u.line, "name": u.name })).collect::<Vec<_>>(),
         "parse_errors": g.errors.iter().map(|(f, e)| json!({ "file": f, "error": e })).collect::<Vec<_>>(),
