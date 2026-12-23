@@ -18,6 +18,15 @@ use crate::resolve::{CODE_EXT, Resolver};
 use crate::routes::Adapter;
 use crate::surfaces::triggers::{Edge, Move, Target};
 
+/// `import { createDb as make } from '@acme/db'`, used by a declaration.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackageUse {
+    pub spec: String,
+    /// The export, or `default`, or `*` for the whole module.
+    pub imported: String,
+    pub local: String,
+}
+
 /// The graph plus what the CLI needs beside the engine.
 pub struct Built {
     pub graph: Graph,
@@ -51,6 +60,10 @@ pub struct Built {
     /// the calls that may open a popup, and the object literals it holds in a `const` (name, keys, the components each
     /// value draws).
     pub packages: HashMap<u32, Vec<(String, String)>>,
+    /// With `--tests`: per node, the package names it uses at runtime, and per test file, the packages it mocks: (spec,
+    /// the names replaced, None for every name).
+    pub package_uses: HashMap<u32, Vec<PackageUse>>,
+    pub package_mocks: HashMap<u32, Vec<(String, Option<Vec<String>>)>>,
     pub calls: HashMap<u32, Vec<(String, Option<String>)>>,
     pub objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>>,
     /// Per node, the capitalised elements it draws: (name, how many elements it is inside, `title`).
@@ -643,6 +656,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     let mut deps: Deps = Vec::new();
     let mut links: Vec<(u32, Vec<String>)> = Vec::new();
     let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
+    let mut package_uses: HashMap<u32, Vec<PackageUse>> = HashMap::new();
     let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
     let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::new();
     let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::new();
@@ -753,6 +767,11 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     // `import BottomSheet from ...` and `import * as Menu from ...` go by their local name.
                     let name = if bd.imported == "default" || bd.imported == "*" { r.clone() } else { bd.imported.clone() };
                     packages.entry(id).or_default().push((bd.spec.clone(), name));
+                    // A workspace package is code of the repo.
+                    if cfg.tests && b.resolve(file, &bd.spec).is_empty() {
+                        let used = PackageUse { spec: bd.spec.clone(), imported: bd.imported.clone(), local: r.clone() };
+                        package_uses.entry(id).or_default().push(used);
+                    }
                 }
                 for t in targets_for(&mut b, file, &bd.spec, &mut unresolved) {
                     let hop = b.res_mask(&bd.spec, &t);
@@ -861,11 +880,16 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         Vec::new()
     };
     let mut mocks: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut package_mocks: HashMap<u32, Vec<(String, Option<Vec<String>>)>> = HashMap::new();
     let mut whole_mocks: Vec<(u32, u32)> = Vec::new();
     for &t in &tests {
         let file = b.file_names[t as usize].clone();
         for (spec, names) in &mods[file.as_str()].mocks {
-            for target in b.resolve(&file, spec) {
+            let targets = b.resolve(&file, spec);
+            if targets.is_empty() && !resolver.is_local(spec) {
+                package_mocks.entry(t).or_default().push((spec.clone(), names.clone()));
+            }
+            for target in targets {
                 match names {
                     Some(names) => {
                         for n in names {
@@ -1100,6 +1124,8 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         tests,
         mocks,
         packages,
+        package_uses,
+        package_mocks,
         calls,
         objects,
         elements,

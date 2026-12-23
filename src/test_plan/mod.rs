@@ -4,6 +4,7 @@
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
+//! - **Before you rely on the tests**: the packages they mock (`packages`).
 //!
 //! It reports evidence only. Which cases matter and what their outcome should be comes from the requirement: a plan that
 //! took it from the code would repeat the code's mistakes. A test that reaches a declaration is not known to take any one
@@ -13,6 +14,7 @@ mod cases;
 mod coverage;
 mod database;
 mod out;
+mod packages;
 mod paths;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -76,10 +78,11 @@ pub enum Seam {
 pub struct Meet {
     pub node: u32,
     pub seam: Seam,
-    /// Tests (indexes into `Item::tests`) with a way from the declaration to it past every module they mock. A package
-    /// they mock, such as a database client, is not seen.
+    /// Tests (indexes into `Item::tests`) with a way from the declaration to it past every module they mock.
     pub unmocked: Vec<usize>,
     pub mocked: Vec<usize>,
+    /// Tests that run it, but mock a package it uses itself, such as a database client.
+    pub without: Vec<(usize, BTreeSet<String>)>,
     /// For a database object or an endpoint: the test files that use it themselves. Whether a code test reaches the
     /// real one cannot be told, so the two lists above are empty.
     pub own_tests: Vec<u32>,
@@ -131,6 +134,8 @@ pub struct Plan {
     pub playwright: crate::playwright::Suggestions,
     /// Maestro flows, manual checks, and the screens that nothing opens.
     pub end_to_end: crate::end_to_end::EndToEnd,
+    /// Packages the change uses that its tests mock.
+    pub packages: Vec<packages::Package>,
     pub covered: Option<Covered>,
 }
 
@@ -240,11 +245,12 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
             Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new() }
         })
         .collect();
-    items.par_iter_mut().for_each(|it| {
+    // The graph knows what a store uses, not which action does: an action uses what its lines name.
+    let said: Vec<Option<HashSet<String>>> =
+        items.iter().map(|it| it.action.is_some().then(|| words(rep, rep.file(g.node_file[it.node as usize]), &it.ranges))).collect();
+    items.par_iter_mut().zip(&said).for_each(|(it, said)| {
         (it.tests, it.further) = tests(rep, it, &users, &resolver, all);
-        // The graph knows what a store uses, not which action does: an action uses what its lines name.
-        let said = it.action.is_some().then(|| words(rep, rep.file(g.node_file[it.node as usize]), &it.ranges));
-        it.meets = if it.parts_only { Vec::new() } else { meets(rep, it.node, said, &it.tests, &users) };
+        it.meets = if it.parts_only { Vec::new() } else { meets(rep, it.node, said.as_ref(), &it.tests, &users) };
         if !it.tests.iter().any(|t| t.kind == Kind::Direct) {
             it.beside = beside(rep, it.node, &users);
         }
@@ -265,7 +271,8 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
     let playwright = crate::playwright::find(rep, &starts, &confirmed);
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
-    Plan { items, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    let packages = packages::find(rep, &items, &said);
+    Plan { items, packages, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest
@@ -366,12 +373,12 @@ fn words(rep: &Report, file: &str, ranges: &[Lines]) -> HashSet<String> {
 }
 
 /// What the declaration uses itself that a test can leave real or replace. `said`: only what these words name.
-fn meets(rep: &Report, node: u32, said: Option<HashSet<String>>, tests: &[Test], users: &[Vec<u32>]) -> Vec<Meet> {
+fn meets(rep: &Report, node: u32, said: Option<&HashSet<String>>, tests: &[Test], users: &[Vec<u32>]) -> Vec<Meet> {
     let g = &rep.built.graph;
     let file = g.node_file[node as usize];
     let says = |n: u32| {
         let name = g.node_name[n as usize].split('(').next().unwrap_or_default().rsplit(' ').next().unwrap_or_default();
-        said.as_ref().is_none_or(|w| w.contains(name))
+        said.is_none_or(|w| w.contains(name))
     };
     // A migration is no module: what it defines side by side meets like the rest.
     let sql = |n: u32| rep.built.system.as_ref().is_some_and(|s| s.info.contains_key(&n));
@@ -389,10 +396,18 @@ fn meets(rep: &Report, node: u32, said: Option<HashSet<String>>, tests: &[Test],
         }
         let (mocked, unmocked): (Vec<_>, Vec<_>) = mocks.iter().partition(|(_, m)| m.contains(&to) || m.contains(&n));
         let Some(seam) = seam(rep, node, n).or((!mocked.is_empty()).then_some(Seam::Code)) else { continue };
-        let of = |l: Vec<&(usize, HashSet<u32>)>| l.into_iter().map(|(i, _)| *i).collect();
+        let of = |l: &[&(usize, HashSet<u32>)]| l.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+        let without = |l: &[usize]| -> Vec<(usize, BTreeSet<String>)> {
+            let with = l.iter().map(|&i| (i, packages::mocked_in(rep, n, tests[i].file).into_iter().map(String::from).collect::<BTreeSet<_>>()));
+            with.filter(|(_, p)| !p.is_empty()).collect()
+        };
         out.entry(n).or_insert_with(|| match seam {
-            Seam::Database(_) | Seam::Endpoint => Meet { node: n, seam, unmocked: Vec::new(), mocked: Vec::new(), own_tests: own_tests(rep, n, users) },
-            _ => Meet { node: n, seam, unmocked: of(unmocked), mocked: of(mocked), own_tests: Vec::new() },
+            Seam::Database(_) | Seam::Endpoint => Meet { node: n, seam, unmocked: Vec::new(), mocked: Vec::new(), without: Vec::new(), own_tests: own_tests(rep, n, users) },
+            _ => {
+                let without = without(&of(&unmocked));
+                let unmocked = of(&unmocked).into_iter().filter(|i| !without.iter().any(|(w, _)| w == i)).collect();
+                Meet { node: n, seam, unmocked, mocked: of(&mocked), without, own_tests: Vec::new() }
+            }
         });
     }
     let mut out: Vec<Meet> = out.into_values().collect();

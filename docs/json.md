@@ -283,8 +283,9 @@ With `--compact` the rows have no `chain`.
   - `beside[]`: when no test uses it directly, the test files that use something else of the same file
   - `meets[]`: what it uses itself that a test can leave real or replace: `id`, `kind` (`shared state`, `context`,
     `database`, `endpoint`, or `code` that one of `tests` mocks), `object` (for the database: `function`, `table`,
-    `view`), `unmocked` and `mocked` (files of `tests`), `own_tests` (for the database and endpoints, where the other two
-    are empty: the test files that use it themselves)
+    `view`), `unmocked` and `mocked` (files of `tests`), `without[]` (tests that run it but mock a package it uses itself:
+    `file`, `packages`; they are not in `unmocked`), `own_tests` (for the database and endpoints, where the other
+    lists are empty: the test files that use it themselves)
 - `types[]`: ids of changed declarations that are types alone
 - `screens[]`: `url`, `later` (`true`: only an event or effect runs the change), nearest first; `layouts`: how many shared
   layouts draw it
@@ -296,6 +297,10 @@ With `--compact` the rows have no `chain`.
   - `manual[]`: rows of the files in `[tests] manual`: `file`, `line`, `text`, `screens`
   - `unopened[]`: URLs of `screens[]` that no Playwright spec, flow or row is seen to open
   - `missing[]`: paths in `[tests]` that are not there
+- `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
+  declarations that use it: a changed one, or one at most two steps from it), and `mocked` and `unmocked` (the tests that
+  run what uses it, by whether they mock it). React, React Native and the router packages are left out. A package mocked
+  in a setup file is not seen
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan

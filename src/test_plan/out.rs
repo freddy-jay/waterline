@@ -54,7 +54,7 @@ fn count(n: usize, one: &str) -> String {
 }
 
 /// The first `limit`, and how many more there are.
-fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
+pub(super) fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
     let mut out: Vec<String> = list.iter().take(limit).map(|s| s.as_ref().to_string()).collect();
     if list.len() > limit {
         out.push(format!("+{} more", list.len() - limit));
@@ -227,8 +227,22 @@ impl Item {
             }
             _ => {
                 let mocked = some(&m.mocked.iter().map(|&i| rep.file(self.tests[i].file)).collect::<Vec<_>>(), 2);
+                let packages: std::collections::BTreeSet<&String> = m.without.iter().flat_map(|(_, p)| p).collect();
+                let packages = some(&packages.into_iter().collect::<Vec<_>>(), 2);
                 match (m.unmocked.len(), m.mocked.len()) {
-                    (0, 0) => rep.b("no test reaches both"),
+                    (0, 0) if m.without.is_empty() => rep.b("no test reaches both"),
+                    (0, 0) => format!("run by {}, with {packages} mocked", near(m.without.len())),
+                    (n, k) if !m.without.is_empty() => {
+                        let mut parts = Vec::new();
+                        if k > 0 {
+                            parts.push(format!("mocked in {mocked}"));
+                        }
+                        parts.push(format!("run with {packages} mocked by {}", m.without.len()));
+                        if n > 0 {
+                            parts.push(format!("left real by {n}"));
+                        }
+                        parts.join("; ")
+                    }
                     (n, 0) => format!("left real by {}", near(n)),
                     (0, n) => rep.b(&format!("mocked by {}: {mocked}", near(n))),
                     (n, _) => format!("mocked in {mocked}; left real by {n}"),
@@ -271,6 +285,7 @@ impl Item {
                 "object": match m.seam { Seam::Database(k) => Some(k.word()), _ => None },
                 "unmocked": m.unmocked.iter().map(|&t| file(t)).collect::<Vec<_>>(),
                 "mocked": m.mocked.iter().map(|&t| file(t)).collect::<Vec<_>>(),
+                "without": m.without.iter().map(|(t, p)| json!({ "file": file(*t), "packages": p })).collect::<Vec<_>>(),
                 "own_tests": m.own_tests.iter().map(|&f| rep.file(f)).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
@@ -323,6 +338,10 @@ impl Plan {
         self.playwright.text(rep, all, "  ", few);
         self.end_to_end.text(rep, all, self.screens.len());
         self.guards.text(rep, all);
+        if !self.packages.is_empty() {
+            println!("\n{}", rep.b("Before you rely on the tests"));
+            super::packages::text(rep, &self.packages, &self.items, few);
+        }
         if let Some(c) = &self.covered {
             println!("\n{}  {}", rep.b("Coverage"), rep.d(&format!("known for {} of {}", c.files.len(), count(c.files.len() + c.missing.len() + c.stale.len(), "file"))));
             if !c.missing.is_empty() {
@@ -348,6 +367,7 @@ impl Plan {
             "playwright": self.playwright.json(rep),
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
+            "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
             "coverage": self.covered.as_ref().map(|c| json!({ "files": c.files, "missing": c.missing, "stale": c.stale })),
             "guide": self.guide(),

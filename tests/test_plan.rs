@@ -283,3 +283,41 @@ fn a_coverage_report_says_which_outcomes_ran() {
     assert!(v["error"].as_str().unwrap().contains("coverage-final.json"), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A test that runs the change with its database client mocked does not cover the call.
+#[test]
+fn packages_the_tests_mock() {
+    let dir = app("packages");
+    let test = |mock: &str| format!("import {{ saveOrder }} from '../lib/orders';\n{mock}\nit('saves', () => saveOrder(1));\n");
+    for (f, t) in [
+        ("lib/client.ts", "import { createDb as make } from '@acme/db';\nimport { log } from '@acme/log';\nexport const db = make('url');\nexport const other = () => log('x');\n".to_string()),
+        ("lib/orders.ts", "import * as Sentry from '@acme/errors';\nimport { useRouter } from 'expo-router';\nimport type { Row } from '@acme/types';\nimport { db } from './client';\nexport function saveOrder(n: Row) {\n  Sentry.note(useRouter);\n  return db.insert(n);\n}\n".into()),
+        ("test/a.test.ts", test("vi.mock('@acme/db');\nvi.mock('@acme/log');\nvi.mock('@acme/types');\nvi.mock('expo-router');\nvi.mock('@acme/errors', () => ({ note() {} }));")),
+        // Keeps the rest of the package real, and replaces what the change uses.
+        ("test/b.test.ts", test("jest.mock('@acme/db', () => ({ ...jest.requireActual('@acme/db'), createDb: () => ({}) }));")),
+    ] {
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let v = plan(&dir, &["lib/orders.ts:saveOrder"]);
+    assert_eq!(v["mocked_packages"], json!([
+        { "package": "@acme/db", "used_by": ["lib/client.ts:db"], "mocked": ["test/a.test.ts", "test/b.test.ts"], "unmocked": [] },
+        { "package": "@acme/errors", "used_by": ["lib/orders.ts:saveOrder"], "mocked": ["test/a.test.ts"], "unmocked": ["test/b.test.ts"] },
+    ]));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/orders.ts:saveOrder"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("@acme/db  used through lib/client.ts:db, mocked by all 2 tests looked at"), "{text}");
+    assert!(text.contains("@acme/errors (1 of 2)"), "{text}");
+
+    // Another name of the package is replaced, or the wrapper itself is: the package is not what is mocked.
+    std::fs::write(dir.join("test/a.test.ts"), test("vi.mock('@acme/db', async (load) => ({ ...(await load()), close: 1 }));")).unwrap();
+    std::fs::write(dir.join("test/b.test.ts"), test("vi.mock('../lib/client', () => ({ db: {} }));\nvi.mock('@acme/db');")).unwrap();
+    assert_eq!(plan(&dir, &["lib/orders.ts:saveOrder"])["mocked_packages"], json!([]));
+
+    // A store that runs on a mocked package is not left real.
+    std::fs::write(dir.join("lib/store.ts"), "import { create } from '@acme/state';\nexport const usePlayer = create({ at: 0 });\n").unwrap();
+    std::fs::write(dir.join("test/Row.test.tsx"), "import { Row } from '../components/Row';\nvi.mock('@acme/state');\nit('draws', () => <Row />);\n").unwrap();
+    let m = plan(&dir, &["lib/playlist.ts:moveTrack"])["plan"][0]["meets"][0].clone();
+    assert_eq!((&m["mocked"], &m["unmocked"]), (&json!(["test/playlist.test.ts"]), &json!([])));
+    assert_eq!(m["without"], json!([{ "file": "test/Row.test.tsx", "packages": ["@acme/state"] }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
