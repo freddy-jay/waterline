@@ -487,7 +487,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
     }
-    if (cli.impact || cli.doctor || cli.test_plan || behind) && hook.is_none() {
+    if (cli.impact || cli.doctor || cli.test_plan || cli.data.is_some() || behind) && hook.is_none() {
         system::detect::apply(&mut cfg);
     }
     let cfg = cfg;

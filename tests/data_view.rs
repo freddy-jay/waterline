@@ -163,6 +163,13 @@ fn the_list_and_the_text() {
     assert!(!ok && t.contains("no table, store, key or context nothing: `waterline --data` lists them"), "{t}");
 }
 
+#[test]
+fn a_table_is_found_without_a_config() {
+    let app = App::new("bare");
+    std::fs::remove_file(app.0.join("waterline.toml")).unwrap();
+    assert_eq!(app.view("db:orders")["data"][0]["saved_by"].as_array().unwrap().len(), 4);
+}
+
 /// `head name screens` of each saver and reader of one piece of data in the test plan.
 fn same(app: &App, target: &str) -> Vec<String> {
     let v = run_in(&app.0, &["--test-plan", target]).0;

@@ -1266,7 +1266,7 @@ app and in directories up to two levels deep (`apps/api`), and adds their code t
 | `wrangler.toml`, `wrangler.json`, `wrangler.jsonc` | a worker: its `main`, under its `name`, with its cron schedules, and the workspace packages it uses. A `main` that a build writes is left out. |
 | `netlify/functions` | an endpoint or webhook per function |
 
-`--doctor` lists what was detected. Any `[system]` table replaces all of it, and an empty one turns it off. Write one
+It is read for `--impact`, `--test-plan` and `--data`, and `--doctor` lists what was detected. Any `[system]` table replaces all of it, and an empty one turns it off. Write one
 for what a layout cannot say: who notices a break (`who`), generated files, test commands, and SQL kept elsewhere. Only
 the first Supabase project is read. Prisma, Drizzle and D1 migrations are not detected, as waterline does not follow
 the calls to them.
