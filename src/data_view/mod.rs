@@ -103,6 +103,8 @@ pub struct Row {
     pub node: Option<u32>,
     pub savers: usize,
     pub readers: usize,
+    /// Everything that reads it is in the database.
+    pub inside: bool,
 }
 
 pub struct Views<'r> {
@@ -327,8 +329,14 @@ impl<'r> Views<'r> {
         out
     }
 
+    /// The code that reads a table. When there is none, what reads it inside the database, such as a function that a
+    /// trigger runs before each save.
     fn table_readers(&self, t: u32) -> Vec<u32> {
         let mut out: Vec<u32> = tables::readers(self.rep, t, &self.users).into_iter().filter(|&n| !self.is_test(n)).collect();
+        if let (true, Some(s)) = (out.is_empty(), &self.rep.built.system) {
+            let reads = |&&n: &&u32| def(s, n).is_some() && s.access.get(&(n, t)).is_some_and(|a| a & op::READ != 0);
+            out.extend(self.users[t as usize].iter().filter(reads));
+        }
         out.sort_by_key(|&n| self.rep.decl_id(n));
         out
     }
@@ -406,18 +414,20 @@ impl<'r> Views<'r> {
         let mut out: Vec<Row> = Vec::new();
         let kind = |me: &Self, n: u32| if me.rep.built.system.as_ref().and_then(|s| def(s, n)) == Some(Kind::View) { "view" } else { "table" };
         for (n, name) in self.tables() {
-            out.push(Row { kind: kind(self, n), name: name.to_string(), node: Some(n), savers: self.table_savers(n).len(), readers: self.table_readers(n).len() });
+            let readers = self.table_readers(n);
+            let inside = readers.first().is_some_and(|&r| self.is_sql(r));
+            out.push(Row { kind: kind(self, n), name: name.to_string(), node: Some(n), savers: self.table_savers(n).len(), readers: readers.len(), inside });
         }
         for s in self.stores() {
             let used = self.results.of_store(s);
             let of = |l: Vec<u32>| l.into_iter().filter(|&n| !self.is_test(n)).collect::<BTreeSet<_>>().len();
             let savers = of(used.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect());
             let readers = of(used.reads.iter().map(|r| r.node).collect());
-            out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers });
+            out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers, inside: false });
         }
         for c in self.contexts_made() {
             let (givers, takers) = self.around(c);
-            out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len() });
+            out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len(), inside: false });
         }
         let keys = self.query_keys();
         if let Some(c) = &mut self.cache {
@@ -431,7 +441,7 @@ impl<'r> Views<'r> {
                 };
                 let savers = writes.iter().filter(refreshes).map(|w| w.node).collect::<BTreeSet<_>>().len();
                 let readers = reads.iter().filter(|r| r.2.as_ref().is_some_and(|q| q == &k || k.reaches(q, false).is_some())).map(|r| r.0).collect::<BTreeSet<_>>().len();
-                out.push(Row { kind: "query", name: k.to_string(), node: None, savers, readers });
+                out.push(Row { kind: "query", name: k.to_string(), node: None, savers, readers, inside: false });
             }
         }
         out
