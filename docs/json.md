@@ -538,6 +538,21 @@ With a name: `data[]`, one for each kind that has it:
 - `problems[]`: `entry` (its name, or `skip`), `id` (as written), `problem` (`names no screen or popup`,
   `names <n> popups: ...` or `is also covered by ...`)
 
+With `--diff BASE`, only the screens and popups with a change of their own:
+
+- `base` (`ref`, `commit`: the one it was read against), `screen_count` (addresses in the app)
+- `ok`: `missing` is empty (with `--fail-uncovered` the exit code is 2 when not)
+- `changed[]`, popups first: `id`, `file`, `line`, `changes` (the names of what changed, those that show in the
+  fewest places first), `opened_from`, `shown_on` (null for a
+  screen), `by` (the entries that open it), `skipped` (the reason, or null)
+- `missing[]`: the ids in neither list
+- `again[]`: `entry` (its name), `through` (the changed ids it opens)
+- `same_screen[]`: `entry`, `screens`: it opens a screen that shows a changed popup, but nothing that changed
+- `broad[]`: `name`, `file`, `screens` (how many): changes on at least half of the screens, in none of the lists above
+- `not_checked`: `behind[]` (names of changes that only run behind screens), and `packages`, `lockfiles`, `files` and
+  `texts` as for a screen
+- `problems[]`: as above; they do not change `ok`
+
 ## Top: `waterline --top`
 
 - `graph`

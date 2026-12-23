@@ -39,6 +39,7 @@ Use `--doctor` to troubleshoot.
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Which words does a screen or popup show, and from where? | `waterline --screen URL --texts`, `waterline --surface ID --texts` ([how](#the-words-on-a-screen)) |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
+| Which changed screens and popups does no check on a list open, and which checks must be done again? | `waterline --covers FILE --diff BASE` ([how](#only-what-changed)) |
 | Which screens and popups does a list of drawings or test cases leave out? | `waterline --covers FILE` ([how](#check-that-a-list-is-complete)) |
 | How far does each step of a plan reach, and which file is the wide one? | `waterline --set NAME=FILE ...` ([how](#measure-a-plan)) |
 | Which files reach the most screens? | `waterline --top [N]` (default 25) |
@@ -1600,6 +1601,33 @@ any more, or one that is both covered and skipped, is listed under "Entries to f
 as one. `--all` also lists what is skipped, with the reasons. The exit code is 0 unless you add `--fail-uncovered`,
 which exits with 2 when something is missing or an entry needs a fix. The file is not read by any other command.
 
+#### Only what changed
+
+Before a release, a list of manual checks raises two questions: which changed parts does no check open, and which checks
+must be done again after a late fix? `waterline --covers FILE --diff BASE` answers both:
+
+```text
+Coverage of the changes since main: 1 changed popup, 0 changed screens
+
+No entry opens it: 1
+  sheet:RefundSheet  src/ui/RefundSheet.tsx:3  opened from screen:/orders
+    changed: RefundSheet
+
+Entries to do again: 0
+
+On the same screen, but not through the change: 1
+  Print a receipt  (screen:/orders)
+```
+
+- A change counts for the smallest thing that shows it: the popup when only popups draw it (each of them, when several
+  do), else the screens that draw it. An alert, which has no component of its own, changed when the line that shows it
+  did; its component's screen then counts too.
+- A change on at least half of the screens is one line, and on none of the lists above it.
+- "Changed, but skipped in the list" names the changed ones that `skip` leaves out, with the reason.
+- "Not checked" is as for [one screen](#what-changed-behind-a-screen), with the changes that only run behind screens.
+- `--fail-uncovered` then exits with 2 only when a changed screen or popup is in neither list, so a list that is not
+  complete yet can already be a gate. Entries to fix are listed, but do not fail it.
+
 ## CI and exit codes
 
 ```sh
@@ -1607,6 +1635,7 @@ waterline --diff origin/main --fail-over 10
 waterline --conflicts --all-worktrees --fail-on builds-on
 waterline --journeys
 waterline --covers drawings.json --fail-uncovered
+waterline --covers checks.json --diff origin/main --fail-uncovered
 ```
 
 Use `--fail-over N` with the standard impact report. The first example exits with code 2 when **more than ten**

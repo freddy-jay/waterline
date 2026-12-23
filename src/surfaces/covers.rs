@@ -6,6 +6,8 @@
 //!   "skip": [ { "is": "screen:/privacy", "why": "public page" } ] }
 //! ```
 
+pub mod since;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
@@ -151,6 +153,19 @@ impl Covered {
         Count { all: of().count(), covered, skipped: of().count() - covered - missing, missing }
     }
 
+    fn problems_text(&self, rep: &Report) {
+        if !self.problems.is_empty() {
+            println!("\n{}", rep.b(&format!("Entries to fix: {}", self.problems.len())));
+            for p in &self.problems {
+                println!("  {}: {}  {}", p.entry, p.id, p.why);
+            }
+        }
+    }
+
+    fn problems_json(&self) -> Vec<Value> {
+        self.problems.iter().map(|p| json!({ "entry": p.entry, "id": p.id, "problem": p.why })).collect()
+    }
+
     pub fn text(&self, rep: &Report, s: &Surfaces, edges: &Edges, all: bool) {
         let n = self.items.iter().filter(|x| x.is_missing()).count();
         println!("{}", rep.b(&if n == 0 { "Coverage: nothing is missing".to_string() } else { format!("Coverage: {n} missing") }));
@@ -181,12 +196,7 @@ impl Covered {
                 println!("  {}  {}", x.id, rep.d(&format!("{at}  {how}")));
             }
         }
-        if !self.problems.is_empty() {
-            println!("\n{}", rep.b(&format!("Entries to fix: {}", self.problems.len())));
-            for p in &self.problems {
-                println!("  {}: {}  {}", p.entry, p.id, p.why);
-            }
-        }
+        self.problems_text(rep);
         if all {
             let skipped: Vec<(&str, &str)> =
                 self.items.iter().filter(|x| x.by.is_empty()).filter_map(|x| Some((x.id.as_str(), x.skip.as_deref()?))).collect();
@@ -229,7 +239,7 @@ impl Covered {
             "missing": missing,
             "covered": self.items.iter().filter(|x| !x.by.is_empty()).map(|x| json!({ "id": x.id, "by": x.by })).collect::<Vec<_>>(),
             "skipped": self.items.iter().filter(|x| x.by.is_empty()).filter_map(|x| Some(json!({ "id": x.id, "why": x.skip.as_ref()? }))).collect::<Vec<_>>(),
-            "problems": self.problems.iter().map(|p| json!({ "entry": p.entry, "id": p.id, "problem": p.why })).collect::<Vec<_>>(),
+            "problems": self.problems_json(),
         })
     }
 }

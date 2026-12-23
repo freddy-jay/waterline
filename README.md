@@ -118,6 +118,7 @@ needs its own analysis with the relevant source available.
 | --- | --- | --- |
 | Before editing | `waterline --screen /checkout` | Direct dependencies, layouts and incoming links |
 | Tracing a bug | `waterline --screen /checkout --diff v1.4` | What changed behind that screen since a release, with the commits, or that nothing did ([how](docs/reference.md#what-changed-behind-a-screen)) |
+| Before a release | `waterline --covers checks.json --diff v1.4` | The changed screens and popups that no manual check opens, and the checks to do again ([how](docs/reference.md#only-what-changed)) |
 | Planning parallel work | `waterline --conflicts` | Recently active worktrees to choose from |
 | Before merging | `waterline --conflicts --all-worktrees` | Overlapping changes, crossing dependencies and a suggested merge order |
 | Before merging | `waterline --conflicts --prs` | The same for open pull requests, plus files Git cannot merge ([uses the network](docs/reference.md#open-pull-requests)) |

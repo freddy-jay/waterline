@@ -86,6 +86,12 @@ impl<'r> Walker<'r> {
         out
     }
 
+    /// The declarations `starts` draw or run on an event, on any platform: `from` without `Runs::Behind` and the chains.
+    pub fn shown(&self, starts: &[u32], skip: &dyn Fn(u32) -> bool) -> HashSet<u32> {
+        let each: &[u8] = if self.limited { &[1, 2, 4] } else { &[ALL] };
+        each.iter().flat_map(|&p| self.level(starts, skip, Runs::Later, p).0).collect()
+    }
+
     fn level(&self, starts: &[u32], skip: &dyn Fn(u32) -> bool, runs: Runs, plat: u8) -> (Vec<u32>, HashMap<u32, u32>) {
         // In the order they are met, and what each was met from (`u32::MAX` for a start).
         let g = &self.rep.built.graph;
