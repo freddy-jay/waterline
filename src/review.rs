@@ -898,6 +898,9 @@ impl Report<'_> {
         }
 
         println!("{}", self.b(&crate::scope::head(changed.len(), skipped.len(), left, base)));
+        if let Some(s) = &extra.stacked {
+            println!("{}", s.text());
+        }
         let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some(crate::report::QUIET)).collect();
         let asked_on = |it: &Item| self.dictionary(copy, it).map_or(0, |d| d.screens());
         let reaches = |it: &Item| asked_on(it) > 0 || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
