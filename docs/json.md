@@ -443,6 +443,15 @@ not in the locale file), `declaration`, `file`, `line`
 - `config`, `created`, `hubs`, `adapter`, `screens`, `files`, `unresolved`, `parse_errors`
 - `hook`: `file` (Claude Code settings), `codex` (Codex hooks file), `added` (the entries); `null` with `--no-hook`
 
+## Plan: `waterline --set NAME=FILE ...`
+
+Without `--conflicts`:
+
+- `sets[]`, in the order given: `name`, `screens` (how many draw it), `urls` (all of them), `data_urls` (the ones that
+  only get it as data), `layouts[]` (`file`, `wraps`: how many screens a layout that draws it is around), `targets[]`
+- `targets[]`, the widest first: `target` (as written), the same `screens`, `urls`, `data_urls` and `layouts` for it
+  alone, and `only` (the URLs of screens no other target of the set draws on)
+
 ## Conflicts: `waterline --conflicts`
 
 With nothing picked: `worktrees` (how many git knows), `since_seconds`, and `active`: each `name`, `path`, `branch`,

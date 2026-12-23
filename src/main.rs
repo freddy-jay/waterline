@@ -21,6 +21,7 @@ mod html;
 mod init;
 mod lookalikes;
 mod parse;
+mod plan;
 mod playwright;
 mod props;
 mod reads_source;
@@ -124,9 +125,14 @@ struct Cli {
     /// the repo's default branch), plus each --set. Lists where one set's change reaches another's, and an order.
     #[arg(long, conflicts_with_all = ["review", "compact", "html", "screen", "top", "doctor", "fail_over", "all"])]
     conflicts: bool,
-    /// With --conflicts: one target of a planned change set, NAME=FILE[:SYMBOL]. Repeat it; the same NAME adds a target.
-    #[arg(long = "set", value_name = "NAME=TARGET", requires = "conflicts")]
+    /// One target of a planned change set, NAME=FILE[:SYMBOL]. Repeat it; the same NAME adds a target. Alone: how many
+    /// screens each set draws on, its widest target, and the screens one target alone brings. Works with --json and
+    /// --all. With --conflicts: compare the sets.
+    #[arg(long = "set", value_name = "NAME=TARGET", conflicts_with_all = ["targets", "review", "compact", "html", "screen", "top", "doctor", "architecture", "tests", "lookalikes", "impact", "scenarios", "test_plan", "surfaces", "surface", "journeys", "covers", "built", "fail_over"])]
     sets: Vec<String>,
+    /// Planned change sets kept in a file, `{ "NAME": ["FILE[:SYMBOL]", ...] }`: the same as a --set for each target.
+    #[arg(long = "sets", value_name = "FILE", conflicts_with_all = ["targets", "review", "compact", "html", "screen", "top", "doctor", "architecture", "tests", "lookalikes", "impact", "scenarios", "test_plan", "surfaces", "surface", "journeys", "covers", "built", "fail_over"])]
+    sets_file: Option<PathBuf>,
     /// With --conflicts: compare this worktree (a path or its branch). Repeat it.
     #[arg(long = "worktree", value_name = "PATH_OR_BRANCH", requires = "conflicts")]
     worktrees: Vec<String>,
@@ -322,7 +328,7 @@ fn repo_root(cli: &Cli) -> Result<PathBuf> {
         .with_context(|| format!("no directory {}", dir.display()))
 }
 
-fn run(cli: Cli) -> Result<ExitCode> {
+fn run(mut cli: Cli) -> Result<ExitCode> {
     // The base goes to git as a revision: one that starts with `-` would be read as an option.
     if let Some(d) = cli.diff.as_deref().filter(|d| d.starts_with('-')) {
         bail!("--diff {d}: not a revision");
@@ -371,6 +377,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(Cmd::Hook { action, .. }) => Some(action),
         None => None,
     };
+    if let Some(path) = &cli.sets_file {
+        // As typed, from the current directory; else from the repo root.
+        let path = if path.exists() { path.clone() } else { root.join(path) };
+        let sets = plan::load(&path)?;
+        if sets.is_empty() {
+            bail!("{} plans no set", path.display());
+        }
+        cli.sets.extend(sets);
+    }
+    if !cli.sets.is_empty() && !cli.conflicts && (cli.diff.is_some() || cli.brief) {
+        bail!("--set with {} needs --conflicts", if cli.brief { "--brief" } else { "--diff" });
+    }
+    let cli = cli;
     if cli.conflicts {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
@@ -600,6 +619,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             covered.text(&rep, &found, &edges, cli.all);
         }
         return Ok(if cli.fail_uncovered && !covered.ok() { ExitCode::from(2) } else { ExitCode::SUCCESS });
+    }
+    if !cli.sets.is_empty() {
+        let starts = |t: &str| Ok(from_targets(&root, &[t.to_string()], &built, &engine)?.0);
+        let sets = plan::find(&rep, &plan::planned(&cli.sets)?, starts)?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&plan::json(&rep, &sets)).unwrap());
+        } else {
+            plan::text(&rep, &sets, cli.all);
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     if cli.surfaces || cli.surface.is_some() {
         let found = surfaces::find(&rep);
@@ -899,6 +928,14 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         return true;
     }
     let mut starts = from_diff(touched, rep.built, rep.engine).0;
+    if !cli.sets.is_empty() {
+        let Ok(planned) = plan::planned(&cli.sets) else { return false };
+        let targets: Vec<String> = planned.into_iter().flat_map(|(_, t)| t).collect();
+        match from_targets(&rep.cfg.root, &targets, rep.built, rep.engine) {
+            Ok((s, _)) => starts.extend(s),
+            Err(_) => return false,
+        }
+    }
     if !cli.targets.is_empty() && cli.diff.is_none() {
         // A target that names nothing is reported where the answer is made.
         match from_targets(&rep.cfg.root, &cli.targets, rep.built, rep.engine) {
