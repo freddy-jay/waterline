@@ -61,13 +61,13 @@ Before splitting a large change into steps, name the files of each step with `--
 to add a target to that step:
 
 ```text
-$ waterline --set history=ui/HistoryList.tsx --set history=ui/Calendar.tsx --set row=ui/ClientRow.tsx
-history  2 targets, draws on 34 screens
-  widest: ui/Calendar.tsx 33 · ui/HistoryList.tsx 2
-  only ui/Calendar.tsx brings 32: /club/[id], /friends, /goals +29
-  only ui/HistoryList.tsx brings 1: /history
-row      1 target, draws on 4 screens
-  screens: /clients, /clients/[id], /inbox +1
+$ waterline --set orders=ui/OrderList.tsx --set orders=ui/DatePicker.tsx --set shop=ui/ProductRow.tsx
+orders  2 targets, draws on 12 screens
+  widest: ui/DatePicker.tsx 11 · ui/OrderList.tsx 2
+  only ui/DatePicker.tsx brings 10: /basket, /checkout, /product/[id] +7
+  only ui/OrderList.tsx brings 1: /orders
+shop    1 target, draws on 8 screens
+  screens: /basket, /product/[id], /search +5
 ```
 
 - The first line counts the screens that any target of the set draws on. A `layout` line says that a target is drawn
@@ -77,7 +77,7 @@ row      1 target, draws on 4 screens
   without that file.
 
 Lines stop at three names; `--all` gives every one, and `--json` always does. To keep the plan in the repository and
-measure it again, write it in a file, `{ "history": ["ui/HistoryList.tsx", "ui/Calendar.tsx"], "row": "ui/ClientRow.tsx" }`,
+measure it again, write it in a file, `{ "orders": ["ui/OrderList.tsx", "ui/DatePicker.tsx"], "shop": "ui/ProductRow.tsx" }`,
 and pass `--sets FILE`. A file that does not exist yet is an error, so leave new files out. With
 [`--conflicts`](#conflicts-between-agents) the same sets are compared with each other instead.
 

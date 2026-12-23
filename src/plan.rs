@@ -11,7 +11,7 @@ use waterline_core::Tier;
 
 use crate::report::Report;
 
-/// A plan kept in a file, `{ "history": ["src/History.tsx"], "coach": "src/Row.tsx:Row" }`, as `--set` arguments.
+/// A plan kept in a file, `{ "orders": ["ui/OrderList.tsx"], "shop": "ui/ProductRow.tsx:ProductRow" }`, as `--set` arguments.
 pub fn load(path: &Path) -> Result<Vec<String>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let v: Value = serde_json::from_str(&text).with_context(|| format!("in {}", path.display()))?;
