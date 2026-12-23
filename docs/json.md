@@ -374,6 +374,10 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
   `keys[]` (`*`: not known which), `by` (the id of the declaration that writes it; with the action when that is the store),
   `calls` (how many calls away), `screens[]` (`screen`, `reader`: the id of the declaration that reads a key) and
   `screens_more`
+- `kept[]`: each key the change saves on the device, itself or in functions it calls: `storage` (`AsyncStorage`,
+  `SecureStore`, `localStorage` or `sessionStorage`), `key` (as text, `*` for a part the source does not tell), `calls`,
+  `by[]` (`id`, `line`), `screens[]` (`screen`, `reader`, `key_known`: `false` when the two keys may differ, `later`: read
+  only on an event or in an effect), `screens_more` and `layouts` (how many shared layouts read it)
 - `refreshes`: the queries the change refreshes in the query cache (React Query, SWR), itself or in functions it calls:
   - `keys[]`: `key` (as text, `*` for a part the source does not tell; `null`: every query), `calls` (how many calls away
     from the change), `by[]` (`id`, `line`: where it is refreshed), `screens[]` (`screen`, `reader`: the id of the
@@ -406,7 +410,7 @@ that is left out is a number under the same key, so `0` always means none and a 
 - `layouts[]`: as in the full answer, without `screens` and `chain`
 - `refreshes`: as above, with at most 10 `screens` (`url`, `reader`, `key_known`) per key and 10 `unread`; `screens_more`
   and `unread_more` count the rest
-- `contexts[]`, `fills[]`: as above, with at most 10 `screens` (`url`, `reader`)
+- `contexts[]`, `fills[]`, `kept[]`: as above, with at most 10 `screens` (`url` in place of `screen`)
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count

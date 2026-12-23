@@ -1087,6 +1087,20 @@ The value is followed from the call to the key it is written to, through local n
 (`await loadOrders(); setState({ ready: true })`) is left out. A value handed to another function that writes the store
 is not followed.
 
+The device takes data to other screens as well: one screen saves a text under a key, and another one reads that key.
+For a change that saves to AsyncStorage, SecureStore, `localStorage` or `sessionStorage`, itself or in functions it
+calls, `--impact` names the screens that read the key:
+
+```text
+What it keeps on the device (inferred)
+  AsyncStorage 'draft'  in lib/save.ts:6
+    read on /edit, /orders
+```
+
+A key is followed to its constant, and through functions of your own that take it (`keep('draft', value)`). A key with a
+part that is only known at runtime (`draft:${id}`) is "if the key matches". One that starts with such a part is left
+out, and so is a store that a library writes to the device by itself (`persist`), and MMKV.
+
 A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
 functions it calls, `--impact` names the screens that read them:
 
