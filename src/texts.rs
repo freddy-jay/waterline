@@ -1,6 +1,6 @@
 //! Changed texts in the brief and the agent hook. A dictionary of `[translations]` reaches every screen that loads it,
 //! so counting it with the code would call nearly every new text broad. It is counted apart: the screens with a call
-//! that names a changed key, the shared layouts with one, and the keys no such call was found for.
+//! that names a changed key, the shared layouts with one, the places that may ask for one, and the keys no call names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,6 +8,7 @@ use waterline_core::Impact;
 
 use crate::diff::Touched;
 use crate::report::{Changed, Report};
+use crate::translations::places::{Place, said as places_said};
 use crate::translations::{self, dictionary_language};
 
 /// A change with its dictionaries taken out.
@@ -45,34 +46,27 @@ fn said(rep: &Report, touched: &Touched, changed: &[Changed], since: Option<&str
     let copy = translations::find(rep, touched, changed, since);
     // Each text, and whether a call that names it is on a screen or in a layout.
     let mut texts: BTreeMap<(String, &str), bool> = BTreeMap::new();
-    let mut screens: BTreeSet<u32> = BTreeSet::new();
-    let mut layouts: BTreeSet<u32> = BTreeSet::new();
+    let mut certain: BTreeSet<Place> = BTreeSet::new();
+    let mut possible: BTreeSet<Place> = BTreeSet::new();
     let mut unread: Vec<String> = Vec::new();
     for (file, d) in copy.configured(rep) {
         if let Some(r) = &d.reason {
             unread.push(format!("{}: {r}", rep.short(file)));
         }
         for k in &d.keys {
-            *texts.entry((text_of(file), &k.name)).or_default() |= k.named_on().chain(k.named_in()).next().is_some();
-            screens.extend(k.named_on());
-            layouts.extend(k.named_in());
+            *texts.entry((text_of(file), &k.name)).or_default() |= k.places.certain().next().is_some();
+            certain.extend(k.places.certain());
+            possible.extend(k.places.possible());
         }
     }
     let mut out = Vec::new();
     if !texts.is_empty() {
         out.push(format!("{} {} changed", texts.len(), if texts.len() == 1 { "text" } else { "texts" }));
     }
-    if !screens.is_empty() {
-        let mut urls: Vec<&str> = screens.iter().map(|&s| rep.built.graph.screens[s as usize].url.as_str()).collect();
-        urls.sort_unstable();
-        urls.dedup();
-        out.push(format!("asked for on {} {}: {}", screens.len(), if screens.len() == 1 { "screen" } else { "screens" }, crate::report::first_urls(&urls)));
-    }
-    if !layouts.is_empty() {
-        let list: Vec<String> = layouts.iter().map(|&l| rep.wraps_text(l)).collect();
-        let shown: Vec<&str> = list.iter().map(String::as_str).collect();
-        out.push(format!("asked for in {} shared {}: {}", list.len(), if list.len() == 1 { "layout" } else { "layouts" }, crate::report::first_urls(&shown)));
-    }
+    out.extend(places_said(rep, &certain).iter().map(|at| format!("asked for {at}")));
+    possible.retain(|p| !certain.contains(p));
+    let may = if certain.is_empty() { "may be asked for" } else { "may also be asked for" };
+    out.extend(places_said(rep, &possible).iter().map(|at| format!("{may} {at}")));
     match texts.values().filter(|on| !**on).count() {
         0 => {}
         1 => out.push("1 changed key not matched to a screen for certain".into()),

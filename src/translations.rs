@@ -7,6 +7,9 @@
 //! another dictionary also holds is only possible, and the review says so. A key with no call on a screen is listed as
 //! not checked. The calls are read only when a configured dictionary changed.
 
+pub mod places;
+mod tables;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Result, bail};
@@ -15,15 +18,17 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
+use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SourceType, Span};
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use waterline_core::{INIT, Impact, Tier, Timing, label_has};
+use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, label_has};
 
 use crate::diff::Touched;
 use crate::parse::{cooked, static_string};
 use crate::report::{Changed, Report};
+use places::{Asks, Place, Places};
 
 /// Past this many changed keys in one file (a new language, a rewrite) they are not matched one by one: that would
 /// ask for almost every screen.
@@ -136,6 +141,13 @@ pub enum Sure {
     Any,
 }
 
+impl Sure {
+    /// As JSON says it.
+    pub fn word(self) -> &'static str {
+        if self == Sure::Literal { "literal" } else { "possible" }
+    }
+}
+
 /// The key a call takes, as far as the source says.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Asked {
@@ -149,23 +161,28 @@ pub struct Asked {
     options: bool,
     /// Not a call: the key is a string somewhere else.
     value: bool,
+    /// The field of a table's entry that holds it: `labelKey` in `const TABS = { cart: { labelKey: 'tabs.cart' } }`.
+    field: Option<String>,
 }
 
 impl Asked {
     pub fn literal(key: &str) -> Asked {
-        Asked { text: key.to_string(), built: false, one_of: false, options: true, value: false }
+        Asked { text: key.to_string(), built: false, one_of: false, options: true, value: false, field: None }
     }
 
     /// `t(...args)`.
     pub fn unknown() -> Asked {
-        Asked { text: "*".into(), built: true, one_of: false, options: true, value: false }
+        Asked { text: "*".into(), built: true, one_of: false, options: true, value: false, field: None }
     }
 }
 
 #[derive(Debug, Clone)]
 struct Call {
     asked: Asked,
+    /// Where it is written.
     node: u32,
+    /// Where it is read: the same declaration, but for a key in a table.
+    start: u32,
     line: u32,
     /// `t('cart.title')`.
     text: String,
@@ -177,7 +194,21 @@ struct Calls<'s> {
     /// The changed keys to look for outside calls.
     names: &'s BTreeSet<String>,
     src: &'s str,
+    /// How many objects and lists of a top-level value are open, and the innermost field; None in a function or a call.
+    table: Option<(u32, Option<String>)>,
     out: Vec<(u32, Asked, String)>,
+}
+
+impl Calls<'_> {
+    fn within(&mut self, table: Option<(u32, Option<String>)>, walk: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.table, table);
+        walk(self);
+        self.table = before;
+    }
+
+    fn deeper(&self) -> Option<(u32, Option<String>)> {
+        self.table.as_ref().map(|(n, _)| (n + 1, None))
+    }
 }
 
 /// `t`, `i18n.t`, `this.i18n.t`.
@@ -220,13 +251,13 @@ pub fn asked(e: &Expression, one_of: bool, options: bool, out: &mut Vec<Asked>) 
             for x in &a.elements {
                 match x.as_expression() {
                     Some(x) => asked(x, true, options, out),
-                    None => out.push(Asked { text: "*".into(), built: true, one_of: true, options, value: false }),
+                    None => out.push(Asked { text: "*".into(), built: true, one_of: true, options, value: false, field: None }),
                 }
             }
         }
         e => {
             let (text, built) = pattern(e);
-            out.push(Asked { text, built, one_of, options, value: false });
+            out.push(Asked { text, built, one_of, options, value: false, field: None });
         }
     }
 }
@@ -247,7 +278,32 @@ impl<'a> Visit<'a> for Calls<'_> {
             let text = format!("{name}({short})");
             self.out.extend(keys.into_iter().map(|k| (it.span.start, k, text.clone())));
         }
-        walk::walk_call_expression(self, it);
+        self.within(None, |v| walk::walk_call_expression(v, it));
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        self.within(None, |v| walk::walk_function(v, it, flags));
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.within(None, |v| walk::walk_arrow_function_expression(v, it));
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        self.within(None, |v| walk::walk_class(v, it));
+    }
+
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        self.within(self.deeper(), |v| walk::walk_object_expression(v, it));
+    }
+
+    fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
+        self.within(self.deeper(), |v| walk::walk_array_expression(v, it));
+    }
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        let table = self.table.as_ref().map(|(n, _)| (*n, it.key.static_name().and_then(|k| k.as_str().map(String::from))));
+        self.within(table, |v| walk::walk_object_property(v, it));
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
@@ -255,7 +311,9 @@ impl<'a> Visit<'a> for Calls<'_> {
         // A key with no dot is a word any string may hold.
         if text.contains('.') && self.names.contains(&text) {
             let shown = format!("'{text}'");
-            self.out.push((it.span.start, Asked { text, built: false, one_of: false, options: false, value: true }, shown));
+            // The field of a flat object (`{ cart: 'tabs.cart' }`) is mostly picked at run time, so it says nothing.
+            let field = self.table.clone().filter(|(n, _)| *n > 1).and_then(|(_, f)| f);
+            self.out.push((it.span.start, Asked { text, built: false, one_of: false, options: false, value: true, field }, shown));
         }
     }
 
@@ -274,12 +332,16 @@ fn may_call(text: &str, name: &str) -> bool {
     })
 }
 
+fn line_starts(src: &str) -> Vec<u32> {
+    std::iter::once(0).chain(src.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect()
+}
+
 fn calls_in(path: &str, src: &str, functions: &[String], names: &BTreeSet<String>) -> Vec<(u32, Asked, String)> {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, src, SourceType::from_path(path).unwrap_or_default()).parse();
-    let mut v = Calls { functions, names, src, out: Vec::new() };
+    let mut v = Calls { functions, names, src, table: Some((0, None)), out: Vec::new() };
     v.visit_program(&ret.program);
-    let starts: Vec<u32> = std::iter::once(0).chain(src.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
+    let starts = line_starts(src);
     v.out.into_iter().map(|(pos, k, t)| (starts.partition_point(|&s| s <= pos) as u32, k, t)).collect()
 }
 
@@ -294,7 +356,7 @@ fn all_calls(rep: &Report, functions: &[String], names: &BTreeSet<String>) -> Ve
             let read = functions.iter().any(|n| may_call(&src, n)) || names.iter().any(|n| n.contains('.') && src.contains(n.as_str()));
             let found = if read { calls_in(f, &src, functions, names) } else { Vec::new() };
             found.into_iter().flat_map(move |(line, asked, text)| {
-                nodes_at(rep, f, line).into_iter().map(move |node| Call { asked: asked.clone(), node, line, text: text.clone() })
+                nodes_at(rep, f, line).into_iter().map(move |node| Call { asked: asked.clone(), node, start: node, line, text: text.clone() })
             })
         })
         .collect()
@@ -382,6 +444,7 @@ pub struct Show {
     pub why: Option<&'static str>,
     render: bool,
     node: u32,
+    start: u32,
     line: u32,
     text: String,
 }
@@ -399,21 +462,13 @@ pub struct Key {
     pub shows: Vec<Show>,
     /// Where the calls are drawn, by how sure they are.
     drawn: Drawn,
+    /// The same with the surest call of each place, but without the guesses of a prefix.
+    pub places: Places,
     /// A call that asks for it, on no screen.
     off: Option<(u32, u32)>,
 }
 
 impl Key {
-    /// The screens that draw a call that names it, and may not mean another key.
-    pub fn named_on(&self) -> impl Iterator<Item = u32> {
-        self.drawn.screens.iter().filter(|(s, _)| *s == Sure::Literal).map(|(_, screen)| *screen)
-    }
-
-    /// The shared layouts that draw such a call.
-    pub fn named_in(&self) -> impl Iterator<Item = u32> {
-        self.drawn.layouts.iter().filter(|(s, _)| *s == Sure::Literal).map(|(_, layout)| *layout)
-    }
-
     /// The best places to see it on a platform: calls that name it before calls that may, drawn at once before drawn
     /// on an event.
     pub fn on(&self, platform: &str) -> Vec<&Show> {
@@ -506,7 +561,7 @@ pub fn find(rep: &Report, touched: &Touched, changed: &[Changed], old: Option<&s
     let Some(rules) = rep.cfg.translations.as_ref().filter(|_| !found.is_empty()) else { return Copy(out) };
     // A plural is read by its group: `cart.items` for `cart.items.one` and `cart.items_one`.
     let with_groups = |k: &String| k.match_indices(['.', '_']).map(|(i, _)| k[..i].to_string()).chain([k.clone()]).collect::<Vec<_>>();
-    let calls = all_calls(rep, &rules.functions, &found.iter().flat_map(|f| f.2.iter().flat_map(with_groups)).collect());
+    let calls = tables::follow(rep, all_calls(rep, &rules.functions, &found.iter().flat_map(|f| f.2.iter().flat_map(with_groups)).collect()));
     let others = dictionaries(rep, rules, touched);
     for (file, after, names) in found {
         let mine = leaves(&after);
@@ -530,33 +585,48 @@ pub fn find(rep: &Report, touched: &Touched, changed: &[Changed], old: Option<&s
             // A call that may take any key is no reason to open its screen for this one.
             let run_time = by.remove(&Sure::Any).unwrap_or_default();
             let off = by.iter().find(|(s, _)| **s < Sure::Named).map(|(_, f)| (f[0].0.node, f[0].0.line));
-            let (shows, drawn) = shows(rep, &by, &mut reach);
+            let (shows, drawn, places) = shows(rep, &by, &mut reach);
             if shows.is_empty() {
                 any = run_time.iter().map(|(c, _)| (c.node, c.line, c.text.clone())).collect();
             }
-            keys.push(Key { name, shows, drawn, off });
+            keys.push(Key { name, shows, drawn, places, off });
         }
         out.insert(file.to_string(), Dictionary { keys, reason: None, any });
     }
     Copy(out)
 }
 
-/// The screens that draw the calls, the surest kind first; a less sure kind only while a platform has no screen.
-fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, reach: &mut HashMap<u32, Impact>) -> (Vec<Show>, Drawn) {
+/// The screens that draw the calls, the surest kind first; a less sure kind only while a platform has no screen. Where
+/// less sure calls are drawn is kept in any case, but not for the guess that a key is under a prefix.
+fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, reach: &mut HashMap<u32, Impact>) -> (Vec<Show>, Drawn, Places) {
     let mut out: Vec<Show> = Vec::new();
     let mut drawn = Drawn::default();
+    let mut places = Places::default();
+    // A surer call of a declaration already says all that another one there could.
+    let mut done = HashSet::new();
     for (&sure, calls) in by {
-        if ["ios", "android", "web"].iter().all(|p| out.iter().any(|s| label_has(s.platform.as_deref(), p))) {
-            break;
-        }
+        let enough = ["ios", "android", "web"].iter().all(|p| out.iter().any(|s| label_has(s.platform.as_deref(), p)));
         // One place per screen, platform and timing is enough.
         let mut seen = HashSet::new();
-        let mut done = HashSet::new();
         // One declaration at a time: a hit's platform and timing are then those of this call.
-        for &(call, why) in calls.iter().filter(|(c, _)| done.insert(c.node)) {
-            let r = reach.entry(call.node).or_insert_with(|| rep.engine.impact(&[call.node]));
+        for &(call, why) in calls {
+            let guess = why == Some(UNDER_PREFIX);
+            if (guess && enough) || !done.insert((call.start, guess)) {
+                continue;
+            }
+            let r = reach.entry(call.start).or_insert_with(|| rep.engine.impact(&[call.start]));
             drawn.screens.extend(r.draws.iter().map(|h| (sure, h.screen)));
-            drawn.layouts.extend(r.layouts.iter().filter(|l| l.tier == Tier::Draws && !rep.built.graph.layouts[l.layout as usize].wraps.is_empty()).map(|l| (sure, l.layout)));
+            drawn.layouts.extend(wrapping(rep, r).map(|l| (sure, l.layout)));
+            if !guess {
+                let asks = || Asks { sure, why, node: call.node, line: call.line, text: call.text.clone() };
+                // Not certain, and only on an event: too weak to name the place, and one shared helper can give a hundred.
+                let near = |t: Timing| sure == Sure::Literal || t != Timing::Later;
+                r.draws.iter().filter(|h| near(h.timing)).for_each(|h| places.add(Place::Screen(h.screen), asks));
+                wrapping(rep, r).filter(|l| near(l.timing)).for_each(|l| places.add(Place::Layout(l.layout), asks));
+            }
+            if enough {
+                continue;
+            }
             let own = r.draws.iter().map(|h| (h.screen, &h.platform, h.timing, h.chain.as_slice()));
             let around = r.layouts.iter().filter(|l| l.tier == Tier::Draws).flat_map(|l| {
                 rep.built.graph.layouts[l.layout as usize].wraps.iter().map(move |&s| (s, &l.platform, l.timing, [].as_slice()))
@@ -564,12 +634,17 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
             for (screen, platform, timing, chain) in own.chain(around) {
                 let render = timing == Timing::Render;
                 if seen.insert((screen, platform.clone(), render)) {
-                    out.push(Show { screen, platform: platform.clone(), chain: chain.to_vec(), sure, why, render, node: call.node, line: call.line, text: call.text.clone() });
+                    out.push(Show { screen, platform: platform.clone(), chain: chain.to_vec(), sure, why, render, node: call.node, start: call.start, line: call.line, text: call.text.clone() });
                 }
             }
         }
     }
-    (out, drawn)
+    (out, drawn, places)
+}
+
+/// The layouts that draw a change around some screen.
+fn wrapping<'r>(rep: &'r Report, r: &'r Impact) -> impl Iterator<Item = &'r LayoutHit> {
+    r.layouts.iter().filter(|l| l.tier == Tier::Draws && !rep.built.graph.layouts[l.layout as usize].wraps.is_empty())
 }
 
 /// Every configured dictionary with its keys (as a flat object): the ones git tracks and the new ones.
@@ -686,7 +761,7 @@ impl Copy {
 
     /// The declarations that call for the keys a screen shows.
     pub fn callers<'f>(&self, shown: &Shown, screen: u32, platform: &str, file_of: &dyn Fn(usize) -> &'f str) -> Vec<u32> {
-        shown.keys.iter().filter_map(|&(i, k)| self.show(file_of(i), k, screen, Some(platform))).map(|(_, s)| s.node).collect::<BTreeSet<_>>().into_iter().collect()
+        shown.keys.iter().filter_map(|&(i, k)| self.show(file_of(i), k, screen, Some(platform))).map(|(_, s)| s.start).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// The languages of the changed dictionaries a screen shows or loads.
@@ -700,16 +775,21 @@ impl Copy {
         let list = shown.keys.iter().filter_map(|&(i, k)| {
             let (key, s) = self.show(file_of(i), k, screen, Some(platform))?;
             let g = &rep.built.graph;
-            Some(json!({
+            let mut v = json!({
                 "id": file_of(i),
                 "key": key.name,
                 "language": dictionary_language(file_of(i)),
-                "match": if s.sure == Sure::Literal { "literal" } else { "possible" },
+                "match": s.sure.word(),
                 "why": s.why,
                 "call": s.text,
                 "file": rep.file(g.node_file[s.node as usize]),
                 "line": s.line,
-            }))
+            });
+            let also = key.places.json(rep, s.sure);
+            if !also.is_empty() {
+                v["also"] = json!(also);
+            }
+            Some(v)
         });
         Value::Array(list.collect())
     }
@@ -727,6 +807,12 @@ impl Copy {
                 None => format!("asks for changed key {name}: {}  {at}", s.text),
                 Some(why) => format!("may ask for changed key {name}: {}  {at}  {}", s.text, rep.d(&format!("({why})"))),
             });
+            // Said once for a key that changed in several languages.
+            for line in key.places.text(rep, &key.name, s.sure, (s.node, s.line)) {
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
         }
         for &i in &shown.file_only {
             out.push(format!("checks only that {} loads: the changed copy still needs verification", rep.short(file_of(i))));

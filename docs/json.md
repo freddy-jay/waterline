@@ -79,7 +79,10 @@ waterline prints is named here, so this list cannot fall behind the code.
     [Changed store actions](#changed-store-actions)). A store changed only in its actions is in no `covers`.
   - `copy` (only when there is some): the changed dictionary keys the screen was picked for. Each has `id` (the
     dictionary's row), `key`, `language` (or `null`), `match` (`literal`: the call names the key; `possible`: it may
-    ask for it), `why` (what makes it only possible, else `null`), `call` (as written), `file`, `line`
+    ask for it), `why` (what makes it only possible, else `null`), `call` (as written), `file`, `line`, and `also`
+    (only when there are some): the other places the key is drawn, a shared layout or a screen with a less sure call.
+    Each has `layout` (`file`, and `wraps`, the number of screens in it) or `screen` (its URL), and `match`, `why`,
+    `call`, `file` and `line` of the call there
   - `file_only` (only when there are some): dictionaries in `covers` that the screen loads, with no changed key matched
     to it. Opening it does not check the changed copy.
   - `passes` (only when there are some, and only for a diff): an edit in a row it covers shows only where a caller passes
