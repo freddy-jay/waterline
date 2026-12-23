@@ -38,6 +38,8 @@ struct Pick {
     copy: Shown,
     /// For an edit that only some callers show: the item, and what this screen's call says (see `props`).
     passes: Vec<Passes>,
+    /// Callers of a changed function it covers that no picked screen draws (see `callers`).
+    others: Vec<crate::callers::Other>,
 }
 
 #[derive(PartialEq)]
@@ -51,8 +53,8 @@ struct Passes {
 
 impl Pick {
     /// Two picks with the same key say the same.
-    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes]) {
-        (self.screen, &self.covers, &self.runs, &self.copy, &self.passes)
+    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes], &[crate::callers::Other]) {
+        (self.screen, &self.covers, &self.runs, &self.copy, &self.passes, &self.others)
     }
 }
 
@@ -319,7 +321,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new() });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -345,7 +347,7 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new() });
                 }
                 // From goals to the items they stand for.
                 for p in &mut out {
@@ -421,9 +423,31 @@ impl Report<'_> {
             }
             let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
             left.retain(|i| !shows.contains(i));
-            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new() });
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new() });
         }
         out
+    }
+
+    /// Note on each pick the callers of the changed functions it covers that no pick of its platform draws. A broad row
+    /// has too many callers to name.
+    fn add_others(&self, items: &[Item], verify: &mut [(&'static str, Vec<Pick>)]) {
+        let mut callers = crate::callers::Callers::new(self);
+        for (plat, picks) in verify {
+            let picked: BTreeSet<u32> = picks.iter().map(|p| p.screen).collect();
+            let mut done = BTreeSet::new();
+            for p in picks {
+                for &i in p.covers.iter().filter(|&&i| !self.is_broad(&items[i]) && done.insert(i)) {
+                    let on = items[i].impact.draws.iter().map(|h| h.screen).collect();
+                    for o in callers.missed(&items[i].members, &on, &picked, plat) {
+                        // One line for a caller of functions in two rows.
+                        match p.others.iter_mut().find(|x| x.caller == o.caller) {
+                            Some(x) => x.uses.extend(o.uses),
+                            None => p.others.push(o),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Items that reach no screen but reach a layout, and no screen picked above sits under that layout.
@@ -669,7 +693,8 @@ impl Report<'_> {
         let seen = crate::states::Seen::new(self);
         let actions = &extra.actions;
         let items = self.items(&seen, starts, changed, actions);
-        let verify = self.to_verify(&seen, &items, actions, copy, props);
+        let mut verify = self.to_verify(&seen, &items, actions, copy, props);
+        self.add_others(&items, &mut verify);
         let file_of = |i: usize| self.file(g.node_file[items[i].node as usize]);
         // What a picked screen says of changed copy.
         let add_copy = |v: &mut Value, p: &Pick, plat: &str| {
@@ -743,6 +768,10 @@ impl Report<'_> {
                     add_copy(&mut v, p, plat);
                     if !p.passes.is_empty() {
                         v["passes"] = self.passes_json(&items, p);
+                    }
+                    if !p.others.is_empty() {
+                        v["other_callers"] = crate::callers::json(self, &p.others, true);
+                        v["other_callers_more"] = json!(crate::callers::left_out(&p.others));
                     }
                     v
                 }).collect()))).collect::<serde_json::Map<String, Value>>(),
@@ -824,6 +853,9 @@ impl Report<'_> {
                             add_copy(&mut v, p, plat);
                             if !p.passes.is_empty() {
                                 v["passes"] = self.passes_json(&items, p);
+                            }
+                            if !p.others.is_empty() {
+                                v["other_callers"] = crate::callers::json(self, &p.others, false);
                             }
                             v
                         })
@@ -953,6 +985,9 @@ impl Report<'_> {
                     }
                     for n in &p.passes {
                         println!("      {}", self.passes_text(n));
+                    }
+                    for line in crate::callers::text(self, &p.others, all) {
+                        println!("      {line}");
                     }
                     for &a in &p.runs {
                         println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));

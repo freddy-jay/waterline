@@ -85,6 +85,9 @@ waterline prints is named here, so this list cannot fall behind the code.
     must have: `warning`, `no warning`, `size="lg"`), `shown` (`yes`: the call has it, written out; `value_unknown`: it
     is passed, with a value known only when it runs; `unknown`: a spread, a wrapper or a use that is not an element;
     `no`: no screen has it), `file` and `line` of the call (`null` for `no`).
+  - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
+    screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
+    it), `screens_more` (how many more do). Not given for a `broad` row.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
   `layouts` (layout hits)
@@ -106,6 +109,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
   - `copy`, `file_only`: as in the review
   - `passes`: as in the review
+  - `other_callers`: as in the review, with `url` in place of `screen`: the first 10, and `other_callers_more`
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
 - `copy_to_verify[]`: as in the review

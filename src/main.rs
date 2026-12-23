@@ -6,6 +6,7 @@ mod base;
 mod branches;
 mod built;
 mod cache;
+mod callers;
 mod compare;
 mod config;
 mod conflicts;
