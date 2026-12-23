@@ -34,6 +34,11 @@ impl Places {
         self.0.entry(at).or_insert_with(asks);
     }
 
+    /// The surest call at a place.
+    pub fn at(&self, at: Place) -> Option<&Asks> {
+        self.0.get(&at)
+    }
+
     /// The places where a call names the key.
     pub fn certain(&self) -> impl Iterator<Item = Place> {
         self.0.iter().filter(|(_, a)| a.sure == Sure::Literal).map(|(p, _)| *p)

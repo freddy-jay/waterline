@@ -35,6 +35,7 @@ Use `--doctor` to troubleshoot.
 | Which screens still have their own version of a component? | `waterline FILE:COMPONENT --lookalikes` |
 | Which guides or pages outside the app need refreshing? | `waterline --review` with [`[[refresh]]`](#refresh-after-release) entries |
 | What does a route use, and what links to it? | `waterline --screen URL` |
+| Did a release change this screen or popup, and in which commit? | `waterline --screen URL --diff BASE`, `waterline --surface ID --diff BASE` ([how](#what-changed-behind-a-screen)) |
 | Which popups and cards does the app have, and where does each show? | `waterline --surfaces`, `waterline --surface ID` |
 | Which words does a screen or popup show, and from where? | `waterline --screen URL --texts`, `waterline --surface ID --texts` ([how](#the-words-on-a-screen)) |
 | Do the main flows still connect? | `waterline --journeys [FILE]` |
@@ -59,6 +60,39 @@ It also lists the popups and cards the screen can show (see [Popups and cards](#
 the first and not in the second is under "Linked from, control not found", and a popup that no control on the screen is
 known to open says "no known opener". `--doctor` counts both for the whole app. Either nothing opens it (a tab, a deep
 link), or the link is written in a way that is [not followed](#which-control-opens-what).
+
+### What changed behind a screen
+
+A bug shows on one screen while a release is tested: did the release cause it, or is it older? `--screen URL --diff BASE`
+starts at the screen and lists only what changed behind it since BASE, or says that nothing did:
+
+```text
+$ waterline --screen /cart --diff v1
+/cart  nothing it is built from changed since v1
+
+$ waterline --screen /orders --diff v1
+/orders  2 changes since v1
+  dayOf  src/lib/orders.ts:7
+    short day   (c2dea95)
+    why: Orders  >  dayOf
+  order_list()  supabase/migrations/20260102000000_oldest_first.sql:1 [on an event or effect]
+    oldest order first   (b9c5c71)
+    why: Orders  >  loadOrders  >  order_list()
+```
+
+- What the screen draws comes first, then what runs on an event or an effect, then what only runs behind it, through
+  shared state or a side-effect import. In each part the changes nearest to the screen's own code lead. Changes in the layouts around the screen are listed apart.
+- The database counts, read as [`--impact`](#across-the-system---impact) reads it.
+- Under each change are the commits that touched it, and whether it has edits that are not committed.
+- With [`[translations]`](#changed-translations), a changed text counts on the screens that ask for it, not on all that load
+  the file.
+- "Not checked" lists what the answer cannot vouch for: packages with another version (those the screen imports first),
+  changed files that waterline does not follow, and files behind the screen where only imports, comments, types or
+  removed code changed. Tests and Markdown are left out.
+
+`--surface ID --diff BASE` does the same for one popup. One with no component of its own, such as an alert, is written
+inside another component, so every change behind that component counts, and the answer says so. The first 20 changes are
+shown; `--all` lists the rest.
 
 ### Measure a plan
 

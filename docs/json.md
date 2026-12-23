@@ -434,6 +434,22 @@ With `--compact` the `reached` rows have no `chain`.
   `kind`, `name`, and `opener_found`: whether a control on this screen is known to open it), `opens` and `reached_from`
   (edges, below), `control_not_found` (the URLs in `opened_from` that no edge of `reached_from` leaves from) and, with `--all`, `built_from`
 
+With `--diff BASE`, only what changed behind it: `base` (`ref`, `commit`: the one it was read against) and
+`screens[]`, a screen plus:
+
+- `changes[]`: the nearest first. `id` (null for a text), `kind` (`declaration`, or `text` for a key of
+  `[translations]`), `name`, `file`, `line`, `tier` (`draws`, or `data` when it only runs through shared state or a
+  side-effect import), `timing`, `platform`, `certainty` (`confirmed` or `inferred`), `chain`, `commits[]` (`id`,
+  `subject`, the newest first), `uncommitted` (it also has edits that are not committed)
+- `layout_changes[]`: the same, for the layouts that wrap the screen, without what is in `changes`
+- `not_checked`: `packages[]` (`name`, `from`, `to`, `imported`: code behind the screen imports it), `lockfiles[]`,
+  `imports_or_types_only[]` (files behind the screen where nothing else changed), `files[]` (changed files that
+  waterline does not follow, without tests and Markdown), `texts[]` (why some changed texts are not placed),
+  `texts_near` (always 0 for a screen)
+
+`--surface <id> --diff BASE` answers `surface`: `id`, `kind`, `name` and the same lists. There, `texts_near` counts the
+changed texts that a screen showing it asks for outside the popup.
+
 ## Texts: `waterline --screen <url> --texts` and `--surface <id> --texts`
 
 - `screens[]`: a screen plus `shown[]`: what it says, then what each popup it can show says
