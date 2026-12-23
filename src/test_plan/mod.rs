@@ -21,6 +21,8 @@ mod paths;
 mod risk;
 mod saves;
 
+pub use risk::{reads, saves_itself};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;

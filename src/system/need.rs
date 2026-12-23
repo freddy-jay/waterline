@@ -36,6 +36,22 @@ pub fn impact(rep: &Report, starts: &[u32]) -> bool {
     g.links.iter().any(|(n, to)| behind.contains(n) && to.iter().any(|&si| opened(si)))
 }
 
+/// What `starts` save, themselves or in the functions they call: the screens that read the table show it
+/// (`actions::results`).
+pub fn saves(rep: &Report, starts: &[u32]) -> bool {
+    let g = &rep.built.graph;
+    let mut seen: HashSet<u32> = starts.iter().copied().collect();
+    let mut todo = starts.to_vec();
+    for _ in 0..=crate::actions::results::DEPTH {
+        if todo.iter().any(|&n| rep.built.may_save(n)) {
+            return true;
+        }
+        let function = |n: &u32| rep.built.reexports.contains(n) || g.node_name[*n as usize].starts_with(|c: char| c.is_ascii_lowercase());
+        todo = todo.iter().flat_map(|&n| rep.engine.deps(n)).filter(|d| d.1 & waterline_core::TYPE_ONLY == 0).map(|d| d.0).filter(|n| function(n) && seen.insert(*n)).collect();
+    }
+    false
+}
+
 /// The popups, the moves between screens and popups, and where each is drawn (`surfaces`).
 pub fn surfaces(rep: &Report) -> bool {
     let behind = behind(rep);

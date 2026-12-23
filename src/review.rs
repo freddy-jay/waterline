@@ -43,7 +43,7 @@ struct Pick {
     /// Callers of a changed function it covers that no picked screen draws (see `callers`).
     others: Vec<crate::callers::Other>,
     /// Stores the changes it covers write to, and the screens that show what they wrote (see `actions::results`).
-    results: Vec<results::Shown>,
+    results: results::Found,
     /// It runs all it covers only on an event or effect, and is not known to show what that writes.
     later: bool,
 }
@@ -59,7 +59,7 @@ struct Passes {
 
 impl Pick {
     /// Two picks with the same key say the same.
-    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes], &[crate::callers::Other], (&[results::Shown], bool)) {
+    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes], &[crate::callers::Other], (&results::Found, bool)) {
         (self.screen, &self.covers, &self.runs, &self.copy, &self.passes, &self.others, (&self.results, self.later))
     }
 }
@@ -204,10 +204,11 @@ impl Report<'_> {
     /// A declaration drawn on at least half of all screens, and on at least 8: many screens show it, so it does not
     /// drive which screens to check.
     fn is_broad(&self, it: &Item) -> bool {
-        self.many(self.drawn_on(it))
+        self.is_many(self.drawn_on(it))
     }
 
-    fn many(&self, screens: usize) -> bool {
+    /// At least half of the app's screens.
+    pub(crate) fn is_many(&self, screens: usize) -> bool {
         screens >= 8 && screens * 2 >= self.built.graph.screens.len()
     }
 
@@ -227,13 +228,13 @@ impl Report<'_> {
             for (k, key) in self.dictionary(copy, it).iter().flat_map(|d| d.keys.iter().enumerate()) {
                 let on: Vec<(u32, &Option<String>)> = key.on(plat).into_iter().map(|s| (s.screen, &s.platform)).collect();
                 if !on.is_empty() {
-                    let broad = self.many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
+                    let broad = self.is_many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
                     out.push(Goal { item, key: Some(k), on, broad });
                 }
             }
             if out.len() == before {
                 let mut on: Vec<(u32, &Option<String>)> = it.impact.draws.iter().filter(|h| label_has(h.platform.as_deref(), plat)).map(|h| (h.screen, &h.platform)).collect();
-                let many = |on: &[(u32, &Option<String>)]| self.many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
+                let many = |on: &[(u32, &Option<String>)]| self.is_many(on.iter().map(|h| h.0).collect::<BTreeSet<_>>().len());
                 let of = props_of(props, it);
                 let best: Vec<(Sure, Vec<_>)> = of
                     .iter()
@@ -327,7 +328,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Vec::new(), later: false });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -353,7 +354,7 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Vec::new(), later: false });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
                 }
                 // From goals to the items they stand for.
                 for p in &mut out {
@@ -429,7 +430,7 @@ impl Report<'_> {
             }
             let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
             left.retain(|i| !shows.contains(i));
-            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Vec::new(), later: false });
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
         }
         out
     }
@@ -458,20 +459,20 @@ impl Report<'_> {
 
     /// Note on each pick the screens that show what its changes write, when no pick of its platform does.
     fn add_results(&self, items: &[Item], verify: &mut [(&'static str, Vec<Pick>)], actions: &Actions) {
-        let mut found = results::Results::new(self, actions);
+        let files = self.built.graph.files.iter().cloned().collect();
+        let mut found = results::Results::new(self, actions, &files);
         for (plat, picks) in verify {
             let picked: BTreeSet<u32> = picks.iter().map(|p| p.screen).collect();
             let mut done = BTreeSet::new();
             for p in picks {
                 let decls = p.covers.iter().filter(|&&i| done.insert(i)).flat_map(|&i| &items[i].members).map(|&n| results::Writer::Decl(n));
                 let writers: Vec<_> = decls.chain(p.runs.iter().map(|&a| results::Writer::Action(a))).collect();
-                let shown;
-                (p.results, shown) = found.as_mut().map_or((Vec::new(), false), |f| f.missed(&writers, &picked, plat));
+                p.results = found.missed(&writers, &picked, plat);
                 let on_event = |&i: &usize| {
                     let mut hits = items[i].impact.draws.iter().filter(|h| h.screen == p.screen && label_has(h.platform.as_deref(), plat)).peekable();
                     hits.peek().is_some() && hits.all(|h| h.timing == Timing::Later)
                 };
-                p.later = !shown && !p.covers.is_empty() && p.covers.iter().all(on_event);
+                p.later = !p.results.on_pick && !p.covers.is_empty() && p.covers.iter().all(on_event);
             }
         }
     }
@@ -798,8 +799,11 @@ impl Report<'_> {
                     if p.later {
                         v["later"] = json!(true);
                     }
-                    if !p.results.is_empty() {
-                        v["shows_result"] = results::json(self, &p.results, true);
+                    if !p.results.list.is_empty() {
+                        v["shows_result"] = results::json(self, &p.results.list, true);
+                    }
+                    if p.later && p.results.none {
+                        v["no_result"] = json!(true);
                     }
                     if !p.others.is_empty() {
                         v["other_callers"] = crate::callers::json(self, &p.others, true);
@@ -889,8 +893,11 @@ impl Report<'_> {
                             if p.later {
                                 v["later"] = json!(true);
                             }
-                            if !p.results.is_empty() {
-                                v["shows_result"] = results::json(self, &p.results, false);
+                            if !p.results.list.is_empty() {
+                                v["shows_result"] = results::json(self, &p.results.list, false);
+                            }
+                            if p.later && p.results.none {
+                                v["no_result"] = json!(true);
                             }
                             if !p.others.is_empty() {
                                 v["other_callers"] = crate::callers::json(self, &p.others, false);
@@ -984,13 +991,16 @@ impl Report<'_> {
                     if p.later {
                         println!("      runs the change only on an event or effect: opening the screen may not show it");
                     }
+                    if p.later && p.results.none {
+                        println!("      no screen found that shows what it saves");
+                    }
                     for line in crate::callers::text(self, &p.others, all) {
                         println!("      {line}");
                     }
                     for &a in &p.runs {
                         println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));
                     }
-                    for line in results::text(self, &p.results, all) {
+                    for line in results::text(self, &p.results.list, all) {
                         println!("      {line}");
                     }
                     for sp in &p.splits {
