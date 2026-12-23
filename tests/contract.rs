@@ -93,11 +93,12 @@ fn every_key_is_documented() {
     std::fs::write(&map, "[features]\nshared = [\"src/components/ui/\"]\nabout = [\"src/screens/\"]\ntools = [\"src/lib/track.ts\"]\n[features.entry]\nshared = [\"src/components/ui/index.ts\"]\n").unwrap();
     let refresh = std::env::temp_dir().join(format!("waterline-contract-refresh-{}.toml", std::process::id()));
     std::fs::write(&refresh, "[[refresh]]\nname = \"Guide\"\nparts = [\"site/guide.html\"]\nmade_by = \"e2e/guide.spec.ts\"\nuses = [\"src/components/ui/Header.tsx\", \"src/gone.ts\"]\n").unwrap();
-    let runs: [&[&str]; 14] = [
+    let runs: [&[&str]; 15] = [
         &["--conflicts", "--diff", "HEAD", "--set", "a=src/components/ui/Button.tsx:Button", "--set", "b=src/components/ui/Button.tsx:Button", "--set", "c=src/screens/About.tsx:About"],
         &["--conflicts"],
         &["--config", map.to_str().unwrap(), "--architecture", "--all"],
         &["--config", map.to_str().unwrap(), "--architecture", "--diff", "HEAD"],
+        &["--config", map.to_str().unwrap(), "--architecture", "--within", "src/components"],
         &["src/components/ui/Header.tsx"],
         &["--review", "src/lib/actions.ts", "src/components/WebHost.tsx", "src/components/Sheet.ios.tsx", "--all"],
         &["--review", "src/lib/actions.ts", "src/components/WebHost.tsx", "src/components/Sheet.ios.tsx", "--compact"],

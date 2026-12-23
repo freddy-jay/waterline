@@ -396,3 +396,79 @@ fn diff_and_the_commit_hook_name_only_new_imports_around_an_entry() {
     assert!(said.contains("not the entry features/cart/index.ts") && !said.contains("old.ts"), "{said}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn within_keeps_the_report_to_one_directory() {
+    let dir = shop("within");
+    // A cycle inside features/, and one that closes only through app/.
+    put(&dir, "features/cart/total.ts", "import { withTax } from './internal/tax';\nexport const cartTotal = () => withTax(1);\nexport const one = 1;\n");
+    put(&dir, "features/cart/internal/tax.ts", "import { one } from '../total';\nexport const withTax = (n: number) => n * one;\n");
+    put(&dir, "app/helper.ts", "import { list } from '../features/orders/list';\nexport const help = () => list();\n");
+    let back = "import { withTax } from '../cart/internal/tax';\nimport { help } from '../../app/helper';\n";
+    put(&dir, "features/orders/list.ts", &format!("{back}export const list = () => withTax(1) + help();\n"));
+    put(&dir, "features/loose.ts", "export const loose = 1;\n");
+    let run = |args: &[&str]| {
+        let (v, code) = run_in(&dir, &[&["--architecture"], args].concat());
+        assert_eq!(code, 0, "{v}");
+        v
+    };
+    let whole = run(&[]);
+    assert_eq!((whole["within"].clone(), whole["cycle_count"].clone()), (serde_json::Value::Null, 2.into()));
+
+    let v = run(&["--within", "features"]);
+    // app/index.tsx and app/helper.ts import list.ts, which imports helper.ts.
+    let counts = |v: &serde_json::Value| {
+        let w = &v["within"];
+        ["from_outside", "to_outside", "not_allowed", "entry_bypasses"].map(|k| w[k].as_u64().unwrap())
+    };
+    assert_eq!((v["within"]["dir"].as_str(), counts(&v)), (Some("features/"), [2, 1, 0, 0]));
+    assert_eq!((v["files"].as_u64(), v["features"].as_array().unwrap().len()), (Some(6), 2), "{v}");
+    assert_eq!(v["unowned"]["dirs"], serde_json::json!([{ "dir": "features/", "files": 1 }]));
+    assert_eq!(v["cycle_count"], 1);
+    assert_eq!(v["cycles"][0]["path"][0], "features/cart/internal/tax.ts");
+    let fan = |f: &str| v["fan_in"].as_array().unwrap().iter().find(|x| x["file"] == f).cloned();
+    assert_eq!(fan("app/helper.ts"), None);
+    // Its two importers in app/ and its import of app/helper.ts are left out.
+    let list = fan("features/orders/list.ts").unwrap();
+    assert_eq!((list["in"].as_u64(), list["out"].as_u64()), (Some(0), Some(1)));
+    // Used from app/: not reported as unused for being cut off from it.
+    let unused = v["unused"]["files"].to_string();
+    assert!(!unused.contains("orders/list.ts") && unused.contains("features/loose.ts"), "{unused}");
+    assert_eq!(bypasses(&v).len(), 1);
+
+    // One feature alone: its import of the other goes around the entry, and is counted. `features/cart/` is not
+    // `features/cartoon/`, and ./ and a trailing slash change nothing.
+    put(&dir, "features/cartoon/x.ts", "export const x = 1;\n");
+    let v = run(&["--within", "./features/cart/"]);
+    assert_eq!(counts(&v), [1, 0, 0, 1], "{v}");
+    assert_eq!((v["files"].as_u64(), v["features"].as_array().unwrap().len(), v["pairs"].as_array().unwrap().len()), (Some(4), 1, 0));
+    // Without the allow list, the same import is one the map does not allow.
+    let toml = std::fs::read_to_string(dir.join("waterline.toml")).unwrap();
+    put(&dir, "waterline.toml", &toml.replace("orders = [\"cart\"]\n", ""));
+    assert_eq!(counts(&run(&["--within", "features/orders"])), [2, 2, 1, 1]);
+
+    let (v, code) = run_in(&dir, &["--architecture", "--within", "features/none"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("no source file below"), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn within_applies_to_the_base_of_a_diff_too() {
+    let dir = shop("within-diff");
+    let cycle = |feature: &str, a: &str, b: &str| {
+        put(&dir, &format!("features/{feature}/{a}.ts"), &format!("import {{ b }} from './{b}';\nexport const a = () => b;\nexport const c = 1;\n"));
+        put(&dir, &format!("features/{feature}/{b}.ts"), &format!("import {{ c }} from './{a}';\nexport const b = () => c;\n"));
+    };
+    cycle("cart", "p", "q");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    cycle("orders", "r", "s");
+    let cycles = |within: &str| {
+        let (v, _) = run_in(&dir, &["--architecture", "--diff", "main", "--within", within]);
+        (v["cycle_count"].as_u64().unwrap(), v["cycles"].as_array().unwrap().len())
+    };
+    assert_eq!((cycles("features"), cycles("features/cart"), cycles("features/orders")), ((2, 1), (1, 0), (1, 1)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

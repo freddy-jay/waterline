@@ -187,6 +187,10 @@ struct Cli {
     /// With --diff [BASE]: list only what is new against the base's merge base (the rest is counted).
     #[arg(long, conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "fail_over"])]
     architecture: bool,
+    /// With --architecture: only the files below this directory and what connects them. Imports that cross the limit
+    /// are counted.
+    #[arg(long, value_name = "DIR", requires = "architecture")]
+    within: Option<String>,
     /// List the test files that run the change, in three groups (direct, through other code, mocked), with a command
     /// that runs them. With files, --diff or --review; alone, it checks the branch as --diff does. Works with --json.
     #[arg(long, conflicts_with_all = ["brief", "html", "screen", "top", "doctor", "conflicts", "architecture"])]
@@ -570,9 +574,9 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
         // Before a commit, with a feature map: what the branch adds that the map does not allow, once.
         if action == HookAction::Commit && !cfg.features.is_empty() {
-            let mut arch = architecture::run(&rep, false)?;
+            let mut arch = architecture::run(&rep, false, None)?;
             // No base to compare with: the impact summary still goes out.
-            if arch_against(&root, cli.config.as_deref(), &mut arch, base).is_ok()
+            if arch_against(&root, cli.config.as_deref(), &mut arch, base, None).is_ok()
                 && let Some(text) = arch.hook_text(&rep).filter(|t| hook::new_text(&root, "architecture", t).unwrap_or(true)) {
                 event = Some("PreToolUse");
                 said.push(text);
@@ -586,12 +590,13 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if cli.architecture {
         if !cli.targets.is_empty() {
-            bail!("--architecture takes no targets");
+            bail!("--architecture takes no targets; --within <DIR> keeps the report to one directory");
         }
-        let mut arch = architecture::run(&rep, true)?;
+        let within = cli.within.as_ref().map(|d| architecture::within_dir(&root, &built, d)).transpose()?;
+        let mut arch = architecture::run(&rep, true, within.as_deref())?;
         if let Some(d) = &cli.diff {
             let rev = base::or_resolved(&root, d, cli.config.as_deref(), ask)?;
-            arch_against(&root, cli.config.as_deref(), &mut arch, rev)?;
+            arch_against(&root, cli.config.as_deref(), &mut arch, rev, within.as_deref())?;
         }
         if cli.json { arch.json(&rep, cli.all) } else { arch.text(&rep, cli.all) }
         return Ok(ExitCode::SUCCESS);
@@ -1010,7 +1015,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
 
 /// Mark what `arch` adds against `rev`: the base is the merge base, read with the same config, so both sides use one
 /// feature map.
-fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arch, rev: String) -> Result<()> {
+fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arch, rev: String, within: Option<&str>) -> Result<()> {
     let mb = diff::git(root, &["merge-base", &rev, "HEAD"])?.trim().to_string();
     let snap = architecture::snapshot(root, &mb)?;
     let path = config.map(Path::to_path_buf).or_else(|| Some(root.join(config::CONFIG_FILE)).filter(|p| p.exists()));
@@ -1019,7 +1024,7 @@ fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arc
     let bbuilt = graph::build(&bcfg, badapter.as_ref())?;
     let bengine = Engine::new(&bbuilt.graph);
     let brep = Report { cfg: &bcfg, built: &bbuilt, engine: &bengine, ms: 0, commit: mb.clone(), color: false };
-    let base = architecture::run(&brep, false)?;
+    let base = architecture::run(&brep, false, within)?;
     arch.against(&base, rev, mb);
     Ok(())
 }
