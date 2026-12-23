@@ -1,4 +1,5 @@
-//! Playwright spec files: which files they are, and the URLs they open with a `goto` written in place.
+//! Playwright spec files: which files they are, the URLs they open with a `goto` written in place, and the addresses
+//! they check with `toHaveURL` or `waitForURL`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -9,12 +10,13 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_span::{GetSpan, SourceType};
 
 use crate::config::{Config, workspace_packages};
 use crate::parse::{js, static_string};
 use crate::resolve::join;
 
+use super::address::{self, Address};
 use super::skips::{Skip, Skips};
 
 /// The packages whose `test` is Playwright's.
@@ -26,11 +28,10 @@ const CODE: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "mts"];
 
 /// Stands for a part of a URL that is only known when the spec runs. It takes the place of `[id]`, not of a sibling's
 /// name (`/post/new`), as in a Maestro link.
-const HOLE: &str = "~";
+pub const HOLE: &str = "~";
 
-/// The URL of a template literal, `/post/${id}` as `/post/~`. None when a value is only a part of a segment
-/// (`/session${query}`): which route that opens is not known. A leading `${baseURL}` is the app's own address.
-fn template_url(t: &TemplateLiteral) -> Option<String> {
+/// The text of a template literal, `/post/${id}` as `/post/~`. A leading `${baseURL}` is the app's own address.
+fn template_text(t: &TemplateLiteral) -> Option<String> {
     let mut out = String::new();
     for (i, q) in t.quasis.iter().enumerate() {
         out += q.value.cooked.as_ref()?.as_str()?;
@@ -45,6 +46,13 @@ fn template_url(t: &TemplateLiteral) -> Option<String> {
             out += HOLE;
         }
     }
+    Some(out)
+}
+
+/// The URL of a template literal. None when a value is only a part of a segment (`/session${query}`): which route that
+/// opens is not known.
+fn template_url(t: &TemplateLiteral) -> Option<String> {
+    let out = template_text(t)?;
     let whole = |s: &str| s == HOLE || !s.contains(HOLE);
     app_path(&out)?.split('/').all(whole).then_some(out)
 }
@@ -74,14 +82,70 @@ struct Reader<'t> {
     text: &'t str,
     /// `goto` calls with a URL written in place: (offset, as written, with a hole for each runtime value).
     gotos: Vec<(u32, String, String)>,
+    /// Address checks: (offset, as written, what it says).
+    checks: Vec<(u32, String, Address)>,
     /// Literal `testDir` values.
     dirs: Vec<String>,
     /// A `testDir` that is not literal.
     dir_unknown: bool,
 }
 
+/// `expect(page).not.toHaveURL(...)` says where the spec is not.
+fn negated(mut e: &Expression) -> bool {
+    while let Expression::StaticMemberExpression(m) = e.without_parentheses() {
+        if m.property.name == "not" {
+            return true;
+        }
+        e = &m.object;
+    }
+    false
+}
+
+/// What a `toHaveURL` or, with `glob`, a `waitForURL` waits for.
+fn address(e: &Expression, glob: bool) -> Address {
+    let e = e.get_inner_expression();
+    if let Some(s) = static_string(e) {
+        return address::string(&s, glob);
+    }
+    match e {
+        Expression::RegExpLiteral(r) => address::regex(&r.regex.pattern.text, r.regex.flags.contains(RegExpFlags::I)),
+        Expression::TemplateLiteral(t) => match template_url(t) {
+            Some(url) if !url.contains('*') => Address::Path(url),
+            _ if glob => template_text(t).filter(|s| s.contains('*')).map_or(Address::Unread, |s| address::string(&s, true)),
+            _ => Address::Unread,
+        },
+        Expression::NewExpression(n) if n.callee.is_specific_id("RegExp") => {
+            let source = n.arguments.first().and_then(|a| a.as_expression()).map(|a| a.get_inner_expression());
+            let source = source.and_then(|a| match a {
+                Expression::TemplateLiteral(t) => template_text(t),
+                _ => static_string(a),
+            });
+            let flags = n.arguments.get(1).map(|a| a.as_expression().and_then(static_string));
+            match (source, flags) {
+                (Some(s), None) => address::regex(&s, false),
+                (Some(s), Some(Some(f))) => address::regex(&s, f.contains('i')),
+                _ => Address::Unread,
+            }
+        }
+        _ => Address::Unread,
+    }
+}
+
 impl<'a> Visit<'a> for Reader<'_> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
+            && matches!(m.property.name.as_str(), "toHaveURL" | "waitForURL")
+            && !negated(&m.object)
+            && let Some(e) = it.arguments.first().and_then(|a| a.as_expression())
+        {
+            let s = e.get_inner_expression().span();
+            let written = self.text[s.start as usize..s.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut written = written.trim_matches(['\'', '"', '`']).to_string();
+            if written.chars().count() > 60 {
+                written = written.chars().take(59).chain(['…']).collect();
+            }
+            self.checks.push((it.span.start, written, address(e, m.property.name == "waitForURL")));
+        }
         if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
             && m.property.name == "goto"
             && let Some(e) = it.arguments.first().and_then(|a| a.as_expression())
@@ -150,10 +214,20 @@ pub struct Goto {
     pub skips: Vec<Skip>,
 }
 
+/// A `toHaveURL` or `waitForURL`: the spec is on that page, however it came there.
+pub struct Check {
+    pub line: u32,
+    /// As written.
+    pub url: String,
+    pub address: Address,
+    pub skips: Vec<Skip>,
+}
+
 /// What a file opens, and what can skip all of it.
 #[derive(Default)]
 pub struct Spec {
     pub gotos: Vec<Goto>,
+    pub checks: Vec<Check>,
     pub skips: Vec<Skip>,
 }
 
@@ -164,7 +238,8 @@ pub fn spec(file: &str, text: &str) -> Spec {
         r.visit_program(p);
         let skips = Skips::read(p, text);
         let gotos = r.gotos.into_iter().map(|(at, url, opens)| Goto { line: line(at), url, opens, skips: skips.at(Some(at)) }).collect();
-        Spec { gotos, skips: skips.at(None) }
+        let checks = r.checks.into_iter().map(|(at, url, address)| Check { line: line(at), url, address, skips: skips.at(Some(at)) }).collect();
+        Spec { gotos, checks, skips: skips.at(None) }
     })
     .unwrap_or_default()
 }
@@ -299,6 +374,19 @@ mod tests {
         let src = "// page.goto('/no')\nawait page.goto('/a');\nawait (page).goto(`/b`, { timeout: 1 });\npage.goto(`/c/${id}`);\npage.goto('/d/' + id);\npage.goto(url);\nconst s = \"page.goto('/e')\";";
         let gotos: Vec<(u32, String)> = spec("x.spec.ts", src).gotos.into_iter().map(|g| (g.line, g.url)).collect();
         assert_eq!(gotos, [(2, "/a".to_string()), (3, "/b".to_string()), (4, "/c/${id}".to_string())]);
+    }
+
+    #[test]
+    fn address_checks_with_their_lines() {
+        let src = "await expect(page).toHaveURL('/a');\nawait expect(page).not.toHaveURL('/b');\nawait page.waitForURL(`**/c/${id}`);\nexpect.soft(page).toHaveURL(new RegExp(`/d/${id}$`));\nexpect(page).toHaveURL(url);\nexpect(page).toHaveURL(`${baseURL}/e`);";
+        let all: Vec<(u32, String, Address)> = spec("x.spec.ts", src).checks.into_iter().map(|c| (c.line, c.url, c.address)).collect();
+        let path = |p: &str| Address::Path(p.into());
+        assert_eq!(all[0], (1, "/a".into(), path("/a")));
+        assert_eq!(all[1], (3, "**/c/${id}".into(), address::string("**/c/~", true)));
+        assert_eq!(all[2], (4, "new RegExp(`/d/${id}$`)".into(), address::regex("/d/~$", false)));
+        assert_eq!(all[3], (5, "url".into(), Address::Unread));
+        assert_eq!(all[4], (6, "${baseURL}/e".into(), path("/e")));
+        assert_eq!(all.len(), 5);
     }
 
     #[test]

@@ -633,8 +633,10 @@ change reaches, `--tests` and `--impact` suggest it apart, and never count it wi
 
 - **inferred**: the spec holds `goto("/session")`, and that URL opens a screen that draws the change on web. A
   full URL counts only on this machine (`http://localhost:3000/session`). The URL and its line are the evidence.
+  A spec that arrives by a click or a redirect counts when it checks the address, and the line says
+  ``checks the address /\/cart$/ at line 5`` (see [below](#pages-a-spec-reaches-by-a-click)).
 - **configured**: `waterline.toml` maps the spec to a route or journey the change reaches. Use it for a spec that arrives
-  by clicks, a helper, a login redirect or a URL kept in a variable.
+  by clicks and checks no address, a helper, a login redirect or a URL kept in a variable.
 - **confirmed** is a spec that imports the change. It is in the direct or integration group, and runs with Playwright, not
   vitest or jest.
 
@@ -669,7 +671,24 @@ A value in a template literal, as in ``goto(`/post/${id}`)``, opens the dynamic 
 `${baseURL}` is left out.
 
 Not seen: a URL in a variable (`goto(path)`), one joined with `+` or with a value inside a segment (`/post${query}`),
-`goto` calls in helpers in another file, and screens a spec reaches by clicks. Map those.
+`goto` calls in helpers in another file, and screens a spec reaches by clicks without checking the address. Map those.
+
+#### Pages a spec reaches by a click
+
+`toHaveURL` and `waitForURL` say which page the spec is on, however it came there. Waterline reads a string, a glob
+(`**/cart`), a template literal and a simple regular expression (`/\/cart$/`, `/\/post\/\d+/`, ``new RegExp(`/post/${id}$`)``).
+The spec counts for the page only when the check fits one route of the app: `/\/orders/` fits `/orders` and `/orders/[id]`, so
+end it with `$` to tell them apart. A `not.toHaveURL` never counts, and neither does `expect(page.url())`.
+
+When no spec is seen to open a page, `--test-plan` adds the checks that may be on it:
+
+```text
+  No spec, flow or manual check found that opens 1 of 2 screens: /orders
+    a click may: e2e/orders.spec.ts:5 checks the address /\/orders/, which fits /orders, /orders/[id]
+    a click may: 1 address check not read, at e2e/help.spec.ts:9
+```
+
+A function, a variable or an expression with alternatives (`/cart|orders/`) is not read.
 
 ## Plan the tests
 
