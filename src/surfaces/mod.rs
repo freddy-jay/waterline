@@ -6,7 +6,7 @@
 //! - A named surface: a component whose name ends in a surface suffix (`FinishSheet`, `RowMenu`, `DeleteDialog`)
 //!   and that renders a primitive of a kind (`Sheet`, `Modal`, `Menu`, from a package or the app's own) or another
 //!   named surface. `XContent` is part of `X`, and a platform file (`X.ios.tsx`) is the same surface.
-//! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDestructive({ title: 'Delete set?' })`),
+//! - A call: `Alert.alert('Delete set?')`, or a configured wrapper (`confirmDelete({ title: 'Delete set?' })`),
 //!   is `alert:<Owner>/<title>`, where the owner is the declaration that makes the call.
 //! - A primitive drawn by a component that is no named surface: `<Modal title="Finish?" />` in `Workout` is
 //!   `modal:Workout/Finish?`, or `modal:Workout` with no title.
@@ -49,7 +49,7 @@ pub const KINDS: [&str; 6] = ["sheet", "menu", "modal", "alert", "toast", "notic
 pub struct RulesFile {
     /// Kind to the component names that are that kind of primitive: `sheet = ["Sheet", "ActionSheet"]`.
     pub primitives: Option<BTreeMap<String, Vec<String>>>,
-    /// Kind to the calls that show one: `alert = ["Alert.alert", "confirmDestructive"]`.
+    /// Kind to the calls that show one: `alert = ["Alert.alert", "confirmDelete"]`.
     pub calls: Option<BTreeMap<String, Vec<String>>>,
     /// Name endings that make a component a named surface.
     pub suffixes: Option<Vec<String>>,
@@ -399,7 +399,7 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
     for n in callers {
         for (callee, title) in &rep.built.calls[&n] {
             let Some(k) = rules.call_kind(callee) else { continue };
-            // `alert:confirmDestructive/<title>` names it too; `Alert.alert` is no helper.
+            // `alert:confirmDelete/<title>` names it too; `Alert.alert` is no helper.
             let helper = (!callee.contains('.')).then_some(callee.as_str());
             add(n, k, title.as_ref(), format!("calls {callee}"), helper);
         }

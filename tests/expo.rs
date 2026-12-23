@@ -297,7 +297,7 @@ fn screen_shows_direct_composition() {
     let v = run("expo", &["--screen", "/about"]);
     let s = &v["screens"][0];
     let names = |k: &str| s[k].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(names("logic"), ["archive", "bothNow", "declNow", "dragDraw", "dragOutcome", "label", "pingNow", "report", "saveNow", "share", "track"]);
+    assert_eq!(names("logic"), ["archive", "bothNow", "declNow", "dragDraw", "dragResult", "label", "pingNow", "report", "saveNow", "share", "track"]);
     assert_eq!(names("shared_ui"), ["Button"]);
     assert_eq!(s["shared_ui"][0]["line"], 1);
     assert!(s.get("built_from").is_none(), "only with --all");
@@ -639,7 +639,7 @@ fn module_scope_call_runs_and_does_not_draw() {
 fn gesture_chain_callbacks_run_later() {
     // `.onEnd(() => ...)` is a handler; `.enabled(() => ...)` is not.
     let later = |sym: &str| run("expo", &[&format!("src/lib/gesture.ts:{sym}")])["draws"][0]["timing"].clone();
-    assert_eq!(later("dragOutcome"), "later");
+    assert_eq!(later("dragResult"), "later");
     assert_eq!(later("dragDraw"), "render");
 }
 
@@ -703,7 +703,7 @@ fn timing_of(sym: &str) -> Value {
 
 #[test]
 fn a_handler_value_under_a_conditional_runs_later() {
-    // `onStartOther={cond ? condNow : undefined}`, and the same under `&&`, `||` and `??`.
+    // `onPickOther={cond ? condNow : undefined}`, and the same under `&&`, `||` and `??`.
     for sym in ["condNow", "andNow", "orNow", "coalesceNow"] {
         assert_eq!(timing_of(sym), "later", "{sym}");
     }
@@ -713,7 +713,7 @@ fn a_handler_value_under_a_conditional_runs_later() {
 
 #[test]
 fn a_callback_that_escapes_has_unknown_timing() {
-    // Returned from a hook (`return { save }`, called as `d.save()`), and a plain prop (`startRoutine={startRoutine}`).
+    // Returned from a hook (`return { save }`, called as `d.save()`), and a plain prop (`startTimer={startTimer}`).
     assert_eq!(timing_of("hookSaved"), "unknown");
     assert_eq!(timing_of("propNow"), "unknown");
     // Called while drawing, in the hook body or the component: still drawn. A function that is not a hook is no proof.
@@ -1941,8 +1941,8 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
     let dir = std::env::temp_dir().join(format!("waterline-popup-ids-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let journeys = r#"{ "listener": [
-        { "name": "Finish", "steps": ["screen:/player", "modal:FinishConfirm/Finish this session?", "screen:/done"] },
-        { "name": "Clear, by the helper", "steps": ["screen:/", "alert:confirmDestructive/Clear the list?"] },
+        { "name": "Finish", "steps": ["screen:/player", "modal:EndConfirm/Finish this session?", "screen:/done"] },
+        { "name": "Clear, by the helper", "steps": ["screen:/", "alert:confirmDelete/Clear the list?"] },
         { "name": "Clear, with no title", "steps": ["screen:/", "alert:Home"] },
         { "name": "Info", "steps": ["screen:/player", "modal:Player/About"] },
         { "name": "Two of them", "steps": ["alert:Player"] }
@@ -1951,7 +1951,7 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
         ("package.json", r#"{"dependencies":{"expo-router":"*"}}"#),
         (
             "waterline.toml",
-            "[surfaces]\nprimitives = { sheet = [\"Sheet\"], menu = [\"PopUp\", \"Menu\"], modal = [\"AlertDialog\"] }\ncalls = { alert = [\"Alert.alert\", \"confirmDestructive\"] }\nlocale = \"en.json\"\n",
+            "[surfaces]\nprimitives = { sheet = [\"Sheet\"], menu = [\"PopUp\", \"Menu\"], modal = [\"AlertDialog\"] }\ncalls = { alert = [\"Alert.alert\", \"confirmDelete\"] }\nlocale = \"en.json\"\n",
         ),
         ("en.json", r#"{ "finish": { "title": "Finish this session?" }, "clear": { "title": "Clear the list?" } }"#),
         ("waterline.journeys.json", journeys),
@@ -1965,21 +1965,21 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
         ),
         // No suffix, and nothing but the primitive: the component is the popup.
         (
-            "components/FinishConfirm.tsx",
-            "import { router } from 'expo-router';\nimport { AlertDialog } from '../ui/AlertDialog';\nexport function FinishConfirm({ visible }) {\n  return <AlertDialog visible={visible} title={t('finish.title')} onConfirm={() => router.replace('/done')} />;\n}\n",
+            "components/EndConfirm.tsx",
+            "import { router } from 'expo-router';\nimport { AlertDialog } from '../ui/AlertDialog';\nexport function EndConfirm({ visible }) {\n  return <AlertDialog visible={visible} title={t('finish.title')} onConfirm={() => router.replace('/done')} />;\n}\n",
         ),
         (
             "lib/confirm.ts",
-            "import { Alert } from 'react-native';\nfunction ask(title) { Alert.alert(title); }\nexport function confirmDestructive({ title }) { ask(title); }\n",
+            "import { Alert } from 'react-native';\nfunction ask(title) { Alert.alert(title); }\nexport function confirmDelete({ title }) { ask(title); }\n",
         ),
         // `Menu` from an icon package is a picture.
         (
             "app/index.tsx",
-            "import { Menu } from 'lucide-react-native';\nimport { ShareSheet } from '../components/ShareSheet';\nimport { confirmDestructive } from '../lib/confirm';\nexport default function Home() {\n  return <><Menu /><ShareSheet /><Button title=\"Clear\" onPress={() => confirmDestructive({ message: 'x', title: t('clear.title') })} /></>;\n}\n",
+            "import { Menu } from 'lucide-react-native';\nimport { ShareSheet } from '../components/ShareSheet';\nimport { confirmDelete } from '../lib/confirm';\nexport default function Home() {\n  return <><Menu /><ShareSheet /><Button title=\"Clear\" onPress={() => confirmDelete({ message: 'x', title: t('clear.title') })} /></>;\n}\n",
         ),
         (
             "app/player.tsx",
-            "import { useState } from 'react';\nimport { Alert } from 'react-native';\nimport { AlertDialog } from '../ui/AlertDialog';\nimport { FinishConfirm } from '../components/FinishConfirm';\nexport default function Player() {\n  const [open, setOpen] = useState(false);\n  const [info, setInfo] = useState(false);\n  const a = () => Alert.alert('One');\n  const b = () => Alert.alert('Two');\n  return <><Button title=\"Finish\" onPress={() => setOpen(true)} /><Button title=\"Info\" onPress={() => setInfo(true)} /><FinishConfirm visible={open} /><AlertDialog title=\"About\" visible={info} /><AlertDialog visible={false} title={t('gone.key')} /></>;\n}\n",
+            "import { useState } from 'react';\nimport { Alert } from 'react-native';\nimport { AlertDialog } from '../ui/AlertDialog';\nimport { EndConfirm } from '../components/EndConfirm';\nexport default function Player() {\n  const [open, setOpen] = useState(false);\n  const [info, setInfo] = useState(false);\n  const a = () => Alert.alert('One');\n  const b = () => Alert.alert('Two');\n  return <><Button title=\"Finish\" onPress={() => setOpen(true)} /><Button title=\"Info\" onPress={() => setInfo(true)} /><EndConfirm visible={open} /><AlertDialog title=\"About\" visible={info} /><AlertDialog visible={false} title={t('gone.key')} /></>;\n}\n",
         ),
         ("app/done.tsx", "export default function Done() { return null; }\n"),
     ];
@@ -1998,7 +1998,7 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
         ids,
         [
             "sheet:ShareSheet",
-            "modal:FinishConfirm/Finish this session?",
+            "modal:EndConfirm/Finish this session?",
             "modal:Player/About",
             "modal:Player/t(gone.key)",
             "alert:Home/Clear the list?",
@@ -2021,7 +2021,7 @@ fn popup_ids_come_from_the_outermost_primitive_the_helper_call_and_the_title() {
     assert_eq!(j[4]["steps"][0]["problem"], "names 2 popups: alert:Player/One, alert:Player/Two", "{v}");
 
     // An alias names the surface for `--surface` too.
-    let (v, code) = run_in(&dir, &["--surface", "alert:confirmDestructive/Clear the list?"]);
+    let (v, code) = run_in(&dir, &["--surface", "alert:confirmDelete/Clear the list?"]);
     assert_eq!((code, v["surface"]["id"].as_str()), (0, Some("alert:Home/Clear the list?")), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

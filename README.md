@@ -125,7 +125,7 @@ needs its own analysis with the relevant source available.
 | Before writing tests | `waterline --test-plan` | The paths through each change, the lowest test level that can take them, the cases that exist, the dependencies every test mocks, and the risk with its reasons ([how](docs/reference.md#plan-the-tests)) |
 | Checking a UI change | `waterline --scenarios` | Which screen to open at which width, language, role and state, and what to type ([how](docs/reference.md#scenarios)) |
 | Before a redesign | `waterline Button.tsx --tests --lookalikes` | The tests to run, and components that may be their own version of it |
-| Before changing the backend | `waterline --impact db:save_program` | Across app, edge functions, webhooks, jobs and the database: what could break, who would notice, how to verify, each marked confirmed, inferred or unknown ([setup](docs/reference.md#across-the-system---impact)) |
+| Before changing the backend | `waterline --impact db:save_order` | Across app, edge functions, webhooks, jobs and the database: what could break, who would notice, how to verify, each marked confirmed, inferred or unknown ([setup](docs/reference.md#across-the-system---impact)) |
 | After building a static site | `waterline --built OLD NEW` | Which pages changed between two builds, the same change listed once, and a few pages to open ([how](docs/reference.md#compare-two-builds)) |
 | During review | `waterline --html map.html` | An interactive offline map for exploring the same graph |
 

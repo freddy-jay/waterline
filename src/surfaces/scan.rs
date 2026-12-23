@@ -1,5 +1,5 @@
 //! What the surface layer needs from one parsed file, beside the declaration graph: calls that may open a popup
-//! (`Alert.alert('Delete?')`, `confirmDestructive({ title: t('delete.title') })`) with their title, the components
+//! (`Alert.alert('Delete?')`, `confirmDelete({ title: t('delete.title') })`) with their title, the components
 //! each declaration draws (`<AlertDialog title="Finish?" />`) with how deep and their title, and the keys of
 //! object literals held in a `const` (a table of notice cards), at the top level or inside a component. Positions
 //! only: `parse` gives each to the declarations that hold it.

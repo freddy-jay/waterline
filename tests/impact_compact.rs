@@ -77,7 +77,7 @@ fn every_part_matches_the_full_answer() {
     let mut nonzero = std::collections::BTreeSet::new();
     for t in [
         "lib/role.tsx:Role", "lib/session.ts", "lib/store.ts", "lib/field.ts:Field", "lib/unknown.ts", "lib/shape.ts", "core/limits.ts:LIMIT", "app/items.tsx",
-        "db:table profiles", "db:table strava_connections", "db:strava_forget", "db:strava_forget_athlete", "db:save_item", "entry:strava-webhook", "entry:strava",
+        "db:table profiles", "db:table courier_links", "db:courier_unlink", "db:courier_unlink_account", "db:save_item", "entry:courier-webhook", "entry:courier",
     ] {
         let (full, c) = (run_in(&dir, &["--impact", t]).0, run_in(&dir, &["--impact", t, "--compact"]).0);
         assert_eq!(c["changed"], full["changed"], "{t}");
@@ -116,7 +116,7 @@ fn every_part_matches_the_full_answer() {
 #[test]
 fn every_target_can_be_asked_about() {
     let mut targets = std::collections::BTreeSet::new();
-    for t in ["lib/role.tsx:Role", "app/items.tsx", "db:table strava_connections", "db:strava_forget_athlete", "db:purge_strava", "supabase/functions/_shared/db.ts:connection", "entry:strava"] {
+    for t in ["lib/role.tsx:Role", "app/items.tsx", "db:table courier_links", "db:courier_unlink_account", "db:purge_courier", "supabase/functions/_shared/db.ts:connection", "entry:courier"] {
         let (_, c) = both(&[t]);
         for (list, k) in [("could_break", "target"), ("depends_on", "target"), ("shared_state", "id")] {
             for row in c[list].as_array().unwrap() {
@@ -124,7 +124,7 @@ fn every_target_can_be_asked_about() {
             }
         }
     }
-    for kind in ["app/", "lib/", "entry:", "db:table ", "db:policy ", "db:trigger ", "db:strava_forget", "db:strava_connections."] {
+    for kind in ["app/", "lib/", "entry:", "db:table ", "db:policy ", "db:trigger ", "db:courier_unlink", "db:courier_links."] {
         assert!(targets.iter().any(|(t, _)| t.starts_with(kind)), "{kind}: {targets:?}");
     }
     for (t, _) in &targets {
@@ -151,7 +151,7 @@ fn only_tests_that_reach_the_change_are_recommended() {
 fn entry_points_say_who_notices_and_a_screen_is_its_url() {
     let (full, c) = both(&["supabase/functions/_shared/db.ts:connection"]);
     let row = |v: &Value, name: &str| v["could_break"].as_array().unwrap().iter().find(|h| h["name"] == name).unwrap().clone();
-    let (f, e) = (row(&full, "strava"), row(&c, "strava"));
+    let (f, e) = (row(&full, "courier"), row(&c, "courier"));
     assert_eq!((&e["who"], &e["check"]), (&f["who"], &f["check"]));
     let s = row(&c, "/settings");
     assert_eq!((&s["target"], &s["who"], &s["check"]), (&json!("app/settings.tsx"), &Value::Null, &Value::Null));

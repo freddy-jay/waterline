@@ -352,7 +352,7 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
 - `depends_through_shared_state[]`: the same rows, for what the change reaches only through a `hubs` file
 - `unknown[]`: `at` (a declaration id), `why`: calls near the change that the readers could not follow
 
-The `id` of a database node is `<migration file>:<name>`, such as `supabase/migrations/x.sql:save_program()`.
+The `id` of a database node is `<migration file>:<name>`, such as `supabase/migrations/x.sql:save_order()`.
 
 ### Compact impact: `waterline --impact --json --compact`
 

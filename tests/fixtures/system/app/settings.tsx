@@ -1,6 +1,6 @@
-import { connectStrava, stravaStatus } from '../lib/strava';
+import { connectCourier, courierStatus } from '../lib/courier';
 
 export default function Settings() {
-  const status = stravaStatus();
-  return <button onClick={() => connectStrava()}>{String(status)}</button>;
+  const status = courierStatus();
+  return <button onClick={() => connectCourier()}>{String(status)}</button>;
 }

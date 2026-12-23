@@ -5,5 +5,5 @@ export function useStore() {
   return state;
 }
 export function forget() {
-  return supabase.rpc('strava_forget', { p_user: 'x' });
+  return supabase.rpc('courier_unlink', { p_user: 'x' });
 }
