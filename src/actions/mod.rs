@@ -10,7 +10,7 @@
 
 mod read;
 pub mod results;
-mod state;
+pub mod state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;

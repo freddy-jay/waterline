@@ -119,6 +119,32 @@ def disagreements(look, review, impact, plan, tests, scenarios):
     return [(what, sorted(which)) for what, which in say]
 
 
+def data_disagreements(binary, repo, config, pool, sample):
+    """`--data` of what the app keeps: a screen that shows it is one that draws the declaration that reads it."""
+    names = set()
+    for row in ask(binary, repo, config, "--data").get("list", []):
+        names.add({"store": row["id"], "query": row["name"]}.get(row["kind"], "db:" + row["name"]))
+    names = sorted(names)
+    if sample and len(names) > sample:
+        names = names[:: -(-len(names) // sample)]
+    say, shown = [], {}
+    for name, answer in zip(names, pool.map(lambda n: ask(binary, repo, config, "--data", n), names)):
+        if "data" not in answer:
+            say.append((name, "--data fails on a name it lists", [answer.get("error", "")]))
+        for view in answer.get("data", []):
+            starts = [s for w in view["saved_by"] for s in w["started_by"] if s["kind"] != "entry"]
+            for row in view["read_by"] + starts:
+                # Top-level code goes by its file, which holds more.
+                if ":" in row["id"]:
+                    shown[row["id"]] = (name, set(row["screens"]))
+    of = list(shown)
+    for one, look in zip(of, pool.map(lambda t: ask(binary, repo, config, t), of)):
+        name, screens = shown[one]
+        if "draws" in look and screens != urls(look["draws"]):
+            say.append((name, f"--data shows {one} on other screens", sorted(screens ^ urls(look["draws"]))))
+    return say
+
+
 def check(binary, repo, config, target):
     modes = [[], ["--review"], ["--impact"], ["--test-plan"], ["--tests"], ["--scenarios"]]
     answers = [ask(binary, repo, config, *m, target) for m in modes]
@@ -144,6 +170,9 @@ def main():
     found, checked = Counter(), 0
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         for repo in map(os.path.abspath, a.repo):
+            for name, what, which in data_disagreements(binary, repo, config, pool, a.sample):
+                found[what] += 1
+                print(f"{os.path.basename(repo)}  --data {name}\n    {what}: {', '.join(which)}")
             some = targets(repo, a.sample)
             for t, says in zip(some, pool.map(lambda t: check(binary, repo, config, t), some)):
                 checked += says is not None

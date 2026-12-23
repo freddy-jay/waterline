@@ -221,11 +221,17 @@ fn id_of(kind: &str, owner: &str, title: Option<&str>) -> String {
 }
 
 /// `a.b.c` in nested JSON, or the flat key.
-fn lookup(v: &Value, key: &str) -> Option<String> {
+pub fn lookup(v: &Value, key: &str) -> Option<String> {
     if let Some(s) = v.get(key).and_then(Value::as_str) {
         return Some(s.to_string());
     }
     key.split('.').try_fold(v, |v, k| v.get(k)).and_then(Value::as_str).map(String::from)
+}
+
+/// Translation keys to text, from the configured locale file.
+pub fn locale(rep: &Report) -> Option<Value> {
+    let text = std::fs::read_to_string(rep.cfg.root.join(rep.cfg.surfaces.locale.as_ref()?)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// A title as a reader sees it: `t(key)` resolved through the locale, when it can be.
@@ -364,10 +370,7 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
     }
 
     // Calls and drawn primitives: one surface per (kind, owner, title).
-    let locale: Option<Value> = rules.locale.as_ref().and_then(|p| {
-        let text = std::fs::read_to_string(rep.cfg.root.join(p)).ok()?;
-        serde_json::from_str(&text).ok()
-    });
+    let locale: Option<Value> = locale(rep);
     let mut titled: BTreeMap<String, Surface> = BTreeMap::new();
     let mut add = |n: u32, k: &str, raw: Option<&String>, how: String, helper: Option<&str>| -> String {
         let owner = owner_name(rep, n);

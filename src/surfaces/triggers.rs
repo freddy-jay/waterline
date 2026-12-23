@@ -257,7 +257,7 @@ fn text_label(children: &[JSXChild]) -> Option<Label> {
     (!s.is_empty()).then_some(Label::Text(s))
 }
 
-fn label_of(el: &JSXElement) -> Option<Label> {
+pub(crate) fn label_of(el: &JSXElement) -> Option<Label> {
     for want in LABELS {
         for item in &el.opening_element.attributes {
             let JSXAttributeItem::Attribute(a) = item else { continue };

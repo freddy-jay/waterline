@@ -1032,6 +1032,44 @@ listed under unknown.
 Who would notice: people on a screen (with the roles of the row-level security policies on the way, when there are
 some), an endpoint's callers in the code, a webhook's `who`, and for a job, that no one sees it run.
 
+### Follow one piece of data: `--data`
+
+`--impact` starts from a change. `--data` starts from the data: who saves it, what starts that save, and which screens
+show it. The data is a table, a store (Zustand) or a key of the query cache (React Query, SWR).
+
+```sh
+waterline --data                                  # everything the app keeps, with how many save and read it
+waterline --data orders                           # each table, store and query key of that name
+waterline --data db:orders                        # the table alone
+waterline --data store/cart.ts:useCart            # a store
+waterline --data "['orders', 'open']"             # a key, as the list prints it
+```
+
+```text
+table orders  supabase/migrations/001.sql:2
+  Saved by 3 declarations
+    reopenOrder  deletes  lib/orders.ts:3
+      started by  Pressable "Reopen"  app/orders.tsx:6  on /orders
+    sendOrder  inserts  lib/orders.ts:2
+      started by  Button "Send"  app/new.tsx:5  on /new
+    close_day()  updates  supabase/migrations/001.sql:3
+      started by  job nightly  supabase/migrations/001.sql:5
+  Read by 1 declaration
+    Orders  app/orders.tsx:4  on /orders
+```
+
+A save is followed up through functions, hooks, mutations, store actions, database functions, triggers and cascading
+deletes, to the control whose handler makes it. A prop other than a press is named (`Sheet "Log" onDone`). What starts a
+save without a control is an effect ("when Stats opens"), an entry point, or code that runs when its file loads. "No
+control found" is a component that uses the save in a way waterline can't read, such as a prop that is not called
+`on...`. A label comes from the text of the control, or from the locale file of `[surfaces]`.
+
+In the list, "no code found that reads it" is worth a look: a query key that saves refresh and no query has, or a table
+that is written and never shown. It can also mean a name that is put together at run time.
+
+A store is read by a hook (`useCart((s) => s.items)`), or once by code that calls `getState()`, which is marked "once,
+when it runs". Code that only takes an action from the store does not count as a reader.
+
 ### Reading the database
 
 Migrations are read in file name order, as they apply. The reader is not a SQL parser: it splits statements (quotes,

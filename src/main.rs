@@ -11,6 +11,7 @@ mod compare;
 mod comment_lines;
 mod config;
 mod conflicts;
+mod data_view;
 mod default_branch;
 mod deletions;
 mod diff;
@@ -107,6 +108,12 @@ struct Cli {
     #[arg(long, value_name = "FILE",
         conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys"])]
     covers: Option<PathBuf>,
+    /// One piece of data and everything around it: who saves a table, a store or a key of the query cache, which control
+    /// starts that save, and which screens show it. NAME: `orders`, `db:orders`, `useCart`, `FILE:useCart`, or a key as
+    /// `--data` prints it. Without a name: everything the app keeps, with how many save and read it. Works with --json and --all.
+    #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "",
+        conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys", "covers", "tests", "lookalikes", "impact", "scenarios", "test_plan", "fail_over"])]
+    data: Option<String>,
     /// With --covers: exit with code 2 when a screen or popup is in neither list, or an entry names nothing.
     #[arg(long, requires = "covers")]
     fail_uncovered: bool,
@@ -629,6 +636,10 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         rep.top(n, cli.by_declaration, cli.json);
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(name) = &cli.data {
+        data_view::run(&rep, name, cli.json, cli.all)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(path) = &cli.journeys {
         let file = surfaces::journeys::load(&rep.cfg.root.join(path))?;
         let found = surfaces::find(&rep);
@@ -963,6 +974,7 @@ fn asks_no_change(cli: &Cli) -> bool {
         || cli.top.is_some()
         || cli.journeys.is_some()
         || cli.covers.is_some()
+        || cli.data.is_some()
         || cli.surfaces
         || cli.surface.is_some()
         || cli.screen.is_some()
@@ -987,7 +999,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         return false;
     }
     // These read the whole graph.
-    if cli.impact || cli.test_plan || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
+    if cli.impact || cli.test_plan || cli.data.is_some() || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {
         return true;
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {

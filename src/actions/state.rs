@@ -48,6 +48,8 @@ pub struct Touches {
     pub writes: Vec<(String, StateKeys)>,
     /// `useBag((s) => s.count)`: read by a hook, so the component draws again with the new value.
     pub reads: Vec<(String, StateKeys)>,
+    /// `useBag.getState().count`: read once, when the code runs.
+    pub asks: Vec<(String, StateKeys)>,
 }
 
 /// What a file does with the store that `own` (its name here) or `import` (specifier, imported name) stands for.
@@ -153,6 +155,13 @@ fn store(f: &File, r: NodeId, out: &mut Touches) {
     if let Some(c) = member_call(f, r, "setState") {
         written(f, c.arguments.first(), &mut keys);
         out.writes.push((f.decl_of(r), keys));
+        return;
+    }
+    if member_call(f, r, "getState").is_some() {
+        value(f, f.nodes.parent_id(p), &mut keys);
+        if !keys.is_empty() {
+            out.asks.push((f.decl_of(r), keys));
+        }
         return;
     }
     let AstKind::CallExpression(c) = f.nodes.kind(p) else { return };

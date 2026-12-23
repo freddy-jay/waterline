@@ -459,6 +459,23 @@ is part of, and the notice whose card draws it), `to` (`screen:<url>` or a surfa
 `element`, `label` and `key`: the translation key when the label came from one; `label` is null when the key is
 not in the locale file), `declaration`, `file`, `line`
 
+## Data: `waterline --data [NAME]`
+
+Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store` or `query`), `name`, `id` (null for
+a query key), `saved_by` and `read_by` (how many declarations).
+
+With a name: `data[]`, one for each kind that has it:
+
+- `kind` (`table`, `store` or `query`), `name`, `id`, `line`
+- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query),
+  `keys[]` (of the store, `*` for any, or of the query cache; empty for a table), `started_by[]`
+- `started_by[]`: `kind` (`control`, `effect`, `entry`, `load` for code that runs when its file loads, `unknown` when no
+  control was found), `id`, `line`, `element`, `prop`, `label` and `key` (as in the `trigger` of an edge), `entry`
+  (`job nightly`), `screens[]` (URLs that draw it), `layouts` (how many shared layouts draw it)
+- `read_by[]`: `id`, `line`, `keys[]`, `live` (it draws again when the data changes), `screens[]` (URLs), `later[]` (those
+  of `screens` that use it only on an event), `layouts`, `entries[]` (entry points that run it)
+- `unread[]`: declarations with a query whose key could not be read, which may read it too
+
 ## Journeys: `waterline --journeys [FILE]`
 
 - `ok`: every journey connects (the exit code is 2 when not)
