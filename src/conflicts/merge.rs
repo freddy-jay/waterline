@@ -60,8 +60,9 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
     let found = all(&pairs, |&(i, j)| {
         kept(repo, &[b"merge-pair", base.as_bytes(), sides[i].head.as_bytes(), sides[j].head.as_bytes()], || {
             let mut out = merge(&repo.root, land(i)?, land(j)?)?.1;
-            // What only one of them changed clashes with the base, not with the other.
-            out.retain(|f| files[i].contains(f) && files[j].contains(f));
+            // A file that clashes with the base, and that only one of them changed, does not clash with the other. Any
+            // other is kept by the name git gives it: a file that one side moved has its new name, which only that side has.
+            out.retain(|f| !(clash[i].contains(f) || clash[j].contains(f)) || (files[i].contains(f) && files[j].contains(f)));
             Ok(out)
         })
     })?;
