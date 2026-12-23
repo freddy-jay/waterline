@@ -305,9 +305,10 @@ With `--compact` the rows have no `chain`.
   - `reaches[]`: `shared state`, `the database`, `an endpoint`, `a shared layout`, `24 screens` (more than 10)
   - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
 - `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
-  declarations that use it: a changed one, or one at most two steps from it), and `mocked` and `unmocked` (the tests that
-  run what uses it, by whether they mock it). React, React Native and the router packages are left out. A package mocked
-  in a setup file is not seen
+  declarations that use it: a changed one, or one at most two steps from it), `mocked` and `unmocked` (the tests that
+  run what uses it, by whether it is seen to be replaced for them), and `in_setup` (those of `mocked` where a setup file,
+  an alias in the test config or a `__mocks__` folder does it, not the test). React, React Native and the router packages
+  are left out. `unmocked` is no proof that a test runs the package: a config that computes its values is not followed
 - `device_checks[]`: what of the change only a phone or tablet shows: `feature` (`gestures`, `camera`, `iOS only`),
   `package` (`null` for code of one platform) and `used_by` (the changed declarations that use it, themselves or through a
   function that wraps it)

@@ -43,6 +43,7 @@ mod stored;
 mod surfaces;
 mod system;
 mod test_plan;
+mod test_setup;
 mod test_reach;
 mod texts;
 mod translations;
