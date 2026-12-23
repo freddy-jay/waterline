@@ -18,7 +18,9 @@ Cut a release after each batch of merged fixes, so the install script (and every
    tests macOS before the release is out.
 4. Tag that commit: `git tag -a vX.Y.Z -m "waterline X.Y.Z" && git push origin vX.Y.Z`. The Release workflow builds
    the binaries (the macOS one on Linux, with Zig) and publishes them with `SHA256SUMS`, then publishes both crates to
-   crates.io ([how](#publishing-to-cratesio)). A version on crates.io can be yanked, never replaced or deleted.
+   crates.io ([how](#publishing-to-cratesio)). A version on crates.io can be yanked, never replaced or deleted. A pushed
+   `v*` tag cannot be moved or deleted either, and a published release keeps its files: to fix one, release the next
+   version.
    Its `macos-test` job does not block publishing, and GitHub may cancel it when no macOS runner is free. If a test fails
    there, fix it on `main` and release the next version.
    Then download the macOS binary and run it on a Mac: `waterline --version`, and one report on a real app.
