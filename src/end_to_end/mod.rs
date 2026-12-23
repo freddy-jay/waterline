@@ -236,7 +236,7 @@ impl EndToEnd {
             }
             if !unread.is_empty() {
                 let at: Vec<String> = unread.iter().map(|(file, line, ..)| format!("{file}:{line}")).collect();
-                println!("    {}", rep.d(&format!("a click may: {} not read, at {}", plural(at.len(), "address check"), first(&at, limit(3)))));
+                println!("    {}", rep.d(&format!("{} could not be read: {}", plural(at.len(), "address check"), first(&at, limit(3)))));
             }
         }
         for m in &self.missing {

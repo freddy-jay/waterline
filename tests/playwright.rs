@@ -167,7 +167,29 @@ fn a_page_reached_by_a_click_counts_when_its_address_is_checked() {
     let t = text(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
     assert!(t.contains("e2e/cart.spec.ts  inferred: checks the address /\\/cart$/ at line 3"), "{t}");
     assert!(t.contains("a click may: e2e/orders.spec.ts:3 checks the address /\\/orders/, which fits /orders"), "{t}");
-    assert!(t.contains("a click may: 1 address check not read, at e2e/unread.spec.ts:3"), "{t}");
+    assert!(t.contains("1 address check could not be read: e2e/unread.spec.ts:3"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn checks_of_another_website_are_left_out() {
+    let config = "const PORT = Number(process.env.APP_PORT ?? 4000);\nexport default defineConfig({ testDir: 'e2e', use: { baseURL: `http://127.0.0.1:${PORT}` } });\n";
+    let docs = "const DOCS = `http://127.0.0.1:${process.env.DOCS_PORT ?? 4001}`;\n";
+    let dir = app(
+        "sites",
+        &[
+            ("playwright.config.ts", config),
+            ("e2e/docs.spec.ts", &format!("{docs}{}", spec("await page.goto(`${DOCS}/session`); await expect(page).toHaveURL(`${DOCS}${prefix}/session`);"))),
+        ],
+    );
+    let plan = |dir: &std::path::Path| run_in(dir, &["--test-plan", "ui/Picker.tsx:Picker"]).0;
+    let v = plan(&dir);
+    assert_eq!(v["playwright"]["suggested"], json!([]));
+    assert_eq!(v["end_to_end"]["unclear"], json!([]));
+    assert_eq!(v["end_to_end"]["unopened"].as_array().unwrap().len(), 2);
+    // Where the app is, is not known.
+    std::fs::write(dir.join("playwright.config.ts"), "export default defineConfig({ testDir: 'e2e' });\n").unwrap();
+    assert_eq!(plan(&dir)["end_to_end"]["unclear"].as_array().unwrap().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

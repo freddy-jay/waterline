@@ -17,6 +17,7 @@ use crate::parse::{js, static_string};
 use crate::resolve::join;
 
 use super::address::{self, Address};
+use super::site::{self, App, Constants};
 use super::skips::{Skip, Skips};
 
 /// The packages whose `test` is Playwright's.
@@ -30,8 +31,25 @@ const CODE: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "mts"];
 /// name (`/post/new`), as in a Maestro link.
 pub const HOLE: &str = "~";
 
-/// The text of a template literal, `/post/${id}` as `/post/~`. A leading `${baseURL}` is the app's own address.
-fn template_text(t: &TemplateLiteral) -> Option<String> {
+/// The names of this machine.
+pub const LOCAL: [&str; 4] = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+
+/// What tells the app's URLs in a file from those of another website.
+#[derive(Default)]
+struct Site<'c> {
+    app: Option<&'c App>,
+    known: Constants,
+}
+
+impl Site<'_> {
+    fn elsewhere(&self, url: &Expression) -> bool {
+        self.app.is_some_and(|a| self.known.elsewhere(a, url))
+    }
+}
+
+/// The text of a template literal, `/post/${id}` as `/post/~`. A leading `${baseURL}` is the app's own address, and so
+/// is a constant that holds it.
+fn template_text(t: &TemplateLiteral, site: &Site) -> Option<String> {
     let mut out = String::new();
     for (i, q) in t.quasis.iter().enumerate() {
         out += q.value.cooked.as_ref()?.as_str()?;
@@ -42,7 +60,7 @@ fn template_text(t: &TemplateLiteral) -> Option<String> {
             _ => "",
         };
         let base = ["url", "base", "origin", "host"].iter().any(|w| name.to_lowercase().contains(w));
-        if !(i == 0 && out.is_empty() && base) {
+        if !(i == 0 && out.is_empty() && (base || site.app.is_some_and(|a| site.known.is_app(a, e)))) {
             out += HOLE;
         }
     }
@@ -51,8 +69,8 @@ fn template_text(t: &TemplateLiteral) -> Option<String> {
 
 /// The URL of a template literal. None when a value is only a part of a segment (`/session${query}`): which route that
 /// opens is not known.
-fn template_url(t: &TemplateLiteral) -> Option<String> {
-    let out = template_text(t)?;
+fn template_url(t: &TemplateLiteral, site: &Site) -> Option<String> {
+    let out = template_text(t, site)?;
     let whole = |s: &str| s == HOLE || !s.contains(HOLE);
     app_path(&out)?.split('/').all(whole).then_some(out)
 }
@@ -65,7 +83,7 @@ pub fn app_path(url: &str) -> Option<&str> {
             let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             let host = &rest[..at];
             let name = host.rsplit_once(':').filter(|(_, p)| *p == HOLE || p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
-            if !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(&name) {
+            if !LOCAL.contains(&name) {
                 return None;
             }
             &rest[at..]
@@ -80,6 +98,7 @@ pub fn app_path(url: &str) -> Option<&str> {
 #[derive(Default)]
 struct Reader<'t> {
     text: &'t str,
+    site: Site<'t>,
     /// `goto` calls with a URL written in place: (offset, as written, with a hole for each runtime value).
     gotos: Vec<(u32, String, String)>,
     /// Address checks: (offset, as written, what it says).
@@ -102,22 +121,22 @@ fn negated(mut e: &Expression) -> bool {
 }
 
 /// What a `toHaveURL` or, with `glob`, a `waitForURL` waits for.
-fn address(e: &Expression, glob: bool) -> Address {
+fn address(e: &Expression, glob: bool, site: &Site) -> Address {
     let e = e.get_inner_expression();
     if let Some(s) = static_string(e) {
         return address::string(&s, glob);
     }
     match e {
         Expression::RegExpLiteral(r) => address::regex(&r.regex.pattern.text, r.regex.flags.contains(RegExpFlags::I)),
-        Expression::TemplateLiteral(t) => match template_url(t) {
+        Expression::TemplateLiteral(t) => match template_url(t, site) {
             Some(url) if !url.contains('*') => Address::Path(url),
-            _ if glob => template_text(t).filter(|s| s.contains('*')).map_or(Address::Unread, |s| address::string(&s, true)),
+            _ if glob => template_text(t, site).filter(|s| s.contains('*')).map_or(Address::Unread, |s| address::string(&s, true)),
             _ => Address::Unread,
         },
         Expression::NewExpression(n) if n.callee.is_specific_id("RegExp") => {
             let source = n.arguments.first().and_then(|a| a.as_expression()).map(|a| a.get_inner_expression());
             let source = source.and_then(|a| match a {
-                Expression::TemplateLiteral(t) => template_text(t),
+                Expression::TemplateLiteral(t) => template_text(t, site),
                 _ => static_string(a),
             });
             let flags = n.arguments.get(1).map(|a| a.as_expression().and_then(static_string));
@@ -137,6 +156,7 @@ impl<'a> Visit<'a> for Reader<'_> {
             && matches!(m.property.name.as_str(), "toHaveURL" | "waitForURL")
             && !negated(&m.object)
             && let Some(e) = it.arguments.first().and_then(|a| a.as_expression())
+            && !self.site.elsewhere(e)
         {
             let s = e.get_inner_expression().span();
             let written = self.text[s.start as usize..s.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
@@ -144,16 +164,17 @@ impl<'a> Visit<'a> for Reader<'_> {
             if written.chars().count() > 60 {
                 written = written.chars().take(59).chain(['…']).collect();
             }
-            self.checks.push((it.span.start, written, address(e, m.property.name == "waitForURL")));
+            self.checks.push((it.span.start, written, address(e, m.property.name == "waitForURL", &self.site)));
         }
         if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
             && m.property.name == "goto"
             && let Some(e) = it.arguments.first().and_then(|a| a.as_expression())
+            && !self.site.elsewhere(e)
         {
             if let Some(url) = static_string(e) {
                 self.gotos.push((it.span.start, url.clone(), url));
             } else if let Expression::TemplateLiteral(t) = e.get_inner_expression()
-                && let Some(url) = template_url(t)
+                && let Some(url) = template_url(t, &self.site)
             {
                 let written = self.text[t.span.start as usize..t.span.end as usize].trim_matches('`').to_string();
                 self.gotos.push((it.span.start, written, url));
@@ -231,10 +252,13 @@ pub struct Spec {
     pub skips: Vec<Skip>,
 }
 
-pub fn spec(file: &str, text: &str) -> Spec {
+/// `app`: where the Playwright config says the app is.
+pub fn spec(file: &str, text: &str, app: Option<&App>) -> Spec {
     let line = |at: u32| text.as_bytes()[..at as usize].iter().filter(|b| **b == b'\n').count() as u32 + 1;
     with_program(file, text, |p| {
-        let mut r = Reader { text, ..Reader::default() };
+        // Only a full URL can be on another site.
+        let known = if app.is_some() && text.contains("http") { Constants::read(p) } else { Constants::default() };
+        let mut r = Reader { text, site: Site { app, known }, ..Reader::default() };
         r.visit_program(p);
         let skips = Skips::read(p, text);
         let gotos = r.gotos.into_iter().map(|(at, url, opens)| Goto { line: line(at), url, opens, skips: skips.at(Some(at)) }).collect();
@@ -295,6 +319,13 @@ impl<'c> Specs<'c> {
 /// The Playwright config in a directory.
 pub fn config_in(dir: &Path) -> Option<String> {
     CONFIGS.iter().map(|e| format!("playwright.config.{e}")).find(|f| dir.join(f).is_file())
+}
+
+/// Where the app is, by the nearest Playwright config above a directory.
+pub fn app_of(root: &Path, dir: &Path) -> Option<App> {
+    let (d, name) = dir.ancestors().find_map(|d| Some((d, config_in(&root.join(d))?)))?;
+    let text = std::fs::read_to_string(root.join(d).join(&name)).ok()?;
+    with_program(&name, &text, site::app).filter(|a| !a.is_empty())
 }
 
 /// The spec files (`*.spec.*`, `*.test.*`) under the `testDir` of each Playwright config at the root, in a workspace
@@ -372,14 +403,14 @@ mod tests {
     #[test]
     fn literal_urls_with_their_lines() {
         let src = "// page.goto('/no')\nawait page.goto('/a');\nawait (page).goto(`/b`, { timeout: 1 });\npage.goto(`/c/${id}`);\npage.goto('/d/' + id);\npage.goto(url);\nconst s = \"page.goto('/e')\";";
-        let gotos: Vec<(u32, String)> = spec("x.spec.ts", src).gotos.into_iter().map(|g| (g.line, g.url)).collect();
+        let gotos: Vec<(u32, String)> = spec("x.spec.ts", src, None).gotos.into_iter().map(|g| (g.line, g.url)).collect();
         assert_eq!(gotos, [(2, "/a".to_string()), (3, "/b".to_string()), (4, "/c/${id}".to_string())]);
     }
 
     #[test]
     fn address_checks_with_their_lines() {
         let src = "await expect(page).toHaveURL('/a');\nawait expect(page).not.toHaveURL('/b');\nawait page.waitForURL(`**/c/${id}`);\nexpect.soft(page).toHaveURL(new RegExp(`/d/${id}$`));\nexpect(page).toHaveURL(url);\nexpect(page).toHaveURL(`${baseURL}/e`);";
-        let all: Vec<(u32, String, Address)> = spec("x.spec.ts", src).checks.into_iter().map(|c| (c.line, c.url, c.address)).collect();
+        let all: Vec<(u32, String, Address)> = spec("x.spec.ts", src, None).checks.into_iter().map(|c| (c.line, c.url, c.address)).collect();
         let path = |p: &str| Address::Path(p.into());
         assert_eq!(all[0], (1, "/a".into(), path("/a")));
         assert_eq!(all[1], (3, "**/c/${id}".into(), address::string("**/c/~", true)));
@@ -391,12 +422,43 @@ mod tests {
 
     #[test]
     fn a_runtime_value_is_a_hole() {
-        let of = |url: &str| spec("x.spec.ts", &format!("page.goto(`{url}`)")).gotos.pop().and_then(|g| app_path(&g.opens).map(String::from));
+        let of = |url: &str| spec("x.spec.ts", &format!("page.goto(`{url}`)"), None).gotos.pop().and_then(|g| app_path(&g.opens).map(String::from));
         assert_eq!(of("/post/${id}?tab=${tab}"), Some("/post/~".into()));
         assert_eq!(of("${env.BASE_URL}/post/${post.id}/edit"), Some("/post/~/edit".into()));
         assert_eq!(of("http://localhost:${port}/a"), Some("/a".into()));
         for unknown in ["/session${query}", "/item-${id}", "${path}", "${section}/a", "https://${name}.example.com/a"] {
             assert_eq!(of(unknown), None, "{unknown}");
         }
+    }
+
+    #[test]
+    fn another_website_is_told_from_the_app() {
+        let config = |base: &str| with_program("c.ts", &format!("const PORT = Number(process.env.APP_PORT ?? 4000);\nexport default defineConfig({{ use: {{ baseURL: {base} }} }});"), site::app).unwrap();
+        let app = config("`http://127.0.0.1:${PORT}`");
+        let src = |url: &str| format!("const DOCS = `http://localhost:${{process.env.DOCS_PORT ?? 4001}}`;\nconst DOCS_URL = DOCS;\nconst APP = `http://127.0.0.1:${{process.env.APP_PORT || 4000}}`;\npage.goto({url});\npage.waitForURL({url});");
+        let of = |url: &str, app: &App| {
+            let s = spec("x.spec.ts", &src(url), Some(app));
+            (s.gotos.into_iter().map(|g| g.opens).collect::<Vec<_>>(), s.checks.into_iter().map(|c| c.address).collect::<Vec<_>>())
+        };
+        for other in [
+            "DOCS", "`${DOCS}/help`", "`${DOCS_URL}/help`", "`${DOCS}${prefix}/help`", "`${DOCS}${it ? '/it/guida' : '/guide'}`", "DOCS + route", "DOCS + '/help'",
+            "'http://localhost:4001/help'", "new RegExp(`${DOCS}/help`)", "(url) => url.href.startsWith(DOCS)", "`https://example.com/${page}`",
+        ] {
+            assert_eq!(of(other, &app), (vec![], vec![]), "{other}");
+        }
+        for own in ["`${APP}/cart`", "`${baseURL}/cart`", "'/cart'"] {
+            assert_eq!(of(own, &app), (vec!["/cart".to_string()], vec![Address::Path("/cart".into())]), "{own}");
+        }
+        assert_eq!(of("'http://localhost:4000/cart'", &app).0.len(), 1);
+        assert!(matches!(of("'http://localhost:*/cart'", &app).1[..], [Address::Pattern(_)]));
+        // Not known where it is.
+        for unread in ["`http://localhost:${port}${path}`", "`${SITE}/help`", "(url) => url.pathname === '/help'"] {
+            assert_eq!(of(unread, &app), (vec![], vec![Address::Unread]), "{unread}");
+        }
+        // Or where the app is.
+        let app = config("process.env.BASE_URL");
+        assert_eq!(of("`${DOCS}/help`", &app), (vec![], vec![Address::Unread]));
+        // An app at a public address can be opened on this machine too.
+        assert_eq!(of("'http://localhost:4001/cart'", &config("'https://shop.example.com'")).0.len(), 1);
     }
 }

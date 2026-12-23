@@ -290,7 +290,7 @@ mod tests {
     /// Per `goto`: whether it is skipped, and the texts.
     fn of(body: &str) -> Vec<(bool, Vec<String>)> {
         let text = format!("import {{ test }} from '@playwright/test';\n{body}");
-        spec("a.spec.ts", &text).gotos.iter().map(|g| (skipped(&g.skips), g.skips.iter().map(Skip::text).collect())).collect()
+        spec("a.spec.ts", &text, None).gotos.iter().map(|g| (skipped(&g.skips), g.skips.iter().map(Skip::text).collect())).collect()
     }
 
     fn one(body: &str) -> (bool, Vec<String>) {
