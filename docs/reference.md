@@ -230,6 +230,9 @@ What to check: 1 screen covers the changes that reach a screen
   A screen that reads only another key is not named.
 - A write is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
+- Only each change's nearest writes are printed, and the rest are counted: `--all` prints them, and JSON has them all.
+- A called function that writes to more than three stores, itself or in the functions it calls, is not followed: a
+  sync that can clear every store says nothing about the screens that read them. When it is the changed function, it is.
 - The first line is given for any change a screen runs only on an event or effect, with or without a store.
 - Not covered: a value the store derives (`visible: () => get().records.filter(...)`), a changed function whose *caller*
   does the write, and other state libraries, databases and caches.

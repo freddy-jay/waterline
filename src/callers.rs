@@ -129,17 +129,22 @@ pub fn text(rep: &Report, list: &[Other], all: bool) -> Vec<String> {
         .map(|o| {
             let file = rep.short(rep.file(rep.built.graph.node_file[o.caller as usize]));
             let at = rep.line_of(o.caller).map_or(file.to_string(), |l| format!("{file}:{l}"));
-            let mut uses: Vec<&str> = o.uses.iter().take(3).map(|&n| name(n)).collect();
-            let more = format!("+{}", o.uses.len().saturating_sub(3));
+            // Functions of one name in two files also get their file.
+            let used = |n: u32| match o.uses.iter().any(|&x| x != n && name(x) == name(n)) {
+                true => format!("{} ({})", name(n), rep.short(rep.file(rep.built.graph.node_file[n as usize]))),
+                false => name(n).to_string(),
+            };
+            let mut uses: Vec<String> = o.uses.iter().take(3).map(|&n| used(n)).collect();
             if o.uses.len() > 3 {
-                uses.push(&more);
+                uses.push(format!("+{}", o.uses.len() - 3));
             }
             let screens = if o.more == 0 { String::new() } else { format!(" (+{} more)", o.more) };
             format!("not covered: {} ({at}) also uses {}, on {}{screens}", name(o.caller), uses.join(", "), rep.screen_label(o.screen))
         })
         .collect();
     if list.len() > first {
-        out.push(format!("not covered: +{} more callers (--all lists them)", list.len() - first));
+        let more = list.len() - first;
+        out.push(format!("not covered: +{more} more caller{} (--all lists them)", if more == 1 { "" } else { "s" }));
     }
     out
 }

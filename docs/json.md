@@ -90,9 +90,9 @@ waterline prints is named here, so this list cannot fall behind the code.
   - `later` (only when `true`): the screen runs everything it covers only on an event or effect, and is not known to
     show what that writes. Opening it may show nothing of the change.
   - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, and no screen of
-    this platform's list shows what they wrote. Inferred. One entry per store: `store` (id), `keys` (written, and read on
-    the screens below), `any_key` (`true` when a write names no key waterline can read), `written_by` (ids of the
-    changes), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
+    this platform's list shows what they wrote. Inferred. One entry per store, the nearest writes first: `store` (id), `keys` (written, and read on
+    the screens below), `any_key` (`true` when a write names no key waterline can read), `calls` (how many
+    calls away the nearest write is; `0` is in the changed function itself), `written_by` (ids of the changes), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
     and `screens_more`
   - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
     screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
