@@ -1131,11 +1131,13 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             .iter()
             .filter_map(|c| if let Conflict::Stacked { upper, lower } = c { Some((*upper.min(lower), *upper.max(lower))) } else { None })
             .collect();
+        let heads: HashSet<&String> = sets.iter().filter(|s| s.source != "declared").filter_map(|s| s.head.as_ref()).collect();
+        let below = |head: &String| past.get(head).into_iter().flatten().filter(|c| *c != head && heads.contains(c)).map(String::as_str).collect();
         let sides: Vec<merge::Side> = sets
             .iter()
             .enumerate()
             .filter(|(_, s)| s.source != "declared")
-            .filter_map(|(i, s)| Some(merge::Side { set: i, head: s.head.as_deref()?, pr: s.pr.is_some() }))
+            .filter_map(|(i, s)| s.head.as_ref().map(|head| merge::Side { set: i, head, pr: s.pr.is_some(), below: below(head) }))
             .collect();
         let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
         let found = merge::find(&repo, &sides, skip)?;

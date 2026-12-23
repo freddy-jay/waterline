@@ -1779,6 +1779,7 @@ waterline --conflicts --prs --fail-on same        # a gate: also fails when Git 
 - **Merge conflicts.** For each pair, `git merge-tree` (Git 2.38 or later) finds the files Git cannot merge when one
   lands on today's base and the other follows, also outside the graph: translations, sitemaps, committed builds.
   A file that one side moved is listed by its new path.
+  Two that are built on the same pull request are compared as if that one had landed, when it is in the comparison too.
   Files marked `linguist-generated` in `.gitattributes` are listed apart. Only commits are checked, not a worktree's
   uncommitted edits, and not a `--focus` plan.
 - **Behind the base.** A pull request that clashes with the base itself is listed apart, and that alone doesn't fail
