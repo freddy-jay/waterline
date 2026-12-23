@@ -40,12 +40,14 @@ fn webhook_to_edge_function_to_database_function_to_tables() {
         assert_eq!(tests(&v), vec!["supabase/tests/courier.sql confirmed"], "{f}");
         assert_eq!(v["verify"]["run"][0]["command"], "sh scripts/sql_test.sh supabase/tests/courier.sql");
     }
-    // The other direction: what the webhook's function depends on, down to the table and its trigger.
+    // The other direction: what the webhook's function depends on, down to the table. Its trigger runs before an insert,
+    // and this function only deletes.
     let v = run("system", &["--impact", "db:courier_unlink_account"]);
     let d = depends(&v);
-    for want in ["courier_unlink() confirmed", "table courier_links confirmed", "courier_links.account_id inferred", "trigger courier_touch on courier_links inferred"] {
+    for want in ["courier_unlink() confirmed", "table courier_links confirmed", "courier_links.account_id inferred"] {
         assert!(d.contains(&want.to_string()), "{want}: {d:?}");
     }
+    assert!(!d.iter().any(|x| x.starts_with("trigger")), "{d:?}");
 }
 
 #[test]

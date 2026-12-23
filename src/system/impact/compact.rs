@@ -24,6 +24,7 @@ pub fn json(rep: &Report, imp: &Impact, changed: Value, skipped: usize) -> Value
             "kind": kind_of(rep, h.at),
             "name": name_of(rep, h.at),
             "sure": h.sure.word(),
+            "does": does_json(h.does),
             "roles": roles(rep, &h.chain),
             "who": who,
             "check": check,

@@ -16,7 +16,7 @@ use crate::branches::{Branches, Edges, Parents};
 use crate::report::Report;
 use crate::system::run;
 use crate::scenarios::Need;
-use crate::system::sql::Kind;
+use crate::system::sql::{Kind, op};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sure {
@@ -53,6 +53,8 @@ pub enum At {
 pub struct Hit {
     pub at: At,
     pub sure: Sure,
+    /// For a change to a table or a column: what the entry point does with it (`sql::op`), over any way.
+    pub does: u8,
     /// Entry point first, change last.
     pub chain: Vec<u32>,
 }
@@ -159,6 +161,8 @@ struct Graph<'a> {
     /// Reverse edges: (from, flags) per target.
     rev: Vec<Vec<(u32, u32)>>,
     inferred: &'a HashSet<(u32, u32)>,
+    /// Edges a walk back does not take.
+    cut: HashSet<(u32, u32)>,
 }
 
 impl<'a> Graph<'a> {
@@ -170,7 +174,7 @@ impl<'a> Graph<'a> {
                 rev[to as usize].push((from, flags));
             }
         }
-        Graph { rep, rev, inferred }
+        Graph { rep, rev, inferred, cut: HashSet::new() }
     }
 
     /// Back from `starts` to what depends on them. `types`: also over type-only edges. `strict`: not over inferred edges.
@@ -213,7 +217,7 @@ impl<'a> Graph<'a> {
                     continue;
                 }
                 let e = if back { (n, cur) } else { (cur, n) };
-                if strict && self.inferred.contains(&e) {
+                if strict && self.inferred.contains(&e) || back && self.cut.contains(&e) {
                     continue;
                 }
                 let runs_on = ((flags & PLATFORM_BITS) >> 3) as u8;
@@ -310,7 +314,7 @@ fn sure_of(rep: &Report, nodes: &[u32], walks: [(&Reach, Sure); 4]) -> Option<(S
 pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::guards::Guards) -> Impact {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
-    let g = Graph::new(rep, inferred);
+    let mut g = Graph::new(rep, inferred);
     let strict = g.reach(starts, false, true);
     let any = g.reach(starts, false, false);
     let shared = g.reach_all(starts);
@@ -319,9 +323,10 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
 
     let mut hits: Vec<Hit> = all_entries(rep)
         .into_iter()
-        .filter_map(|at| sure_of(rep, &nodes_of(rep, at), walks).map(|(sure, chain)| Hit { at, sure, chain }))
+        .filter_map(|at| sure_of(rep, &nodes_of(rep, at), walks).map(|(sure, chain)| Hit { at, sure, does: 0, chain }))
         .collect();
     let layouts = layouts::find(rep, starts, walks);
+    does(&mut g, starts, &mut hits);
     hits.sort_by_key(|h| (h.sure, kind_rank(rep, h.at), h.chain.len(), h.at));
 
     // What the change depends on: the system nodes (database, entry points) forward of it.
@@ -333,9 +338,12 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
         })
     };
     // Not on through shared state either: a user of one value in a store does not depend on all the store reaches.
-    let fwd_strict = g.walk_until(starts, false, false, true, ALL, true, &leaf);
-    let fwd = g.walk_until(starts, false, false, false, ALL, true, &leaf);
-    let fwd_shared = g.walk_until(starts, false, false, false, ALL, false, &leaf);
+    // A table's own triggers hang on its saves.
+    let saves = starts.iter().filter_map(|n| rep.built.system.as_ref()?.saves.get(n)).flatten();
+    let from: Vec<u32> = starts.iter().chain(saves).copied().collect();
+    let fwd_strict = g.walk_until(&from, false, false, true, ALL, true, &leaf);
+    let fwd = g.walk_until(&from, false, false, false, ALL, true, &leaf);
+    let fwd_shared = g.walk_until(&from, false, false, false, ALL, false, &leaf);
     let start_set: HashSet<u32> = starts.iter().copied().collect();
     let entry_nodes: HashSet<u32> = rep.built.system.iter().flat_map(|s| s.entries.iter().map(|e| e.node)).collect();
     let mut depends: Vec<Dep> = fwd_shared
@@ -418,6 +426,43 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
     let playwright = crate::playwright::find(rep, starts, &confirmed);
     Impact { hits, layouts, depends, unknown, tests, mocked, playwright, guards, test_total }
+}
+
+/// For a change to tables or columns: which entry points read them and which save to them. The walk back is made again
+/// with only the reads, and with only the saves, as its first step.
+fn does(g: &mut Graph, starts: &[u32], hits: &mut [Hit]) {
+    let rep = g.rep;
+    let Some(s) = &rep.built.system else { return };
+    let stored = |n: &u32| s.info.get(n).is_some_and(|i| i.role == crate::system::Role::Def && matches!(i.kind, Kind::Table | Kind::Column));
+    if starts.is_empty() || !starts.iter().all(stored) {
+        return;
+    }
+    for ops in [op::READ, op::SAVE] {
+        let into = starts.iter().flat_map(|&t| g.rev[t as usize].iter().map(move |&(from, _)| (from, t)));
+        // A column leads to its table too, but whoever uses the column has its own edge to the table.
+        let column = |n: &u32| s.info.get(n).is_some_and(|i| i.kind == Kind::Column);
+        g.cut = into.filter(|e| column(&e.0) || s.access.get(e).is_some_and(|a| a & ops == 0)).collect();
+        let reach = g.reach(starts, false, false);
+        for h in hits.iter_mut().filter(|h| h.sure <= Sure::Inferred && reach.chain(rep, &nodes_of(rep, h.at)).is_some()) {
+            h.does |= ops;
+        }
+    }
+    g.cut.clear();
+}
+
+/// `reads it`, `saves to it`, or both.
+fn does_text(does: u8) -> &'static str {
+    match (does & op::READ != 0, does & op::SAVE != 0) {
+        (true, true) => "reads it and saves to it",
+        (true, false) => "reads it",
+        (false, true) => "saves to it",
+        _ => "",
+    }
+}
+
+/// The same for JSON: `["read", "save"]`.
+fn does_json(does: u8) -> Vec<&'static str> {
+    [(op::READ, "read"), (op::SAVE, "save")].into_iter().filter(|(o, _)| does & o != 0).map(|(_, w)| w).collect()
 }
 
 fn kind_rank(rep: &Report, at: At) -> u8 {
@@ -605,7 +650,8 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
     for ((_, kind), list) in &by_kind {
         println!("  {} {}", rep.b(&format!("{kind}s:")), list.len());
         for h in list.iter().take(limit) {
-            println!("    {}  {}", label_of(rep, h.at), rep.d(h.sure.word()));
+            let does = if h.does == 0 { String::new() } else { format!("  {}", does_text(h.does)) };
+            println!("    {}  {}{does}", label_of(rep, h.at), rep.d(h.sure.word()));
             println!("      {} {}", rep.d("why:"), rep.hops_text(&h.chain));
         }
         if list.len() > limit {
@@ -734,6 +780,11 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
             let shown: Vec<String> = screen_checks.iter().take(6).cloned().collect();
             let more = if screen_checks.len() > 6 { format!(" +{} more", screen_checks.len() - 6) } else { String::new() };
             println!("    open {}{more}", shown.join(", "));
+            // Opening a screen shows what it reads. What it only saves needs the action that saves it.
+            let only_save: Vec<String> = screens.iter().filter(|h| h.does & op::READ == 0 && h.does & op::SAVE != 0).map(|h| name_of(rep, h.at)).filter(|u| shown.contains(u)).collect();
+            if !only_save.is_empty() {
+                println!("      {} only saves: do what saves it there, opening it is not enough", only_save.join(", "));
+            }
             // What a screen must have on for the change to draw there.
             let seen = crate::states::Seen::new(rep);
             for h in screens.iter().take(6) {
@@ -808,6 +859,7 @@ pub fn json(rep: &Report, imp: &Impact) -> Value {
             "kind": kind_of(rep, h.at),
             "name": name_of(rep, h.at),
             "sure": h.sure.word(),
+            "does": does_json(h.does),
             "who": if h.sure == Sure::Types { Value::Null } else { json!(who(rep, h.at, &c)) },
             "label": label_of(rep, h.at),
             "roles": roles(rep, &h.chain),

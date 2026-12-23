@@ -180,6 +180,17 @@ pub fn norm(name: &str) -> String {
     name.strip_prefix("public.").unwrap_or(name).to_string()
 }
 
+/// What a statement or a call does with a table, as bits: a select, or the kinds of save a trigger can wait for.
+pub mod op {
+    pub const READ: u8 = 1;
+    pub const INSERT: u8 = 2;
+    pub const UPDATE: u8 = 4;
+    pub const DELETE: u8 = 8;
+    pub const SAVE: u8 = INSERT | UPDATE | DELETE;
+    /// Each save and its word.
+    pub const SAVES: [(u8, &str); 3] = [(INSERT, "insert"), (UPDATE, "update"), (DELETE, "delete")];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     Function,
@@ -210,8 +221,11 @@ impl Kind {
 pub enum Use {
     /// `f(...)`: a function by name (None: any schema); resolved against the final schema.
     Call(String),
-    /// A table or view by name.
+    /// A table or view it reads, by name.
     Table(String),
+    /// A table it saves to, with the saves (`op`). Two at once (`on conflict do update`): the first is sure, the other
+    /// may happen. None: it only names the table, as in `orders%rowtype`.
+    Save(String, u8),
     /// A column name (for every table the same body uses).
     Column(String),
     /// An HTTP call to an edge function by name (`/functions/v1/NAME`).
@@ -229,6 +243,10 @@ pub struct Def {
     pub uses: Vec<(Use, bool)>,
     /// For a policy or a trigger: its table. For a column: its table.
     pub table: Option<String>,
+    /// For a policy or a trigger: what it runs on (`op`).
+    pub ops: u8,
+    /// For a trigger: it runs on some of those only (`update of total`, `when (...)`).
+    pub sometimes: bool,
     /// For a job: its schedule.
     pub schedule: Option<String>,
     /// For a job: the command it runs, as written.
@@ -273,7 +291,7 @@ pub struct Schema {
     pub columns: HashMap<String, Vec<String>>,
 }
 
-const TABLE_WORDS: [&str; 7] = ["from", "join", "into", "update", "table", "only", "exists"];
+const TABLE_WORDS: [&str; 5] = ["from", "join", "table", "only", "exists"];
 
 impl Schema {
     /// Reads migration files, in the order given (file name order: the order they apply in).
@@ -532,6 +550,8 @@ impl Schema {
             lines,
             uses,
             table: None,
+            ops: 0,
+            sometimes: false,
             schedule: None,
             command: None,
             roles: Vec::new(),
@@ -596,6 +616,8 @@ impl Schema {
             lines,
             uses,
             table: None,
+            ops: 0,
+            sometimes: false,
             schedule: None,
             command: None,
             roles: Vec::new(),
@@ -617,6 +639,8 @@ impl Schema {
             lines,
             uses: Vec::new(),
             table: Some(table.to_string()),
+            ops: 0,
+            sometimes: false,
             schedule: None,
             command: None,
             roles: Vec::new(),
@@ -640,6 +664,8 @@ impl Schema {
             lines,
             uses,
             table: None,
+            ops: 0,
+            sometimes: false,
             schedule: None,
             command: None,
             roles: Vec::new(),
@@ -662,6 +688,13 @@ impl Schema {
                 .collect(),
             None => Vec::new(),
         };
+        // `for select` and so on; without it the policy is for all of them.
+        let ops = match (word(t, on + 2), word(t, on + 3)) {
+            ("as", _) => ops_at(t, on + 5),
+            ("for", _) => ops_at(t, on + 3),
+            _ => 0,
+        };
+        let ops = if ops == 0 { op::READ | op::SAVE } else { ops };
         self.define(Def {
             params: Vec::new(),
             kind: Kind::Policy,
@@ -672,6 +705,8 @@ impl Schema {
             table: Some(tb),
             schedule: None,
             command: None,
+            ops,
+            sometimes: false,
             roles,
             unknown,
         });
@@ -685,6 +720,10 @@ impl Schema {
         {
             uses.push((Use::Call(norm(&f)), false));
         }
+        // `after insert or update of total on orders for each row when (...)`
+        let on = t.iter().position(|x| x.tok == Tok::Ident("on".into())).unwrap_or(at);
+        let ops = (at + 1..on).fold(0, |ops, k| ops | ops_at(t, k));
+        let sometimes = (at + 1..t.len()).any(|k| word(t, k) == "when" || (k < on && word(t, k) == "of" && word(t, k - 1) == "update"));
         self.define(Def {
             params: Vec::new(),
             kind: Kind::Trigger,
@@ -693,6 +732,8 @@ impl Schema {
             lines,
             uses,
             table: Some(tb),
+            ops: if ops == 0 { op::SAVE } else { ops },
+            sometimes,
             schedule: None,
             command: None,
             roles: Vec::new(),
@@ -835,6 +876,8 @@ impl Schema {
                         lines: (x.line, x.line),
                         uses,
                         table: None,
+                        ops: 0,
+                        sometimes: false,
                         schedule: Some(sched),
                         command: Some(cmd.0.trim().to_string()),
                         roles: Vec::new(),
@@ -1011,6 +1054,43 @@ pub fn takes(params: &[Param], keys: &[String]) -> Option<bool> {
     Some(keys.iter().all(named) && params.iter().all(given))
 }
 
+/// The word at token `i`, or nothing.
+fn word(t: &[Token], i: usize) -> &str {
+    match t.get(i).map(|x| &x.tok) {
+        Some(Tok::Ident(s)) => s,
+        _ => "",
+    }
+}
+
+/// The `op` that the word at token `i` names.
+fn ops_at(t: &[Token], i: usize) -> u8 {
+    match word(t, i) {
+        "select" => op::READ,
+        "insert" => op::INSERT,
+        "update" => op::UPDATE,
+        "delete" | "truncate" => op::DELETE,
+        _ => 0,
+    }
+}
+
+/// What the words before the table name at token `k` do with it (`insert into`, `delete from`). None: they do not
+/// save, or no table stands here.
+fn save_at(t: &[Token], k: usize) -> Option<u8> {
+    let back = |n: usize| if k >= n { word(t, k - n) } else { "" };
+    if back(1) == "only" && k > 0 {
+        return save_at(t, k - 1);
+    }
+    match (back(2), back(1)) {
+        ("insert", "into") => Some(op::INSERT),
+        ("merge", "into") => Some(op::SAVE),
+        ("delete", "from") | ("truncate", "table") | (_, "truncate") => Some(op::DELETE),
+        // `for update of t`, `for no key update` and `on conflict do update set` name no table.
+        ("for" | "do" | "key" | "or" | "before" | "after", "update") => None,
+        (_, "update") => Some(op::UPDATE),
+        _ => None,
+    }
+}
+
 /// The name at token `i` (skipping `if not exists`, `if exists`, `only`), if it is a name.
 fn name_at(t: &[Token], mut i: usize) -> Option<String> {
     let w = |i: usize| match t.get(i).map(|x| &x.tok) {
@@ -1066,7 +1146,7 @@ fn uses_of(t: &[Token], from: usize) -> Vec<(Use, bool)> {
     uses
 }
 
-/// What a body uses: calls (`name(`), tables (after `from`, `join`, `into`, `update`, ... or schema-qualified),
+/// What a body uses: calls (`name(`), tables it reads (after `from`, `join`, ... or schema-qualified) and saves to,
 /// column-like names (every other name, matched against columns later), edge function URLs, and what it cannot
 /// follow (dynamic SQL, a URL read at runtime). `inferred` marks every use found (dynamic SQL text).
 pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<String>, inferred: bool) {
@@ -1076,6 +1156,8 @@ pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<Str
             uses.push((u, inf));
         }
     };
+    // The table of the last `insert into`, for its `on conflict`.
+    let mut inserted: Option<String> = None;
     let mut posts = false;
     let mut url_literal = false;
     let mut secrets: Vec<String> = Vec::new();
@@ -1105,14 +1187,27 @@ pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<Str
                     }
                     continue;
                 }
+                if let Some(ops) = save_at(t, k).filter(|_| !is_keyword(n)) {
+                    // `insert into orders (total)`: the list is the table's columns, not a call's arguments.
+                    push(Use::Save(norm(n), ops), inferred, uses);
+                    inserted = (ops == op::INSERT).then(|| norm(n));
+                    continue;
+                }
+                if n == "conflict" && let Some(tb) = &inserted && updates_on_conflict(t, k) {
+                    push(Use::Save(tb.clone(), op::INSERT | op::UPDATE), inferred, uses);
+                }
                 if next == Some(&Tok::Punct('(')) {
-                    if !is_keyword(n) {
+                    // `as o (id, total)` names columns.
+                    let alias = prev == Some(&Tok::Ident("as".into()));
+                    if !is_keyword(n) && !alias {
                         push(Use::Call(norm(n)), inferred, uses);
                     }
                     continue;
                 }
                 let after_table_word = matches!(prev, Some(Tok::Ident(p)) if TABLE_WORDS.contains(&p.as_str()));
-                if after_table_word || n.contains('.') {
+                if next == Some(&Tok::Punct('%')) {
+                    push(Use::Save(norm(n), 0), inferred, uses);
+                } else if after_table_word || n.contains('.') {
                     push(Use::Table(norm(n)), inferred, uses);
                 }
                 let last = n.rsplit('.').next().unwrap_or(n);
@@ -1141,6 +1236,11 @@ pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<Str
         let from = if secrets.is_empty() { String::new() } else { format!(" ({})", secrets.join(", ")) };
         unknown.push(format!("calls an HTTP URL it reads at runtime{from}"));
     }
+}
+
+/// `on conflict (id) do update`, from the word `conflict` at `k`: its `do` comes before the statement ends.
+fn updates_on_conflict(t: &[Token], k: usize) -> bool {
+    (k + 1..t.len()).take_while(|&i| t[i].tok != Tok::Punct(';')).find(|&i| word(t, i) == "do").is_some_and(|i| word(t, i + 1) == "update")
 }
 
 /// The edge function a URL names: `.../functions/v1/NAME`.
@@ -1238,6 +1338,51 @@ mod tests {
         assert!(s.changes.iter().any(|c| c.verb == "grant" && c.target == (Kind::Function, "touch/0".into())));
         let g = &s.defs[&(Kind::Function, "g/0".into())];
         assert_eq!(g.unknown.len(), 2, "{:?}", g.unknown);
+    }
+
+    #[test]
+    fn reads_and_saves_are_told_apart() {
+        let uses = |body: &str| {
+            let (mut uses, mut unknown) = (Vec::new(), Vec::new());
+            body_uses(&tokens(body, 1), &mut uses, &mut unknown, false);
+            uses.into_iter().map(|(u, _)| u).filter(|u| matches!(u, Use::Table(_) | Use::Save(..) | Use::Call(_))).collect::<Vec<_>>()
+        };
+        let read = |t: &str| Use::Table(t.into());
+        let save = |t: &str, ops: u8| Use::Save(t.into(), ops);
+        assert_eq!(uses("insert into public.orders(total) values (1);"), [save("orders", op::INSERT)]);
+        assert_eq!(uses("insert into orders (total) select total from carts;"), [save("orders", op::INSERT), read("carts")]);
+        assert_eq!(uses("insert into orders as o (id) values (1) on conflict (id) do update set id = 1;"), [save("orders", op::INSERT), save("orders", op::INSERT | op::UPDATE)]);
+        assert_eq!(uses("insert into orders (id) values (1) on conflict do nothing; update carts set n = 1;"), [save("orders", op::INSERT), save("carts", op::UPDATE)]);
+        assert_eq!(uses("update only orders o set total = 1 from carts c where c.id = o.id;")[..1], [save("orders", op::UPDATE)]);
+        assert_eq!(uses("delete from orders where id = 1;"), [save("orders", op::DELETE)]);
+        assert_eq!(uses("truncate table orders;"), [save("orders", op::DELETE)]);
+        // Reads: a lock is no save, and `into` after a select names a variable.
+        assert_eq!(uses("select total into v_total from orders for update;"), [read("orders")]);
+        assert_eq!(uses("select 1 from orders for no key update skip locked;"), [read("orders")]);
+    }
+
+    #[test]
+    fn policies_and_triggers_run_on_what_they_name() {
+        let s = read(&[(
+            "m/1.sql",
+            "create table t (id int);\n\
+             create policy a on t for select using (true);\n\
+             create policy b on t as restrictive for insert with check (true);\n\
+             create policy c on t using (true);\n\
+             create trigger d after insert or delete on t for each row execute function f();\n\
+             create trigger e before update of id on t for each row execute function f();\n\
+             create trigger f after update on t for each row when (new.id > 1) execute function f();",
+        )]);
+        let of = |k: Kind, n: &str| {
+            let d = &s.defs[&(k, format!("t/{n}"))];
+            (d.ops, d.sometimes)
+        };
+        assert_eq!(of(Kind::Policy, "a"), (op::READ, false));
+        assert_eq!(of(Kind::Policy, "b"), (op::INSERT, false));
+        assert_eq!(of(Kind::Policy, "c"), (op::READ | op::SAVE, false));
+        assert_eq!(of(Kind::Trigger, "d"), (op::INSERT | op::DELETE, false));
+        assert_eq!(of(Kind::Trigger, "e"), (op::UPDATE, true));
+        assert_eq!(of(Kind::Trigger, "f"), (op::UPDATE, true));
     }
 
     #[test]

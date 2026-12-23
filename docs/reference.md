@@ -943,11 +943,22 @@ What it depends on
   courier_unlink()  supabase/migrations/20260101000000_init.sql:21  confirmed
   table courier_links  supabase/migrations/20260101000000_init.sql:8  confirmed
   courier_links.account_id  supabase/migrations/20260101000000_init.sql:10  inferred
-  trigger courier_touch on courier_links  supabase/migrations/20260101000000_init.sql:18  inferred
 ```
 
 With no `[system]` in `waterline.toml`, `--impact` finds the server code by its layout (see
 [Detected without config](#detected-without-config)), so it works in a repo that was never set up.
+
+For a table or a column, each entry point says what it does with it, since the two need a different check:
+
+```text
+  screens: 2
+    /orders  confirmed  reads it
+    /cart  confirmed  saves to it
+```
+
+Opening a screen shows what it reads. What it saves needs the action that saves it. A save runs the table's triggers and
+its policies for that kind of save; a read runs neither, so a screen that only reads `orders` is not listed for what a
+trigger on `orders` changes. A query kept in a variable (`const q = db.from('orders')`) counts as both.
 
 Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
@@ -963,7 +974,8 @@ Every answer says how sure it is:
 - **confirmed**: every link on the way is an import, a call by its exact name (`.rpc('save_order')`,
   `.functions.invoke('courier')`, `perform public.courier_unlink(...)`), or a statement that names its object.
 - **inferred**: some link was found by name only: a column named in a `select('id, name')` string or a function body,
-  a name in dynamic SQL, an edge function URL in a string, a trigger on a table the code may only read, an index.
+  a name in dynamic SQL, an edge function URL in a string, a trigger that runs on some saves only (`update of total`,
+  `when (...)`), an index.
 - **through shared state**: the entry point reaches it only through a value in a `hubs` file, such as a store. Counted, and listed
   with `--all`. The same holds for what the change depends on: using one value of a store is not depending on all the
   store reaches. A change to the store itself depends on what it reaches.
@@ -1004,7 +1016,7 @@ dollar quotes and comments respected) and reads the ones a schema is made of.
 | `create function` | a function node per name and number of arguments, so overloads stand side by side; the latest definition wins. Its body's calls, tables and column names are its links. |
 | `alter function ... rename to` | the definition moves to the new name (a wrapper that calls `f_before_x()` reaches the old body) |
 | `create table`, `alter table ... add column` | a table node and one node per column |
-| `create policy`, `create trigger` | a node the table depends on: any read or write of the table goes through it |
+| `create policy`, `create trigger` | a policy for reads: a node the table depends on. A trigger, or a policy for one kind of save: a node that code depends on when it saves that way |
 | `create view` | a view node, with the tables and functions it reads |
 | `cron.schedule('name', 'schedule', 'command')` | a job, an entry point, with what its command calls |
 | `alter`, `grant`, `revoke`, `create index`, `insert`, `update`, `delete`, a drop | a node for the change, which the changed object depends on, so a diff that only grants or alters still reaches the object's users |
