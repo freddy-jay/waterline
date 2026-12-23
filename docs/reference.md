@@ -117,6 +117,10 @@ A screen with no label has a path on all three platforms.
 to change the scope. Each row gives the affected screen and URL counts and a chain explaining one hit.
 Waterline groups declarations from the same file when they reach the same screens on the same platforms with the same timing.
 
+The screens to check come first, then “What could change”. When more than 12 rows reach a screen, that part is one line
+per reach, with the first names that share it and a count of the rest: `draws on 3 screens (3 URLs): sync (lib/sync.ts:2),
++4 more`. `--all` prints every row, with its chain.
+
 When some changed files were not reviewed, the first line says so and the counts add up:
 `Review · 4 files changed since main (1a2b3c4) · 2 reviewed · 1 outside the graph · 1 deleted`. `without a text diff`
 counts files that are binary or empty, or only renamed or given another mode. With `--tests`, changed test files are counted

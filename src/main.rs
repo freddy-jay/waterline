@@ -164,6 +164,7 @@ struct Cli {
     #[arg(long)]
     doctor: bool,
     /// List every screen in the data and types tiers, not only their count.
+    /// With --review: every row of "What could change", with its chain.
     #[arg(long)]
     all: bool,
     /// Report the graph through the feature map in `[features]`: dependencies between features, the ones the map

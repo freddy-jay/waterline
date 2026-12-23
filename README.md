@@ -50,6 +50,10 @@ waterline --repo tests/fixtures/expo --review src/components/ui/Button.tsx:Butto
 ```text
 Review · 1 file changed
 
+What to check: 1 screen covers the changes that reach a screen
+  all platforms: /about
+    /about  covers Button
+
 What could change
   Button  src/components/ui/Button.tsx:1
     draws on 2 screens (2 URLs), 1 shared layout
@@ -57,10 +61,6 @@ What could change
               >  src/screens/About.tsx:17 About
               >  src/components/ui/index.ts:1 Button
               >  src/components/ui/Button.tsx:1 Button
-
-What to check: 1 screen covers the changes that reach a screen
-  all platforms: /about
-    /about  covers Button
 ```
 
 **Why does the checklist pick one screen?** Both `/` and `/about` draw `Button`. Visiting `/about` covers the changed declaration.
