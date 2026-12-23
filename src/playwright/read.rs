@@ -15,6 +15,8 @@ use crate::config::{Config, workspace_packages};
 use crate::parse::{js, static_string};
 use crate::resolve::join;
 
+use super::skips::{Skip, Skips};
+
 /// The packages whose `test` is Playwright's.
 const RUNNERS: [&str; 2] = ["@playwright/test", "playwright/test"];
 /// Imports that show a test runs elsewhere.
@@ -105,15 +107,31 @@ fn with_program<T>(file: &str, text: &str, f: impl FnOnce(&Program) -> T) -> Opt
     (!ret.fatal_error).then(|| f(&ret.program))
 }
 
-/// The literal URLs a file opens: (line, URL as written).
-pub fn gotos(file: &str, text: &str) -> Vec<(u32, String)> {
-    if !text.contains("goto") {
-        return Vec::new();
-    }
-    let mut r = Reader::default();
-    with_program(file, text, |p| r.visit_program(p));
+/// A `goto` with a literal URL.
+pub struct Goto {
+    pub line: u32,
+    /// As written.
+    pub url: String,
+    pub skips: Vec<Skip>,
+}
+
+/// What a file opens, and what can skip all of it.
+#[derive(Default)]
+pub struct Spec {
+    pub gotos: Vec<Goto>,
+    pub skips: Vec<Skip>,
+}
+
+pub fn spec(file: &str, text: &str) -> Spec {
     let line = |at: u32| text.as_bytes()[..at as usize].iter().filter(|b| **b == b'\n').count() as u32 + 1;
-    r.gotos.into_iter().map(|(at, url)| (line(at), url)).collect()
+    with_program(file, text, |p| {
+        let mut r = Reader::default();
+        r.visit_program(p);
+        let skips = Skips::read(p, text);
+        let gotos = r.gotos.into_iter().map(|(at, url)| Goto { line: line(at), url, skips: skips.at(Some(at)) }).collect();
+        Spec { gotos, skips: skips.at(None) }
+    })
+    .unwrap_or_default()
 }
 
 /// Which files run under Playwright: their `test` comes from it, directly or through fixture files.
@@ -244,6 +262,7 @@ mod tests {
     #[test]
     fn literal_urls_with_their_lines() {
         let src = "// page.goto('/no')\nawait page.goto('/a');\nawait (page).goto(`/b`, { timeout: 1 });\npage.goto(`/c/${id}`);\npage.goto('/d/' + id);\npage.goto(url);\nconst s = \"page.goto('/e')\";";
-        assert_eq!(gotos("x.spec.ts", src), [(2, "/a".to_string()), (3, "/b".to_string())]);
+        let gotos: Vec<(u32, String)> = spec("x.spec.ts", src).gotos.into_iter().map(|g| (g.line, g.url)).collect();
+        assert_eq!(gotos, [(2, "/a".to_string()), (3, "/b".to_string())]);
     }
 }

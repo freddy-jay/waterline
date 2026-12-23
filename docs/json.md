@@ -221,7 +221,11 @@ With `--tests`, the impact and review answers get a `tests` key:
   - `suggested[]`: `file`, `coverage` (`inferred`: it opens the URL of an affected screen; `configured`: a
     `[[playwright]]` entry maps it), `visits[]` (`line`, `url` as the spec writes it, `screens`: the affected screens it
     opens), `routes[]` and `journeys[]` (`journey`, `step`): the mapped ones the change reaches, as written, with the first
-    step it reaches. A configured spec can have `visits` too.
+    step it reaches. A configured spec can have `visits` too. A visit's `skipped` says whether a `test.skip` or
+    `test.fixme` leaves it out. `skips[]`: those on the file and its visits: `line`, `when` (the condition as written,
+    `null` for always), `reason`, `covers` (`file`, `describe`, `test`), `sometimes` (decided per browser or while the
+    test runs, so the spec still counts)
+  - `skipped[]`: the same rows, for specs whose visits are all skipped: no cover in a default run, and not in `run[]`
   - `run[]`: `dir`, `runner`, `command`, `files`, as in `run[]` above; empty when no Playwright setup is found
   - `unresolved[]`: what a `[[playwright]]` entry names that is not there: `spec`, `kind` (`spec`, `route`, `journey`),
     `name`, `reason`
@@ -308,7 +312,7 @@ that is left out is a number under the same key, so `0` always means none and a 
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
-  of the suggested specs), `run[]` (`command`), `tests_without_command` (how many of `tests` and the tests guards
+  of the suggested specs, without the skipped ones), `run[]` (`command`), `tests_without_command` (how many of `tests` and the tests guards
   require no command runs). Unlike the full answer, `run` leaves out the
   tests that reach the change only through shared state, as the text does.
 - `depends_on[]`: `target` (`db:save_item` for every overload of a function, `db:table profiles`,

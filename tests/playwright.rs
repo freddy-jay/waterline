@@ -74,7 +74,7 @@ fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
     assert_eq!(names(&p), ["e2e/post.spec.ts", "e2e/session.spec.ts"]);
     let s = &p["suggested"][1];
     assert_eq!(s["coverage"], "inferred");
-    assert_eq!(s["visits"], json!([{ "line": 3, "url": "/session?tab=1", "screens": ["/session"] }]));
+    assert_eq!(s["visits"], json!([{ "line": 3, "url": "/session?tab=1", "screens": ["/session"], "skipped": false }]));
     assert_eq!(p["run"], json!([{
         "dir": "",
         "runner": "npx playwright test",
@@ -98,6 +98,35 @@ fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
     assert!(!text(&dir, &["app/index.tsx", "--tests", "--review"]).contains("session.spec.ts"));
     // Quiet everywhere else.
     assert!(!text(&dir, &["ui/Picker.tsx", "--brief"]).contains("spec"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_skipped_spec_is_listed_apart_and_not_run() {
+    let dir = app(
+        "skipped",
+        &[
+            ("e2e/pay.spec.ts", &spec("await page.goto('/session');")),
+            ("e2e/pictures.spec.ts", &format!("{}test.skip(!process.env.PICTURES, 'PICTURES=1 makes the pictures');\n", spec("await page.goto('/session');"))),
+            // One of its two visits runs.
+            ("e2e/half.spec.ts", &format!("{}test.fixme('old', async ({{ page }}) => {{ await page.goto('/post/1'); }});\n", spec("await page.goto('/session');"))),
+            ("e2e/mapped.spec.ts", &format!("{}test.fixme();\n", spec("await open(page);"))),
+            ("waterline.toml", "[[playwright]]\nspec = \"e2e/mapped.spec.ts\"\nroutes = [\"/session\"]\n"),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    assert_eq!(names(&p), ["e2e/half.spec.ts", "e2e/pay.spec.ts"]);
+    assert_eq!(p["run"][0]["files"], json!(["e2e/half.spec.ts", "e2e/pay.spec.ts"]));
+    let visits: Vec<_> = p["suggested"][0]["visits"].as_array().unwrap().iter().map(|v| v["skipped"].as_bool().unwrap()).collect();
+    assert_eq!(visits, [false, true]);
+    let s = &p["skipped"];
+    assert_eq!((&s[0]["file"], &s[1]["file"]), (&json!("e2e/mapped.spec.ts"), &json!("e2e/pictures.spec.ts")));
+    assert_eq!(s[1]["skips"], json!([{ "line": 5, "when": "!process.env.PICTURES", "reason": "PICTURES=1 makes the pictures", "covers": "file", "sometimes": false }]));
+    let t = text(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
+    assert!(t.contains("Playwright: 2 existing specs may visit it"), "{t}");
+    assert!(t.contains("opens /post/1 at line 5, always skipped (line 5)"), "{t}");
+    assert!(t.contains("Playwright, skipped: 2 specs that may visit it, no cover in a default run"), "{t}");
+    assert!(t.contains("e2e/pictures.spec.ts  skipped when !process.env.PICTURES (line 5: PICTURES=1 makes the pictures); inferred: opens /session at line 3"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
