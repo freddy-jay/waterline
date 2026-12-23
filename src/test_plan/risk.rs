@@ -414,7 +414,9 @@ impl Reason {
 
 impl Risk {
     pub fn text(&self, rep: &Report, items: &[Item], few: usize) {
-        println!("  Risk: {}", rep.b(self.level.word()));
+        // Low is what is left when the rule finds nothing: not a sign that the change is safe.
+        let none = if self.level == Level::Low { " (no save, wide reach or test gap found)" } else { "" };
+        println!("  Risk: {}{}", rep.b(self.level.word()), rep.d(none));
         // The worst ones say why. The others are counted.
         let top: Vec<&Reason> = self.reasons.iter().filter(|r| r.level == self.level).collect();
         for r in top.iter().take(few) {
