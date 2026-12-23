@@ -270,6 +270,7 @@ With `--diff` (or `--review` alone), the keys that were added, removed or got an
   `item_one`), one of several (`t(ok ? 'a' : 'b')`, a list of fallbacks), a group that holds it, a key under a prefix
   (`useTranslations('Cart')`), or a key that another dictionary of the language has too. A dotted key written as a
   value (`{ label: 'cart.title' }`) comes next.
+- A screen that asks for the key itself is suggested before one that only sits under a layout that asks for it.
 - **`may also be asked for in 1 shared layout`**: a call on one screen is certain, and the key may be drawn elsewhere too.
   Tab titles are the usual case: they sit in a table (`{ cart: { labelKey: 'tabs.cart' } }`) that the bar around the
   screens reads (`t(TABS[id].labelKey)`). Shared layouts are always named, and a screen when its call is less sure than

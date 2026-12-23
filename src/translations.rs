@@ -449,6 +449,14 @@ pub struct Show {
     text: String,
 }
 
+impl Show {
+    /// Best first: a call that names the key, then one drawn at once, then one the screen draws itself and not only a
+    /// layout around it.
+    fn rank(&self) -> (Sure, bool, bool) {
+        (self.sure, !self.render, self.chain.is_empty())
+    }
+}
+
 /// The screens that draw a call themselves, and the shared layouts that draw one. A text in a layout is around every
 /// screen the layout wraps, so those are not counted as screens that ask for it.
 #[derive(Default)]
@@ -470,11 +478,11 @@ pub struct Key {
 
 impl Key {
     /// The best places to see it on a platform: calls that name it before calls that may, drawn at once before drawn
-    /// on an event.
+    /// on an event, and a screen that draws the call itself before one that only sits under a layout that does.
     pub fn on(&self, platform: &str) -> Vec<&Show> {
         let here = || self.shows.iter().filter(|s| label_has(s.platform.as_deref(), platform));
-        let Some(best) = here().map(|s| (s.sure, !s.render)).min() else { return Vec::new() };
-        here().filter(|s| (s.sure, !s.render) == best).collect()
+        let Some(best) = here().map(Show::rank).min() else { return Vec::new() };
+        here().filter(|s| s.rank() == best).collect()
     }
 }
 
@@ -606,7 +614,7 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
     let mut done = HashSet::new();
     for (&sure, calls) in by {
         let enough = ["ios", "android", "web"].iter().all(|p| out.iter().any(|s| label_has(s.platform.as_deref(), p)));
-        // One place per screen, platform and timing is enough.
+        // One place per screen, platform and timing is enough, for its own calls and for those of the layouts around it.
         let mut seen = HashSet::new();
         // One declaration at a time: a hit's platform and timing are then those of this call.
         for &(call, why) in calls {
@@ -633,7 +641,7 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
             });
             for (screen, platform, timing, chain) in own.chain(around) {
                 let render = timing == Timing::Render;
-                if seen.insert((screen, platform.clone(), render)) {
+                if seen.insert((screen, platform.clone(), render, chain.is_empty())) {
                     out.push(Show { screen, platform: platform.clone(), chain: chain.to_vec(), sure, why, render, node: call.node, start: call.start, line: call.line, text: call.text.clone() });
                 }
             }
@@ -746,7 +754,7 @@ impl Copy {
     fn show(&self, file: &str, key: usize, screen: u32, platform: Option<&str>) -> Option<(&Key, &Show)> {
         let k = &self.of(file)?.keys[key];
         let on = |s: &&Show| s.screen == screen && platform.is_none_or(|p| label_has(s.platform.as_deref(), p));
-        k.shows.iter().filter(on).min_by_key(|s| (s.sure, !s.render, s.chain.len())).map(|s| (k, s))
+        k.shows.iter().filter(on).min_by_key(|s| (s.rank(), s.chain.len())).map(|s| (k, s))
     }
 
     /// The way from a screen to the call for one of `keys`, when the screen draws one itself.

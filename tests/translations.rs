@@ -201,6 +201,28 @@ fn a_key_a_layout_asks_for_is_checked_under_it() {
 }
 
 #[test]
+fn a_screen_that_asks_for_a_key_comes_before_one_under_a_layout_that_does() {
+    // The root layout is around every screen, and `+not-found` is the first of them.
+    let layout = "import { t } from '../strings';\nexport default function Root() {\n  return <Bar title={t('contacts')} />;\n}\n";
+    let more = [("app/_layout.tsx", layout), ("app/+not-found.tsx", "export default function Lost() { return <Text>?</Text>; }\n")];
+    let dir = app("own", CONFIG, &TWO, &more);
+    put(&dir, "locales/en.json", r#"{"home":"Welcome","contacts":"People","status":{"open":"Open","done":"Done"}}"#);
+    let v = review(&dir);
+    for platform in ["ios", "android", "web"] {
+        let picks = v["verify"][platform].as_array().unwrap();
+        assert_eq!(picks.len(), 1, "{v}");
+        // The call named is the screen's own, not the layout's.
+        assert_eq!((&picks[0]["screen"]["url"], &picks[0]["copy"][0]["file"]), (&json!("/contacts"), &json!("app/contacts.tsx")), "{v}");
+    }
+    // Only the layout is certain to ask for it: a certain call still comes first.
+    put(&dir, "app/contacts.tsx", "import { t } from '../strings';\nexport default function Page({ x }) {\n  return <Text>{t(`con${x}`)}</Text>;\n}\n");
+    git(&dir, &["commit", "-qm", "may ask", "app/contacts.tsx"]);
+    let v = review(&dir);
+    assert_eq!(v["verify"]["web"][0]["copy"][0]["file"], "app/_layout.tsx", "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_rewritten_dictionary_is_not_matched_key_by_key() {
     let dir = app("many", CONFIG, &TWO, &[]);
     let all: serde_json::Map<String, Value> = (0..60).map(|i| (format!("k{i}"), json!("x"))).collect();
