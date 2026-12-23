@@ -5,6 +5,7 @@
 //! a row: how it runs there, the chain to it and the commits that changed it.
 
 mod commits;
+mod keys;
 pub mod shown;
 mod unchecked;
 mod walk;
@@ -159,7 +160,7 @@ impl<'r> Changes<'r> {
                 if !only(asks) {
                     near.insert(&k.name);
                 } else if !rows.contains_key(k.name.as_str()) {
-                    let line = self.line_of_key(file, &k.name);
+                    let line = std::fs::read_to_string(self.rep.cfg.root.join(file)).ok().and_then(|t| keys::line_of(&t, &k.name));
                     rows.insert(&k.name, Row {
                         node: None,
                         name: k.name.clone(),
@@ -176,18 +177,6 @@ impl<'r> Changes<'r> {
             }
         }
         (rows.into_values().collect(), near.len())
-    }
-
-    /// The changed line that holds a key of a dictionary, when only one can.
-    fn line_of_key(&self, file: &str, key: &str) -> Option<u32> {
-        let text = std::fs::read_to_string(self.rep.cfg.root.join(file)).ok()?;
-        let lines = self.diff.touched.get(file)?.as_ref();
-        // Nested, or flat with the dots in the name.
-        let names = [key, key.rsplit('.').next().unwrap_or(key)].map(|k| format!("\"{k}\""));
-        let is_key = |l: &str| names.iter().any(|n| l.trim_start().strip_prefix(n.as_str()).is_some_and(|r| r.trim_start().starts_with(':')));
-        let mut at = text.lines().zip(1u32..).filter(|(l, n)| lines.is_none_or(|t| t.contains(n)) && is_key(l)).map(|x| x.1);
-        let first = at.next()?;
-        at.next().is_none().then_some(first)
     }
 
     fn sort(&self, rows: &mut [Row]) {
