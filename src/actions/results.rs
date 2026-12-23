@@ -12,6 +12,7 @@
 //! Inferred, not proven: the function writes a key, itself or through functions it calls, and a component reads that key.
 //! A changed component gets no answer, since the edit is often to what it draws.
 
+mod fills;
 pub mod tables;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -295,6 +296,14 @@ impl<'r> Results<'r> {
         stores.into_iter().filter_map(|s| self.uses(s).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (s, k.clone()))).collect()
     }
 
+    /// The actions of the store or slice `n` whose source has one of `words`.
+    fn actions_with(&mut self, n: u32, words: &[&str]) -> Option<Vec<Keys>> {
+        let (def, text) = (self.fd.def(n)?, self.fd.text(self.fd.file(n))?);
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let names = |src: &str| words.iter().any(|w| src.match_indices(w).any(|(i, _)| !src[..i].ends_with(word) && !src[i + w.len()..].starts_with(word)));
+        Some(def.actions().filter(|m| m.spans.iter().any(|&(a, b)| names(&text[a as usize..b as usize]))).map(|m| m.path.clone()).collect())
+    }
+
     /// When `n` is a store or a slice of one: the code that runs its actions whose source has one of `words`, with the
     /// last names of these actions. None when it is neither.
     pub fn runs(&mut self, n: u32, words: &[&str]) -> Option<Vec<(u32, BTreeSet<String>)>> {
@@ -302,11 +311,7 @@ impl<'r> Results<'r> {
         if stores.is_empty() {
             return None;
         }
-        let (def, text) = (self.fd.def(n)?, self.fd.text(self.fd.file(n))?);
-        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-        let names = |src: &str| words.iter().any(|w| src.match_indices(w).any(|(i, _)| !src[..i].ends_with(word) && !src[i + w.len()..].starts_with(word)));
-        let actions: HashSet<String> =
-            def.actions().filter(|m| m.spans.iter().any(|&(a, b)| names(&text[a as usize..b as usize]))).map(|m| m.path.join(".")).collect();
+        let actions: HashSet<String> = self.actions_with(n, words)?.into_iter().map(|p| p.join(".")).collect();
         let mut out: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
         for s in stores {
             for (&d, run) in &self.uses(s).runs {
