@@ -115,14 +115,14 @@ pub struct Ask<'q> {
     pub parts: &'q [String],
 }
 
-struct File<'a, 'b> {
-    nodes: &'b AstNodes<'a>,
-    scoping: &'b Scoping,
-    program: &'b Program<'a>,
+pub(super) struct File<'a, 'b> {
+    pub(super) nodes: &'b AstNodes<'a>,
+    pub(super) scoping: &'b Scoping,
+    pub(super) program: &'b Program<'a>,
     line_starts: &'b [u32],
 }
 
-fn with_file<R>(path: &str, text: &str, f: impl FnOnce(&File) -> R) -> Option<R> {
+pub(super) fn with_file<R>(path: &str, text: &str, f: impl FnOnce(&File) -> R) -> Option<R> {
     let alloc = Allocator::default();
     let st = SourceType::from_path(Path::new(path)).unwrap_or_default();
     let ret = Parser::new(&alloc, text, st).parse();
@@ -177,18 +177,19 @@ enum Top<'a, 'b> {
 
 /// What a creator returns.
 #[derive(Default)]
-struct Read<'a, 'b> {
+pub(super) struct Read<'a, 'b> {
     objects: Vec<&'b ObjectExpression<'a>>,
     parts: Vec<String>,
-    /// The creator's `get` and `api` parameters.
-    get: Vec<SymbolId>,
-    api: Vec<SymbolId>,
+    /// The creator's `set`, `get` and `api` parameters.
+    pub(super) set: Vec<SymbolId>,
+    pub(super) get: Vec<SymbolId>,
+    pub(super) api: Vec<SymbolId>,
 }
 
 /// A function's parameters and its node.
-type Func<'a, 'b> = (&'b FormalParameters<'a>, NodeId);
+pub(super) type Func<'a, 'b> = (&'b FormalParameters<'a>, NodeId);
 
-fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
+pub(super) fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
     match e.get_inner_expression() {
         Expression::ArrowFunctionExpression(a) => Some((&a.params, a.node_id.get())),
         Expression::FunctionExpression(f) => Some((&f.params, f.node_id.get())),
@@ -196,11 +197,11 @@ fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
     }
 }
 
-fn key_of(k: &PropertyKey) -> Option<String> {
+pub(super) fn key_of(k: &PropertyKey) -> Option<String> {
     k.static_name().and_then(|n| n.as_str().map(String::from))
 }
 
-fn identifier(p: &BindingPattern) -> Option<SymbolId> {
+pub(super) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
     match p {
         BindingPattern::BindingIdentifier(id) => Some(id.symbol_id()),
         _ => None,
@@ -235,6 +236,25 @@ impl<'a, 'b> File<'a, 'b> {
             },
             st => st.as_declaration().and_then(of),
         })
+    }
+
+    /// What the store, or store part, of this name is made from.
+    pub(super) fn creator(&self, name: &str) -> Option<Read<'a, 'b>> {
+        Some(match self.top(name)? {
+            Top::Expr(e) => self.creators(e, 0),
+            Top::Func(func) => self.of_function(func, 0),
+        })
+    }
+
+    /// The places that read a name.
+    pub(super) fn refs(&self, sym: SymbolId) -> Vec<NodeId> {
+        self.scoping
+            .get_resolved_reference_ids(sym)
+            .iter()
+            .map(|&r| self.scoping.get_reference(r))
+            .filter(|r| r.is_read() && !r.is_type())
+            .map(|r| r.node_id())
+            .collect()
     }
 
     /// The objects a creator returns: `create((set, get) => ({ ... }))`, through middleware (`persist(creator, options)`),
@@ -292,6 +312,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     fn params(&self, p: &'b FormalParameters<'a>, out: &mut Read<'a, 'b>) {
+        out.set.extend(p.items.first().and_then(|p| identifier(&p.pattern)));
         out.get.extend(p.items.get(1).and_then(|p| identifier(&p.pattern)));
         out.api.extend(p.items.get(2).and_then(|p| identifier(&p.pattern)));
     }
@@ -373,7 +394,7 @@ impl<'a, 'b> File<'a, 'b> {
         }
     }
 
-    fn function_at(&self, id: &IdentifierReference<'a>) -> Option<Func<'a, 'b>> {
+    pub(super) fn function_at(&self, id: &IdentifierReference<'a>) -> Option<Func<'a, 'b>> {
         let sym = self.scoping.get_reference(id.reference_id()).symbol_id()?;
         match self.nodes.kind(self.scoping.symbol_declaration(sym)) {
             AstKind::Function(f) => Some((&f.params, f.node_id.get())),
@@ -383,7 +404,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     /// The top-level declaration a node is in, by its name in the graph.
-    fn decl_of(&self, at: NodeId) -> String {
+    pub(super) fn decl_of(&self, at: NodeId) -> String {
         let mut name = None;
         for a in self.nodes.ancestor_ids(at) {
             match self.nodes.kind(a) {
@@ -414,6 +435,7 @@ impl<'a, 'b> Read<'a, 'b> {
     fn join(&mut self, o: Read<'a, 'b>) {
         self.objects.extend(o.objects);
         self.parts.extend(o.parts);
+        self.set.extend(o.set);
         self.get.extend(o.get);
         self.api.extend(o.api);
     }
@@ -456,14 +478,7 @@ impl<'a, 'b> Follow<'a, 'b, '_> {
     }
 
     fn refs(&self, sym: SymbolId) -> Vec<NodeId> {
-        self.f
-            .scoping
-            .get_resolved_reference_ids(sym)
-            .iter()
-            .map(|&r| self.f.scoping.get_reference(r))
-            .filter(|r| r.is_read() && !r.is_type())
-            .map(|r| r.node_id())
-            .collect()
+        self.f.refs(sym)
     }
 
     fn file(&mut self, ask: &Ask) {
@@ -508,11 +523,7 @@ impl<'a, 'b> Follow<'a, 'b, '_> {
         }
         // `get().add()` in the store itself.
         for part in ask.parts {
-            let read = match self.f.top(part) {
-                Some(Top::Expr(e)) => self.f.creators(e, 0),
-                Some(Top::Func(f)) => self.f.of_function(f, 0),
-                None => continue,
-            };
+            let Some(read) = self.f.creator(part) else { continue };
             for sym in read.get {
                 for r in self.refs(sym) {
                     self.call_result(r, "hands the store's `get` on");

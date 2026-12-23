@@ -85,6 +85,13 @@ waterline prints is named here, so this list cannot fall behind the code.
     must have: `warning`, `no warning`, `size="lg"`), `shown` (`yes`: the call has it, written out; `value_unknown`: it
     is passed, with a value known only when it runs; `unknown`: a spread, a wrapper or a use that is not an element;
     `no`: no screen has it), `file` and `line` of the call (`null` for `no`).
+  - `later` (only when `true`): the screen runs everything it covers only on an event or effect, and is not known to
+    show what that writes. Opening it may show nothing of the change.
+  - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, and no screen of
+    this platform's list shows what they wrote. Inferred. One entry per store: `store` (id), `keys` (written, and read on
+    the screens below), `any_key` (`true` when a write names no key waterline can read), `written_by` (ids of the
+    changes), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first)
+    and `screens_more`
   - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
     screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
     it), `screens_more` (how many more do). Not given for a `broad` row.
@@ -109,6 +116,8 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
   - `copy`, `file_only`: as in the review
   - `passes`: as in the review
+  - `later`: as in the review
+  - `shows_result`: as in the review, with `url` in place of `screen`; the first 10 screens
   - `other_callers`: as in the review, with `url` in place of `screen`: the first 10, and `other_callers_more`
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits)
