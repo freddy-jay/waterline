@@ -472,3 +472,23 @@ fn within_applies_to_the_base_of_a_diff_too() {
     assert_eq!((cycles("features"), cycles("features/cart"), cycles("features/orders")), ((2, 1), (1, 0), (1, 1)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_text_counts_one_thing_in_the_singular() {
+    let dir = shop("plural");
+    let toml = std::fs::read_to_string(dir.join("waterline.toml")).unwrap();
+    put(&dir, "waterline.toml", &toml.replace("orders = [\"cart\"]\n", ""));
+    let text = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let whole = text(&["--architecture"]);
+    assert!(whole.contains("2 features own 5 of 6 source files; 1 unowned\n"), "{whole}");
+    assert!(whole.contains("does not allow: 1 feature pair, 1 file edge (per pair"), "{whole}");
+    assert!(whole.contains("from 1 entry file;"), "{whole}");
+    let one = text(&["--architecture", "--within", "features/orders"]);
+    assert!(one.contains("1 feature owns 1 of 1 source file; 0 unowned\n  orders       1 file\n"), "{one}");
+    assert!(one.contains("does not allow: 0 feature pairs, 0 file edges (per pair"), "{one}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

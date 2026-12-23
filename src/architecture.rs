@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use waterline_core::TYPE_ONLY;
 use serde_json::{Value, json};
 
+use crate::compare::plural;
 use crate::diff;
 use crate::entries::{self, Bypass};
 use crate::report::{self, Report};
@@ -682,9 +683,16 @@ impl Arch {
         if let Some(l) = &self.limit {
             l.text();
         }
-        println!("{} features own {owned} of {} source files; {} unowned", self.shown().count(), self.files, self.unowned.len());
+        let features = self.shown().count();
+        println!(
+            "{} {} {owned} of {}; {} unowned",
+            plural(features, "feature"),
+            if features == 1 { "owns" } else { "own" },
+            plural(self.files, "source file"),
+            self.unowned.len()
+        );
         for (n, c) in self.shown() {
-            println!("  {n:12} {c} files");
+            println!("  {n:12} {}", plural(*c, "file"));
         }
         let name = |i: usize| &self.features[i].0;
         let bad: Vec<&Pair> = self.pairs.iter().filter(|p| !p.allowed).collect();
@@ -693,14 +701,17 @@ impl Arch {
             let new_edges = bad.iter().flat_map(|p| &p.edges).filter(|e| e.new).count();
             let new_cycles = self.cycles.iter().filter(|c| c.new).count();
             println!(
-                "\nNew against {rev}: {new_edges} dependencies the map does not allow, {new_cycles} import cycles \
+                "\nNew against {rev}: {new_edges} {} the map does not allow, {} \
                  (in all: {bad_edges} and {}; --all lists them)",
+                if new_edges == 1 { "dependency" } else { "dependencies" },
+                plural(new_cycles, "import cycle"),
                 self.cycles.len()
             );
         }
         println!(
-            "\nDependencies the map does not allow: {} feature pairs, {bad_edges} file edges (per pair: value / types only)",
-            bad.len()
+            "\nDependencies the map does not allow: {}, {} (per pair: value / types only)",
+            plural(bad.len(), "feature pair"),
+            plural(bad_edges, "file edge")
         );
         for p in &bad {
             let shown: Vec<&Edge> = p.edges.iter().filter(|e| self.listed(all, e.new)).collect();
@@ -762,18 +773,17 @@ impl Arch {
         let u = &self.unused;
         let feat = |o: &Option<usize>| o.map_or("unowned", |o| self.features[o].0.as_str()).to_string();
         println!(
-            "\nUnused (nothing reaches it from {} entry files; candidates to review, not to delete): {} files, {} declarations, \
-             {} re-exports",
-            u.entries,
-            u.files.len(),
-            u.decls.iter().filter(|d| !d.1).count(),
-            u.decls.iter().filter(|d| d.1).count()
+            "\nUnused (nothing reaches it from {}; candidates to review, not to delete): {}, {}, {}",
+            plural(u.entries, "entry file"),
+            plural(u.files.len(), "file"),
+            plural(u.decls.iter().filter(|d| !d.1).count(), "declaration"),
+            plural(u.decls.iter().filter(|d| d.1).count(), "re-export")
         );
         for (f, o, why) in u.files.iter().take(if all { usize::MAX } else { 20 }) {
             println!("  {f}  ({}; {})", feat(o), why.text());
         }
         if !all && u.files.len() > 20 {
-            println!("  (+{} more files; --all lists them)", u.files.len() - 20);
+            println!("  (+{}; --all lists them)", plural(u.files.len() - 20, "more file"));
         }
         // Declarations first, then re-exports (a barrel line nobody imports), which are many and cheap to drop.
         for reexports in [false, true] {
@@ -783,14 +793,15 @@ impl Arch {
                 println!("  {}{}{note}", rep.decl_id(*nd), if reexports { "  (re-export)" } else { "" });
             }
             if !all && list.len() > 20 {
-                let what = if reexports { "re-exports" } else { "declarations" };
-                println!("  (+{} more {what}; --all lists them)", list.len() - 20);
+                let what = if reexports { "more re-export" } else { "more declaration" };
+                println!("  (+{}; --all lists them)", plural(list.len() - 20, what));
             }
         }
         println!(
-            "  Not seen: imports built from strings at runtime; {} unresolved imports. Tests are only searched for names \
-             ({} test files).",
-            u.unresolved, u.tests
+            "  Not seen: imports built from strings at runtime; {}. Tests are only searched for names \
+             ({}).",
+            plural(u.unresolved, "unresolved import"),
+            plural(u.tests, "test file")
         );
         println!("\nUnowned files by directory:");
         let d = dirs(&self.unowned);
@@ -798,7 +809,7 @@ impl Arch {
             println!("  {n:5}  {dir}");
         }
         if !all && d.len() > 10 {
-            println!("  (+{} more directories; --all lists them)", d.len() - 10);
+            println!("  (+{} more {}; --all lists them)", d.len() - 10, if d.len() == 11 { "directory" } else { "directories" });
         }
     }
 
