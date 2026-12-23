@@ -93,6 +93,29 @@ fn the_caller_writes_the_store_and_a_table_is_read() {
 }
 
 #[test]
+fn an_export_shows_no_save() {
+    // It reads a third of the tables or more; a screen that reads a few still shows them.
+    let sql: String = (0..14).map(|i| format!("create table t{i} (id uuid);\n")).collect();
+    let read = |n: usize| (0..n).map(|i| format!("db.from('t{i}').select('*')")).collect::<Vec<_>>().join(", ");
+    let app = |tag: &str, n: usize| {
+        App::new(
+            tag,
+            &[
+                ("supabase/migrations/002.sql", &sql),
+                ("lib/export.ts", &format!("import {{ db }} from './db';\nexport const exportAll = () => Promise.all([{}]);\n", read(n))),
+                ("lib/one.ts", "import { db } from './db';\nexport const saveOne = () => db.from('t0').insert({ id: 1 });\n"),
+                ("app/account.tsx", "import { exportAll } from '../lib/export';\nexport default function Account() { const x = use(exportAll()); return <Text>{x}</Text>; }\n"),
+                ("app/one.tsx", "import { saveOne } from '../lib/one';\nexport default function One() { return <Pressable onPress={() => saveOne()} />; }\n"),
+            ],
+        )
+    };
+    let all = app("export", 14);
+    assert!(shown(&all.pick("lib/one.ts:saveOne")).is_empty());
+    assert!(all.text("lib/one.ts:saveOne").contains("no screen found that shows what it saves"));
+    assert_eq!(shown(&app("few", 3).pick("lib/one.ts:saveOne")), rows(&[("tables", "t0", "/account")]));
+}
+
+#[test]
 fn a_mutation_refreshes_what_it_saved() {
     let show = "import { useQuery } from '@tanstack/react-query';\nexport default function A() { const q = useQuery({ queryKey: ['open', id] }); return <Text>{q.data}</Text>; }\n";
     let other = "import { useQuery } from '@tanstack/react-query';\nexport default function B() { const q = useQuery({ queryKey: ['late'] }); return <Text>{q.data}</Text>; }\n";
