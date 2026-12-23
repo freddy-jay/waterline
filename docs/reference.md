@@ -717,6 +717,25 @@ Here the edges of the range and the empty list are worth a look, and no test run
   Those tests run the change, but not its database call. A package counts when a changed declaration uses it, or one at
   most two steps from it. React, React Native and the router packages are left out: most tests of an app replace them.
 
+  It also lists what only a phone or tablet can show:
+
+  ```text
+    Check on a device
+      gestures (react-native-gesture-handler)  components/TrackRow.tsx:TrackRow
+  ```
+
+  This is read from the packages a changed declaration uses, itself or through a function that wraps one, and from file
+  names such as `Sheet.ios.tsx`. Waterline knows common packages for gestures, the camera, notifications, health data
+  and so on. Name your own, or turn one off with `""`:
+
+  ```toml
+  [tests.device]
+  "@acme/scanner" = "barcode scanner"
+  "expo-sharing" = ""
+  ```
+
+  It does not say what to try. Large text, a small screen and a refused permission are good places to start.
+
 Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole
 flow can show.
 
@@ -1573,7 +1592,7 @@ platforms = ["web", "ios", "android", "native"]
 - `[translations]` names the JSON dictionaries and the functions that read them. See
   [Changed translations](#changed-translations).
 - `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios).
-- `[tests]` names Maestro flows and lists of manual checks. See
+- `[tests]` names Maestro flows, lists of manual checks and [packages to check on a device](#plan-the-tests). See
   [Maestro flows and manual checks](#maestro-flows-and-manual-checks).
 - `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See
   [Playwright specs](#playwright-specs).

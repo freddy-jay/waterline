@@ -301,6 +301,9 @@ With `--compact` the rows have no `chain`.
   declarations that use it: a changed one, or one at most two steps from it), and `mocked` and `unmocked` (the tests that
   run what uses it, by whether they mock it). React, React Native and the router packages are left out. A package mocked
   in a setup file is not seen
+- `device_checks[]`: what of the change only a phone or tablet shows: `feature` (`gestures`, `camera`, `iOS only`),
+  `package` (`null` for code of one platform) and `used_by` (the changed declarations that use it, themselves or through a
+  function that wraps it)
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan

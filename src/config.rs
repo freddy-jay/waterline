@@ -47,7 +47,7 @@ pub struct FileConfig {
     pub playwright: Option<Vec<crate::playwright::Mapping>>,
     /// For `--tests` and `--impact`: tests that lines holding a text require (see `guards`).
     pub guard: Option<Vec<crate::guards::RuleFile>>,
-    /// For `--test-plan`: Maestro flows and lists of manual checks (see `end_to_end`).
+    /// For `--test-plan`: Maestro flows, lists of manual checks and device packages (see `end_to_end`).
     pub tests: Option<crate::end_to_end::Rules>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,

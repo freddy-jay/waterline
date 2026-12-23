@@ -70,9 +70,9 @@ pub fn mocked_in<'r>(rep: &'r Report, node: u32, test: u32) -> BTreeSet<&'r str>
     uses.filter(|u| !is_framework(&u.spec) && mocks(rep, test, u)).map(|u| u.spec.as_str()).collect()
 }
 
-/// The declarations within reach of `node` that use a package. `said`: only what these words of `node` name. `blocked`:
-/// modules a test mocks, which it does not run.
-fn near(rep: &Report, node: u32, said: Option<&HashSet<String>>, blocked: &HashSet<u32>) -> Vec<(u32, PackageUse)> {
+/// The declarations at most `depth` steps from `node` that use a package. `said`: only what these words of `node` name.
+/// `blocked`: modules a test mocks, which it does not run.
+pub fn near(rep: &Report, node: u32, said: Option<&HashSet<String>>, blocked: &HashSet<u32>, depth: u32) -> Vec<(u32, PackageUse)> {
     let g = &rep.built.graph;
     let says = |from: u32, name: &str| from != node || said.is_none_or(|w| w.contains(name));
     let (mut seen, mut queue, mut out) = (HashSet::from([node]), VecDeque::from([(node, 0)]), Vec::new());
@@ -87,7 +87,7 @@ fn near(rep: &Report, node: u32, said: Option<&HashSet<String>>, blocked: &HashS
             }
             // A re-export is no step of its own.
             let next = far + u32::from(!rep.built.reexports.contains(&to));
-            if next <= DEPTH && seen.insert(to) {
+            if next <= depth && seen.insert(to) {
                 queue.push_back((to, next));
             }
         }
@@ -109,7 +109,7 @@ pub fn find(rep: &Report, items: &[Item], said: &[Option<HashSet<String>>]) -> V
             let mut blocked = rep.built.mocks.get(&t).cloned().unwrap_or_default();
             blocked.sort_unstable();
             blocked.dedup();
-            let uses = read.entry(blocked).or_insert_with_key(|b| near(rep, it.node, said.as_ref(), &b.iter().copied().collect()));
+            let uses = read.entry(blocked).or_insert_with_key(|b| near(rep, it.node, said.as_ref(), &b.iter().copied().collect(), DEPTH));
             for (n, u) in uses.iter().filter(|(_, u)| !is_framework(&u.spec)) {
                 let p = out.entry(u.spec.clone()).or_insert_with(|| Package {
                     spec: u.spec.clone(),

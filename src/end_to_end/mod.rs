@@ -7,7 +7,7 @@
 mod maestro;
 mod manual;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -26,6 +26,9 @@ pub struct Rules {
     /// Text files (TSV, CSV, a Markdown table) of manual checks, one per line.
     #[serde(default)]
     pub manual: Vec<String>,
+    /// Packages whose use only a device can show, and what they do (see `test_plan::device`). `""`: not this one.
+    #[serde(default)]
+    pub device: BTreeMap<String, String>,
 }
 
 impl Rules {
@@ -263,7 +266,7 @@ mod tests {
 
     #[test]
     fn paths_stay_in_the_repo() {
-        let r = |p: &str| Rules { maestro: Some(vec![p.into()]), manual: vec![] }.check();
+        let r = |p: &str| Rules { maestro: Some(vec![p.into()]), ..Default::default() }.check();
         assert_eq!(r("./e2e/phone/").unwrap().maestro.unwrap(), ["e2e/phone"]);
         assert!(r("../x").is_err() && r("/x").is_err() && r(" ").is_err());
     }
