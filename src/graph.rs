@@ -3,7 +3,7 @@
 //! A node is one top-level declaration in one file, so the graph knows that `HomeCard` uses `formatWeight` from
 //! `lib/format.ts` and not the other 40 things that file exports.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 
 use anyhow::Result;
@@ -965,15 +965,6 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         let all: Vec<u32> = (0..screens.len()).filter(|&si| adapter.opens(l, &screens[si].url)).map(|si| si as u32).collect();
         crate::routes::most_specific(l, all, |si| screens[si as usize].url.as_str())
     };
-    let mut node_links: Vec<(u32, Vec<u32>)> = Vec::new();
-    for (nd, ls) in links {
-        let mut out: Vec<u32> = ls.iter().flat_map(|l| opened(l)).collect();
-        out.sort_unstable();
-        out.dedup();
-        if !out.is_empty() {
-            node_links.push((nd, out));
-        }
-    }
     // The screens a target opens, when `nd` names it.
     let screens_of = |nd: u32, to: &Target| -> Vec<u32> {
         let links: Vec<&String> = match to {
@@ -1014,6 +1005,17 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             (nd, list)
         })
         .collect();
+    let mut opens: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (nd, ls) in links {
+        opens.entry(nd).or_default().extend(ls.iter().flat_map(|l| opened(l)));
+    }
+    // A `"/"` is a link only where something goes there, so the home screen's links come from the moves too.
+    let home: HashSet<u32> = opened("/").into_iter().collect();
+    for (&nd, list) in &move_edges {
+        opens.entry(nd).or_default().extend(list.iter().flat_map(|e| &e.screens).filter(|s| home.contains(s)));
+    }
+    let node_links: Vec<(u32, Vec<u32>)> =
+        opens.into_iter().filter(|(_, to)| !to.is_empty()).map(|(nd, to)| (nd, to.into_iter().collect())).collect();
     let hub_files = b
         .file_names
         .iter()

@@ -302,9 +302,6 @@ impl Adapter for ReactRouter {
     fn opens(&self, link: &str, url: &str) -> bool {
         let a = segments(link);
         let b = segments(url);
-        if a.is_empty() {
-            return false;
-        }
         for (i, seg) in b.iter().enumerate() {
             if *seg == "*" {
                 return a.len() > i;

@@ -20,7 +20,7 @@ use waterline_core::{TYPE_ONLY, file_platforms, label_has, mask_of_name};
 
 use crate::config::{Config, is_test_file};
 use crate::report::Report;
-use crate::routes::{self, most_specific, segments};
+use crate::routes::{self, most_specific};
 use crate::test_reach::Run;
 
 pub use run::commands;
@@ -158,12 +158,8 @@ fn near(rep: &Report, starts: &[u32]) -> HashSet<u32> {
 /// The screens a literal path opens, as the app's router picks them.
 fn opened(rep: &Report, adapter: &dyn routes::Adapter, path: &str) -> Vec<u32> {
     let g = &rep.built.graph;
-    let home = segments(path).is_empty();
     let all: Vec<u32> = (0..g.screens.len() as u32)
-        .filter(|&s| {
-            let url = &g.screens[s as usize].url;
-            if home { segments(url).is_empty() } else { adapter.opens(path, url) }
-        })
+        .filter(|&s| adapter.opens(path, &g.screens[s as usize].url))
         .collect();
     most_specific(path, all, |s| g.screens[s as usize].url.as_str())
 }

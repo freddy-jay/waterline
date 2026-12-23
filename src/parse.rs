@@ -514,6 +514,15 @@ pub fn cooked(q: &TemplateElement) -> String {
     q.value.cooked.map_or_else(|| q.value.raw.to_string(), js)
 }
 
+impl Literals {
+    /// Notes an href that goes to the home screen. `link_of` reads every other path wherever it is written.
+    fn home(&mut self, pos: u32, href: Option<String>) {
+        if let Some(l) = href.and_then(|s| href_of(&s)).filter(|l| l == "/") {
+            self.links.push((pos, l));
+        }
+    }
+}
+
 impl<'a> Visit<'a> for Literals {
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         if let Some(l) = link_of(&js(it.value)) {
@@ -532,6 +541,18 @@ impl<'a> Visit<'a> for Literals {
             self.links.push((it.span.start, l));
         }
         walk::walk_template_literal(self, it);
+    }
+    fn visit_jsx_attribute(&mut self, it: &JSXAttribute<'a>) {
+        // `<Link href="/">`, `<NavLink to="/">`: elsewhere a `"/"` is most often a separator.
+        if it.is_identifier("href") || it.is_identifier("to") {
+            let s = match &it.value {
+                Some(JSXAttributeValue::StringLiteral(s)) => Some(js(s.value)),
+                Some(JSXAttributeValue::ExpressionContainer(c)) => c.expression.as_expression().and_then(static_string),
+                _ => None,
+            };
+            self.home(it.span.start, s);
+        }
+        walk::walk_jsx_attribute(self, it);
     }
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         if let Some(s) = static_string(&it.source) {
@@ -606,6 +627,10 @@ impl<'a> Visit<'a> for Literals {
             self.mocks.push((spec, mock_names(it.arguments.get(1))));
         }
         if let Expression::Identifier(id) = &it.callee {
+            // A bare call; `graph` adds those of a router (`router.push('/')`) from its moves.
+            if matches!(id.name.as_str(), "navigate" | "redirect" | "permanentRedirect" | "push" | "replace") {
+                self.home(it.span.start, it.arguments.first().and_then(|a| a.as_expression()).and_then(static_string));
+            }
             if id.name == "require" {
                 if let Some(s) = it
                     .arguments
@@ -646,6 +671,12 @@ pub fn link_of(s: &str) -> Option<String> {
         return None;
     }
     Some(p.to_string())
+}
+
+/// The app path an href goes to: `link_of`, and `/` for the home screen. For a string known to be an href: most other
+/// `"/"` strings are separators.
+pub fn href_of(s: &str) -> Option<String> {
+    if s.split(['?', '#']).next() == Some("/") { Some("/".to_string()) } else { link_of(s) }
 }
 
 /// `hub`: the file is shared state, so also note what each function always uses (`Decl::whole`, `Call::whole`).
