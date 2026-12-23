@@ -1,6 +1,8 @@
-//! `--review`: one compact report of a change for a reviewer or an agent. Per changed declaration: how far it
-//! reaches and one chain that shows why. Then a small set of screens (picked greedily) that, opened, cover every
-//! changed declaration.
+//! `--review`: one compact report of a change for a reviewer or an agent. First a small set of screens (picked
+//! greedily) that, opened, cover every changed declaration. Then, per changed declaration, how far it reaches and one
+//! chain that shows why (`reach`).
+
+mod reach;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -741,7 +743,6 @@ impl Report<'_> {
                 .min_by_key(|h| (h.chain.len(), h.screen))
                 .cloned()
         };
-        let drawing_layouts = |r: &Impact| r.layouts.iter().filter(|l| l.tier == Tier::Draws).count();
         let running_layouts = |r: &Impact| r.layouts.len() - drawing_layouts(r);
         let decls_json = |it: &Item| -> Vec<Value> {
             it.members.iter().map(|&n| json!({ "id": self.decl_id(n), "name": self.item_name(n), "line": self.line_of(n) })).collect()
@@ -939,56 +940,10 @@ impl Report<'_> {
             println!("{}", s.text());
         }
         let quiet: Vec<&Changed> = changed.iter().filter(|c| c.note.as_deref() == Some(crate::report::QUIET)).collect();
-        let asked_on = |it: &Item| self.dictionary(copy, it).map_or(0, |d| d.screens());
+        let asked_on = |it: &Item| self.asked_on(copy, it);
         let reaches = |it: &Item| asked_on(it) > 0 || !it.impact.draws.is_empty() || drawing_layouts(&it.impact) > 0 || !it.impact.data.is_empty();
         let reach: Vec<usize> = (0..items.len()).filter(|&i| reaches(&items[i])).collect();
         let none: Vec<&Item> = items.iter().filter(|it| !reaches(it) && it.impact.layouts.is_empty()).collect();
-        if !reach.is_empty() {
-            println!("\n{}", self.b("What could change"));
-        }
-        for &i in &reach {
-            let it = &items[i];
-            let r = &it.impact;
-            let mut what = vec![format!("draws on {} ({} {})", plural(r.draws.len(), "screen"), self.urls(r), if self.urls(r) == 1 { "URL" } else { "URLs" })];
-            let count = |t: Timing| r.draws.iter().filter(|h| h.timing == t).count();
-            if count(Timing::Later) > 0 {
-                what.push(format!("{} of them only on an event or effect", count(Timing::Later)));
-            }
-            if count(Timing::Unknown) > 0 {
-                what.push(format!("{} maybe on an event", count(Timing::Unknown)));
-            }
-            if drawing_layouts(r) > 0 {
-                what.push(plural(drawing_layouts(r), "shared layout"));
-            }
-            if !r.data.is_empty() {
-                what.push(format!("{} get it as data", r.data.len()));
-            }
-            if it.whole_file {
-                println!("  {}  {}{}", self.label(it), self.d("whole file"), self.broad_tag(it));
-            } else if it.members.len() > 1 {
-                let f = self.short(self.file(g.node_file[it.node as usize]));
-                println!("  {f}  {}{}", self.d(&format!("{} declarations", it.members.len())), self.broad_tag(it));
-            } else {
-                println!("  {}  {}{}", self.item_name(it.node), self.d(&self.item_at(it.node)), self.broad_tag(it));
-            }
-            if r.draws.is_empty() && asked_on(it) > 0 {
-                what[0] = format!("not imported by a screen; calls that may ask for its changed keys are on {}", plural(asked_on(it), "screen"));
-            }
-            println!("    {}", what.join(", "));
-            if let Some(d) = self.dictionary(copy, it).filter(|d| d.reason.is_none()) {
-                let mut names: Vec<String> = d.keys.iter().take(8).map(|k| k.name.clone()).collect();
-                if d.keys.len() > 8 {
-                    names.push(format!("+{}", d.keys.len() - 8));
-                }
-                println!("    {}", if names.is_empty() { "no changed text: only its format or order".into() } else { format!("changed keys: {}", names.join(", ")) });
-            }
-            if let Some(h) = why(i) {
-                println!("    why: {}  {}", self.screen_label(h.screen), self.d(&self.hops_text(&h.chain)));
-            }
-            if it.members.len() > 1 && !it.whole_file {
-                println!("    {}", self.d(&format!("declarations: {}", self.member_names(it))));
-            }
-        }
         if verify.iter().any(|(_, picks)| !picks.is_empty()) {
             // Platforms with the same set share a line.
             let mut sets: Vec<(Vec<&str>, &Vec<Pick>)> = Vec::new();
@@ -1059,6 +1014,7 @@ impl Report<'_> {
             }
         }
         copy.open_text(self);
+        self.reach_text(&items, &reach, copy, &why, all);
         if !none.is_empty() || !quiet.is_empty() {
             println!("\n{}", self.b("Reaches no screen"));
             for it in &none {
@@ -1080,6 +1036,11 @@ impl Report<'_> {
         self.text_skipped(skipped);
         extra.text(self, all);
     }
+}
+
+/// How many shared layouts draw it.
+fn drawing_layouts(r: &Impact) -> usize {
+    r.layouts.iter().filter(|l| l.tier == Tier::Draws).count()
 }
 
 /// A store row that no screen covers by drawing it: only its actions changed.
