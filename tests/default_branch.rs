@@ -206,3 +206,30 @@ fn offline_main_is_used_and_the_remote_asked_rarely() {
     assert_eq!(asked(&clone), 2);
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+#[test]
+fn before_the_first_commit_there_is_nothing_to_sum_up() {
+    let top = std::env::temp_dir().join(format!("waterline-default-unborn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    copy_dir(&fixture("broad"), &top);
+    git(&top, &["init", "-q", "-b", "main"]);
+    git(&top, &["add", "-A"]);
+    // A pre-commit hook that runs `--brief` neither fails nor prints, with a configured base too.
+    let config = std::fs::read_to_string(top.join("waterline.toml")).unwrap_or_default();
+    for toml in [config.clone(), format!("base = \"main\"\n{config}")] {
+        std::fs::write(top.join("waterline.toml"), toml).unwrap();
+        let o = waterline(&top, &["--brief"]);
+        assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
+        // A command that was asked for a comparison says why there is none.
+        for args in [&["--review"][..], &["--tests", "--diff"], &["base"]] {
+            assert!(err(&top, args).contains("this repo has no commits yet"), "{args:?}");
+        }
+    }
+    // With a commit but no branch to compare with, `--brief` still says so.
+    git(&top, &["commit", "-qm", "first"]);
+    assert!(out(&top, &["base"]).starts_with("main "));
+    std::fs::write(top.join("waterline.toml"), config).unwrap();
+    git(&top, &["branch", "-m", "work"]);
+    assert!(err(&top, &["--brief"]).contains("no default branch found; pass one: --diff <base>"));
+    std::fs::remove_dir_all(&top).unwrap();
+}

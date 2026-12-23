@@ -30,6 +30,19 @@ pub enum Ask {
     Spaced,
 }
 
+/// The repo has no commit yet, so there is no branch to compare with. Its own type: a summary then has nothing to say,
+/// which is not a failure (a pre-commit hook runs before the first commit too).
+#[derive(Debug)]
+pub struct NoCommits;
+
+impl std::fmt::Display for NoCommits {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("this repo has no commits yet, so there is no branch to compare with")
+    }
+}
+
+impl std::error::Error for NoCommits {}
+
 /// The longest wait for the remote.
 const LIMIT: Duration = Duration::from_secs(4);
 const RETRY: Duration = Duration::from_secs(600);
@@ -41,6 +54,7 @@ pub fn find(root: &Path, config: Option<&Path>, ask: Ask) -> Result<(String, Fro
     if let Some(name) = crate::config::base(root, config)? {
         return match local(root, &name) {
             Some(r) => Ok((r, From::Config)),
+            None if no_commits(root) => Err(NoCommits.into()),
             None => bail!("base = {name:?} in waterline.toml: {}", not_here(&name)),
         };
     }
@@ -61,6 +75,7 @@ pub fn find(root: &Path, config: Option<&Path>, ask: Ask) -> Result<(String, Fro
             None => bail!("the default branch is {name}: {}", not_here(&name)),
         },
         (None, Some(r)) => Ok((r.to_string(), From::Repo)),
+        (None, None) if no_commits(root) => Err(NoCommits.into()),
         (None, None) => bail!("no default branch found; pass one: --diff <base>, or set base = \"<branch>\" in waterline.toml"),
     }
 }
@@ -68,6 +83,11 @@ pub fn find(root: &Path, config: Option<&Path>, ask: Ask) -> Result<(String, Fro
 fn not_here(name: &str) -> String {
     let name = name.strip_prefix("origin/").unwrap_or(name);
     format!("no such branch in this clone; get it with `git fetch origin {name}:refs/remotes/origin/{name}`")
+}
+
+/// Whether no branch, tag or HEAD here names a commit. False when git cannot tell.
+fn no_commits(root: &Path) -> bool {
+    git(root, &["rev-list", "--all", "--max-count=1"]).is_ok_and(|o| o.trim().is_empty())
 }
 
 fn exists(root: &Path, rev: &str) -> bool {
