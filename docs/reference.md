@@ -1270,7 +1270,9 @@ Opens: 4
   (`ROUTES[name]`), links in a list that `map` draws, spread props, and a `let`.
 - A popup shown by state (`<FinishSheet visible={open} />`, or `{kind === 'delete' && <DeleteDialog />}`) is opened
   by the control that calls the setter from `useState` with a value that shows it (`setOpen(true)`,
-  `setKind('delete')`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
+  `setKind('delete')`). The condition can have a name of its own (`const show = open && !busy`), be an early
+  return (`if (open) return <FinishSheet />`), and the setter can be the handler itself (`onSelect={setItem}`). Not
+  followed: `useReducer`, a store, a hook of your own that holds the state, and a ref (`sheet.current.present()`). When a named popup shows its own primitive this way (`FilterMenu` with a button and the
   `ActionSheet` it opens), the control opens the popup, from the screens that draw it. A component that draws
   nothing but a primitive (`FinishConfirm` around an `AlertDialog`) is that popup: showing it opens the popup, and
   its moves leave from it. One that draws a dialog on a wide window and a sheet on a phone is both: showing it opens

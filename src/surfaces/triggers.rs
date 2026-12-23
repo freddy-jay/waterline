@@ -122,6 +122,8 @@ pub struct Triggers {
     /// What each element is passed: (position, element, objects and names).
     passed: Vec<(u32, String, Vec<Held>)>,
     scope: Scope,
+    /// Conditions given a name first: `const show = open && !busy`.
+    conds: HashMap<String, Cond>,
     /// Components shown by state: (component name, its title, condition).
     shows: Vec<(String, Option<String>, Cond)>,
     /// Navigations whose receiver does not look like a router (`parts.push('/')`): a `/` there is a separator.
@@ -411,6 +413,15 @@ fn is_setter(name: &str) -> bool {
     name.strip_prefix("set").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
+/// The element a statement returns: `return <A />`, or a block that ends so.
+fn returned_element(st: &Statement, titles: &Titles) -> Option<(String, Option<String>)> {
+    match st {
+        Statement::ReturnStatement(r) => jsx_name(r.argument.as_ref()?, titles),
+        Statement::BlockStatement(b) => returned_element(b.body.last()?, titles),
+        _ => None,
+    }
+}
+
 impl Triggers {
     pub fn new(titles: Rc<Titles>) -> Triggers {
         Triggers { titles, ..Default::default() }
@@ -499,6 +510,29 @@ impl Triggers {
         out
     }
 
+    /// The components that a value given to a setter shows.
+    fn shown_by(&self, setter: &str, v: &Value) -> Vec<(&'static str, Target)> {
+        let shows = self.shows.iter().filter(|(_, _, c)| {
+            let mut c = c;
+            // `const show = open && !busy`: what it is made of, a few names deep.
+            for _ in 0..4 {
+                let (var, want) = match c {
+                    Cond::Var(var) => (var, None),
+                    Cond::Eq(var, lit) => (var, Some(lit)),
+                };
+                if self.states.get(var).is_some_and(|s| s == setter) {
+                    return want.is_none_or(|lit| *v == Value::Lit(lit.clone()));
+                }
+                match (want, self.conds.get(var)) {
+                    (None, Some(of)) => c = of,
+                    _ => return false,
+                }
+            }
+            false
+        });
+        shows.map(|(name, title, _)| ("opens", Target::Component(name.clone(), title.clone()))).collect()
+    }
+
     fn hold(&mut self, at: u32, fields: Vec<(String, &Expression)>) {
         for (name, e) in fields {
             let to = paths_of(e);
@@ -564,20 +598,10 @@ impl Triggers {
                 let to = match a {
                     Act::Nav(via, to) => self.arrive(at, to).into_iter().map(|to| (via, to)).collect(),
                     Act::Call(c, t) => vec![("opens", Target::Call(c, t))],
+                    // `onSelect={setItem}`: the setter itself is the handler, and gets a value.
+                    Act::Fn(name) if self.states.values().any(|s| *s == name) => self.shown_by(&name, &Value::On),
                     Act::Fn(name) => vec![("push", Target::Made(name))],
-                    Act::Set(setter, v) if v != Value::Off => self
-                        .shows
-                        .iter()
-                        .filter(|(_, _, c)| {
-                            let (var, want) = match c {
-                                Cond::Var(var) => (var, None),
-                                Cond::Eq(var, lit) => (var, Some(lit)),
-                            };
-                            self.states.get(var) == Some(&setter)
-                                && want.is_none_or(|lit| v == Value::Lit(lit.clone()))
-                        })
-                        .map(|(name, title, _)| ("opens", Target::Component(name.clone(), title.clone())))
-                        .collect(),
+                    Act::Set(setter, v) if v != Value::Off => self.shown_by(&setter, &v),
                     Act::Set(..) => vec![],
                 };
                 for (via, to) in to {
@@ -689,6 +713,9 @@ impl<'a> Visit<'a> for Triggers {
             }
         }
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) {
+            if let Some(c) = cond_of(init) {
+                self.conds.insert(id.name.to_string(), c);
+            }
             let held = items::held(init);
             if !held.is_empty() {
                 self.consts.insert(self.scope.key(it.span.start, &id.name), held);
@@ -769,6 +796,14 @@ impl<'a> Visit<'a> for Triggers {
             self.shows.push((name, title, c));
         }
         walk::walk_logical_expression(self, it);
+    }
+
+    /// `if (open) return <FinishSheet />;`
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        if let (Some((name, title)), Some(c)) = (returned_element(&it.consequent, &self.titles), cond_of(&it.test)) {
+            self.shows.push((name, title, c));
+        }
+        walk::walk_if_statement(self, it);
     }
 
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
