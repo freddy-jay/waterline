@@ -951,7 +951,8 @@ With no `[system]` in `waterline.toml`, `--impact` finds the server code by its 
 
 Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
-with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`.
+with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`. An SQL test runs in the database, so it is
+listed for a change to the database only, not for a change to an endpoint that a function it calls sends a request to.
 
 A shared layout has no URL, so it is not an entry point, but a break in it shows on every screen it wraps. The layouts a
 change reaches are listed under `layouts:`, apart from the screens that reach the change themselves, each with the

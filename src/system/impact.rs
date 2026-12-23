@@ -367,12 +367,15 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     unknown.sort();
     unknown.dedup();
 
-    // Tests. SQL tests reach the change as entry points do. A code test is walked forward from its own code, without
+    // Tests. SQL tests reach a change to the database as entry points do. They run in the database, so they do not run
+    // changed code, even when a function they call sends a request to an endpoint. A code test is walked forward from its own code, without
     // the modules it mocks (`vi.mock`, as `--tests` classifies them): a test that reaches the change only through a
     // mock never runs it, so it is listed apart and left out of the run. A dynamic `import()` (a mock factory's
     // `await import('pkg')`) loads a whole module for other code to use: a way over one is inferred, never confirmed.
     let mut by_file: BTreeMap<u32, TestHit> = BTreeMap::new();
-    for n in rep.built.system.iter().flat_map(|s| s.sql_tests.iter().copied()) {
+    let in_database = |n: &u32| rep.built.system.as_ref().is_some_and(|s| s.info.contains_key(n) || s.sql_tests.contains(n));
+    let runs_sql = starts.iter().any(in_database);
+    for n in rep.built.system.iter().filter(|_| runs_sql).flat_map(|s| s.sql_tests.iter().copied()) {
         if let Some((sure, chain)) = sure_of(rep, &[n], [(&strict, Sure::Confirmed), (&any, Sure::Inferred), (&shared, Sure::Shared), (&any, Sure::Inferred)]) {
             let f = rep.built.graph.node_file[n as usize];
             let better = by_file.get(&f).is_none_or(|h| (sure, chain.len()) < (h.sure, h.chain.len()));

@@ -393,3 +393,24 @@ fn a_call_through_a_function_in_a_hub_is_confirmed() {
     assert!(depends(&v).contains(&"wipe() confirmed".to_string()), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_database_test_does_not_run_the_code_of_an_endpoint() {
+    let dir = std::env::temp_dir().join(format!("waterline-system-sqltest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&fixture("system"), &dir);
+    std::fs::write(
+        dir.join("supabase/migrations/20260104000000_remind.sql"),
+        "create function public.remind() returns void language plpgsql as $$\nbegin\n  perform net.http_post(url := 'https://api.example.com/functions/v1/push', body := '{}'::jsonb);\nend $$;\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("supabase/tests/push.sql"), "begin;\nselect public.remind();\nrollback;\n").unwrap();
+    // It runs the function, which sends a request to the push endpoint.
+    let (v, _) = run_in(&dir, &["--impact", "db:remind"]);
+    assert!(tests(&v).iter().any(|t| t.starts_with("supabase/tests/push.sql")), "{v}");
+    // The endpoint's code runs somewhere else: a change to it is not what the test checks.
+    let (v, _) = run_in(&dir, &["--impact", "supabase/functions/push/index.ts"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!v["could_break"].as_array().unwrap().is_empty(), "{v}");
+    assert!(!tests(&v).iter().any(|t| t.contains(".sql")), "{v}");
+}
