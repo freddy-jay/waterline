@@ -503,9 +503,9 @@ fn review_tells_a_moved_function_from_its_reexport() {
 
     let t = text_in(&dir, &["--review", "lib/greeting.ts:greet", "lib/words.ts:greet"]);
     assert!(t.contains("/  covers greeting.ts:greet, words.ts:greet\n"), "{t}");
-    // In a diff the re-export is no change of its own.
+    // In a diff neither is a change of its own.
     let t = text_in(&dir, &["--review", "--diff", "HEAD"]);
-    assert!(t.contains("/  covers greet\n") && t.contains("words.ts:1  greet  from lib/greeting.ts"), "{t}");
+    assert!(!t.contains("covers") && t.contains("greeting.ts:1  greet  from lib/words.ts") && t.contains("words.ts:1  greet  from lib/greeting.ts"), "{t}");
     // One of them alone keeps the plain name.
     let t = text_in(&dir, &["--review", "lib/greeting.ts:greet"]);
     assert!(t.contains("/  covers greet\n"), "{t}");

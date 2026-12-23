@@ -1029,7 +1029,7 @@ impl Report<'_> {
             }
         }
         copy.open_text(self);
-        self.reach_text(&items, &reach, copy, &why, all);
+        self.reach_text(&items, &reach, copy, &why, &extra.same.moved, all);
         if !none.is_empty() || !quiet.is_empty() {
             println!("\n{}", self.b("Reaches no screen"));
             for it in &none {

@@ -60,7 +60,7 @@ pub struct Side<'a> {
     pub set: usize,
     pub place: Place<'a>,
     pub touched: &'a BTreeSet<&'a String>,
-    pub kept: &'a BTreeSet<String>,
+    pub kept: &'a BTreeSet<&'a String>,
 }
 
 /// The files read so far, by set: each is read once however many pairs ask for it.

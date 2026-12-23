@@ -37,7 +37,8 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `graph`
 - `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
   `imports, comments, types, local names or removed declarations only`, `adds members that no unchanged code reads: size.huge`, or
-  `re-exports only`, or `new file`, which lists every declaration in it but not what it only re-exports)
+  `re-exports only`, `moved code only`, or `new file`, which lists every declaration in it but not what it only
+  re-exports or what moved there word for word)
 - `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
 - `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier
 - `data[]`, `types[]`: screens that get the change only as shared state, or only as types
@@ -140,6 +141,14 @@ With a diff, impact and `--review` answers (`--compact` too) get a `reexports` k
 declaration (`export { x } from`, `export * from`) that is the same as before, or gives it a new name to import. These
 are in no `changed` declarations and no counts. Each has `file`, `line`, `name` and `from[]`: the files that declare it,
 or the package.
+
+## Moved code
+
+With a diff, the same answers get a `moved` key when a declaration came from another file. Each has `file`, `line`,
+`name`, `from[]` (the files it was in) and `change`: `null` when it is the same code, which is then in no `changed`
+declarations and no counts. Else it is a change: `edited`, `reads` (it names something that is not the same in its new
+file; `reads[]` lists the names), `replaces` (a file that imports it used another declaration of that name before) or
+`directive` (only one of the two files has one such as `'use client'`).
 
 ## Changed store actions
 
@@ -575,7 +584,8 @@ With sets picked:
 
 - `base`: what each worktree is diffed against.
 - `sets`: each `name`, `source` (`worktree`, `pr` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
-  declarations the set changes, and declarations it deletes, renames or moves away), `screens` (how many draw the
+  declarations the set changes, and declarations it deletes, renames or moves away), `same` (ids that are no change of
+  their own: code moved word for word, by its old and its new place, and re-exports of the same code), `screens` (how many draw the
   change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms` (build time when it was built),
   `cached` (`true` when the summary came from the cache and no graph was built in this run). `pr`: for a pull request,
   its `number`, `url` and `draft` (both `null` when it was named, not listed); else `null`. `outside_files`: with
