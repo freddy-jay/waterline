@@ -29,6 +29,7 @@ mod passed;
 mod plan;
 mod playwright;
 mod props;
+mod query_cache;
 mod reads_source;
 mod refresh;
 mod report;
@@ -49,6 +50,7 @@ mod test_setup;
 mod test_reach;
 mod texts;
 mod translations;
+mod values;
 mod whole;
 
 use std::io::IsTerminal;

@@ -960,6 +960,21 @@ Opening a screen shows what it reads. What it saves needs the action that saves 
 its policies for that kind of save; a read runs neither, so a screen that only reads `orders` is not listed for what a
 trigger on `orders` changes. A query kept in a variable (`const q = db.from('orders')`) counts as both.
 
+A save also changes what other screens show, through the query cache. For a change that refreshes queries, itself or in
+functions it calls, `--impact` names the screens that read them:
+
+```text
+What it refreshes in the query cache (inferred)
+  ['orders']  in lib/save.ts:12
+    shown on /orders, /account
+```
+
+This covers React Query (`invalidateQueries`, `refetchQueries`, `resetQueries`, `removeQueries`, `setQueryData`,
+`setQueriesData`) and SWR (`mutate`). Keys are followed through constants, key factories, `queryOptions`, loops over a
+list and helpers of your own, and matched as the library does: `['orders']` refreshes `['orders', id]` too. A screen
+with `(if the key matches)` reads a key that is only known when the app runs. A refresh that picks its queries with a
+`predicate`, and a query whose key could not be read, are listed as unknown.
+
 Entry points are the app's screens plus what `[system]` adds: endpoints, webhooks and workers (files that match
 `[[system.entry]]`), and the jobs that the migrations schedule with `cron.schedule`. Code tests are always in the graph
 with `--impact`, as with `--tests`, beside the SQL tests in `sql_tests`. An SQL test runs in the database, so it is

@@ -339,6 +339,11 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
   every screen it wraps: `file`, `sure` (`confirmed`, `inferred`, `through shared state`, `types only`), `platform` (as
   on a screen hit), `screens` (URLs of the screens it wraps on that platform) and `wraps` (how many), `who`, `roles`,
   `check` (one wrapped screen to open, or `null`), `chain` (layout first, change last)
+- `refreshes`: the queries the change refreshes in the query cache (React Query, SWR), itself or in functions it calls:
+  - `keys[]`: `key` (as text, `*` for a part the source does not tell; `null`: every query), `calls` (how many calls away
+    from the change), `by[]` (`id`, `line`: where it is refreshed), `screens[]` (`screen`, `reader`: the id of the
+    declaration that reads it there, `key_known`: `false` when the two keys may differ), `screens_more` (`0`)
+  - `unread[]`: ids of declarations with a query whose key could not be read, which may show it too; `unread_more` (`0`)
 - `through_shared_state[]`, `types_only[]`: the same rows as `could_break`, for entry points reached only through a
   `hubs` file or only through types
 - `verify`: `test_files` (code and SQL tests in the graph), `tests[]` (`file`, `sure`: also
@@ -364,6 +369,8 @@ that is left out is a number under the same key, so `0` always means none and a 
 - `could_break[]`: `target` (what `waterline --impact` takes to ask about it: a screen's route file, or `entry:NAME`),
   `kind`, `name`, `sure`, `does`, `roles`, `who`, `check`. For a screen `who` and `check` are `null`: open its `name`.
 - `layouts[]`: as in the full answer, without `screens` and `chain`
+- `refreshes`: as above, with at most 10 `screens` (`url`, `reader`, `key_known`) per key and 10 `unread`; `screens_more`
+  and `unread_more` count the rest
 - `through_shared_state`, `types_only`: counts of entry points
 - `verify`: `test_files` (a count, as above), `tests[]` (`file`, `sure`: not those through shared state),
   `tests_through_shared_state` and `mocked` (counts), `guards` (as in [`--tests`](#tests---tests)), `playwright` (a count
