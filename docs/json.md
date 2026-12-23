@@ -393,7 +393,8 @@ With `--compact` the `reached` rows have no `chain`.
 
 - `screens[]`: a screen plus `shown[]`: what it says, then what each popup it can show says
 - `surface` (with `--surface`): one entry of `shown[]`
-- An entry of `shown[]`: `id` (`screen:<url>` or a surface id), `count`, `texts[]`
+- An entry of `shown[]`: `id` (`screen:<url>` or a surface id), `count` (of `texts`), `texts[]`, `aside[]` (texts in code that only
+  runs behind it, such as a store or an effect, not known to show there; same fields)
 - `texts[]`: `key` (null for text in the code; with `*` for each part made at run time), `text` (in the first dictionary
   that has the key, or as written with `{…}` for each value; null when not known), `values` (dictionary file to its
   text), `read` (false when the key is made at run time), `why` (null, or why the match is not certain or has no text),

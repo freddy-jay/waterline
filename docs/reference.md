@@ -1204,9 +1204,14 @@ text come from the functions and dictionaries of [`[translations]`](#changed-tra
   component that translates a prop (`t(props.tx)`) is one too: the keys its callers write are listed at the callers.
 - A text belongs to the popup it is written inside: the arguments of `Alert.alert`, the children of `<Modal>`, the props
   given to `<FinishSheet title="Done?">`. A component that both the screen and a popup draw is listed under both.
+- Code that only runs behind the screen can put words anywhere: on a notification, on another screen, or nowhere. The
+  texts of an effect, of a store (a constant that a call makes in a [`hubs`](#config) file, or Zustand's `create`) and of
+  a sync that a helper starts are therefore counted in one line and not listed. Add `--all` to list them. What a tap
+  runs or asks (`onPress={() => remove()}`, `if (await askToRemove())`) is listed with the screen.
 - The command shows one language: the `locale` file of `[surfaces]`, else English, else the first dictionary. `--json`
   has the text in each. Plural forms are joined with ` | `.
-- Not listed: the texts of the layouts around the screen, words the server sends, and plain strings a function passes on
+- Not listed: the texts of the layouts around the screen, words the server sends, keys that the translation function
+  itself names, and plain strings a function passes on
   (`setError('Too short')`).
 
 ### Journeys

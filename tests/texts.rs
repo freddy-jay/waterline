@@ -121,3 +121,77 @@ fn without_translations_the_text_in_the_code_is_listed() {
     assert!(text.starts_with("/  2 texts\n") && text.contains("[translations]"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What `--texts` says as text.
+fn printed(dir: &PathBuf, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(dir).args(args).output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The screen's own, and those aside: `key or text file:line`.
+fn both(dir: &PathBuf, url: &str) -> (Vec<String>, Vec<String>) {
+    let (v, _) = run_in(dir, &["--screen", url, "--texts"]);
+    let of = |key: &str| -> Vec<String> {
+        let list = v["screens"][0]["shown"][0][key].as_array().unwrap();
+        list.iter().map(|t| format!("{} {}:{}", t["key"].as_str().or(t["text"].as_str()).unwrap(), t["file"].as_str().unwrap(), t["line"])).collect()
+    };
+    (of("texts"), of("aside"))
+}
+
+#[test]
+fn words_of_code_that_only_runs_behind_a_screen_are_aside() {
+    let dir = app(
+        "aside",
+        &format!("hubs = [\"store/\"]\n{CONFIG}"),
+        &[
+            (
+                "app/index.tsx",
+                "import { useEffect } from 'react';\nimport { t } from '../strings';\nimport { useCart } from '../store/cart';\nimport { label as nameOf } from '../lib/label';\nimport { load } from '../lib/load';\nimport { remind } from '../lib/remind';\nimport { empty } from '../lib/empty';\nexport default function Home() {\n  const n = useCart((s) => s.count);\n  const data = load();\n  useEffect(() => { remind(); }, []);\n  return <Button title={t('title')} onPress={() => empty()}><Text>{nameOf(n)}</Text></Button>;\n}\n",
+            ),
+            // A value, read under another name.
+            ("lib/label.ts", "export const label = (n) => ({ label: n ? 'Full' : 'Empty' }).label;\n"),
+            // Its value is read, and what it starts on the way is not.
+            ("lib/load.ts", "import { sync } from './sync';\nexport function load() {\n  void sync();\n  return fetchAll();\n}\n"),
+            ("lib/sync.ts", "export async function sync() {\n  notify({ title: 'Synced', onPress: open });\n}\n"),
+            ("lib/remind.ts", "export function remind() {\n  schedule({ title: 'Come back' });\n}\n"),
+            // What a tap asks, also through a helper that waits for the answer.
+            ("lib/empty.ts", "import { ask } from './ask';\nimport { sync } from './sync';\nexport async function empty() {\n  if (!(await ask())) return;\n  sync();\n}\n"),
+            ("lib/ask.ts", "export function ask() {\n  return choose({ title: 'Empty the cart?' });\n}\n"),
+            ("store/cart.ts", "import { create } from 'kit';\nimport { undoable } from './undo';\nexport const useCart = create((set) => ({\n  count: 0,\n  add: () => undoable({ title: 'Add to cart' }, () => set({ count: 1 })),\n}));\n"),
+            ("store/undo.ts", "export function undoable(o, run) {\n  return keep({ title: 'Undo' }, run);\n}\n"),
+        ],
+    );
+    let (mut shown, mut aside) = both(&dir, "/");
+    shown.sort();
+    aside.sort();
+    assert_eq!(shown, ["Empty lib/label.ts:1", "Empty the cart? lib/ask.ts:2", "Full lib/label.ts:1", "title app/index.tsx:12"]);
+    assert_eq!(aside, ["Add to cart store/cart.ts:5", "Come back lib/remind.ts:2", "Synced lib/sync.ts:2", "Undo store/undo.ts:2"]);
+
+    let short = printed(&dir, &["--screen", "/", "--texts"]);
+    assert!(short.starts_with("/  4 texts\n") && short.contains("4 more texts") && short.contains("--all lists them") && !short.contains("Synced"), "{short}");
+    let all = printed(&dir, &["--screen", "/", "--texts", "--all"]);
+    assert!(all.contains("\"Synced\"") && !all.contains("--all"), "{all}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn keys_a_translator_treats_apart_are_on_no_screen() {
+    let dir = app(
+        "translator",
+        CONFIG,
+        &[
+            ("strings.ts", "import en from './locales/en.json';\nexport const t = (k, o) => (o?.formal ? formal(k) : en[k]);\nconst FORMAL = new Set(['export.open', 'export.csv']);\nfunction formal(k) { return FORMAL.has(k) ? en[k] : k; }\n"),
+            ("app/index.tsx", "import { t } from '../strings';\nconst role = { title: 'cardTitle', caption: 'caption' };\nexport default function Home() {\n  return <Text style={role}>{t('title')}</Text>;\n}\n"),
+        ],
+    );
+    assert_eq!(both(&dir, "/"), (vec!["title app/index.tsx:4".to_string()], vec![]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_glob_that_matches_no_dictionary_says_so() {
+    let dir = app("glob", "[translations]\ndictionaries = [\"lang/*.json\"]\nfunctions = [\"t\"]\n", &[("app/index.tsx", "import { t } from '../strings';\nexport default function Home() {\n  return <Text>{t('title')}</Text>;\n}\n")]);
+    let text = printed(&dir, &["--screen", "/", "--texts"]);
+    assert!(text.contains("match no file") && !text.contains("Name the dictionaries"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
