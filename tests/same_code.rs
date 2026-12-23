@@ -63,7 +63,7 @@ fn a_comment_reaches_no_screen() {
     let text = review(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!text.contains("What to check") && !text.contains("/cart "), "{text}");
-    assert!(text.contains("cart.tsx  imports, comments or removed declarations only"), "{text}");
+    assert!(text.contains("cart.tsx  imports, comments, types, local names or removed declarations only"), "{text}");
 }
 
 #[test]

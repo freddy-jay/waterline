@@ -36,7 +36,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 
 - `graph`
 - `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
-  `imports, comments or removed declarations only`, `adds members that no unchanged code reads: size.huge`, or
+  `imports, comments, types, local names or removed declarations only`, `adds members that no unchanged code reads: size.huge`, or
   `re-exports only`, or `new file`, which lists every declaration in it but not what it only re-exports)
 - `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
 - `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier
