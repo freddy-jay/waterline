@@ -155,7 +155,9 @@ counts files that are binary or empty, or only renamed or given another mode. Wi
 apart, as they have their own section. New untracked files count only when they are code, asset or SQL files under the
 source directories.
 
-An edit to comments or spacing alone, or a declaration moved within its file, reaches no screen. Neither does a member
+An edit after which the same code runs reaches no screen: to comments, spacing, brackets, type annotations or the names of
+local variables and parameters, or a declaration moved within its file. A type check covers a changed annotation. A
+changed `type` or `interface` is still reported, under the code that uses it as a type. No screen is named either for a member
 added to a shared `const` object while no unchanged code reads it: when `{ small: 12 }` gets `huge: 40`, a screen that
 reads only `size.small` shows nothing new, and the file is listed with `adds members that no unchanged code reads:
 size.huge`. If the object is spread, passed on whole or read by a computed key, every reader counts. `--test-plan` still

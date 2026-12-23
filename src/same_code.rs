@@ -1,18 +1,19 @@
-//! Declarations a diff touches without changing their code: only comments, spacing or their place in the file differ
-//! from the base version. Their lines are left out of the diff, so they reach nothing. On the way, a `const` object
+//! Declarations a diff touches without changing what runs: only comments, spacing, brackets, type annotations, the names
+//! of locals or their place in the file differ from the base version (`plain`). Their lines are left out of the diff, so they reach nothing. On the way, a `const` object
 //! that only gained members is noted for `members`, which finds out whether anything reads them. In a declaration whose
 //! code did change, the lines that hold only comments are left out (`comment_lines`).
 //!
 //! Both versions are parsed and compared as syntax trees, so `//` inside a string or a changed space inside a text is
 //! still a change.
 
+mod plain;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_ast_visit::VisitMut;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{ContentEq, GetSpan, SourceType};
 use rayon::prelude::*;
 
@@ -108,13 +109,15 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
     let alloc = Allocator::default();
     let source = SourceType::from_path(Path::new(file)).unwrap_or_default();
     let read = |text| {
-        let ret = Parser::new(&alloc, text, source).parse();
+        // `(a)` is `a`.
+        let options = ParseOptions { preserve_parens: false, ..ParseOptions::default() };
+        let ret = Parser::new(&alloc, text, source).with_options(options).parse();
         // A tree with an error in it may miss code.
         if ret.fatal_error || ret.diagnostics.errors().next().is_some() {
             return None;
         }
         let mut program = ret.program;
-        JsxSpace { alloc: &alloc }.visit_program(&mut program);
+        plain::write(&alloc, &mut program);
         Some(program)
     };
     let (Some(base), Some(program)) = (read(was), read(now)) else { return Vec::new() };
@@ -159,38 +162,6 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
     gained
 }
 
-/// Writes JSX children as React reads them: no `{/* comment */}`, and no line breaks or indentation around a text.
-struct JsxSpace<'a> {
-    alloc: &'a Allocator,
-}
-
-impl<'a> VisitMut<'a> for JsxSpace<'a> {
-    fn visit_jsx_children(&mut self, it: &mut oxc_allocator::Vec<'a, JSXChild<'a>>) {
-        it.retain_mut(|c| match c {
-            JSXChild::ExpressionContainer(e) => !matches!(e.expression, JSXExpression::EmptyExpression(_)),
-            JSXChild::Text(t) if t.value.contains('\n') => {
-                let last = t.value.split('\n').count() - 1;
-                let kept: Vec<&str> = t
-                    .value
-                    .as_str()
-                    .split('\n')
-                    .enumerate()
-                    .map(|(i, l)| {
-                        let space = [' ', '\t', '\r'];
-                        let l = if i > 0 { l.trim_start_matches(space) } else { l };
-                        if i < last { l.trim_end_matches(space) } else { l }
-                    })
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                t.value = Str::from_str_in(&kept.join(" "), &self.alloc);
-                !t.value.is_empty()
-            }
-            _ => true,
-        });
-        oxc_ast_visit::walk_mut::walk_jsx_children(self, it);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +193,52 @@ mod tests {
         assert!(!is_same("const a = <A>x y</A>", "const a = <A>x  y</A>"));
         assert!(!is_same("const a = <A><B /><C /></A>", "const a = <A><B /> <C /></A>"));
         assert!(!is_same("const a = <A>x // y</A>", "const a = <A>x // z</A>"));
+    }
+
+    #[test]
+    fn types_and_local_names_are_no_change() {
+        let was = "export function price(n) {\n  const s = n.toFixed(2)\n  return { s, t: '$' + s }\n}";
+        assert!(is_same(was, "export function price(n: number): Price {\n  const s: string = n.toFixed(2)\n  return { s, t: '$' + s }\n}"));
+        assert!(is_same(was, "export function price(amount) {\n  const text = amount.toFixed(2)\n  return { s: text, t: '$' + text }\n}"));
+        assert!(is_same("const A = ({ n }: Props) => <B>{n}</B>", "const A = ({ n: count }: CardProps) => <B>{count}</B>"));
+        assert!(is_same("const f = (a, ...b) => { for (const c of b) a(c) }", "const f = (x, ...y: Z[]) => { for (const z of y) x(z) }"));
+        // Another declaration's locals don't shift the numbers.
+        assert_eq!(left("const a = (x) => x\nconst b = (y) => y", "const a = (x, z) => x + z\nconst b = (q) => q").0, [1]);
+    }
+
+    #[test]
+    fn a_name_that_means_something_else_is_a_change() {
+        for (was, now) in [
+            // A key, a prop, a top-level name, a global, another local.
+            ("const f = (s) => ({ s })", "const f = (t) => ({ t })"),
+            ("const A = ({ n }) => <B>{n}</B>", "const A = ({ m }) => <B>{m}</B>"),
+            ("const A = (n) => <B n={n} />", "const A = (n) => <B m={n} />"),
+            ("const f = () => one", "const f = () => two"),
+            ("const f = (one) => one", "const f = (two) => one"),
+            ("const f = (a, b) => a - b", "const f = (a, b) => b - a"),
+            ("const f = (a, b) => a - b", "const f = (b, a) => a - b"),
+            ("const f = (o) => { let a; ({ a } = o); return a }", "const f = (o) => { let b; ({ b } = o); return b }"),
+            ("const f = (a) => eval('a')", "const f = (b) => eval('a')"),
+            ("const f = (a) => { { const a = 1; g(a) } }", "const f = (a) => { { const b = 1; g(a) } }"),
+        ] {
+            assert!(!is_same(was, now), "{now}");
+        }
+    }
+
+    #[test]
+    fn a_type_of_its_own_a_class_and_brackets_that_count() {
+        for (was, now) in [
+            ("type F = (n: number) => void", "type F = (n: string) => void"),
+            ("interface P { f(n: number): void }", "interface P { f(n: string): void }"),
+            ("class A { constructor(private b: B) {} }", "class A { constructor(private b: C) {} }"),
+            ("const a = { b: 1 }", "const a = { b: 1 } as const"),
+            ("const a = b - (c - d)", "const a = b - c - d"),
+            ("const a = (b?.c).d", "const a = b?.c.d"),
+            ("function f(a) { return a }", "const f = (a) => { return a }"),
+        ] {
+            assert!(!is_same(was, now), "{now}");
+        }
+        assert!(is_same("const A = () => (\n  <B />\n)", "const A = () => <B />"));
     }
 
     #[test]
