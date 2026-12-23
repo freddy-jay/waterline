@@ -1,4 +1,4 @@
-//! Playwright spec files: which files they are, and the URLs they open with a literal `goto`.
+//! Playwright spec files: which files they are, and the URLs they open with a `goto` written in place.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -24,6 +24,31 @@ const OTHERS: [&str; 6] = ["from 'vitest'", "from \"vitest\"", "from '@jest/glob
 const CONFIGS: [&str; 6] = ["ts", "js", "mts", "mjs", "cts", "cjs"];
 const CODE: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "mts"];
 
+/// Stands for a part of a URL that is only known when the spec runs. It takes the place of `[id]`, not of a sibling's
+/// name (`/post/new`), as in a Maestro link.
+const HOLE: &str = "~";
+
+/// The URL of a template literal, `/post/${id}` as `/post/~`. None when a value is only a part of a segment
+/// (`/session${query}`): which route that opens is not known. A leading `${baseURL}` is the app's own address.
+fn template_url(t: &TemplateLiteral) -> Option<String> {
+    let mut out = String::new();
+    for (i, q) in t.quasis.iter().enumerate() {
+        out += q.value.cooked.as_ref()?.as_str()?;
+        let Some(e) = t.expressions.get(i) else { continue };
+        let name = match e.get_inner_expression() {
+            Expression::Identifier(i) => i.name.as_str(),
+            Expression::StaticMemberExpression(m) => m.property.name.as_str(),
+            _ => "",
+        };
+        let base = ["url", "base", "origin", "host"].iter().any(|w| name.to_lowercase().contains(w));
+        if !(i == 0 && out.is_empty() && base) {
+            out += HOLE;
+        }
+    }
+    let whole = |s: &str| s == HOLE || !s.contains(HOLE);
+    app_path(&out)?.split('/').all(whole).then_some(out)
+}
+
 /// The path a `goto` opens in the app: a path from the root, or a full URL on this machine, without its query and
 /// hash. None for another site.
 pub fn app_path(url: &str) -> Option<&str> {
@@ -31,7 +56,7 @@ pub fn app_path(url: &str) -> Option<&str> {
         Some(rest) => {
             let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             let host = &rest[..at];
-            let name = host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
+            let name = host.rsplit_once(':').filter(|(_, p)| *p == HOLE || p.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
             if !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(&name) {
                 return None;
             }
@@ -45,22 +70,30 @@ pub fn app_path(url: &str) -> Option<&str> {
 }
 
 #[derive(Default)]
-struct Reader {
-    /// `goto` calls with a literal URL: (offset, URL).
-    gotos: Vec<(u32, String)>,
+struct Reader<'t> {
+    text: &'t str,
+    /// `goto` calls with a URL written in place: (offset, as written, with a hole for each runtime value).
+    gotos: Vec<(u32, String, String)>,
     /// Literal `testDir` values.
     dirs: Vec<String>,
     /// A `testDir` that is not literal.
     dir_unknown: bool,
 }
 
-impl<'a> Visit<'a> for Reader {
+impl<'a> Visit<'a> for Reader<'_> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Expression::StaticMemberExpression(m) = it.callee.without_parentheses()
             && m.property.name == "goto"
-            && let Some(url) = it.arguments.first().and_then(|a| a.as_expression()).and_then(static_string)
+            && let Some(e) = it.arguments.first().and_then(|a| a.as_expression())
         {
-            self.gotos.push((it.span.start, url));
+            if let Some(url) = static_string(e) {
+                self.gotos.push((it.span.start, url.clone(), url));
+            } else if let Expression::TemplateLiteral(t) = e.get_inner_expression()
+                && let Some(url) = template_url(t)
+            {
+                let written = self.text[t.span.start as usize..t.span.end as usize].trim_matches('`').to_string();
+                self.gotos.push((it.span.start, written, url));
+            }
         }
         walk::walk_call_expression(self, it);
     }
@@ -107,11 +140,13 @@ fn with_program<T>(file: &str, text: &str, f: impl FnOnce(&Program) -> T) -> Opt
     (!ret.fatal_error).then(|| f(&ret.program))
 }
 
-/// A `goto` with a literal URL.
+/// A `goto` with a URL written in place.
 pub struct Goto {
     pub line: u32,
     /// As written.
     pub url: String,
+    /// The same, with `~` for each value known only at runtime.
+    pub opens: String,
     pub skips: Vec<Skip>,
 }
 
@@ -125,10 +160,10 @@ pub struct Spec {
 pub fn spec(file: &str, text: &str) -> Spec {
     let line = |at: u32| text.as_bytes()[..at as usize].iter().filter(|b| **b == b'\n').count() as u32 + 1;
     with_program(file, text, |p| {
-        let mut r = Reader::default();
+        let mut r = Reader { text, ..Reader::default() };
         r.visit_program(p);
         let skips = Skips::read(p, text);
-        let gotos = r.gotos.into_iter().map(|(at, url)| Goto { line: line(at), url, skips: skips.at(Some(at)) }).collect();
+        let gotos = r.gotos.into_iter().map(|(at, url, opens)| Goto { line: line(at), url, opens, skips: skips.at(Some(at)) }).collect();
         Spec { gotos, skips: skips.at(None) }
     })
     .unwrap_or_default()
@@ -263,6 +298,17 @@ mod tests {
     fn literal_urls_with_their_lines() {
         let src = "// page.goto('/no')\nawait page.goto('/a');\nawait (page).goto(`/b`, { timeout: 1 });\npage.goto(`/c/${id}`);\npage.goto('/d/' + id);\npage.goto(url);\nconst s = \"page.goto('/e')\";";
         let gotos: Vec<(u32, String)> = spec("x.spec.ts", src).gotos.into_iter().map(|g| (g.line, g.url)).collect();
-        assert_eq!(gotos, [(2, "/a".to_string()), (3, "/b".to_string())]);
+        assert_eq!(gotos, [(2, "/a".to_string()), (3, "/b".to_string()), (4, "/c/${id}".to_string())]);
+    }
+
+    #[test]
+    fn a_runtime_value_is_a_hole() {
+        let of = |url: &str| spec("x.spec.ts", &format!("page.goto(`{url}`)")).gotos.pop().and_then(|g| app_path(&g.opens).map(String::from));
+        assert_eq!(of("/post/${id}?tab=${tab}"), Some("/post/~".into()));
+        assert_eq!(of("${env.BASE_URL}/post/${post.id}/edit"), Some("/post/~/edit".into()));
+        assert_eq!(of("http://localhost:${port}/a"), Some("/a".into()));
+        for unknown in ["/session${query}", "/item-${id}", "${path}", "${section}/a", "https://${name}.example.com/a"] {
+            assert_eq!(of(unknown), None, "{unknown}");
+        }
     }
 }
