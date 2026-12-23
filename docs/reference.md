@@ -1647,6 +1647,12 @@ counts for existing issues. The commit hook names the new ones too. Waterline re
 temporary directory, applies the same feature map and removes the directory afterwards. Overlapping owners and rules with no match fail validation on the current checkout.
 The base tolerates unmatched rules and uses the first owner alphabetically for overlaps.
 
+Add `--within <DIR>` to keep the report to one part of the repo, for example `--architecture --within packages/core/`.
+It covers the files below that directory, the features that own files there, and the pairs, cycles and fan-in or
+fan-out between those files. Imports that cross the limit are counted, with how many the map does not allow, and
+a cycle that needs a file outside is left out. Whether code is unused is still checked against the whole app.
+It also works with `--diff` and `--json`.
+
 `--all` expands all edges, cycles and directories. Add `--json` for individual unowned files.
 See the [JSON reference](json.md) for all fields.
 

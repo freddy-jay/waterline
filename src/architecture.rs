@@ -3,6 +3,8 @@
 //! files (`entries`), files no feature owns, and runtime import
 //! cycles between files.
 
+mod within;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +14,9 @@ use serde_json::{Value, json};
 use crate::diff;
 use crate::entries::{self, Bypass};
 use crate::report::{self, Report};
+
+pub use within::dir as within_dir;
+use within::Limit;
 
 /// The layer every feature may use, and that may use no feature.
 pub const SHARED: &str = "shared";
@@ -42,6 +47,8 @@ pub struct Arch {
     pairs: Vec<Pair>,
     /// Imports between features that go around the entry files of the one they enter.
     bypasses: Vec<Bypass>,
+    /// With --within: the directory everything here is below.
+    limit: Option<Limit>,
     /// Each a set of files that import each other at runtime, with one shortest cycle through them.
     cycles: Vec<Cycle>,
     /// With --diff: the base and its merge base.
@@ -317,8 +324,8 @@ fn owners(rep: &Report, strict: bool) -> Result<Vec<Option<usize>>> {
 }
 
 /// The report for one graph. `strict`: a rule that matches no file is an error (not for a base, which can predate
-/// the files a rule names).
-pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
+/// the files a rule names). `within`: only what is below that directory (from `within_dir`).
+pub fn run(rep: &Report, strict: bool, within: Option<&str>) -> Result<Arch> {
     let g = &rep.built.graph;
     let own = owners(rep, strict)?;
     let feats = &rep.cfg.features;
@@ -373,10 +380,23 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
             }
         }
     }
+    let mut limit = within.map(Limit::new);
     let mut pairs: BTreeMap<(usize, usize), Vec<Edge>> = BTreeMap::new();
     let mut runtime: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut eager: HashMap<u32, Vec<u32>> = HashMap::new();
     for ((ff, tf), e) in file_edges {
+        if let Some(l) = &mut limit
+            && !l.keeps(&g.files, ff, tf)
+        {
+            if l.crossed(&e.files.0, &e.files.1)
+                && let (Some(a), Some(b)) = (own[ff as usize], own[tf as usize])
+                && a != b
+                && !allowed(a, b)
+            {
+                l.not_allowed += 1;
+            }
+            continue;
+        }
         if runtime_pairs.contains(&(ff, tf)) {
             runtime.entry(ff).or_default().push(tf);
         }
@@ -392,6 +412,9 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
     // A side-effect import of a file with no top-level code still loads it.
     for (from, to) in &rep.built.loads {
         let (ff, tf) = (rep.built.file_index[from], rep.built.file_index[to]);
+        if limit.as_mut().is_some_and(|l| !l.keeps(&g.files, ff, tf)) {
+            continue;
+        }
         for map in [&mut runtime, &mut eager] {
             let tos = map.entry(ff).or_default();
             if !tos.contains(&tf) {
@@ -407,7 +430,7 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
     let mut unowned = Vec::new();
     let mut files = 0;
     for (i, o) in own.iter().enumerate() {
-        if !code(&g.files[i]) {
+        if !code(&g.files[i]) || !holds(&limit, &g.files[i]) {
             continue;
         }
         files += 1;
@@ -425,7 +448,7 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
         }
     }
     let fan = (0..g.files.len())
-        .filter(|&i| code(&g.files[i]))
+        .filter(|&i| code(&g.files[i]) && holds(&limit, &g.files[i]))
         .map(|i| (g.files[i].clone(), own[i], fan_out[i], fan_in[i]))
         .collect();
     let name = |f: &u32| g.files[*f as usize].clone();
@@ -443,17 +466,32 @@ pub fn run(rep: &Report, strict: bool) -> Result<Arch> {
         .filter(|c| !list.iter().any(|e| e.files == c.files))
         .collect();
     list.extend(more);
+    let mut bypasses = entries::bypasses(rep, &own, strict)?;
+    let mut unused = unused(rep, &own);
+    if let Some(l) = &mut limit {
+        l.entry_bypasses = bypasses.iter().filter(|b| l.crossed(&b.files.0, &b.files.1)).count();
+        bypasses.retain(|b| l.holds(&b.files.0) && l.holds(&b.files.1));
+        // Whether code is used is still asked of the whole app; only the lists are cut.
+        unused.files.retain(|(f, _, _)| l.holds(f));
+        unused.decls.retain(|(nd, _, _)| l.holds(&g.files[g.node_file[*nd as usize] as usize]));
+        unused.unresolved = rep.built.unresolved.iter().filter(|u| l.holds(u)).count();
+    }
     Ok(Arch {
         features: feats.iter().zip(count).map(|((n, _), c)| (n.clone(), c)).collect(),
         files,
         unowned,
         pairs,
-        bypasses: entries::bypasses(rep, &own, strict)?,
+        bypasses,
+        limit,
         cycles: list,
         base: None,
         fan,
-        unused: unused(rep, &own),
+        unused,
     })
+}
+
+fn holds(limit: &Option<Limit>, file: &str) -> bool {
+    limit.as_ref().is_none_or(|l| l.holds(file))
 }
 
 /// Strongly connected sets of more than one file (Tarjan, iterative), biggest first, each with its size and one
@@ -598,6 +636,11 @@ impl Arch {
         edge.map_or_else(|| b.files.clone(), |e| (rep.decl_id(e.from), rep.decl_id(e.to)))
     }
 
+    /// The features the report is about: all, or with --within those that own files there.
+    fn shown(&self) -> impl Iterator<Item = &(String, usize)> {
+        self.features.iter().filter(|(_, n)| self.limit.is_none() || *n > 0)
+    }
+
     /// For the commit hook: new dependencies the map does not allow, new imports around an entry file and new load-time
     /// cycles, at most three lines.
     pub fn hook_text(&self, rep: &Report) -> Option<String> {
@@ -636,8 +679,11 @@ impl Arch {
 
     pub fn text(&self, rep: &Report, all: bool) {
         let owned = self.files - self.unowned.len();
-        println!("{} features own {owned} of {} source files; {} unowned", self.features.len(), self.files, self.unowned.len());
-        for (n, c) in &self.features {
+        if let Some(l) = &self.limit {
+            l.text();
+        }
+        println!("{} features own {owned} of {} source files; {} unowned", self.shown().count(), self.files, self.unowned.len());
+        for (n, c) in self.shown() {
             println!("  {n:12} {c} files");
         }
         let name = |i: usize| &self.features[i].0;
@@ -802,8 +848,9 @@ impl Arch {
             "schema": report::SCHEMA, "waterline": report::VERSION, "build": report::BUILD,
             "base": self.base.as_ref().map(|b| b.0.clone()),
             "merge_base": self.base.as_ref().map(|b| b.1.clone()),
+            "within": self.limit.as_ref().map(Limit::json),
             "files": self.files,
-            "features": self.features.iter().map(|(n, c)| json!({ "name": n, "files": c })).collect::<Vec<_>>(),
+            "features": self.shown().map(|(n, c)| json!({ "name": n, "files": c })).collect::<Vec<_>>(),
             "unowned": {
                 "count": self.unowned.len(),
                 "dirs": dirs(&self.unowned).into_iter().map(|(d, n)| json!({ "dir": d, "files": n })).collect::<Vec<_>>(),

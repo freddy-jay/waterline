@@ -530,6 +530,9 @@ With sets picked:
 ## Architecture: `waterline --architecture`
 
 - `base`, `merge_base`: with `--diff`, the base and the commit compared; else `null`.
+- `within`: with `--within`, `dir` (repo-relative, ending in `/`), `from_outside` and `to_outside` (pairs of files with
+  an import that crosses the limit) and, of both, `not_allowed` (by the feature map) and `entry_bypasses` (how many go
+  around an entry file); else `null`. Everything below is then about the files in `dir` only.
 - `files`: source files in the graph (assets left out).
 - `features`: each `name` and `files` (how many it owns).
 - `unowned`: `count`, `dirs` (each `dir` and `files`) and `files` (every unowned file with `--all`, else `null`).
