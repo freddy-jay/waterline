@@ -712,10 +712,13 @@ Here the edges of the range and the empty list are worth a look, and no test run
   `--scenarios` plans the visits. It also lists the [Maestro flows and manual checks](#maestro-flows-and-manual-checks)
   that open one, and the screens that nothing opens.
 
-- **Before you rely on the tests** lists the npm packages the change uses that its tests mock:
+- **Before you rely on the tests** gives the [risk](#the-risk-level), and the npm packages the change uses that its
+  tests mock:
 
   ```text
   Before you rely on the tests
+    Risk: high
+      lib/orders.ts:saveOrder  writes to the database (lib/orders.ts:5); all 3 tests that run it mock lib/client.ts:db
     Mocked packages
       @acme/db  used through lib/client.ts:db, mocked by all 3 tests looked at: test/orders.test.ts, test/cart.test.ts, +1 more
       mocked by some of the tests looked at: @acme/errors (1 of 3)
@@ -749,6 +752,31 @@ flow can show.
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
 it should: take expected results from the requirement. A mock in a setup file or a `__mocks__` folder and a symbol that
 does not exist yet are not seen.
+
+### The risk level
+
+The level is a rule over facts in the source, printed with its reasons. It is not a forecast. Each changed declaration
+is judged alone, and the plan gives the worst one:
+
+| | No test gap | Test gap |
+| --- | --- | --- |
+| It saves, sends or deletes data | medium | high |
+| It reaches far | medium | high |
+| Neither | low | medium |
+
+- **Saves data**: a database write (`.from('orders').insert(...)`, `db.update(...)`, an SQL string), a request that
+  sends something (`method: 'POST'`), or a write to storage on the device, in the changed function or at most two
+  calls from it. A database function counts when its SQL in the [migrations](#across-the-system---impact) writes. When
+  the source does not say, the reason says "may".
+- **Reaches far**: it is a store (in `hubs`), it uses or is the database or an endpoint, a shared layout draws it, or it
+  is drawn on more than 10 screens.
+- **Test gap**: no test runs it, or every test that does mocks what it saves through, a store, context or endpoint it
+  uses, or a package it uses itself. A mocked child component, constant or router is no gap. Every test counts here, not
+  only the nearest.
+
+With a diff, only the changed functions of a declaration count: a change in one handler of a screen is not risky
+because another handler saves. A changed comment does not count either, but a removed one does. Playwright specs and
+Maestro flows are not counted as tests that run the change, as neither is known to reach it.
 
 ### Maestro flows and manual checks
 

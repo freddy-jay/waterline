@@ -4,7 +4,7 @@
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
-//! - **Before you rely on the tests**: the packages they mock (`packages`), and what only a phone can show
+//! - **Before you rely on the tests**: the risk (`risk`), the packages they mock (`packages`), and what only a phone can show
 //!   (`device`).
 //!
 //! It reports evidence only. Which cases matter and what their outcome should be comes from the requirement: a plan that
@@ -18,6 +18,8 @@ mod device;
 mod out;
 mod packages;
 mod paths;
+mod risk;
+mod saves;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -138,6 +140,7 @@ pub struct Plan {
     pub end_to_end: crate::end_to_end::EndToEnd,
     /// Packages the change uses that its tests mock.
     pub packages: Vec<packages::Package>,
+    pub risk: risk::Risk,
     /// What only a phone or tablet can show.
     pub device: Vec<device::Check>,
     pub covered: Option<Covered>,
@@ -277,7 +280,8 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
     let packages = packages::find(rep, &items, &said);
     let device = device::find(rep, &items, &said);
-    Plan { items, packages, device, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    let risk = risk::find(rep, &items, &users, touched);
+    Plan { items, packages, device, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

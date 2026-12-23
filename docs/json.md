@@ -298,6 +298,12 @@ With `--compact` the rows have no `chain`.
   - `manual[]`: rows of the files in `[tests] manual`: `file`, `line`, `text`, `screens`
   - `unopened[]`: URLs of `screens[]` that no Playwright spec, flow or row is seen to open
   - `missing[]`: paths in `[tests]` that are not there
+- `risk`: `level` (`low`, `medium`, `high`: the worst of the declarations) and `reasons[]`, one per declaration above
+  low: `id`, `level`, and
+  - `saves`: it saves, sends or deletes data: `what`, `file`, `line` (`null` in SQL), `sure` (`false` when the source
+    does not say whether the call writes); else `null`
+  - `reaches[]`: `shared state`, `the database`, `an endpoint`, `a shared layout`, `24 screens` (more than 10)
+  - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
 - `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
   declarations that use it: a changed one, or one at most two steps from it), and `mocked` and `unmocked` (the tests that
   run what uses it, by whether they mock it). React, React Native and the router packages are left out. A package mocked
