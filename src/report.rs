@@ -762,7 +762,7 @@ impl Report<'_> {
 
     /// What a node stands for: a re-export node (a barrel's entry for a name) is looked through to the declarations it
     /// names, so a screen is shown as built from the implementation.
-    fn through(&self, nd: u32) -> Vec<u32> {
+    pub(crate) fn through(&self, nd: u32) -> Vec<u32> {
         if !self.built.reexports.contains(&nd) {
             return vec![nd];
         }

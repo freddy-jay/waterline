@@ -389,6 +389,17 @@ With `--compact` the `reached` rows have no `chain`.
   `file`, `line`, `platform`), `layouts` (files), `opened_from` (URLs), `popups` (the surfaces it can show: `id`,
   `kind`, `name`), `opens` and `reached_from` (edges, below) and, with `--all`, `built_from`
 
+## Texts: `waterline --screen <url> --texts` and `--surface <id> --texts`
+
+- `screens[]`: a screen plus `shown[]`: what it says, then what each popup it can show says
+- `surface` (with `--surface`): one entry of `shown[]`
+- An entry of `shown[]`: `id` (`screen:<url>` or a surface id), `count`, `texts[]`
+- `texts[]`: `key` (null for text in the code; with `*` for each part made at run time), `text` (in the first dictionary
+  that has the key, or as written with `{…}` for each value; null when not known), `values` (dictionary file to its
+  text), `read` (false when the key is made at run time), `why` (null, or why the match is not certain or has no text),
+  `call` (`t('cart.title')`, or null), `element` (its name, or null), `control` (whether the element is a control),
+  `declaration`, `file`, `line`, `platform`
+
 ## Surfaces: `waterline --surfaces` and `--surface <id>`
 
 - `surfaces[]`: `id` (`sheet:FinishSheet`, `alert:Workout/Finish this workout?`, `notice:streak`), `kind` (`sheet`,

@@ -137,18 +137,29 @@ pub enum Sure {
 }
 
 /// The key a call takes, as far as the source says.
-#[derive(Debug, Clone, PartialEq)]
-struct Asked {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Asked {
     /// The key, with `*` for each part made at run time.
-    text: String,
+    pub text: String,
     /// There is a `*`.
-    built: bool,
+    pub built: bool,
     /// One of several keys: an arm of `a ? 'x' : 'y'`, or a list of fallbacks.
     one_of: bool,
     /// The call passes more than the key, such as `{ count }`.
     options: bool,
     /// Not a call: the key is a string somewhere else.
     value: bool,
+}
+
+impl Asked {
+    pub fn literal(key: &str) -> Asked {
+        Asked { text: key.to_string(), built: false, one_of: false, options: true, value: false }
+    }
+
+    /// `t(...args)`.
+    pub fn unknown() -> Asked {
+        Asked { text: "*".into(), built: true, one_of: false, options: true, value: false }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -170,7 +181,7 @@ struct Calls<'s> {
 }
 
 /// `t`, `i18n.t`, `this.i18n.t`.
-fn callee(e: &Expression) -> Option<String> {
+pub fn callee(e: &Expression) -> Option<String> {
     match e.get_inner_expression() {
         Expression::Identifier(i) => Some(i.name.to_string()),
         Expression::ThisExpression(_) => Some("this".into()),
@@ -195,7 +206,7 @@ fn pattern(e: &Expression) -> (String, bool) {
     }
 }
 
-fn asked(e: &Expression, one_of: bool, options: bool, out: &mut Vec<Asked>) {
+pub fn asked(e: &Expression, one_of: bool, options: bool, out: &mut Vec<Asked>) {
     match e.get_inner_expression() {
         Expression::ConditionalExpression(c) => {
             asked(&c.consequent, true, options, out);
@@ -228,7 +239,7 @@ impl<'a> Visit<'a> for Calls<'_> {
             let mut keys = Vec::new();
             match first.as_expression() {
                 Some(e) => asked(e, false, it.arguments.len() > 1, &mut keys),
-                None => keys.push(Asked { text: "*".into(), built: true, one_of: false, options: true, value: false }),
+                None => keys.push(Asked::unknown()),
             }
             let Span { start, end, .. } = first.span();
             let arg = self.src[start as usize..end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
@@ -290,7 +301,7 @@ fn all_calls(rep: &Report, functions: &[String], names: &BTreeSet<String>) -> Ve
 }
 
 /// The declarations at a line. Top-level code spans the file, so it counts only where no declaration does.
-fn nodes_at(rep: &Report, file: &str, line: u32) -> Vec<u32> {
+pub fn nodes_at(rep: &Report, file: &str, line: u32) -> Vec<u32> {
     let names: Vec<&str> = rep.built.ranges[file].iter().filter(|(_, a, b)| (*a..=*b).contains(&line)).map(|r| r.0.as_str()).collect();
     let only_init = names.iter().all(|n| *n == INIT);
     let Some(&fi) = rep.built.file_index.get(file) else { return Vec::new() };
@@ -315,6 +326,8 @@ fn fits(pattern: &str, key: &str) -> bool {
     }
     rest.ends_with(last)
 }
+
+const UNDER_PREFIX: &str = "only if the call's keys start under a prefix";
 
 /// Whether a call may ask for `key` of the dictionary `file`, and why it is not certain. `holds`: the dictionary has
 /// this key itself.
@@ -351,7 +364,7 @@ fn matches(a: &Asked, key: &str, file: &str, holds: &dyn Fn(&str) -> bool) -> Op
     } else if key.strip_prefix(text).is_some_and(|r| r.starts_with('.')) {
         "the call names the group that holds it"
     } else if key.strip_suffix(text).is_some_and(|r| r.ends_with('.')) && !holds(text) {
-        "only if the call's keys start under a prefix"
+        UNDER_PREFIX
     } else {
         return None;
     };
@@ -542,7 +555,10 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
 /// Every configured dictionary with its keys (as a flat object): the ones git tracks and the new ones.
 fn dictionaries(rep: &Report, rules: &Rules, touched: &Touched) -> Vec<(String, Value)> {
     let tracked = crate::diff::git(&rep.cfg.root, &["-c", "core.quotePath=false", "ls-files", "--", "*.json"]).unwrap_or_default();
-    let files: BTreeSet<&str> = tracked.lines().chain(touched.keys().map(String::as_str)).filter(|f| rules.is_dictionary(f)).collect();
+    read_flat(rep, tracked.lines().chain(touched.keys().map(String::as_str)).filter(|f| rules.is_dictionary(f)).collect())
+}
+
+fn read_flat(rep: &Report, files: BTreeSet<&str>) -> Vec<(String, Value)> {
     files
         .into_iter()
         .filter_map(|f| {
@@ -551,6 +567,69 @@ fn dictionaries(rep: &Report, rules: &Rules, touched: &Touched) -> Vec<(String, 
             Some((f.to_string(), Value::Object(flat)))
         })
         .collect()
+}
+
+/// What the functions of `[translations]` can ask for, as `--texts` reads it: every key with its text, by dictionary.
+/// Without `[translations]`, the usual functions and the `locale` file of `[surfaces]`.
+pub struct Texts {
+    pub functions: Vec<String>,
+    /// The dictionary a person is shown first leads.
+    files: Vec<(String, Value)>,
+}
+
+/// A group or a set of plural forms with more keys than this is not one text.
+const FORMS: usize = 6;
+
+impl Texts {
+    pub fn load(rep: &Report) -> Texts {
+        let locale = rep.cfg.surfaces.locale.as_deref().map(|l| l.trim_start_matches("./"));
+        let (functions, mut files) = match &rep.cfg.translations {
+            Some(rules) => {
+                let git = |args: &[&str]| crate::diff::git(&rep.cfg.root, args).unwrap_or_default();
+                let list = git(&["-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.json"]);
+                (rules.functions.clone(), read_flat(rep, list.lines().filter(|f| rules.is_dictionary(f)).collect()))
+            }
+            None => (["t", "i18n.t", "translate"].map(String::from).to_vec(), read_flat(rep, locale.into_iter().collect())),
+        };
+        files.sort_by_key(|(f, _)| (Some(f.as_str()) != locale, dictionary_language(f).as_deref() != Some("en")));
+        Texts { functions, files }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Some dictionary has this very key.
+    pub fn has(&self, key: &str) -> bool {
+        self.files.iter().any(|(f, v)| v.get(bare(key, f)).is_some())
+    }
+
+    /// The text a call gets from each dictionary that has the key, and why a match is not certain.
+    pub fn of(&self, a: &Asked) -> (Vec<(&str, String)>, Option<&'static str>) {
+        let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+        let (mut out, mut unsure) = (Vec::new(), None);
+        for (file, v) in &self.files {
+            if let Some(x) = v.get(bare(&a.text, file)) {
+                out.push((file.as_str(), text(x)));
+                continue;
+            }
+            let Some(all) = v.as_object() else { continue };
+            let found: Vec<(&Value, Option<&'static str>)> =
+                all.iter().filter_map(|(k, x)| matches(a, k, file, &|k| all.contains_key(k)).map(|(_, why)| (x, why))).collect();
+            // A key under a prefix is a guess: only when one key ends that way.
+            let most = if found.iter().any(|(_, why)| *why == Some(UNDER_PREFIX)) { 1 } else { FORMS };
+            if !found.is_empty() && found.len() <= most {
+                unsure = unsure.or(found[0].1);
+                out.push((file.as_str(), found.iter().map(|(x, _)| text(x)).collect::<Vec<_>>().join(" | ")));
+            }
+        }
+        (out, unsure)
+    }
+}
+
+/// `common:save` as `common.json` has it.
+fn bare<'k>(key: &'k str, file: &str) -> &'k str {
+    key.split_once(':').filter(|(space, _)| *space == stem(file)).map_or(key, |(_, rest)| rest)
 }
 
 impl Copy {

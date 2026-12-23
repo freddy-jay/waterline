@@ -84,6 +84,10 @@ struct Cli {
     /// and each screen that shows it, with the chain why. Works with --json.
     #[arg(long, value_name = "ID", conflicts_with_all = ["review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces"])]
     surface: Option<String>,
+    /// With --screen or --surface: the words it shows instead, each with its key and value, the control or element, and
+    /// file:line, under the popup that shows it. Reads the dictionaries and functions of `[translations]`. Works with --json.
+    #[arg(long, conflicts_with = "all")]
+    texts: bool,
     /// Check the main flows written in a journeys file (default `waterline.journeys.json`): each step must name a
     /// screen or popup, and an edge must lead to it from the step before. Exits 2 when one breaks. Works with --json.
     #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = surfaces::journeys::DEFAULT_FILE,
@@ -391,6 +395,9 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         bail!("--set with {} needs --conflicts", if cli.brief { "--brief" } else { "--diff" });
     }
     let cli = cli;
+    if cli.texts && cli.screen.is_none() && cli.surface.is_none() {
+        bail!("--texts needs --screen URL or --surface ID");
+    }
     if cli.conflicts {
         if !cli.targets.is_empty() {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
@@ -628,6 +635,43 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&plan::json(&rep, &sets)).unwrap());
         } else {
             plan::text(&rep, &sets, cli.all);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.texts {
+        let found = surfaces::find(&rep);
+        let mut reader = surfaces::texts::Reader::new(&rep, &found);
+        let print = |v| println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        if let Some(id) = &cli.surface {
+            let Some(s) = found.get(id) else {
+                bail!("no surface {id}: `waterline --surfaces` lists them");
+            };
+            let shown = reader.popup_texts(s);
+            if cli.json {
+                print(surfaces::texts::json("surface", shown.json(&rep)));
+            } else {
+                surfaces::texts::text(&rep, &reader, &[shown]);
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        let url = cli.screen.as_deref().unwrap_or_default();
+        let screens = rep.screens_at(url);
+        if screens.is_empty() {
+            bail!("no screen {url}: see `waterline --doctor` for the screens found");
+        }
+        let mut out = Vec::new();
+        for si in screens {
+            let shown = reader.screen(si);
+            if cli.json {
+                let mut v = rep.screen_json(si);
+                v["shown"] = shown.iter().map(|s| s.json(&rep)).collect();
+                out.push(v);
+            } else {
+                surfaces::texts::text(&rep, &reader, &shown);
+            }
+        }
+        if cli.json {
+            print(surfaces::texts::json("screens", out.into()));
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -908,6 +952,10 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         return (action == HookAction::Commit && !rep.cfg.features.is_empty())
             || sql_touched()
             || need::impact(rep, &from_diff(touched, rep.built, rep.engine).0);
+    }
+    // The words of the app's own code: the links lead to the server's.
+    if cli.texts {
+        return false;
     }
     // These read the whole graph.
     if cli.impact || cli.test_plan || cli.architecture || cli.doctor || cli.html.is_some() || cli.top.is_some() || cli.lookalikes {

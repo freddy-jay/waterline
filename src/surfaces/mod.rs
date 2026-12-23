@@ -23,6 +23,7 @@ pub mod items;
 pub mod journeys;
 pub mod scan;
 pub mod scope;
+pub mod texts;
 pub mod titles;
 pub mod triggers;
 pub mod wrappers;
