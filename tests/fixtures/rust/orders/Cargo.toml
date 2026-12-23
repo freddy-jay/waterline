@@ -1,0 +1,15 @@
+[package]
+name = "orders"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Off by default: a plain `cargo test` never builds `src/export.rs`.
+export = []
+
+[dependencies]
+pricing.workspace = true
+
+[[bench]]
+name = "checkout"
+harness = false

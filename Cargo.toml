@@ -22,13 +22,17 @@ oxc_parser = "0.163"
 oxc_semantic = "0.163"
 oxc_span = "0.163"
 oxc_str = "0.163"
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
+quote = "1.0.47"
 rayon = "1.12.0"
+rustc-hash = "2.1.1"
 # Released together: an exact version, so an installed CLI never gets another release's engine.
 waterline-core = { version = "=0.1.21", path = "core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"
 saphyr-parser = "0.4.1"
+syn = { version = "3.0.10", features = ["full"] }
 
 [workspace]
 members = ["core"]

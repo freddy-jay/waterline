@@ -48,6 +48,16 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `skipped[]`: `file`, `reason`
 - `notes[]`: limits of the analysis that apply to this answer
 
+## Rust: `waterline FILE.rs[:NAME]`
+
+- `rust`: `packages`, `files`, `declarations`, `ms` (build time)
+- `changed[]`: `id`, `path` (as code in another crate writes it), `kind` (`fn`, `struct`, `trait`, ...), `line`, `package`
+- `users[]`: what uses it, nearest first: the keys of `changed[]`, plus `test` (it is a test), `distance` (1 is a direct
+  use), `sure` (`confirmed` or `inferred`) and `chain`, the steps down to the change, each with `id` and the `line` where
+  it uses the next one (`null` for the change itself)
+- `unsure[]`: calls with the name of a changed method, on a value whose type is not clear: `id`, `line`, `name`
+- `parse_errors[]`: `file`, `error`
+
 ## Review: `waterline --review`
 
 - `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a

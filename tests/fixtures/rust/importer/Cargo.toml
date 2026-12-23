@@ -1,0 +1,10 @@
+# Its own workspace: nothing run in the shop's workspace builds it.
+[workspace]
+
+[package]
+name = "importer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pricing = { path = "../pricing" }

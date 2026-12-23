@@ -138,3 +138,13 @@ fn data() {
     assert_eq!(keys(&saver["started_by"][0]), ["kind", "id", "line", "element", "prop", "label", "key", "entry", "screens", "layouts"]);
     assert_eq!(keys(&d["read_by"][0]), ["id", "line", "keys", "live", "screens", "later", "layouts", "entries"]);
 }
+
+#[test]
+fn rust() {
+    let v = run_in(&fixture("rust"), &["pricing::total"]).0;
+    starts_with_head(&v);
+    assert_eq!(&keys(&v)[3..], ["rust", "changed", "users", "unsure", "parse_errors"]);
+    assert_eq!(keys(&v["rust"]), ["packages", "files", "declarations", "ms"]);
+    assert_eq!(keys(&v["changed"][0]), ["id", "path", "kind", "line", "package"]);
+    assert_eq!(keys(&v["users"][0]), ["id", "path", "kind", "line", "package", "test", "distance", "sure", "chain"]);
+}
