@@ -1,14 +1,14 @@
-//! Foreign keys that pass a delete on: `references profiles (id) on delete cascade` deletes the rows here with the
+//! Foreign keys, and those that pass a delete on: `references profiles (id) on delete cascade` deletes the rows here with the
 //! profile, and `on delete set null` updates them. Both run the triggers of this table, which no statement names.
 
 use super::sql::{Tok, Token, name_at, norm, op};
 
-/// A foreign key of the table `from` that acts when a row of `to` is deleted.
+/// A foreign key of the table `from`, and what a delete of a row of `to` does to its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cascade {
     pub from: String,
     pub to: String,
-    /// What happens to the rows of `from`: `op::DELETE`, or `op::UPDATE` for `set null`.
+    /// What happens to the rows of `from`: `op::DELETE`, `op::UPDATE` for `set null`, 0 for nothing (the delete fails).
     pub op: u8,
     /// The name of the constraint, as Postgres makes it when none is given.
     name: String,
@@ -38,11 +38,10 @@ pub fn read(table: &str, t: &[Token]) -> Option<Cascade> {
     let w = |i: usize| if let Some(Tok::Ident(s)) = t.get(i).map(|x| &x.tok) { s.as_str() } else { "" };
     let find = |from: usize, words: &[&str]| (from..t.len()).find(|&i| words.iter().enumerate().all(|(k, x)| w(i + k) == *x));
     let at = find(0, &["references"])?;
-    let acts = find(at, &["on", "delete"])?;
-    let op = match (w(acts + 2), w(acts + 3)) {
-        ("cascade", _) => op::DELETE,
-        ("set", "null" | "default") => op::UPDATE,
-        _ => return None,
+    let op = match find(at, &["on", "delete"]).map(|k| (w(k + 2), w(k + 3))) {
+        Some(("cascade", _)) => op::DELETE,
+        Some(("set", "null" | "default")) => op::UPDATE,
+        _ => 0,
     };
     let columns = match find(0, &["foreign", "key"]).filter(|&k| k < at) {
         Some(k) => (k + 2..at).map(w).filter(|c| !c.is_empty()).map(String::from).collect(),
@@ -58,8 +57,14 @@ pub fn read(table: &str, t: &[Token]) -> Option<Cascade> {
 pub struct Cascades(Vec<Cascade>);
 
 impl Cascades {
+    /// The ones that act on a delete.
     pub fn iter(&self) -> impl Iterator<Item = &Cascade> {
-        self.0.iter()
+        self.0.iter().filter(|c| c.op != 0)
+    }
+
+    /// The table that this column of `table` references.
+    pub fn to(&self, table: &str, column: &str) -> Option<&str> {
+        self.0.iter().find(|c| c.from == table && c.columns == [column]).map(|c| c.to.as_str())
     }
 
     pub fn add(&mut self, c: Option<Cascade>) {
@@ -108,6 +113,12 @@ mod tests {
         one("create table pics (a int references people (id) on delete cascade); alter table pics rename to photos; alter table people rename to profiles;", op::DELETE);
         // The last one of a name counts.
         one("create table photos (a int references profiles (id)); alter table photos drop constraint photos_a_fkey, add constraint photos_a_fkey foreign key (a) references profiles (id) on delete set null;", op::UPDATE);
+    }
+
+    #[test]
+    fn what_a_column_references() {
+        let s = Schema::read(&[("1.sql".to_string(), "create table photos (owner uuid references public.profiles (id), n int);".to_string())]);
+        assert_eq!((s.cascades.to("photos", "owner"), s.cascades.to("photos", "n")), (Some("profiles"), None));
     }
 
     #[test]

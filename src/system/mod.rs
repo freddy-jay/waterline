@@ -10,6 +10,7 @@
 
 pub mod calls;
 mod cascade;
+mod joins;
 pub mod detect;
 pub mod impact;
 pub mod names;
@@ -623,6 +624,32 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
                 }
                 if inferred {
                     out.inferred.insert((x.node, t));
+                }
+            }
+        }
+        // What the selects name: the tables they join, and the columns of each.
+        for c in &x.calls {
+            let own = c.name.as_deref().filter(|_| c.target == Target::Table).map(sql::norm);
+            let mut joined: Vec<Option<String>> = Vec::new();
+            for j in &c.select.joins {
+                let known = |t: &String| by_key.contains_key(&(Kind::Table, t.clone())) || by_key.contains_key(&(Kind::View, t.clone()));
+                let outer = j.on.map_or(own.as_ref(), |i| joined[i].as_ref());
+                let t = Some(sql::norm(&j.name)).filter(known).or_else(|| schema.cascades.to(outer?, &j.name).map(String::from));
+                joined.push(t);
+            }
+            let of_joins = joined.iter().zip(&c.select.joins).map(|(t, j)| (t, &j.columns, true));
+            for (t, columns, join) in std::iter::once((&own, &c.select.columns, false)).chain(of_joins) {
+                let Some(t) = t else { continue };
+                let table = by_key.get(&(Kind::Table, t.clone())).or_else(|| by_key.get(&(Kind::View, t.clone()))).filter(|_| join);
+                let columns = columns.iter().filter_map(|c| by_key.get(&(Kind::Column, format!("{t}.{c}"))));
+                for (&id, inferred) in table.map(|t| (t, c.inferred)).into_iter().chain(columns.map(|c| (c, true))) {
+                    if edge(x.node, id, 0) && inferred {
+                        out.inferred.insert((x.node, id));
+                    }
+                    if c.whole {
+                        out.whole.insert((x.node, id));
+                    }
+                    *out.access.entry((x.node, id)).or_default() |= op::READ;
                 }
             }
         }

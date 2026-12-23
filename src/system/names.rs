@@ -1,7 +1,7 @@
 //! The names of tables, database functions and edge functions that the code does not write as a string where it calls
 //! them. `.from(ORDERS)` and `.rpc(FN.save)` are followed to their constants. In `call = (name) => db.rpc(name)` the
 //! name comes from whoever calls it, so `call('list_orders')` counts as a call of `list_orders` where it is written,
-//! and `call` itself reaches nothing. A name that is still not known stays None, and `link` lists it.
+//! and `call` itself reaches nothing. A select kept in a constant is followed too. A name that is still not known stays None, and `link` lists it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -17,6 +17,7 @@ use waterline_core::{Graph, TYPE_ONLY};
 
 use super::Crossing;
 use super::calls::Call;
+use super::joins;
 use crate::config::Config;
 use crate::graph::Deps;
 use crate::parse::INIT;
@@ -56,9 +57,17 @@ pub fn crosses(node: u32, deps: &Deps, code: &[Crossing]) -> bool {
 
 /// Give the calls their names, and the callers of a function that takes a name the calls it makes for them.
 pub fn follow(cfg: &Config, g: &Graph, ranges: &Ranges, reexports: &HashSet<u32>, deps: &Deps, code: &mut Vec<Crossing>) {
+    let files: HashSet<String> = g.files.iter().cloned().collect();
+    let values = Values::new(cfg, &files);
     let file = |n: u32| g.files[g.node_file[n as usize] as usize].as_str();
     let mut open: Vec<Open> = Vec::new();
     for x in code.iter_mut() {
+        for c in &mut x.calls {
+            let Some(e) = c.select_say.take() else { continue };
+            for t in values.texts(&Value::new(e, file(x.node))) {
+                c.select = std::mem::take(&mut c.select).with(joins::read(&t.head)).with(joins::read(&t.tail));
+            }
+        }
         x.calls.retain(|c| match &c.say {
             Some(e) => {
                 open.push(Open { node: x.node, call: c.clone(), name: Value::new(e.clone(), file(x.node)) });
@@ -70,8 +79,6 @@ pub fn follow(cfg: &Config, g: &Graph, ranges: &Ranges, reexports: &HashSet<u32>
     if open.is_empty() {
         return;
     }
-    let files: HashSet<String> = g.files.iter().cloned().collect();
-    let values = Values::new(cfg, &files);
     let mut made: Vec<(u32, Call)> = Vec::new();
     let mut read: HashMap<&str, Vec<(u32, Value)>> = HashMap::new();
     for step in 0..=DEPTH {
