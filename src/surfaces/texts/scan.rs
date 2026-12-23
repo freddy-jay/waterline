@@ -18,6 +18,7 @@ use crate::surfaces::items::is_handler;
 use crate::surfaces::scan::callee;
 use crate::surfaces::titles::Titles;
 use crate::surfaces::triggers::{attr_name, element_name};
+use super::uses;
 use crate::translations::{Asked, asked, callee as dotted};
 
 /// Stands for a part of a text that is only known at run time.
@@ -60,10 +61,22 @@ pub struct Drawn {
     pub frames: Vec<Frame>,
 }
 
+/// A use of a top-level declaration or an import, by the name its file gives it.
+#[derive(Debug, Clone)]
+pub struct Use {
+    pub line: u32,
+    pub name: String,
+    /// The words of what it names can show here (see `uses`).
+    pub counts: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct File {
     pub texts: Vec<Found>,
     pub drawn: Vec<Drawn>,
+    pub uses: Vec<Use>,
+    /// Lines of the top-level constants a call makes: `const useCart = create(...)`.
+    pub made: Vec<(u32, String)>,
 }
 
 struct Element {
@@ -111,6 +124,8 @@ pub fn scan(path: &str, src: &str, functions: &[String], rules: &Rules) -> File 
     File {
         texts: s.texts.into_iter().map(|(pos, f)| Found { line: line(pos), ..f }).collect(),
         drawn: s.drawn.into_iter().map(|(pos, d)| Drawn { line: line(pos), ..d }).collect(),
+        uses: uses::uses(&sem).into_iter().map(|(pos, name, counts)| Use { line: line(pos), name, counts }).collect(),
+        made: uses::made(&ret.program).into_iter().map(|(pos, name)| (line(pos), name)).collect(),
     }
 }
 
@@ -182,6 +197,11 @@ fn joined(e: &Expression) -> Option<String> {
 fn is_classes(s: &str) -> bool {
     const HEADS: [&str; 8] = ["text-", "font-", "bg-", "border-", "px-", "py-", "mb-", "mt-"];
     s.split_whitespace().any(|w| HEADS.iter().any(|h| w.rsplit(':').next().unwrap_or(w).starts_with(h)))
+}
+
+/// `{ title: 'cardTitle' }`, `{ caption: 'caption' }`: the name of something in the code, not words.
+fn is_name(key: &str, s: &str) -> bool {
+    s == key || (s.starts_with(|c: char| c.is_ascii_lowercase()) && s.contains(|c: char| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 impl Scan<'_> {
@@ -357,7 +377,7 @@ impl<'a> Visit<'a> for Scan<'_> {
             if text_name(&n).is_some_and(|w| shown || !LOOSE.contains(&w)) {
                 let mut found = Vec::new();
                 words_of(&p.value, &mut found);
-                for (pos, s) in found.iter().filter(|(_, s)| !is_classes(s)) {
+                for (pos, s) in found.iter().filter(|(_, s)| !is_classes(s) && !is_name(&n, s)) {
                     self.plain(*pos, s);
                 }
             }
@@ -449,6 +469,7 @@ mod tests {
         assert_eq!(read("const a = [{ label: 'Day', value: 'day', text: 'Every day' }];"), ["1: Day", "1: Every day"]);
         assert_eq!(read("const colors = { text: 'black', title: '#fff' }; log({ message: 'Sent' });"), [""; 0]);
         assert_eq!(read("const look = { label: 'font-bold dark:text-black', text: 'black' };"), [""; 0]);
+        assert_eq!(read("const role = { title: 'cardTitle', caption: 'caption', label: 'Size' };"), ["1: Size"]);
         assert_eq!(read("<Button onPress={go}><Text>Go</Text></Button>"), ["1: Go on Button!"]);
     }
 

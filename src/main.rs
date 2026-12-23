@@ -86,7 +86,8 @@ struct Cli {
     surface: Option<String>,
     /// With --screen or --surface: the words it shows instead, each with its key and value, the control or element, and
     /// file:line, under the popup that shows it. Reads the dictionaries and functions of `[translations]`. Works with --json.
-    #[arg(long, conflicts_with = "all")]
+    /// With --all: also those in code that only runs behind it, not known to show there.
+    #[arg(long)]
     texts: bool,
     /// Check the main flows written in a journeys file (default `waterline.journeys.json`): each step must name a
     /// screen or popup, and an edge must lead to it from the step before. Exits 2 when one breaks. Works with --json.
@@ -650,7 +651,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             if cli.json {
                 print(surfaces::texts::json("surface", shown.json(&rep)));
             } else {
-                surfaces::texts::text(&rep, &reader, &[shown]);
+                surfaces::texts::text(&rep, &reader, &[shown], cli.all);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -667,7 +668,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
                 v["shown"] = shown.iter().map(|s| s.json(&rep)).collect();
                 out.push(v);
             } else {
-                surfaces::texts::text(&rep, &reader, &shown);
+                surfaces::texts::text(&rep, &reader, &shown, cli.all);
             }
         }
         if cli.json {
