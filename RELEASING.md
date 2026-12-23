@@ -9,6 +9,9 @@ Cut a release after each batch of merged fixes, so the install script (and every
    store and a screen file as targets. It runs doctor, top, architecture and each target with both and lists
    what changed. Read every `CHANGED` diff: each must be one a merged change meant to make. Anything else is a bug to
    fix before the tag. Keep each app's targets in your own notes, not in this repository.
+   Then ask whether the reports still agree with each other there: `scripts/agree.py NEW_BIN REPO [--config FILE] --sample
+   60`. It asks six reports about the same files and lists answers that cannot both be right. CI runs it on the test apps
+   only.
 3. Full checks on the exact `main` commit you will tag: `cargo test --locked` and `cargo clippy --locked --all-targets --
    -D clippy::correctness -D clippy::suspicious`. A PR can merge without being up to date with `main`, so two PRs that
    only break together show up here first. Run this on an Apple silicon Mac: CI tests on Linux only, and nothing else

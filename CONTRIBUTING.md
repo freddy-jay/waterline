@@ -16,4 +16,8 @@ to [private vulnerability reporting](https://github.com/freddy-jay/waterline/sec
 
 ## Pull requests
 
-Fill in the pull request template. `cargo test` must pass.
+Fill in the pull request template. `cargo test` must pass, and so must `python3 scripts/agree.py target/debug/waterline
+examples/shop tests/fixtures/*`, which checks that the reports agree with each other.
+
+A new report joins `scripts/agree.py` in the pull request that adds it. When two reports were found to disagree, add the
+shape of code that showed it to `tests/fixtures/awkward`.
