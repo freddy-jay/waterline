@@ -1,7 +1,8 @@
 //! Existing Playwright specs that visit what a change reaches. A browser test drives the app by URL and imports none of
 //! it, so `test_reach` cannot see it. These are suggestions, never counted with the tests that run the change:
 //!
-//! - **inferred**: the spec opens an affected screen's URL, written as a literal `goto('/session')`;
+//! - **inferred**: the spec opens an affected screen's URL, written in a `goto('/session')`; a
+//!   value known only at runtime (`/post/${id}`) opens the dynamic route;
 //! - **configured**: `[[playwright]]` in `waterline.toml` maps the spec to a route or journey the change reaches.
 //!
 //! Neither proves that the spec meets the change: a visit can stop at sign-in, or never show the changed part. A spec
@@ -76,7 +77,7 @@ impl Coverage {
     }
 }
 
-/// A literal `goto` of an affected screen.
+/// A `goto` of an affected screen, its URL written in place.
 pub struct Visit {
     pub line: u32,
     /// As the spec writes it.
@@ -270,8 +271,8 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             let mut seen = HashSet::new();
             let mut visits: Vec<Visit> = gotos
                 .into_iter()
-                .filter_map(|read::Goto { line, url, skips }| {
-                    let path = read::app_path(&url)?;
+                .filter_map(|read::Goto { line, url, opens, skips }| {
+                    let path = read::app_path(&opens)?;
                     if !seen.insert(path.to_string()) {
                         return None;
                     }

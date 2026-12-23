@@ -610,10 +610,10 @@ change reaches, `--tests` and `--impact` suggest it apart, and never count it wi
     run: npx playwright test e2e/finish.spec.ts e2e/session.spec.ts
 ```
 
-- **inferred**: the spec holds a literal `goto("/session")`, and that URL opens a screen that draws the change on web. A
+- **inferred**: the spec holds `goto("/session")`, and that URL opens a screen that draws the change on web. A
   full URL counts only on this machine (`http://localhost:3000/session`). The URL and its line are the evidence.
 - **configured**: `waterline.toml` maps the spec to a route or journey the change reaches. Use it for a spec that arrives
-  by clicks, a helper, a login redirect or a URL built at runtime.
+  by clicks, a helper, a login redirect or a URL kept in a variable.
 - **confirmed** is a spec that imports the change. It is in the direct or integration group, and runs with Playwright, not
   vitest or jest.
 
@@ -644,8 +644,11 @@ below either, in its `testDir`. The command is the `[system.run]` one that match
 run where the nearest `playwright.config.*` is, or the nearest `package.json` that depends on `@playwright/test`. With
 neither, the specs are listed with no command. Hooks and `--brief` never show them.
 
-Not seen: URLs built at runtime (`goto("/post/" + id)`), `goto` calls in helpers, and screens a spec reaches by clicks. Map
-those.
+A value in a template literal, as in ``goto(`/post/${id}`)``, opens the dynamic route (`/post/[id]`), and a leading
+`${baseURL}` is left out.
+
+Not seen: a URL in a variable (`goto(path)`), one joined with `+` or with a value inside a segment (`/post${query}`),
+`goto` calls in helpers in another file, and screens a spec reaches by clicks. Map those.
 
 ## Plan the tests
 
@@ -709,7 +712,7 @@ Under **End to end**, the plan lists what else opens the screens a change reache
     .maestro/pay.yaml  inferred: opens shop:///pay at line 3
   Manual checks: 1 row names a screen it reaches
     docs/qa.tsv:4  Receipt · /receipt · the total is right
-  Opened by no spec, flow or manual check: 2 of 5 screens: /refund, /history
+  No spec, flow or manual check found that opens 2 of 5 screens: /refund, /history
 ```
 
 For a large change, the last line is the one to read first.
@@ -729,7 +732,7 @@ maestro = ["e2e/phone"]        # in place of .maestro/
 manual = ["docs/qa.tsv"]
 ```
 
-Not seen: screens a flow or a spec reaches by taps, and rows that name a screen in words only. So a screen on the last
+Not seen: screens a flow or a spec reaches by taps, the URLs a [Playwright spec](#playwright-specs) keeps in a variable, and rows that name a screen in words only. So a screen on the last
 line may still be visited: it is a place to look, not proof of a gap.
 
 ### Which paths the tests take

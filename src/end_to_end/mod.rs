@@ -74,7 +74,7 @@ pub struct EndToEnd {
     pub rows: Vec<Row>,
     /// What `[tests]` names that is not there.
     pub missing: Vec<String>,
-    /// Reached screens that no spec, flow or row opens.
+    /// Reached screens that no spec, flow or row was found to open.
     pub unopened: Vec<u32>,
 }
 
@@ -214,7 +214,7 @@ impl EndToEnd {
             if list.len() > limit(20) {
                 shown += &format!(", +{} more", list.len() - 20);
             }
-            let head = format!("Opened by no spec, flow or manual check: {} of {}", list.len(), plural(reached, "screen"));
+            let head = format!("No spec, flow or manual check found that opens {} of {}", list.len(), plural(reached, "screen"));
             println!("  {}: {shown}", rep.b(&head));
         }
         for m in &self.missing {

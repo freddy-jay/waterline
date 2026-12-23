@@ -64,8 +64,8 @@ fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
             ("e2e/post.spec.ts", &spec("await page.goto('http://localhost:8081/post/7');")),
             // Not affected: another route, the literal sibling of a dynamic one, the home page, another site.
             ("e2e/other.spec.ts", &spec("await page.goto('/post/new'); await page.goto('/'); await page.goto('https://example.com/session');")),
-            // Not literal, or only in a comment.
-            ("e2e/built.spec.ts", &spec("await page.goto('/session' + q); await page.goto(`/post/${id}`); // page.goto('/session')")),
+            // Not known which route, or only in a comment.
+            ("e2e/built.spec.ts", &spec("await page.goto('/session' + q); await page.goto(`/session${q}`); // page.goto('/session')")),
             // Opens the URL, but Playwright does not run it.
             ("e2e/unit.test.ts", "import { test } from 'vitest';\ntest('it', async () => { await page.goto('/session'); });\n"),
         ],
@@ -98,6 +98,25 @@ fn a_spec_that_opens_an_affected_screen_is_inferred_and_not_counted() {
     assert!(!text(&dir, &["app/index.tsx", "--tests", "--review"]).contains("session.spec.ts"));
     // Quiet everywhere else.
     assert!(!text(&dir, &["ui/Picker.tsx", "--brief"]).contains("spec"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_url_with_a_runtime_value_opens_the_dynamic_route() {
+    let dir = app(
+        "runtime",
+        &[
+            ("e2e/post.spec.ts", &spec("await page.goto(`/post/${post.id}?tab=${tab}`);")),
+            ("app/post/draft.tsx", "import { Picker } from '../../ui/Picker';\nexport default function Draft() { return <Picker />; }\n"),
+        ],
+    );
+    let p = suggested(&dir, "ui/Picker.tsx:Picker");
+    // Not its literal sibling.
+    assert_eq!(p["suggested"][0]["visits"], json!([{ "line": 3, "url": "/post/${post.id}?tab=${tab}", "screens": ["/post/[id]"], "skipped": false }]));
+    let (v, _) = run_in(&dir, &["--test-plan", "ui/Picker.tsx:Picker"]);
+    let mut none: Vec<&str> = v["end_to_end"]["unopened"].as_array().unwrap().iter().map(|u| u.as_str().unwrap()).collect();
+    none.sort();
+    assert_eq!(none, ["/post/draft", "/session"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
