@@ -793,6 +793,9 @@ is judged alone, and the plan gives the worst one:
 | It reaches far | medium | high |
 | Neither | low | medium |
 
+Low means that the rule found none of these signs, not that the change is safe: `Risk: low (no save, wide reach or test
+gap found)`. A wrong condition in a function that saves nothing itself can still lose data further on.
+
 - **Saves data**: a database write (`.from('orders').insert(...)`, `db.update(...)`, an SQL string), a request that
   sends something (`method: 'POST'`), or a write to storage on the device, in the changed function or at most two
   calls from it. A database function counts when its SQL in the [migrations](#across-the-system---impact) writes. When

@@ -375,6 +375,9 @@ fn risk_and_its_reasons() {
     let risk = |t: &str| plan(&dir, &[t])["risk"].clone();
     // Tested, near and saves nothing.
     assert_eq!(risk("lib/total.ts:total"), json!({ "level": "low", "reasons": [] }));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/total.ts:total"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("  Risk: low (no save, wide reach or test gap found)\n"), "{text}");
     // A gap alone.
     let r = risk("lib/total.ts:unused");
     assert_eq!((&r["level"], &r["reasons"][0]["test_gap"]), (&json!("medium"), &json!({ "tests": 0, "all_mock": [] })));
