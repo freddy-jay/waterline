@@ -47,6 +47,8 @@ struct Pick {
     results: results::Found,
     /// It runs all it covers only on an event or effect, and is not known to show what that writes.
     later: bool,
+    /// The screen to open before this one, which only starts the change: it shows the result (see `result_first`).
+    first: Option<u32>,
 }
 
 #[derive(PartialEq)]
@@ -60,8 +62,8 @@ struct Passes {
 
 impl Pick {
     /// Two picks with the same key say the same.
-    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes], &[crate::callers::Other], (&results::Found, bool)) {
-        (self.screen, &self.covers, &self.runs, &self.copy, &self.passes, &self.others, (&self.results, self.later))
+    fn key(&self) -> (u32, &[usize], &[usize], &Shown, &[Passes], &[crate::callers::Other], (&results::Found, bool, Option<u32>)) {
+        (self.screen, &self.covers, &self.runs, &self.copy, &self.passes, &self.others, (&self.results, self.later, self.first))
     }
 }
 
@@ -329,7 +331,7 @@ impl Report<'_> {
                         left.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false, first: None });
                 }
                 // A broad item is covered when a picked screen shows it; else the screen that shows most of the rest.
                 let mut rest: BTreeSet<usize> = covers.values().flatten().copied().filter(|&i| broad[i]).collect();
@@ -355,7 +357,7 @@ impl Report<'_> {
                         rest.remove(i);
                     }
                     let platform = hit_platform[&(s, got[0])].clone();
-                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
+                    out.push(Pick { screen: s, platform, covers: got, runs: Vec::new(), splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false, first: None });
                 }
                 // From goals to the items they stand for.
                 for p in &mut out {
@@ -431,7 +433,7 @@ impl Report<'_> {
             }
             let shows: Vec<usize> = covers.get(&screen).map_or(Vec::new(), |c| c.intersection(left).copied().collect());
             left.retain(|i| !shows.contains(i));
-            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false });
+            out.push(Pick { screen, platform: r[&new[0]].platform.clone(), covers: shows, runs: new, splits: Vec::new(), copy: Shown::default(), passes: Vec::new(), others: Vec::new(), results: Default::default(), later: false, first: None });
         }
         out
     }
@@ -476,8 +478,32 @@ impl Report<'_> {
                     hits.peek().is_some() && hits.all(|h| h.timing == Timing::Later)
                 };
                 p.later = !p.results.on_pick && !p.covers.is_empty() && p.covers.iter().all(on_event);
+                p.first = self.result_first(items, p, actions, plat);
             }
         }
+    }
+
+    /// The screen that shows the result of a pick's changes, when it says more than the picked one: they are shared code
+    /// that the picked screen only starts, on an event or effect or as half of the app does. Not when the change also
+    /// touches what the picked screen draws, or the file of a component on it (what its button does).
+    fn result_first(&self, items: &[Item], p: &Pick, actions: &Actions, plat: &str) -> Option<u32> {
+        let (screen, shown) = p.results.lead()?;
+        let g = &self.built.graph;
+        let component = |n: u32| {
+            let name = &g.node_name[n as usize];
+            name == "default" || name.starts_with(|c: char| c.is_uppercase())
+        };
+        let on = |platform: &Option<String>| label_has(platform.as_deref(), plat);
+        let own = |it: &Item| {
+            // A shared function that also runs while drawing, such as a hook that half of the app uses.
+            let started = |timing: Timing| timing == Timing::Later || (self.is_broad(it) && it.members.iter().all(|&n| shown.is_by(&self.decl_id(n))));
+            let beside = |chain: &[u32]| chain.iter().any(|&n| !it.members.contains(&n) && component(n) && g.node_file[n as usize] == g.node_file[it.node as usize]);
+            let mut hits = it.impact.draws.iter().filter(|h| h.screen == p.screen && on(&h.platform));
+            let mut around = it.impact.layouts.iter().filter(|l| l.tier == Tier::Draws && on(&l.platform) && g.layouts[l.layout as usize].wraps.contains(&p.screen));
+            hits.any(|h| !started(h.timing) || beside(&h.chain)) || around.any(|l| !started(l.timing))
+        };
+        let same = g.screens[screen as usize].url == g.screens[p.screen as usize].url;
+        (!same && !items.iter().any(|it| !replaced(it, actions) && own(it))).then_some(screen)
     }
 
     /// Items that reach no screen but reach a layout, and no screen picked above sits under that layout.
@@ -801,6 +827,9 @@ impl Report<'_> {
                     if !p.passes.is_empty() {
                         v["passes"] = self.passes_json(&items, p);
                     }
+                    if let Some(s) = p.first {
+                        v["look_first"] = json!(g.screens[s as usize].url);
+                    }
                     if p.later {
                         v["later"] = json!(true);
                     }
@@ -899,6 +928,9 @@ impl Report<'_> {
                             if !p.passes.is_empty() {
                                 v["passes"] = self.passes_json(&items, p);
                             }
+                            if let Some(s) = p.first {
+                                v["look_first"] = self.screen_json(s);
+                            }
                             if p.later {
                                 v["later"] = json!(true);
                             }
@@ -984,16 +1016,33 @@ impl Report<'_> {
                 (_, true) => ", some changed copy only maybe",
                 _ => "",
             };
-            println!("\n{}", self.b(&format!("What to check: {} {what}{in_states}{but}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
+            let shows = match verify.iter().flat_map(|(_, picks)| picks.iter().filter_map(|p| p.first)).collect::<BTreeSet<_>>().len() {
+                0 => String::new(),
+                1 => ", and 1 more shows the result".into(),
+                n => format!(", and {n} more show the result"),
+            };
+            println!("\n{}", self.b(&format!("What to check: {} {what}{in_states}{but}{shows}", if n == 1 { "1 screen covers".to_string() } else { format!("{n} screens cover") })));
             for (names_of, picks) in sets {
                 let label = if names_of.len() == verify.len() { "all platforms".to_string() } else { names_of.join(", ") };
-                let screens: Vec<String> = picks.iter().map(|p| self.screen_label(p.screen)).collect();
+                let mut screens: Vec<String> = Vec::new();
+                for p in picks {
+                    let first = p.first.map(|s| self.screen_label(s)).filter(|s| !screens.contains(s));
+                    screens.extend(first.into_iter().chain([self.screen_label(p.screen)]));
+                }
                 println!("  {label}: {}", screens.join(", "));
                 for p in picks {
+                    let results = results::text(self, &p.results.list, all);
+                    if let Some(s) = p.first {
+                        println!("    {}  {}", self.screen_label(s), self.d(&format!("shows the result of what {} starts", self.screen_label(p.screen))));
+                        for line in &results {
+                            println!("      {line}");
+                        }
+                    }
+                    let starts = if p.first.is_some() { "starts it, " } else { "" };
                     let labels = self.labels(&items, &p.covers);
                     let names: Vec<String> = p.covers.iter().map(|&i| format!("{}{}", labels[&i], self.broad_tag(&items[i]))).collect();
                     if !names.is_empty() {
-                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("covers {}", names.join(", "))));
+                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("{starts}covers {}", names.join(", "))));
                     }
                     for line in copy.shown_text(self, &p.copy, p.screen, names_of[0], &file_of) {
                         println!("      {line}");
@@ -1011,9 +1060,9 @@ impl Report<'_> {
                         println!("      {line}");
                     }
                     for &a in &p.runs {
-                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("runs {}", actions.list[a].pick_text(self, p.screen))));
+                        println!("    {}  {}", self.screen_label(p.screen), self.d(&format!("{starts}runs {}", actions.list[a].pick_text(self, p.screen))));
                     }
-                    for line in results::text(self, &p.results.list, all) {
+                    for line in results.iter().filter(|_| p.first.is_none()) {
                         println!("      {line}");
                     }
                     if p.later || all {

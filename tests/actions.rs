@@ -125,7 +125,7 @@ fn the_review_picks_the_caller() {
     assert_eq!(a["callers"][0]["id"], "app/update.tsx:Edit");
     assert_eq!(a["screens"].as_array().unwrap().len(), 1);
     let t = r.text(&["--review", "--diff", "HEAD"]);
-    assert!(t.contains("/update  runs useBag.add, called by Edit (app/update.tsx:2)"), "{t}");
+    assert!(t.contains("  all platforms: /total, /update\n") && t.contains("/update  starts it, runs useBag.add, called by Edit (app/update.tsx:2)"), "{t}");
     assert!(t.contains("a visit checks that the action runs, not what it changes on other screens"), "{t}");
     assert!(!t.contains("covers useBag"), "{t}");
     let c = run_in(&r.0, &["--review", "--compact", "--diff", "HEAD"]).0;

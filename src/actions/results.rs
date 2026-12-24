@@ -43,6 +43,8 @@ pub const DEPTH: u32 = 3;
 /// the config names a main screen for are followed.
 const WIDE: usize = 3;
 const FIRST: usize = 3;
+/// A result that more screens draw than this, with none named in the config, points at no single one to open first.
+const FEW: usize = 3;
 const FIRST_COMPACT: usize = 10;
 
 /// Where a change writes to. Its keys: of the store's state, of the cached queries, or the names of the tables.
@@ -67,6 +69,8 @@ pub struct Found {
     pub list: Vec<Shown>,
     /// A picked screen shows some of it.
     pub on_pick: bool,
+    /// How many calls away the nearest write is that a picked screen shows, and whether one is a main screen.
+    near_pick: Option<(u32, bool)>,
     /// They write or send something, and no screen was found that shows it.
     pub none: bool,
     /// Functions they call that write to too many stores to be followed.
@@ -92,6 +96,8 @@ pub struct Shown {
     by: Vec<(String, String, Option<(u32, u32)>)>,
     /// Each screen with the declaration that reads the store on it, the best first.
     screens: Vec<(u32, u32)>,
+    /// How many of them may draw it: the others only check it.
+    drawing: usize,
     /// How many calls away the nearest write is: 0 in the changed function itself.
     calls: u32,
     /// The config names its first screen as where people look at it. It is always told, and first.
@@ -102,7 +108,29 @@ pub struct Shown {
     on_pick: bool,
 }
 
+impl Found {
+    /// The screen to open first to see the result, when it is clear which, and the place it shows: a main screen from the
+    /// config, or the best one when few screens draw what is written. None when a picked screen shows it as well.
+    pub fn lead(&self) -> Option<(u32, &Shown)> {
+        if let Some(s) = self.list.first().filter(|s| s.main) {
+            return self.near_pick.is_none_or(|(calls, main)| !main && s.calls <= calls).then(|| (s.screens[0].0, s));
+        }
+        // Many screens read a table, for many reasons.
+        let near = || self.list.iter().filter(|s| s.nearest && s.place != Place::Tables);
+        let drawn: BTreeSet<u32> = near().flat_map(|s| s.screens.iter().take(s.drawing)).map(|x| x.0).collect();
+        if self.on_pick || drawn.len() > FEW {
+            return None;
+        }
+        near().find(|s| s.drawing > 0).map(|s| (s.screens[0].0, s))
+    }
+}
+
 impl Shown {
+    /// Whether a changed declaration writes it, itself or through what it calls.
+    pub fn is_by(&self, id: &str) -> bool {
+        self.by.iter().any(|b| b.0 == id)
+    }
+
     /// Its screens as the text names them, each once.
     fn urls(&self, rep: &Report) -> Vec<String> {
         let mut seen = HashSet::new();
@@ -794,7 +822,7 @@ impl<'r> Results<'r> {
                 e.1.push(By { id, name, keys: keys.clone(), calls, nearest: nearest == Some(calls), caller });
             }
         }
-        let (mut out, mut on_pick, mut everywhere) = (Vec::new(), false, false);
+        let (mut out, mut near_pick, mut everywhere) = (Vec::new(), None::<(u32, bool)>, false);
         for (place, (all, by)) in by_place {
             // By what a picked screen shows, and what half of the app does: the keys, and each screen with how well it
             // shows them and its reader.
@@ -816,7 +844,10 @@ impl<'r> Results<'r> {
                 let aside = many && narrow;
                 // With a main screen, only that one shows the result.
                 let named = hits.iter().any(is_main);
-                on_pick |= picks && !aside && hits.iter().any(|r| picked.contains(&r.hit.screen) && (!named || is_main(r)));
+                if picks && !aside && hits.iter().any(|r| picked.contains(&r.hit.screen) && (!named || is_main(r))) {
+                    let calls = by.iter().filter(|b| b.keys.any || key.is_none_or(|k| b.keys.named.contains(k))).map(|b| b.calls).min().unwrap_or(0);
+                    near_pick = Some(near_pick.map_or((calls, named), |(c, m)| (c.min(calls), m || named)));
+                }
                 let (keys, screens) = groups.entry((picks, aside)).or_default();
                 match key {
                     Some(k) => drop(keys.named.insert(k.clone())),
@@ -841,6 +872,7 @@ impl<'r> Results<'r> {
                 let mut screens: Vec<_> = screens.into_iter().collect();
                 screens.sort_by(|a, b| (&a.1.0, a.0).cmp(&(&b.1.0, b.0)));
                 let main = !screens[0].1.0.other;
+                let drawing = screens.iter().filter(|s| !s.1.0.checks).count();
                 let mut by: Vec<&By> = by.iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
                 // A changed function that writes says enough: what else changed that it calls is not told.
                 let own: HashSet<&str> = by.iter().filter(|b| b.caller.is_none()).map(|b| b.id.as_str()).collect();
@@ -850,14 +882,15 @@ impl<'r> Results<'r> {
                 let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
                 let nearest = main || (!quiet && by.iter().any(|b| b.nearest));
                 let by = by.into_iter().map(|b| (b.id.clone(), b.name.clone(), b.caller.map(|c| (c, b.calls)))).collect();
-                out.push(Shown { place, keys, by, calls, main, nearest, on_pick: picks, screens: screens.into_iter().map(|(s, (_, r))| (s, r)).collect() });
+                out.push(Shown { place, keys, by, drawing, calls, main, nearest, on_pick: picks, screens: screens.into_iter().map(|(s, (_, r))| (s, r)).collect() });
             }
         }
         out.sort_by_key(|s| (!s.main, !s.nearest, s.calls, s.on_pick, s.place));
         // One that is itself changed was followed.
         let wide: Vec<Wide> = wide.into_values().filter(|x| !writers.iter().any(|w| matches!(w, Writer::Decl(n) if *n == x.node))).collect();
+        let on_pick = near_pick.is_some();
         let none = writes && !on_pick && !everywhere && out.is_empty() && wide.is_empty();
-        Found { list: out, on_pick, none, wide }
+        Found { list: out, on_pick, near_pick, none, wide }
     }
 }
 

@@ -149,6 +149,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     `no`: no screen has it), `file` and `line` of the call (`null` for `no`).
   - `later` (only when `true`): the screen runs everything it covers only on an event or effect, and is not known to
     show what that writes. Opening it may show nothing of the change.
+  - `look_first` (only when there is one; its URL with `--compact`): the screen to open before this one, which only
+    starts the change. It shows the result, is one of the screens in `shows_result`, and does not itself run the change,
+    so it has no entry of its own.
   - `no_result` (only when `true`): with `later`, the changes save or send something, and no screen was found that shows
     it.
   - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, the query cache or
@@ -185,6 +188,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `states`: as in the review, without `site`; `when_true` and `otherwise` are row ids
   - `copy`, `file_only`: as in the review
   - `passes`: as in the review
+  - `look_first`: a URL, else as in the review
   - `later`: as in the review
   - `shows_result`: as in the review, with `url` in place of `screen`; the first 10 screens
   - `not_followed`: as in the review
