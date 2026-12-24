@@ -56,6 +56,7 @@ jobs:
   speed:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # One folder for both, so that the packages they use are built once.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -67,7 +68,12 @@ jobs:
           fetch-depth: 2
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: sudo apt-get update -qq && sudo apt-get install -qq -y valgrind
+      # A mirror that does not answer: try again soon instead of hanging.
+      - timeout-minutes: 5
+        run: |
+          get="sudo timeout 60 apt-get -qq -o Acquire::Retries=3 -o Acquire::http::Timeout=15"
+          for try in 1 2 3; do $get update && $get install -y valgrind && break; done
+          valgrind --version
       - run: |
           git worktree add -q ../base HEAD^1
           (cd ../base && cargo build --release --locked && cp "$CARGO_TARGET_DIR/release/waterline" ../waterline-base)
