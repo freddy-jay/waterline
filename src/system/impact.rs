@@ -445,13 +445,17 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     mocked.sort_by_key(|t| (t.chain.len(), t.node));
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
     let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
-    let playwright = crate::playwright::find(rep, starts, &confirmed);
-    let refreshes = crate::query_cache::find(rep, starts);
+    // None of these needs another.
+    let ((playwright, refreshes), ((contexts, fills), (kept, passes))) = rayon::join(
+        || rayon::join(|| crate::playwright::find(rep, starts, &confirmed), || crate::query_cache::find(rep, starts)),
+        || {
+            rayon::join(
+                || rayon::join(|| crate::contexts::find(rep, starts), || crate::store_fills::find(rep, starts)),
+                || rayon::join(|| crate::device_storage::find(rep, starts), || crate::route_params::find(rep, starts)),
+            )
+        },
+    );
     unknown.extend(refreshes.unknown.iter().cloned());
-    let contexts = crate::contexts::find(rep, starts);
-    let fills = crate::store_fills::find(rep, starts);
-    let kept = crate::device_storage::find(rep, starts);
-    let passes = crate::route_params::find(rep, starts);
     Impact { hits, layouts, depends, unknown, refreshes, contexts, fills, kept, passes, tests, mocked, playwright, guards, test_total }
 }
 
