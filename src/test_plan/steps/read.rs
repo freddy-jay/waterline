@@ -41,6 +41,8 @@ pub enum Act {
 pub struct Step {
     pub act: Act,
     pub line: u32,
+    /// Where the call stands in the text.
+    pub at: u32,
     /// The steps that may be done before this one, and whether each one is on every way to it.
     pub done: BTreeMap<usize, bool>,
     /// It runs once per item of a loop.
@@ -452,7 +454,7 @@ fn only_starts(e: &Expression) -> bool {
     }
 }
 
-fn repeats(name: &str) -> bool {
+pub(super) fn repeats(name: &str) -> bool {
     matches!(name, "forEach" | "map" | "flatMap" | "filter" | "reduce" | "some" | "every" | "each")
 }
 
@@ -472,7 +474,7 @@ impl Reader<'_> {
         let Some(state) = &mut f.state else { return };
         let done = state.clone();
         state.insert(f.steps.len(), true);
-        f.steps.push(Step { act, line, done, looped: f.loops > 0, together: None, transaction: f.transaction, handles: f.failing.last().cloned(), caught: f.catches > 0 });
+        f.steps.push(Step { act, line, at: pos, done, looped: f.loops > 0, together: None, transaction: f.transaction, handles: f.failing.last().cloned(), caught: f.catches > 0 });
         f.flow.step();
     }
 

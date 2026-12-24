@@ -2,6 +2,7 @@
 //! saves the function makes itself (`read`), and the ones of functions it calls, at most two calls away.
 
 mod after;
+mod keys;
 mod out;
 mod pages;
 mod read;
@@ -21,7 +22,7 @@ use after::{Back, Fails};
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::system::sql;
-pub use out::run_twice;
+pub use out::{run_twice, run_twice_json};
 use read::{Act, Function, Write};
 
 /// How many calls may stand between the function and the save.
@@ -37,6 +38,8 @@ pub struct Save {
     sure: bool,
     /// Where the database function it calls returns without saving.
     returns: Arc<[Return]>,
+    /// The columns by which a second run finds what the first one saved, when they come from outside: `id`.
+    key: Option<String>,
 }
 
 pub struct Step {
@@ -73,8 +76,10 @@ pub struct Sequence {
 #[derive(Default)]
 pub struct Saves {
     pub sequences: Vec<Sequence>,
-    /// One of its saves goes over the network, where the answer can be lost.
+    /// One of its saves goes over the network, where the answer can be lost, and has no `key`.
     pub network: bool,
+    /// The saves over the network that have one.
+    pub keyed: Vec<Save>,
     /// Downloads that keep nothing until the last page.
     pub downloads: Vec<Download>,
 }
@@ -110,6 +115,9 @@ struct Finder<'a, 'r> {
     src: &'a mut Source<'r>,
     rep: &'r Report<'r>,
     files: HashMap<u32, File>,
+    /// The files that may have a save with a key, and what was read of such keys and the calls that bring them.
+    upserts: HashSet<u32>,
+    keys: HashMap<u32, Rc<keys::Keys>>,
 }
 
 impl Finder<'_, '_> {
@@ -123,13 +131,22 @@ impl Finder<'_, '_> {
         let known: HashSet<String> = uses.filter(|(_, f)| f & TYPE_ONLY == 0).map(|(to, _)| g.node_name[super::named(rep, to) as usize].clone()).filter(|n| n != INIT && risk::is_function(n)).collect();
         let path = rep.file(file);
         let text = std::fs::read_to_string(rep.cfg.root.join(path)).unwrap_or_default();
+        if keys::may_have(&text) {
+            self.upserts.insert(file);
+        }
         let out = Rc::new(read::read(path, &text, &known));
         self.files.insert(file, out.clone());
         out
     }
 
+    fn keys(&mut self, file: u32) -> Rc<keys::Keys> {
+        let rep = self.rep;
+        let path = rep.file(file);
+        self.keys.entry(file).or_insert_with(|| Rc::new(keys::read(path, &std::fs::read_to_string(rep.cfg.root.join(path)).unwrap_or_default()))).clone()
+    }
+
     /// The save as the plan shows it. None when it only reads.
-    fn save(&self, w: &Write, file: u32, line: u32) -> Option<Save> {
+    fn save(&mut self, w: &Write, file: u32, s: &read::Step) -> Option<Save> {
         let sure = match &w.how {
             How::Rpc(name) => match self.src.writes(&sql::norm(name)) {
                 Some(writes) => writes.then_some(true)?,
@@ -144,7 +161,8 @@ impl Finder<'_, '_> {
             How::Rpc(name) if sure => self.src.returns(&sql::norm(name)),
             _ => Arc::default(),
         };
-        Some(Save { write: w.clone(), file, line, sure, returns })
+        let key = if w.network && w.how == How::Database && self.upserts.contains(&file) { self.keys(file).saves.get(&s.at).cloned() } else { None };
+        Some(Save { write: w.clone(), file, line: s.line, sure, returns, key })
     }
 
     /// The function `name` that code of `node` calls: one inside the declaration, or another declaration.
@@ -166,6 +184,15 @@ impl Finder<'_, '_> {
         Some((to, file, ranges, i))
     }
 
+    /// The same as `through`, for the call at `at`: a key that this call makes is new in a second run.
+    fn called(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, at: u32, depth: usize) -> Through {
+        let mut t = self.through(node, file, ranges, name, depth);
+        if t.saves.iter().any(|s| s.key.is_some()) && !self.keys(file).given.contains(&at) {
+            t.saves.iter_mut().for_each(|s| s.key = None);
+        }
+        t
+    }
+
     /// What a call of `name` saves when all goes well.
     fn through(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, depth: usize) -> Through {
         if depth == 0 {
@@ -180,8 +207,8 @@ impl Finder<'_, '_> {
             .map(|s| match &s.act {
                 // What a helper keeps on the device is mostly a cache or a log.
                 Act::Save(w) if w.how == How::Device => Through::default(),
-                Act::Save(w) => Through { saves: self.save(w, file, s.line).into_iter().collect(), fails: fails(w), gives: w.gives_error },
-                Act::Call(n) if n != name => self.through(node, file, &ranges, n, depth - 1),
+                Act::Save(w) => Through { saves: self.save(w, file, s).into_iter().collect(), fails: fails(w), gives: w.gives_error },
+                Act::Call(n) if n != name => self.called(node, file, &ranges, n, s.at, depth - 1),
                 Act::Call(_) => Through::default(),
             })
             .collect();
@@ -207,7 +234,7 @@ impl Finder<'_, '_> {
         functions[i].steps.iter().any(|s| match &s.act {
             Act::Save(w) => match w.how {
                 How::Device | How::Database => true,
-                How::Rpc(_) => self.save(w, file, s.line).is_some_and(|s| s.sure),
+                How::Rpc(_) => self.save(w, file, s).is_some_and(|s| s.sure),
                 // It may be how the page is asked for.
                 How::Send | How::Invoke(_) => false,
             },
@@ -225,8 +252,8 @@ impl Finder<'_, '_> {
             .steps
             .iter()
             .map(|s| match &s.act {
-                Act::Save(w) => (None, Through { saves: self.save(w, file, s.line).into_iter().collect(), ..Default::default() }),
-                Act::Call(n) => (Some(n.clone()), self.through(node, file, ranges, n, DEPTH)),
+                Act::Save(w) => (None, Through { saves: self.save(w, file, s).into_iter().collect(), ..Default::default() }),
+                Act::Call(n) => (Some(n.clone()), self.called(node, file, ranges, n, s.at, DEPTH)),
             })
             .collect();
         let mut source = f.steps.clone();
@@ -311,7 +338,7 @@ fn within(l: Lines, ranges: &[Lines]) -> bool {
 /// What each item saves, in the order of `items`.
 pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touched: Option<&Touched>) -> Vec<Saves> {
     let g = &rep.built.graph;
-    let mut finder = Finder { src, rep, files: HashMap::new() };
+    let mut finder = Finder { src, rep, files: HashMap::new(), upserts: HashSet::new(), keys: HashMap::new() };
     items
         .iter()
         .map(|it| {
@@ -333,7 +360,13 @@ pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touch
             }
             for f in functions.iter().filter(|f| within(f.lines, &it.ranges) && f.steps.iter().any(|s| lines.contains(&s.line))) {
                 let s = finder.sequence(it.node, file, &it.ranges, f);
-                out.network |= s.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.network);
+                for save in s.steps.iter().flat_map(|s| &s.saves).filter(|s| s.write.network) {
+                    if save.key.is_none() {
+                        out.network = true;
+                    } else if !out.keyed.iter().any(|k| (k.file, k.line) == (save.file, save.line)) {
+                        out.keyed.push(save.clone());
+                    }
+                }
                 if s.can_stop_halfway() || s.may_save_nothing(file, &it.ranges) {
                     out.sequences.push(s);
                 }
