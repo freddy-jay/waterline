@@ -4,5 +4,5 @@
     "noUncheckedIndexedAccess": true, "skipLibCheck": true, "resolveJsonModule": true, "noEmit": true,
     "lib": ["es2023", "dom", "dom.iterable"]
   },
-  "include": ["src", "e2e", "checks", "watch", "*.ts"]
+  "include": ["src", "e2e", "checks", "watch", "compiler", "*.ts"]
 }

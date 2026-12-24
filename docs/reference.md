@@ -1821,6 +1821,35 @@ Files and lines come from the source map that the server has beside the bundle: 
 esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
 components need React's development build. The report says so when either is missing. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
 
+## What React Compiler skips
+
+```sh
+waterline compiler
+```
+
+React Compiler leaves out a component or a hook when it can't be sure of it, and the build says nothing. It then draws again
+as if there were no compiler. This lists them, those that the most screens use first:
+
+```text
+React Compiler 1.0.0 · 412 functions compiled · 2 skipped · 1 turned off in the code · 6.1 s
+
+Not compiled, with how many of the 38 screens use it
+  OrderCard  src/components/OrderCard.tsx:24  12 screens
+      line 31: Cannot access refs during render
+  UploadButton  src/components/UploadButton.tsx:9  3 screens
+      line 17: not supported yet: Handle TryStatement without a catch clause
+  Chart  src/components/Chart.tsx:40  1 screen
+      line 41: a directive turns it off
+```
+
+It runs the project's own `babel-plugin-react-compiler` and `@babel/core` in Node, so the version is the one that builds the
+app. Both must be installed, also when they only come with Expo or Next. No file changes. Options in the project's Babel
+config count; those in a bundler's config are not read. The compiler takes most of the time, about 70 ms a file, on up to eight
+cores.
+
+A skip is not a fault by itself: it costs something only where a component draws often. [`waterline watch`](#watch-a-command)
+says which ones do. `--all` lists more than twenty, and `--json` prints [the same as data](json.md#skipped-waterline-compiler).
+
 ## Compare two builds
 
 A site generator reads templates, data and translations as files and writes HTML, so no import leads from a changed

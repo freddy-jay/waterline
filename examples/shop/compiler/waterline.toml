@@ -1,0 +1,4 @@
+# A few components that React Compiler skips, for `waterline compiler`: see check.mjs.
+adapter = "glob"
+sources = ["compiler"]
+screens = ["compiler/screens/*.tsx"]

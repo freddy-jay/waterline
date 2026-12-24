@@ -131,6 +131,7 @@ needs its own analysis with the relevant source available.
 | Before a redesign | `waterline Button.tsx --tests --lookalikes` | The tests to run, and components that may be their own version of it |
 | Before changing the backend | `waterline --impact db:save_order` | Across app, edge functions, webhooks, jobs and the database: what could break, who would notice, how to verify, each marked confirmed, inferred or unknown ([setup](docs/reference.md#across-the-system---impact)) |
 | After building a static site | `waterline --built OLD NEW` | Which pages changed between two builds, the same change listed once, and a few pages to open ([how](docs/reference.md#compare-two-builds)) |
+| Shipping with React Compiler | `waterline compiler` | Runs the project's own compiler and lists the components it skips, with the line and the reason, those that the most screens use first ([how](docs/reference.md#what-react-compiler-skips)) |
 | Looking for wasted work | `waterline watch -- npm test` | Runs any command that starts Node, Playwright tests included, and lists reads sent twice, requests sent in a loop and components drawn again for nothing, with the code behind them ([how](docs/reference.md#watch-a-command)) |
 | During review | `waterline --html map.html` | An interactive offline map for exploring the same graph |
 
