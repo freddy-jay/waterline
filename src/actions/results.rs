@@ -259,14 +259,12 @@ impl<'r> Results<'r> {
             .filter_map(|file| {
                 let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
                 let import = |spec: &str, imported: &str| -> Vec<String> {
-                    let to = resolver.resolve(file, spec);
-                    names.iter().filter(|(f, n)| (imported == "*" || n == imported) && to.contains(f)).map(|(_, n)| n.clone()).collect()
+                    read::imported_as(&names, imported, || resolver.resolve(file, spec))
                 };
                 let own = (file == own_file).then_some(store_name);
-                let touches = state::touches(file, &text, own, &|s, i| !import(s, i).is_empty()).unwrap_or_default();
                 let ask = Ask { source: Source::Store, paths: paths_ref, own, import: &import, parts: &[] };
-                let runs = read::uses(file, &text, &ask).unwrap_or_default().uses.into_iter().map(|(i, p)| (p.decl, i)).collect();
-                Some((file, touches, runs))
+                let (touches, found) = read::with_file(file, &text, |f| (state::touches(f, own, &|s, i| !import(s, i).is_empty()), read::uses_in(f, &ask))).unwrap_or_default();
+                Some((file, touches, found.uses.into_iter().map(|(i, p)| (p.decl, i)).collect()))
             })
             .collect();
         let mut out = Uses { actions: paths.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()).collect(), ..Default::default() };

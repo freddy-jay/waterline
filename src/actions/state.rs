@@ -63,29 +63,27 @@ pub struct Touches {
 }
 
 /// What a file does with the store that `own` (its name here) or `import` (specifier, imported name) stands for.
-pub fn touches(path: &str, text: &str, own: Option<&str>, import: &dyn Fn(&str, &str) -> bool) -> Option<Touches> {
-    with_file(path, text, |f| {
-        let mut out = Touches::default();
-        let mut stores: Vec<SymbolId> = own.and_then(|n| f.scoping.get_root_binding(n.into())).into_iter().collect();
-        for st in &f.program.body {
-            let Statement::ImportDeclaration(d) = st else { continue };
-            let spec = js_text(d.source.value);
-            for s in d.specifiers.iter().flatten() {
-                let (sym, imported) = match s {
-                    ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.symbol_id(), s.imported.name().to_string()),
-                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.symbol_id(), "default".to_string()),
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => continue,
-                };
-                if import(&spec, &imported) {
-                    stores.push(sym);
-                }
+pub(super) fn touches(f: &File, own: Option<&str>, import: &dyn Fn(&str, &str) -> bool) -> Touches {
+    let mut out = Touches::default();
+    let mut stores: Vec<SymbolId> = own.and_then(|n| f.scoping.get_root_binding(n.into())).into_iter().collect();
+    for st in &f.program.body {
+        let Statement::ImportDeclaration(d) = st else { continue };
+        let spec = js_text(d.source.value);
+        for s in d.specifiers.iter().flatten() {
+            let (sym, imported) = match s {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.symbol_id(), s.imported.name().to_string()),
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.symbol_id(), "default".to_string()),
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => continue,
+            };
+            if import(&spec, &imported) {
+                stores.push(sym);
             }
         }
-        for r in stores.into_iter().flat_map(|s| f.refs(s)) {
-            store(f, r, &mut out);
-        }
-        out
-    })
+    }
+    for r in stores.into_iter().flat_map(|s| f.refs(s)) {
+        store(f, r, &mut out);
+    }
+    out
 }
 
 /// The keys an action writes, and the other actions of the store it runs. `name`: the store or slice that holds it.
