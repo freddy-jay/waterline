@@ -108,6 +108,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
 
 - `base`, `merge_base`: the branch compared against and its merge base; `null` when targets are given instead of a
   diff
+- `compiler` (only with `review = true` in `[compiler]`, and when there is something to say): `skipped[]`, as in
+  [`waterline compiler`](#skipped-waterline-compiler), of the functions that React Compiler no longer compiles, each with `new`
+  (it was not there before), and `error`: why the compiler could not be asked, or null
 - `stacked` (only when the branch holds commits of another branch that is not in the base): `on`, the nearest such
   branch, and `commits`, how many of its commits are counted here. `waterline base ON` leaves them out.
 - `commit`: the commit the graph was built at

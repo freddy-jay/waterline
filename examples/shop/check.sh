@@ -16,6 +16,7 @@ npx playwright test
 "$waterline" watch --repo . --json -- npx playwright test watch | node watch/check.mjs
 
 "$waterline" compiler --repo . --config compiler/waterline.toml --json | node compiler/check.mjs
+bash compiler/review.sh "$waterline"
 
 WRONG=true npm run -s build
 if out="$(npx playwright test e2e 2>&1)"; then

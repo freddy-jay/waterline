@@ -30,15 +30,32 @@ pub struct Why {
 pub struct Skipped {
     /// Where the function starts.
     pub line: u32,
+    /// None for a function without one, such as a default export.
+    pub name: Option<String>,
     /// `use no memo`: somebody chose it.
     pub told: bool,
     pub why: Vec<Why>,
+}
+
+/// The names in a file at an earlier commit.
+#[derive(Deserialize, Default)]
+pub struct Before {
+    pub compiled: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// A file below the root, with its text at an earlier commit when that is to be compared.
+pub struct Asked {
+    pub file: String,
+    pub before: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 pub struct Answer {
     pub compiled: usize,
     pub skipped: Vec<Skipped>,
+    /// Only when asked for, and when something is skipped now.
+    pub before: Option<Before>,
     /// Babel could not read the file.
     pub error: Option<String>,
 }
@@ -59,11 +76,11 @@ pub struct Answers {
 }
 
 /// Asks about files below `root`. `from` is the directory whose packages count.
-pub fn ask(root: &Path, from: &Path, files: &[String]) -> Result<Answers> {
+pub fn ask(root: &Path, from: &Path, files: &[Asked]) -> Result<Answers> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let n = files.len().div_ceil(WORTH_A_PROCESS).clamp(1, cores.min(PROCESSES));
     // Every n-th file each: large ones are often neighbours.
-    let parts: Vec<Vec<&String>> = (0..n).map(|i| files.iter().skip(i).step_by(n).collect()).collect();
+    let parts: Vec<Vec<&Asked>> = (0..n).map(|i| files.iter().skip(i).step_by(n).collect()).collect();
     let mut all = Answers::default();
     for part in parts.par_iter().filter(|p| !p.is_empty()).map(|p| one(root, from, p)).collect::<Vec<_>>() {
         let part = part?;
@@ -73,8 +90,8 @@ pub fn ask(root: &Path, from: &Path, files: &[String]) -> Result<Answers> {
     Ok(all)
 }
 
-fn one(root: &Path, from: &Path, files: &[&String]) -> Result<Answers> {
-    let asked = json!({ "from": from, "files": files.iter().map(|f| json!({ "file": root.join(f) })).collect::<Vec<_>>() });
+fn one(root: &Path, from: &Path, files: &[&Asked]) -> Result<Answers> {
+    let asked = json!({ "from": from, "files": files.iter().map(|f| json!({ "file": root.join(&f.file), "before": f.before })).collect::<Vec<_>>() });
     let mut child = Command::new("node")
         .args(["-e", SCRIPT])
         .current_dir(from)
