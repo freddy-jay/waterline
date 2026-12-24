@@ -25,6 +25,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde::Deserialize;
 
 use calls::Target;
@@ -511,7 +512,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
             out.link(from, t, inf, edge);
         }
         // A column is read or saved as its table is.
-        let named: HashSet<&String> = uses.iter().filter_map(|(u, _)| if let Use::Column(c) = u { Some(c) } else { None }).collect();
+        let named: FxHashSet<&String> = uses.iter().filter_map(|(u, _)| if let Use::Column(c) = u { Some(c) } else { None }).collect();
         for (t, c) in tables.iter().flat_map(|t| schema.columns.get(t).into_iter().flatten().map(move |c| (t, c))).filter(|(_, c)| named.contains(c)) {
             if let (Some(&tid), Some(&cid)) = (by_key.get(&(Kind::Table, t.clone())), by_key.get(&(Kind::Column, format!("{t}.{c}"))))
                 && let Some(&ops) = out.access.get(&(from, tid))
