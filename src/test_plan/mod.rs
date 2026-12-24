@@ -1,7 +1,8 @@
 //! `--test-plan`: what a test author needs to know about a change, by the level of the test pyramid that can see it.
 //!
 //! - **Unit**: the ways through each changed declaration (`paths`), and the test cases that already use it (`cases`).
-//!   For a save in several steps, what stays when it stops halfway (`steps`).
+//!   For a save in several steps, what stays when it stops halfway (`steps`). For an item that keeps its id and is about
+//!   something else now, the merges that match by that id (`merges`).
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
@@ -18,6 +19,7 @@ mod cases;
 mod coverage;
 mod database;
 mod device;
+mod merges;
 mod old_copies;
 mod out;
 mod packages;
@@ -128,6 +130,8 @@ pub struct Item {
     /// Test files that use something else of the same file: where a first test of it would fit.
     pub beside: Vec<u32>,
     pub saves: steps::Saves,
+    /// Merges by id that mix what it makes two things.
+    pub mixed: Vec<merges::Mixed>,
     /// For a database function: where it returns without saving.
     pub returns: Arc<[returns::Return]>,
 }
@@ -287,7 +291,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), returns: Default::default() }
         })
         .collect();
     let helpers = callbacks::find(rep, &items, &calls);
@@ -327,14 +331,15 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         (risk, saves, returns)
     };
     let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
-    let ((risk, saves, returns), (same_data, (packages, device, old_copies))) = rayon::join(risks, || {
+    let ((risk, saves, returns), ((same_data, mixed), (packages, device, old_copies))) = rayon::join(risks, || {
         rayon::join(
-            || same::find(rep, &changes, all),
+            || rayon::join(|| same::find(rep, &changes, all), || merges::find(rep, &items, &users, touched)),
             || (packages::find(rep, &items, &said), device::find(rep, &items, &said), old_copies::find(rep, &items, &types, touched, diff)),
         )
     });
     drop(changes);
     items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
+    items.iter_mut().zip(mixed).for_each(|(it, m)| it.mixed = m);
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     Plan { items, same_data, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }

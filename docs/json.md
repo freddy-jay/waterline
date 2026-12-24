@@ -365,6 +365,9 @@ With `--compact` the rows have no `chain`.
   - `by_position[]`: lists that are read with the index of another list, so the two are matched by position: `list` and `with`
     (as written), `line`, `has_id` (the items of `with` are seen to have an id), `changed` (`null` without a diff; without
     `--all`, those with no changed line in the code that runs per item are left out)
+  - `mixed_by_merge[]`: merges that mix what the change makes two things: `fields[]` (what it changes while the id stays), `line`,
+    `merge` (the declaration), `file`, `merge_line`, `by` (the field that the merge finds the copies by) and `combines[]` (the
+    fields it makes from both copies)
   - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in

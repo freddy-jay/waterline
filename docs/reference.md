@@ -1170,6 +1170,31 @@ download may never reach its end. Waterline does not know how many pages there a
   loop as the last page does (`if (error || !data.length) break`), or when a `catch` or `finally` uses the pages.
 - Not seen: a function that calls itself for the next page.
 
+### A merge that mixes two things
+
+`swapProduct` gives an order line another `productId`, and the line keeps its `id`. A merge of two phones finds the copies of
+a line by `id`, takes `productId` from one and adds the counts of both, so the count of the old product lands under the new
+one. For such a change the plan names the merge:
+
+```text
+  Changes productId, keeps id  :7
+    lib/sync.ts:mergeCarts:12  matches by id, takes productId from one copy and count from both
+    test: change productId in one copy and count in the other, then merge
+```
+
+Almost every edit keeps the id, so this is said only when all of these hold:
+
+- The field names another thing: `productId`, `product_id`. An empty value, the item's own `remoteId`, and a new id for the
+  same thing everywhere (`l.productId === from ? { ...l, productId: to } : l`) do not count.
+- The merge makes one value of another field from both copies: a sum, a joined list, a call that is given both. `a.count ??
+  b.count` takes one of them and does not count.
+- The merge does not compare such a field between the copies. `if (a.productId !== b.productId) return b` is the usual fix.
+- Both work on the same list: its items have the same type, or it has the same name in a Zustand store that both write to.
+
+The merge can be in a helper that gets a callback (`mergeById(mine, theirs, (a, b) => ...)`), in this file or another one.
+Not seen: a change through a general setter (`update(id, { productId })`), and lists that are only in the state of a component
+or in a table.
+
 ### A database function that saves nothing
 
 A database function that returns before its first save looks like success to the code that calls it. For a `plpgsql`
