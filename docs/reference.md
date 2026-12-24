@@ -1073,7 +1073,9 @@ the next sync may repair it.
   second works. Nothing is said when the source does not show it, as in a `while`, or when a helper gets the error.
 - The same goes for a loop that calls a function which saves: `the later items are still sent (sendOne returns after a
   failure, :12)`. When the function throws the error, the loop stops, unless it catches it. `may still be sent` means that
-  it returns after some failures and throws after others, or that the loop has another way out after the call. When the
+  it returns after some failures and throws after others, or that the loop has another way out after the call. A
+  condition that only some failures meet, `if (!error || known.has(error.code))`, counts with both of its sides: when
+  neither throws, the later items are still sent. When the
   function hands the error to something that waterline does not follow, the plan says that it is not clear.
 - The saves of a transaction (`db.transaction(...)`, `prisma.$transaction(...)`, `BEGIN` to `COMMIT`) are one step. The ones in a
   `Promise.all` run at the same time: one can fail and the other stay.

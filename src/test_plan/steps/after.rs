@@ -121,6 +121,8 @@ struct Check {
     region: Option<Region>,
     /// Then, in a function: the rest of the block, after `if (!error) return;`.
     rest: Option<Region>,
+    /// The exits that only this failure leads to.
+    own: (usize, usize),
 }
 
 /// Where a step stands in its loop.
@@ -322,7 +324,16 @@ impl Flow {
     /// What runs after `of` failed was read, from `start`. None: it is not told apart.
     pub fn check(&mut self, of: Vec<usize>, start: Option<Mark>, line: u32, falls: bool) {
         let region = start.map(|s| self.region(s, line, falls));
-        self.checks.push(Check { of, inside: self.inside(), region, rest: None });
+        let own = region.as_ref().map_or((0, 0), |r| r.exits);
+        self.checks.push(Check { of, inside: self.inside(), region, rest: None, own });
+    }
+
+    /// The same for a condition that a failure may meet or not, `!error || known.has(error.code)`: both sides were read,
+    /// from `start`. `failure`: where the side is that only a failure leads to.
+    pub fn either(&mut self, of: Vec<usize>, start: Mark, failure: Option<(Mark, Mark)>, line: u32, falls: bool) {
+        let region = Some(self.region(start, line, falls));
+        let own = failure.map_or((0, 0), |(a, b)| (a.exits, b.exits));
+        self.checks.push(Check { of, inside: self.inside(), region, rest: None, own });
     }
 
     /// The block of the last check without a region ends: from `start`, it ran after the failure.
@@ -331,9 +342,17 @@ impl Flow {
         self.checks[check].rest = Some(r);
     }
 
-    /// The last check, when what runs after its failure is the rest of the block.
-    pub fn open_check(&self) -> Option<usize> {
-        self.checks.last().filter(|c| c.region.is_none()).map(|_| self.checks.len() - 1)
+    /// How many checks were read.
+    pub fn checks(&self) -> usize {
+        self.checks.len()
+    }
+
+    /// The last check, when it was read after the first `known` ones and what runs after its failure is the rest of the
+    /// block.
+    pub fn open_check(&self, known: usize) -> Option<usize> {
+        let last = self.checks.len().checked_sub(1).filter(|&l| l >= known)?;
+        let c = &self.checks[last];
+        (c.region.is_none() && c.rest.is_none()).then_some(last)
     }
 
     /// The steps these names come from. None when none of them is known.
@@ -398,7 +417,7 @@ impl Flow {
     }
 
     fn of_another(&self, k: usize, step: usize) -> bool {
-        self.checks.iter().any(|c| !c.of.contains(&step) && c.region.as_ref().is_some_and(|r| r.exits.0 <= k && k < r.exits.1))
+        self.checks.iter().any(|c| !c.of.contains(&step) && c.own.0 <= k && k < c.own.1)
     }
 
     /// The same for a call of a function in which a save `fails`. `gives`: the function returns a value.
