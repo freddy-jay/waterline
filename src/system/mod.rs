@@ -23,6 +23,7 @@ use std::fs;
 
 use anyhow::{Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::config::Config;
@@ -239,25 +240,23 @@ pub fn entries(sys: &System, code_files: &[String], mut node: impl FnMut(&str) -
 }
 
 fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
+    let mut found = Vec::new();
     for d in dirs {
         let path = cfg.root.join(d);
         if path.is_file() {
-            if let Ok(t) = fs::read_to_string(&path) {
-                out.push((d.clone(), t));
-            }
+            found.push((d.clone(), path));
             continue;
         }
         let walker = ignore::WalkBuilder::new(&path).require_git(false).build();
         for e in walker.flatten() {
             if e.file_type().is_some_and(|t| t.is_file()) && e.path().extension().is_some_and(|x| x == "sql")
                 && let Ok(rel) = e.path().strip_prefix(&cfg.root)
-                && let Ok(t) = fs::read_to_string(e.path())
             {
-                out.push((rel.to_string_lossy().replace('\\', "/"), t));
+                found.push((rel.to_string_lossy().replace('\\', "/"), e.path().to_path_buf()));
             }
         }
     }
+    let mut out: Vec<(String, String)> = found.into_par_iter().filter_map(|(f, path)| Some((f, fs::read_to_string(path).ok()?))).collect();
     out.sort_by(|a, b| a.0.rsplit('/').next().cmp(&b.0.rsplit('/').next()).then(a.0.cmp(&b.0)));
     out
 }
@@ -352,6 +351,13 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         ranges.entry(f.clone()).or_default();
     }
 
+    // Per table, its columns by name.
+    let mut column_ids: HashMap<&str, HashMap<&str, u32>> = HashMap::new();
+    for ((_, key), &id) in by_key.iter().filter(|((k, _), _)| *k == Kind::Column) {
+        if let Some((t, c)) = key.rsplit_once('.') {
+            column_ids.entry(t).or_default().insert(c, id);
+        }
+    }
     let entry_of_name: HashMap<String, u32> = out.entries.iter().map(|e| (e.name.clone(), e.node)).collect();
 
     // What a use points at: (node, inferred).
@@ -386,11 +392,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
             }
         }
         Use::Column(c) => {
-            for t in tables {
-                if let Some(&id) = by_key.get(&(Kind::Column, format!("{t}.{c}"))) {
-                    out.push((id, true));
-                }
-            }
+            out.extend(tables.iter().filter_map(|t| column_ids.get(t.as_str())?.get(c.as_str())).map(|&id| (id, true)));
         }
         Use::Endpoint(n) => {
             if let Some(&id) = entry_of_name.get(n) {
@@ -687,14 +689,16 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
     }
 
     // SQL tests: a test runs the functions it calls and reads the tables it names.
-    for (f, text) in read_dir_sql(cfg, &sys.sql_tests) {
-        let id = node(&f, crate::parse::INIT);
+    let read = |(f, text): (String, String)| {
         let last = text.lines().count().max(1) as u32;
-        ranges.entry(f.clone()).or_default().push((crate::parse::INIT.to_string(), 1, last));
         let mut uses = Vec::new();
-        let mut unknown = Vec::new();
-        sql::body_uses(&sql::tokens(&text, 1), &mut uses, &mut unknown, false);
+        sql::body_uses(&sql::tokens(&text, 1), &mut uses, &mut Vec::new(), false);
         uses.retain(|(u, _)| !matches!(u, Use::Column(_)));
+        (f, last, uses)
+    };
+    for (f, last, uses) in read_dir_sql(cfg, &sys.sql_tests).into_par_iter().map(read).collect::<Vec<_>>() {
+        let id = node(&f, crate::parse::INIT);
+        ranges.entry(f.clone()).or_default().push((crate::parse::INIT.to_string(), 1, last));
         link_uses(id, &uses, None, false, &mut out, edge);
         out.sql_tests.push(id);
     }

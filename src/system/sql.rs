@@ -7,6 +7,9 @@
 
 use super::cascade::{self, Cascades};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use rayon::prelude::*;
 
 /// One lexical token, with the line it starts on.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +30,13 @@ pub struct Token {
     pub line: u32,
     /// Where it starts in the text, in bytes.
     pub at: usize,
+}
+
+impl Token {
+    /// It is this name or word.
+    fn is(&self, word: &str) -> bool {
+        matches!(&self.tok, Tok::Ident(n) if n == word)
+    }
 }
 
 /// Splits SQL text into tokens. `first_line` is the line the text starts on.
@@ -262,6 +272,8 @@ pub struct Def {
     pub unknown: Vec<String>,
     /// For a function: its input parameters, in order (OUT parameters left out).
     pub params: Vec<Param>,
+    /// For a function: its body and the line it starts on, until `Schema::read` finds what it uses.
+    body: Option<(String, u32)>,
 }
 
 /// An input parameter of a function.
@@ -289,7 +301,8 @@ pub struct Change {
 pub struct Schema {
     /// Live definitions, by (kind, key).
     pub defs: BTreeMap<(Kind, String), Def>,
-    /// Definitions a later migration replaced or dropped: kept so a diff on them names something, with no edges.
+    /// Definitions a later migration replaced or dropped: kept so a diff on them names something, with no edges. What
+    /// such a function used is not read.
     pub replaced: Vec<(Def, &'static str)>,
     pub changes: Vec<Change>,
     /// Column names per table key.
@@ -304,11 +317,19 @@ impl Schema {
     /// Reads migration files, in the order given (file name order: the order they apply in).
     pub fn read(files: &[(String, String)]) -> Schema {
         let mut s = Schema::default();
-        for (file, text) in files {
-            for (a, z, toks) in statements(text) {
+        // Each file splits on its own; only the order the statements apply in matters.
+        let split: Vec<Vec<(u32, u32, Vec<Token>)>> = files.par_iter().map(|(_, text)| statements(text)).collect();
+        for ((file, _), list) in files.iter().zip(split) {
+            for (a, z, toks) in list {
                 s.statement(file, (a, z), &toks);
             }
         }
+        // A function is often defined again and again: only the bodies that stay are read.
+        s.defs.values_mut().filter(|d| d.body.is_some()).collect::<Vec<_>>().into_par_iter().for_each(|d| {
+            if let Some((text, line)) = d.body.take() {
+                body_uses(&tokens(&text, line), &mut d.uses, &mut d.unknown, false);
+            }
+        });
         s.columns.clear();
         for d in s.defs.values() {
             if d.kind == Kind::Column {
@@ -389,7 +410,7 @@ impl Schema {
                 "function" | "procedure" => {
                     let Some((name, arity)) = func_refs(t, 2).into_iter().next() else { return };
                     let keys = self.overloads(&name, arity);
-                    if let Some(p) = t.iter().position(|x| x.tok == Tok::Ident("rename".into()))
+                    if let Some(p) = t.iter().position(|x| x.is("rename"))
                         && let (Some(Tok::Ident(to)), Some(Tok::Ident(new))) = (t.get(p + 1).map(|x| &x.tok), t.get(p + 2).map(|x| &x.tok))
                         && to == "to"
                     {
@@ -474,7 +495,7 @@ impl Schema {
             }
             "grant" | "revoke" => {
                 // grant execute on function a(..), b(..) to role; grant select on t1, t2 to role
-                let Some(on) = t.iter().position(|x| x.tok == Tok::Ident("on".into())) else { return };
+                let Some(on) = t.iter().position(|x| x.is("on")) else { return };
                 let fun = matches!(w(on + 1), "function" | "functions" | "procedure");
                 let tbl = w(on + 1) == "table";
                 let start = if fun || tbl { on + 2 } else { on + 1 };
@@ -525,18 +546,12 @@ impl Schema {
         let mut uses = Vec::new();
         let mut unknown = Vec::new();
         let body = quoted_body(&t[at..]);
-        match body {
-            Some((text, line)) => {
-                let toks = tokens(&text, line);
-                body_uses(&toks, &mut uses, &mut unknown, false);
-            }
-            None => {
-                let rest = &t[at + 1..];
-                body_uses(rest, &mut uses, &mut unknown, false);
-            }
+        if body.is_none() {
+            body_uses(&t[at + 1..], &mut uses, &mut unknown, false);
         }
         let key = name;
         self.define(Def {
+            body,
             params,
             kind: Kind::Function,
             key,
@@ -607,12 +622,13 @@ impl Schema {
                 self.cascades.add(cascade::read(&key, item));
             }
         }
-        if t.iter().any(|x| x.tok == Tok::Ident("partition".into()))
+        if t.iter().any(|x| x.is("partition"))
             && let Some(p) = after(t, "of")
         {
             uses.push((Use::Table(p), false));
         }
         self.define(Def {
+            body: None,
             params: Vec::new(),
             kind: Kind::Table,
             key,
@@ -636,6 +652,7 @@ impl Schema {
             return;
         }
         self.define(Def {
+            body: None,
             params: Vec::new(),
             kind: Kind::Column,
             key,
@@ -661,6 +678,7 @@ impl Schema {
         let mut unknown = Vec::new();
         body_uses(&t[at + 1..], &mut uses, &mut unknown, false);
         self.define(Def {
+            body: None,
             params: Vec::new(),
             kind: Kind::View,
             key: norm(&name),
@@ -681,11 +699,11 @@ impl Schema {
         let (Some(name), Some(tb)) = (name_at(t, at), after(t, "on")) else { return };
         let mut uses = Vec::new();
         let mut unknown = Vec::new();
-        let on = t.iter().position(|x| x.tok == Tok::Ident("on".into())).unwrap_or(at);
+        let on = t.iter().position(|x| x.is("on")).unwrap_or(at);
         body_uses(&t[on + 2..], &mut uses, &mut unknown, false);
         // The columns a policy names are columns of its own table, whatever else it reads.
         uses.push((Use::Table(tb.clone()), false));
-        let roles = match t.iter().position(|x| x.tok == Tok::Ident("to".into())) {
+        let roles = match t.iter().position(|x| x.is("to")) {
             Some(p) => names_at_depth0(t, p + 1)
                 .into_iter()
                 .take_while(|n| !matches!(n.as_str(), "using" | "with"))
@@ -700,6 +718,7 @@ impl Schema {
         };
         let ops = if ops == 0 { op::READ | op::SAVE } else { ops };
         self.define(Def {
+            body: None,
             params: Vec::new(),
             kind: Kind::Policy,
             key: format!("{tb}/{name}"),
@@ -719,16 +738,17 @@ impl Schema {
     fn trigger(&mut self, file: &str, lines: (u32, u32), t: &[Token], at: usize) {
         let (Some(name), Some(tb)) = (name_at(t, at), after(t, "on")) else { return };
         let mut uses = Vec::new();
-        if let Some(p) = t.iter().position(|x| x.tok == Tok::Ident("execute".into()))
+        if let Some(p) = t.iter().position(|x| x.is("execute"))
             && let Some(f) = name_at(t, p + 2)
         {
             uses.push((Use::Call(norm(&f)), false));
         }
         // `after insert or update of total on orders for each row when (...)`
-        let on = t.iter().position(|x| x.tok == Tok::Ident("on".into())).unwrap_or(at);
+        let on = t.iter().position(|x| x.is("on")).unwrap_or(at);
         let ops = (at + 1..on).fold(0, |ops, k| ops | ops_at(t, k));
         let sometimes = (at + 1..t.len()).any(|k| word(t, k) == "when" || (k < on && word(t, k) == "of" && word(t, k - 1) == "update"));
         self.define(Def {
+            body: None,
             params: Vec::new(),
             kind: Kind::Trigger,
             key: format!("{tb}/{name}"),
@@ -886,6 +906,7 @@ impl Schema {
                     let mut unknown = Vec::new();
                     body_uses(&tokens(&cmd.0, cmd.1), &mut uses, &mut unknown, false);
                     self.define(Def {
+                        body: None,
                         params: Vec::new(),
                         kind: Kind::Job,
                         key: name,
@@ -1134,7 +1155,7 @@ pub fn name_at(t: &[Token], mut i: usize) -> Option<String> {
 
 /// The normalised name after the first `word`.
 fn after(t: &[Token], word: &str) -> Option<String> {
-    let p = t.iter().position(|x| x.tok == Tok::Ident(word.into()))?;
+    let p = t.iter().position(|x| x.is(word))?;
     name_at(t, p + 1).map(|n| norm(&n))
 }
 
@@ -1178,8 +1199,10 @@ fn uses_of(t: &[Token], from: usize) -> Vec<(Use, bool)> {
 pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<String>, inferred: bool) {
     let mut seen: HashSet<(Use, bool)> = uses.iter().cloned().collect();
     let mut push = |u: Use, inf: bool, uses: &mut Vec<(Use, bool)>| {
-        if seen.insert((u.clone(), inf)) {
-            uses.push((u, inf));
+        let u = (u, inf);
+        if !seen.contains(&u) {
+            seen.insert(u.clone());
+            uses.push(u);
         }
     };
     // The table of the last `insert into`, for its `on conflict`.
@@ -1224,7 +1247,7 @@ pub fn body_uses(t: &[Token], uses: &mut Vec<(Use, bool)>, unknown: &mut Vec<Str
                 }
                 if next == Some(&Tok::Punct('(')) {
                     // `as o (id, total)` names columns.
-                    let alias = prev == Some(&Tok::Ident("as".into()));
+                    let alias = matches!(prev, Some(Tok::Ident(p)) if p == "as");
                     if !is_keyword(n) && !alias {
                         push(Use::Call(norm(n)), inferred, uses);
                     }
@@ -1279,7 +1302,7 @@ pub fn endpoint_in(s: &str) -> Option<String> {
 
 /// SQL words and common built-ins that are never a user's function, table or column.
 pub fn is_keyword(n: &str) -> bool {
-    const WORDS: &[&str] = &[
+    static WORDS: LazyLock<HashSet<&str>> = LazyLock::new(|| HashSet::from([
         "select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "on", "join", "left", "right", "inner",
         "outer", "full", "cross", "lateral", "using", "group", "by", "order", "having", "limit", "offset", "union", "all",
         "distinct", "case", "when", "then", "else", "end", "begin", "declare", "return", "returns", "returning", "if",
@@ -1305,8 +1328,8 @@ pub fn is_keyword(n: &str) -> bool {
         "current_date", "current_timestamp", "localtimestamp", "date_trunc", "make_interval", "age", "least", "zone",
         "at", "similar", "escape", "collate", "inout", "out", "variadic", "elseif", "otherwise", "returns", "query",
         "next", "open", "fetch", "close", "move", "cursor", "call", "commit", "rollback", "savepoint",
-    ];
-    WORDS.contains(&n)
+    ]));
+    WORDS.contains(n)
 }
 
 #[cfg(test)]
