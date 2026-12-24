@@ -967,13 +967,15 @@ Here the edges of the range and the empty list are worth a look, and no test run
   "expo-sharing" = ""
   ```
 
-  For a changed store that `persist` keeps on the device, it says that copies of the old shape are still out there, and
-  what Zustand does with one:
+  When a change is to the state or the options of a store that `persist` keeps on the device, or to a type it is made
+  with, it says that copies of the old shape are still out there, and what Zustand does with one:
 
   ```text
     Old copies of this stay on devices
       store/moves.ts:useMoves  kept as 'waiting-moves' (AsyncStorage)  no version and no migrate, so an old copy is loaded as it is
   ```
+
+  A change inside its actions alone says nothing here. So a new shape that only an action writes is not seen.
 
   It does not say what to try. Large text, a small screen and a refused permission are good places to start.
 
