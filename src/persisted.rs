@@ -26,6 +26,8 @@ pub struct Kept {
     pub version: Option<String>,
     /// None: not known.
     pub migrate: Option<bool>,
+    /// A `merge` of its own, which puts what was saved into the store. None: not known.
+    pub merge: Option<bool>,
 }
 
 /// Those of `stores` that are kept on the device.
@@ -102,6 +104,7 @@ fn read(values: &Values, options: &Value) -> Kept {
         None => None,
     };
     out.migrate = values.has(&o, "migrate");
+    out.merge = values.has(&o, "merge");
     out
 }
 
@@ -175,7 +178,11 @@ impl Kept {
     pub fn old_copies(&self) -> &'static str {
         match (self.version.as_deref(), self.migrate) {
             (None, _) | (_, None) => "its version or migrate could not be read",
-            (Some("0"), Some(false)) => "no version and no migrate, so an old copy is loaded as it is",
+            (Some("0"), Some(false)) => match self.merge {
+                Some(false) => "no version and no migrate, so an old copy is loaded as it is",
+                Some(true) => "no version and no migrate, so its own merge decides what is loaded from an old copy",
+                None => "no version and no migrate, and whether it has a merge could not be read",
+            },
             (Some("0"), Some(true)) => "migrate but no version, so migrate does not run on a copy without one",
             (Some(_), Some(false)) => "a version but no migrate, so a copy with another version is dropped",
             (Some(_), Some(true)) => "a version and a migrate, which runs on a copy with another version",
@@ -188,6 +195,7 @@ impl Kept {
             "storages": self.storages,
             "version": self.version,
             "migrate": self.migrate,
+            "merge": self.merge,
         })
     }
 }

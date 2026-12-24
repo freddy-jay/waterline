@@ -112,6 +112,7 @@ fn a_plan_says_what_an_old_copy_meets() {
         ("version", ", version: 1", "a version but no migrate, so a copy with another version is dropped"),
         ("both", ", version: 1, migrate: (s) => s", "a version and a migrate, which runs on a copy with another version"),
         ("migrate", ", migrate: (s) => s", "migrate but no version, so migrate does not run on a copy without one"),
+        ("merge", ", merge: (old, now) => now", "no version and no migrate, so its own merge decides what is loaded from an old copy"),
         ("unknown", ", version: next()", "its version or migrate could not be read"),
     ] {
         let t = plan(tag, more).text(&["--test-plan", "store/moves.ts"]);
@@ -122,4 +123,40 @@ fn a_plan_says_what_an_old_copy_meets() {
     assert_eq!(run_in(&app.0, &["--test-plan", "app/index.tsx"]).0["old_copies"], json!([]));
     assert_eq!(run_in(&app.0, &["--test-plan", "store/moves.ts"]).0["old_copies"][0]["on_device"]["names"], json!(["'a'"]));
     assert_eq!(run_in(&App::new("plain", "create(creator)").0, &["--test-plan", "store/moves.ts"]).0["old_copies"], json!([]));
+}
+
+/// The store with its state on lines of its own, and what each edit of it says.
+#[test]
+fn only_a_change_to_what_is_saved_counts() {
+    const STORE: &str = "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nimport type { Move } from './types';\n\
+        interface State {\n  moves: Move[];\n  add: (m: Move) => void;\n}\n\
+        export const useMoves = create<State>()(\n  persist(\n    (set) => ({\n      moves: [],\n      add: (m) =>\n        set({ moves: [m] }),\n    }),\n    {\n      name: 'moves',\n    },\n  ),\n);\n";
+    const TYPES: &str = "export interface Move {\n  id: string;\n}\nexport interface Other {\n  id: number;\n}\n";
+    let app = App::new("edits", "create(creator)");
+    let git = |args: &[&str]| {
+        let set = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+        assert!(Command::new("git").args(set).args(args).current_dir(&app.0).output().unwrap().status.success(), "{args:?}");
+    };
+    let write = |store: &str, types: &str| {
+        std::fs::write(app.0.join("store/moves.ts"), store).unwrap();
+        std::fs::write(app.0.join("store/types.ts"), types).unwrap();
+    };
+    write(STORE, TYPES);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    for (what, from, to, want) in [
+        ("an action", "[m] }", "[m, m] }", 0),
+        ("the state", "moves: [],", "moves: [], sent: [],", 1),
+        ("the options", "name: 'moves',", "name: 'moves', partialize: (s) => s,", 1),
+        ("a type of the state", "id: string;", "id: string;\n  at: number;", 1),
+        ("the type of an action", "add: (m: Move) => void;", "add: (m: Move, n: number) => void;", 0),
+        ("another type", "id: number;", "id: number;\n  at: number;", 0),
+    ] {
+        assert!(STORE.contains(from) || TYPES.contains(from), "{from}");
+        write(&STORE.replace(from, to), &TYPES.replace(from, to));
+        let v = run_in(&app.0, &["--test-plan", "--diff", "main"]).0;
+        assert_eq!(v["old_copies"].as_array().map(Vec::len), Some(want), "{what}: {v}");
+    }
+    assert_eq!(run_in(&app.0, &["--test-plan", "store/moves.ts:useMoves.add"]).0["old_copies"], json!([]));
 }
