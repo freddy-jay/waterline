@@ -1,6 +1,7 @@
 //! waterline: which screens a change reaches, before you make it.
 
 mod actions;
+mod ahead;
 mod architecture;
 mod base;
 mod branches;
@@ -529,35 +530,17 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         rust::callers(&cfg, &cli.targets, cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
     }
-    // Rust beside an app: reviewed after it, when the branch changed Rust.
-    let mut rust_part = None;
+    let rust_only = if cli.targets.is_empty() { rust::is_all(&cfg) } else { cli.targets.iter().all(|t| rust::is_target(t)) };
+    let mut rust_beside = None;
     if (cli.review || cli.compact) && hook.is_none() && !cli.compare {
-        let only = if cli.targets.is_empty() { rust::is_all(&cfg) } else { cli.targets.iter().all(|t| rust::is_target(t)) };
-        if only || cli.targets.is_empty() {
-            let base = if cli.targets.is_empty() {
-                let base = base::or_resolved(&root, cli.diff.as_deref().unwrap_or_default(), cli.config.as_deref(), Ask::Always)?;
-                diff::start(&root, &base).map(|since| Some((base, since)))
-            } else {
-                Ok(None)
-            };
-            match base {
-                // An app's repo without a changed `.rs` file pays only for asking git.
-                Ok(base) => {
-                    if only || rust::is_touched(&root, base.as_ref().map_or("HEAD", |b| &b.1))? {
-                        rust_part = rust::review(&cfg, &cli.targets, base)?;
-                    }
-                }
-                Err(e) if only => return Err(e),
-                // The app's review still answers.
-                Err(e) if diff::git(&root, &["ls-files", "--", "*.rs"]).is_ok_and(|t| !t.is_empty()) => eprintln!("waterline: Rust code not reviewed. {e}"),
-                Err(_) => {}
+        if rust_only {
+            if let Some(r) = rust_review(&cli, &root, &cfg, true)? {
+                if cli.json { r.print_json(cli.compact)? } else { r.text(cli.all) }
+                return Ok(ExitCode::SUCCESS);
             }
+        } else if cli.targets.is_empty() {
+            rust_beside = Some(cfg.clone());
         }
-        if let (true, Some(r)) = (only, &rust_part) {
-            if cli.json { r.print_json(cli.compact)? } else { r.text(cli.all) }
-            return Ok(ExitCode::SUCCESS);
-        }
-        rust_part = rust_part.filter(|r| !r.is_empty());
     }
     if (cli.tests || cli.impact || cli.test_plan) && hook.is_none() {
         cfg.with_tests();
@@ -591,18 +574,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     };
     let adapter = routes::adapter(&cfg)?;
     let t0 = Instant::now();
-    // These answers need the SQL whatever changed, or nearly always: it is read beside the code.
-    let early = hook.is_none() && (cli.review || cli.impact || cli.test_plan || cli.data.is_some() || cli.doctor || cli.html.is_some());
-    let sql = cfg.system.as_ref().filter(|_| early).map(|sys| system::Sql::start(&cfg.root, sys));
-    let mut built = graph::build_app(&cfg, adapter.as_ref())?;
-    let mut ms = t0.elapsed().as_millis();
-    let mut engine = Engine::new(&built.graph);
-    let commit = diff::git(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let color = std::io::stdout().is_terminal();
-    let top;
-    let mut rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top_level::NONE, ms, commit: commit.clone(), color };
-
-    // What the branch changed, read once: for the hooks against the worktree's base, else against --diff BASE.
+    // What the branch changed: for the hooks against the worktree's base, else against --diff BASE.
     // `--brief` or `--review` alone checks the branch, as the hook does.
     let mut diff_arg = match (&cli.diff, (cli.brief || cli.review || cli.compact || cli.tests || cli.lookalikes || cli.scenarios || cli.test_plan) && cli.targets.is_empty()) {
         (None, true) => Some(String::new()),
@@ -611,14 +583,36 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let mut diff_dirs = cfg.sources.clone();
     if hook.is_some() {
         diff_arg = edit_files.is_none().then(String::new);
-    } else if asks_no_change(&cli) || (built.graph.screens.is_empty() && !((cli.impact || cli.test_plan) && cfg.system.is_some())) {
+    } else if asks_no_change(&cli) {
         diff_arg = None;
     } else if let Some(sys) = &cfg.system {
         diff_dirs.extend(sys.dirs());
     }
     let ask = if hook.is_some() { Ask::Spaced } else { Ask::Always };
+    let review = (cli.review || cli.compact) && hook.is_none();
+    let git = ahead::Ahead { root: root.clone(), config: cli.config.clone(), base: diff_arg.clone(), ask, dirs: diff_dirs.clone(), review }.start();
+    // These answers need the SQL whatever changed, or nearly always: it is read beside the code.
+    let early = hook.is_none() && (cli.review || cli.impact || cli.test_plan || cli.data.is_some() || cli.doctor || cli.html.is_some());
+    let sql = cfg.system.as_ref().filter(|_| early).map(|sys| system::Sql::start(&cfg.root, sys));
+    let mut built = graph::build_app(&cfg, adapter.as_ref())?;
+    let mut ms = t0.elapsed().as_millis();
+    let mut engine = Engine::new(&built.graph);
+    // It panics only where the same question fails again here.
+    let _ = git.join();
+    let commit = diff::head(&root);
+    let color = std::io::stdout().is_terminal();
+    let top;
+    let mut rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top_level::NONE, ms, commit: commit.clone(), color };
+
+    if hook.is_none() && built.graph.screens.is_empty() && !((cli.impact || cli.test_plan) && cfg.system.is_some()) {
+        diff_arg = None;
+    }
     // Where the base came from; None when it was given with --diff.
     let mut base_from = None;
+    let rust_part = match &rust_beside {
+        Some(cfg) => rust_review(&cli, &root, cfg, false)?.filter(|r| !r.is_empty()),
+        None => None,
+    };
     let diff_arg = match diff_arg {
         Some(b) if b.is_empty() => {
             let (b, from) = match base::resolve(&root, cli.config.as_deref(), ask) {
@@ -1078,6 +1072,30 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The Rust part of a review; none when it has nothing to say. `only`: the review is about Rust alone. Else Rust is
+/// beside an app, and reviewed when the branch changed it.
+fn rust_review(cli: &Cli, root: &Path, cfg: &Config, only: bool) -> Result<Option<rust::Review>> {
+    let base = if cli.targets.is_empty() {
+        let base = base::or_resolved(root, cli.diff.as_deref().unwrap_or_default(), cli.config.as_deref(), Ask::Always)?;
+        diff::start(root, &base).map(|since| Some((base, since)))
+    } else {
+        Ok(None)
+    };
+    match base {
+        // An app's repo without a changed `.rs` file pays only for asking git.
+        Ok(base) if only || rust::is_touched(root, base.as_ref().map_or("HEAD", |b| &b.1))? => rust::review(cfg, &cli.targets, base),
+        Ok(_) => Ok(None),
+        Err(e) if only => Err(e),
+        Err(e) => {
+            // The app's review still answers.
+            if diff::git(root, &["ls-files", "--", "*.rs"]).is_ok_and(|t| !t.is_empty()) {
+                eprintln!("waterline: Rust code not reviewed. {e}");
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// The branch this one is built on, when nobody chose the base: one set with `waterline base` was meant.
