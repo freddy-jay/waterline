@@ -462,6 +462,8 @@ More about the screens named:
   call away. An error (`const { data, error } = await fetchOrders()`) is not followed into one, nor is a value that goes
   to a method of an object (`repo.keep(list)`). Nor is one that is only used while a function inside runs (`onEnd: () => log(list)`) or that
   only chooses (`keep(list.length ? 1 : 2)`).
+- One that chooses what goes straight into the store does count, as the screens show the choice: with
+  `setState({ total: same(a, b) ? a : b })`, a change to `same` names the screens that read `total`.
 - Rows that are put in a list first are followed too: `pages[i] = await fetchOrders(i)`, then `keep(pages.flat())`. So are
   `push`, `unshift`, `splice` and an object that is filled by id (`byId[row.id] = row`). A `Map`, a `Set` and a named field
   (`page.rows = rows`) are not.
