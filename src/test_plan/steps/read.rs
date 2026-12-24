@@ -359,12 +359,49 @@ fn waited(e: &Expression) -> Option<u32> {
     matches!(e.get_inner_expression(), Expression::CallExpression(_)).then(|| e.get_inner_expression().span().end)
 }
 
-/// Whether a condition needs that there was no failure: `!error && latest === m`. Its other side says nothing.
-fn needs_success(e: &Expression, errors: &HashSet<String>) -> bool {
+/// What a condition gives after every failure: `true` for `error || !data`, `false` for `!error && latest === m`. None
+/// when it depends on the failure or on something else: `!error || known.has(error.code)`, `error?.code !== '23505'`.
+fn always(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
     match e.get_inner_expression() {
-        Expression::LogicalExpression(l) if l.operator == LogicalOperator::And => needs_success(&l.left, errors) || needs_success(&l.right, errors),
-        e => fails(e, errors) == Some(false),
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => always(&u.argument, errors).map(|a| !a),
+        Expression::LogicalExpression(l) => {
+            let (left, right) = (always(&l.left, errors), always(&l.right, errors));
+            // The value that one side alone decides.
+            let one = l.operator != LogicalOperator::And;
+            if left == Some(one) || right == Some(one) { Some(one) } else { left.and(right) }
+        }
+        Expression::BinaryExpression(b) => {
+            always(&b.left, errors)?;
+            let null = matches!(b.right.get_inner_expression(), Expression::NullLiteral(_)) || matches!(b.right.get_inner_expression(), Expression::Identifier(i) if i.name == "undefined");
+            if null { fails(e, errors) } else { None }
+        }
+        Expression::StaticMemberExpression(m) if !tells(&m.property.name) => None,
+        Expression::ChainExpression(c) if !matches!(&c.expression, ChainElement::StaticMemberExpression(m) if tells(&m.property.name)) => None,
+        Expression::CallExpression(_) => None,
+        e => fails(e, errors),
     }
+}
+
+/// Whether a field is the error itself or the success, or is set in every error. `code` and `retryable` are not.
+fn tells(field: &str) -> bool {
+    names_error(field) || matches!(field, "ok" | "success" | "message")
+}
+
+/// Whether a condition reads an error, or a success, anywhere.
+fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
+    struct Find<'s>(&'s HashSet<String>, bool);
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+            self.1 |= self.0.contains(it.name.as_str()) || names_error(&it.name) || matches!(it.name.as_str(), "ok" | "success");
+        }
+        fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+            self.1 |= tells(&it.property.name) && it.property.name != "message";
+            walk::walk_static_member_expression(self, it);
+        }
+    }
+    let mut f = Find(errors, false);
+    f.visit_expression(e);
+    f.1
 }
 
 /// Whether a call gives its error back and does not throw it: a Supabase query, or an answer of `fetch`.
@@ -610,9 +647,15 @@ impl<'a> Visit<'a> for Reader<'_> {
         let from = self.frame.steps.len();
         self.visit_expression(&it.test);
         let fails = fails(&it.test, &self.errors);
-        // The side that runs after a failure, for the loop around it: the first one, or the other.
-        let first = fails.or_else(|| needs_success(&it.test, &self.errors).then_some(false));
-        let of = first.and_then(|_| self.origin(&it.test, from));
+        // The side that runs after a failure, for the loop around it: the first one, or the other. None: either of them.
+        let first = always(&it.test, &self.errors);
+        let of = if first.is_some() || fails.is_some() {
+            self.origin(&it.test, from)
+        } else if reads_error(&it.test, &self.errors) && self.result(from).is_empty() {
+            self.frame.flow.origin(&names_in(&it.test))
+        } else {
+            None
+        };
         let start = self.frame.flow.mark();
         let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).collect();
         let yes = self.side(fails == Some(true), |r| r.visit_statement(&it.consequent));
@@ -620,16 +663,21 @@ impl<'a> Visit<'a> for Reader<'_> {
         if let Some(of) = of.clone().filter(|_| first == Some(true)) {
             self.frame.flow.check(of, Some(start), line, yes.is_some());
         }
-        let start = self.frame.flow.mark();
+        let between = self.frame.flow.mark();
         let no = self.side(fails == Some(false), |r| {
             if let Some(s) = &it.alternate {
                 r.visit_statement(s);
             }
         });
+        if let Some(of) = of.clone().filter(|_| first.is_none()) {
+            // The side that a success never takes, when it is known.
+            let failure = fails.map(|f| if f { (start, between) } else { (between, self.frame.flow.mark()) });
+            self.frame.flow.either(of, start, failure, line, yes.is_some() || no.is_some());
+        }
         if let Some(of) = of.filter(|_| first == Some(false)) {
             // After `if (!error) continue;` the rest of the block is what runs after the failure.
             let apart = it.alternate.is_some() || yes.is_some();
-            self.frame.flow.check(of, apart.then_some(start), line, no.is_some());
+            self.frame.flow.check(of, apart.then_some(between), line, no.is_some());
         }
         // `if (!error) return;`: the rest of the block runs after a failure.
         if fails == Some(false) && yes.is_none() && !done.is_empty() {
@@ -642,8 +690,9 @@ impl<'a> Visit<'a> for Reader<'_> {
         let failing = self.frame.failing.len();
         let mut rests = Vec::new();
         for s in it {
+            let known = self.frame.flow.checks();
             self.visit_statement(s);
-            if matches!(s, Statement::IfStatement(_)) && let Some(c) = self.frame.flow.open_check() {
+            if matches!(s, Statement::IfStatement(_)) && let Some(c) = self.frame.flow.open_check(known) {
                 rests.push((c, self.frame.flow.mark(), self.line(s.span().start)));
             }
         }
@@ -1026,6 +1075,13 @@ mod tests {
             ("if (!error && r.last) return;", "no"),
             ("if (!error) {\ndone(r);\n} else {\nfailed.push(r);\n}", "3"),
             ("switch (error?.code) { case '1': break; }\nif (error) continue;", "4"),
+            // A failure may take either side.
+            ("if (!error || known.has(error.code ?? '')) done(r);", "3"),
+            ("if (known.has(error?.code ?? '')) done(r);\nelse log(r);", "3"),
+            ("if (!error || known.has(error.code)) done(r);\nelse throw error;", "no"),
+            ("if (!error || known.has(error.code)) continue;\nbreak;", "no"),
+            ("if (!known.has(error.code)) throw error;", "no"),
+            ("if (error?.code !== '1') break;", "no"),
             ("if (error) throw error;", "no"),
             ("if (error) return;", "no"),
             ("if (error) break;", "no"),

@@ -178,6 +178,19 @@ fn a_loop_that_goes_on_through_a_function() {
         (call, format!("{rpc}if (error) {{\nif (error.code === '23505') return;\nthrow error;\n}}"), may(":9")),
         (call, format!("{rpc}if (error?.code === '23505') return;\nif (error) throw error;"), may(":8")),
         (call, format!("{rpc}if (error) return;\nawait prisma.note.create(m);"), may(":8")),
+        // A condition that some failures meet: they return either way.
+        (call, format!("{rpc}if (!error || known.has(error.code ?? '')) done(m);"), sent(":8")),
+        (call, format!("{rpc}if (known.has(error?.code ?? '')) done(m);\nelse log(m);"), sent(":8")),
+        (call, format!("{rpc}if (error ? known.has(error.code) : m.last) done(m);"), sent(":8")),
+        (call, format!("{rpc}if (!error || known.has(error.code)) done(m);\nif (error) log(error);"), sent(":9")),
+        // Or some of them throw.
+        (call, format!("{rpc}if (!error || known.has(error.code)) done(m);\nelse throw error;"), may(":8")),
+        (call, format!("{rpc}if (!error || known.has(error.code)) return;\nthrow error;"), may(":8")),
+        (call, format!("{rpc}if (!error || known.has(error.code)) done(m);\nif (error) throw error;"), String::new()),
+        (call, format!("{rpc}if (!known.has(error?.code)) throw error;"), may(":8")),
+        (call, format!("{rpc}if (error?.code !== '23505') throw error;"), may(":8")),
+        (call, format!("{rpc}if (error && error.code !== '23505') throw error;"), may(":8")),
+        (call, format!("{rpc}if (!error) return;\nif (old) throw error;"), may(":8")),
         // The loop may stop for it.
         ("await sendOne(m); if (stopped) break;", format!("{rpc}if (error) {{ stopped = true; return; }}"), may(":8")),
         // The loop looks at what it gives.
