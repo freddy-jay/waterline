@@ -48,14 +48,36 @@ pub fn only_tests(g: &Graph, nd: u32) -> bool {
     })
 }
 
-pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
+/// Every save and read outside the tests, with what its callers give.
+fn every(g: &Graph) -> Vec<Full> {
     let mut calls: BTreeMap<u32, Vec<&Given>> = BTreeMap::new();
     let mut tests: HashMap<u32, bool> = HashMap::new();
     let mut runs = |nd: u32| !*tests.entry(nd).or_insert_with(|| only_tests(g, nd));
     for c in g.given.iter().filter(|c| runs(c.from)) {
         calls.entry(c.to).or_default().push(c);
     }
-    let all: Vec<Full> = g.io.iter().filter(|io| runs(io.from)).flat_map(|io| full(io, &calls)).collect();
+    g.io.iter().filter(|io| runs(io.from)).flat_map(|io| full(io, &calls)).collect()
+}
+
+/// The code that reads a file or table and the code that saves it, in pairs: a change to one can matter to the other,
+/// although neither calls the other.
+pub fn met(g: &Graph) -> BTreeSet<(u32, u32)> {
+    let all = every(g);
+    let name = |f: &Full| match &f.io.thing {
+        Thing::File(t) => (false, tidy(&whole(g, t, 0))),
+        Thing::Table(t) => (true, t.clone()),
+    };
+    let saves: Vec<(u32, (bool, String))> = all.iter().filter(|f| f.io.save).map(|f| (f.io.from, name(f))).collect();
+    let mut out = BTreeSet::new();
+    for f in all.iter().filter(|f| !f.io.save) {
+        let (table, n) = name(f);
+        out.extend(saves.iter().filter(|(s, (t, m))| *s != f.io.from && *t == table && if table { *m == n } else { same_file(m, &n) }).map(|(s, _)| (f.io.from, *s)));
+    }
+    out
+}
+
+pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
+    let all = every(g);
     let mut out: BTreeMap<(&'static str, String), Saved> = BTreeMap::new();
     for f in all.iter().filter(|f| f.io.save) {
         // A changed function also counts when it saves the file itself or calls what does.

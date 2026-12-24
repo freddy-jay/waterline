@@ -695,7 +695,7 @@ With sets picked:
     `generated` (paths marked `linguist-generated`).
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
     from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
-    `side-effect import`, `timing unknown`); `more` counts the other declarations of `on` it also uses.
+    `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`); `more` counts the other declarations of `on` it also uses.
   - `screen`: `sets` and `screens` (ids) that both draw on a platform they share (an iOS-only and a web-only change never meet), with no strong chain between them. `layout` is `null`, or
     `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
     other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.

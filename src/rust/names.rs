@@ -341,7 +341,14 @@ impl Names {
         }
     }
 
-    fn member_of(&self, t: u32, name: &str) -> Option<u32> {
+    /// The trait of the repo that a function or constant belongs to: it is in the trait itself, or in an `impl` of it.
+    pub fn trait_with(&self, nd: u32) -> Option<u32> {
+        let (d, f) = (self.decl(nd), self.node_file[nd as usize] as usize);
+        d.in_trait.map(|t| self.start[f] + t as u32).or_else(|| self.trait_of.get(&(f, d.in_impl?)).copied())
+    }
+
+    /// The trait's own function or constant with this name.
+    pub fn member_of(&self, t: u32, name: &str) -> Option<u32> {
         self.members.get(&t)?.iter().copied().find(|&n| self.decl(n).name == name)
     }
 

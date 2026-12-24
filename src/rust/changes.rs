@@ -18,6 +18,10 @@ pub struct Changes {
     pub added: BTreeSet<u32>,
     /// Declarations only the base has: (file, path).
     pub removed: Vec<(String, String)>,
+    /// Code moved word for word to another file: its id there and here.
+    pub moved: Vec<(String, String)>,
+    /// Every changed Rust file.
+    pub files: BTreeSet<String>,
     /// Rust files that changed in no declaration: comments, imports or layout, or moved code.
     pub quiet: Vec<String>,
     /// Changed files that are not Rust code, or did not parse.
@@ -53,7 +57,8 @@ pub fn since(root: &Path, g: &Graph, since: &str) -> Result<Changes> {
         let name = &g.names.decl(nd).name;
         match gone.iter().position(|(_, n, _, c)| n == name && *c == code) {
             Some(i) => {
-                gone.remove(i);
+                let (file, _, path, _) = gone.remove(i);
+                out.moved.push((format!("{file}:{path}"), g.names.id(nd)));
             }
             None => {
                 out.nodes.push(nd);
@@ -65,6 +70,7 @@ pub fn since(root: &Path, g: &Graph, since: &str) -> Result<Changes> {
     out.nodes.sort_unstable();
     let told: BTreeSet<&str> = out.nodes.iter().map(|&n| g.names.file(n)).chain(out.removed.iter().map(|(f, _)| f.as_str())).chain(out.other.iter().map(String::as_str)).collect();
     out.quiet = rust.iter().filter(|f| !told.contains(f.as_str())).cloned().collect();
+    out.files = rust.into_iter().collect();
     Ok(out)
 }
 
