@@ -260,7 +260,8 @@ struct Part {
     dependents: Vec<String>,
 }
 
-fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: BTreeSet<String>, same: BTreeSet<String>, files: BTreeSet<String>) -> Part {
+fn summarize(rep: &report::Report, starts: &[u32], removed: BTreeSet<String>, same: BTreeSet<String>, files: BTreeSet<String>) -> Part {
+    let (built, engine, ms) = (rep.built, rep.engine, rep.ms);
     let g = &built.graph;
     let impact = engine.impact(starts);
     let changed: BTreeSet<String> = starts.iter().map(|&s| id(built, s)).collect();
@@ -273,10 +274,8 @@ fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: 
         if !wanted.contains(key.as_str()) || lines.contains_key(&key) {
             continue;
         }
-        let f = &g.files[g.node_file[nd as usize] as usize];
-        let n = &g.node_name[nd as usize];
-        if let Some(l) = built.ranges.get(f).and_then(|r| r.iter().find(|(m, _, _)| m == n)) {
-            lines.insert(key, l.1);
+        if let Some(l) = rep.line_of(nd) {
+            lines.insert(key, l);
         }
     }
     let (direct, dependents) = direct(built, engine, starts);
@@ -505,16 +504,18 @@ impl<'a> Repo<'a> {
 fn app_part(wroot: &Path, from: &str, cfg: &Config, built: &Built, ms: u128, engine: &Engine) -> Result<Part> {
     // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
     // changed is read against it as it is.
-    let (diffed, gone) = rayon::join(|| diff::read(wroot, from, &cfg.sources, &built.ranges), || removed(wroot, from, cfg, built));
-    let (diffed, gone) = (diffed?, gone?);
-    let starts = |u: &Unchanged| crate::from_diff(&diffed.touched, built, engine, u).0;
-    let rep = report::Report { cfg, built, engine, ms, commit: String::new(), color: false };
+    let (diffed, gone) = rayon::join(|| diff::read(wroot, from, &cfg.sources, built), || removed(wroot, from, cfg, built));
+    let (diffed, mut gone) = (diffed?, gone?);
+    let rep = report::Report { cfg, built, engine, top: &diffed.top, ms, commit: String::new(), color: false };
+    let starts = |u: &Unchanged| crate::from_diff(&rep, &diffed.touched, u).0;
     let found = crate::unchanged::find(&rep, &diffed.text, &diffed.touched, &starts(&Default::default()));
     let (starts, same) = (starts(&found), found.ids(built));
+    // A file that lost all its top-level code has no node for it.
+    gone.extend(diffed.top.iter().filter(|(f, t)| !t.gone.is_empty() && !built.top.contains_key(*f)).map(|(f, _)| f.clone()));
     Ok(if starts.is_empty() && gone.is_empty() && same.is_empty() {
         Part { outside: Some(changed_files(wroot, from)), ..Part::default() }
     } else {
-        summarize(built, ms, engine, &starts, gone, same, diffed.touched.into_keys().collect())
+        summarize(&rep, &starts, gone, same, diffed.touched.keys().cloned().collect())
     })
 }
 
@@ -1150,7 +1151,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             let mut part = Part::default();
             if let (Some((built, ms)), Some(engine), false) = (&app, &engine, code.is_empty()) {
                 let (starts, _) = crate::from_targets(root, &code, built, engine)?;
-                part = summarize(built, *ms, engine, &starts, BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+                let rep = report::Report { cfg: &cfg, built, engine, top: &crate::top_level::NONE, ms: *ms, commit: String::new(), color: false };
+                part = summarize(&rep, &starts, BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
             }
             if !rust.is_empty() {
                 let Some(c) = &crates else { bail!("--set {name}={}: no Cargo package found under {}", rust[0], root.display()) };

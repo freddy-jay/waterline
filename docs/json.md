@@ -16,7 +16,8 @@ waterline prints is named here, so this list cannot fall behind the code.
 ## Shared shapes
 
 - **id**: `file:name` for a declaration. A whole file, or a file's top-level code, has the file path as its id. An id
-  is also a target: `waterline <id>` works.
+  is also a target: `waterline <id>` works. The `line` of changed top-level code is that of the first statement that
+  changed; it is `null` when statements were only removed.
 - **screen**: `id`, `url`, `section`, `tabs`, `files`. `url` is what to open. `id` is the route file without its
   extension.
 - **chain**: a list of steps from the screen to the change. Each step has `file` and `declarations` (a list of `id`,
@@ -37,7 +38,7 @@ waterline prints is named here, so this list cannot fall behind the code.
 - `graph`
 - `changed[]`: `file`, `declarations` (a list of `id`, `name`; `null` for a whole file), `note` (such as
   `imports, comments, types, local names or removed declarations only`, `adds members that no unchanged code reads: size.huge`, or
-  `re-exports only`, `moved code only`, or `new file`, which lists every declaration in it but not what it only
+  `re-exports only`, `moved code only`, `removes top-level code: ` and how it started, or `new file`, which lists every declaration in it but not what it only
   re-exports or what moved there word for word)
 - `draws[]`: a screen (`id`, `url`, `section`, `tabs`, `files`) plus `platform`, `timing`, `chain`
 - `layouts_draw[]`, `layouts_run[]`: layout hits, split by tier

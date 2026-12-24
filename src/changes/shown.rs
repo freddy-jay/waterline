@@ -90,7 +90,7 @@ impl<'r> Changes<'r> {
         for &n in &self.starts {
             let fi = g.node_file[n as usize];
             // The top-level code of a new or whole file is its imports: the other declarations say more.
-            if g.node_name[n as usize] == waterline_core::INIT && named.contains(&fi) {
+            if g.node_name[n as usize] == waterline_core::INIT && named.contains(&fi) && !rep.top.contains_key(rep.file(fi)) {
                 continue;
             }
             let mut at = At::default();

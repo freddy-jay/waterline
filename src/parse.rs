@@ -116,6 +116,8 @@ pub struct Module {
     pub side_imports: Vec<String>,
     pub decls: Vec<Decl>,
     pub decl_index: HashMap<String, usize>,
+    /// The lines of each statement of the top-level code (`INIT`).
+    pub top: Vec<(u32, u32)>,
     /// Export name to local declaration name.
     pub exported: Vec<(String, String)>,
     /// Export name to the (first, last) line of its `export { x }` or `export default x`.
@@ -364,6 +366,10 @@ impl Builder<'_> {
                 if let Some(decl) = st.as_declaration() {
                     self.declaration(decl, false, st.span());
                 } else {
+                    if crate::top_level::is_code(st) {
+                        let lines = self.lines_of(st.span());
+                        self.m.top.push(lines);
+                    }
                     let idx = self.decl(INIT, st.span(), false);
                     self.region(st.span(), vec![idx]);
                 }

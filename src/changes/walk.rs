@@ -156,7 +156,7 @@ mod tests {
             let adapter = crate::routes::adapter(&cfg).unwrap();
             let built = crate::graph::build(&cfg, adapter.as_ref()).unwrap();
             let engine = Engine::new(&built.graph);
-            let rep = Report { cfg: &cfg, built: &built, engine: &engine, ms: 0, commit: String::new(), color: false };
+            let rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &crate::top_level::NONE, ms: 0, commit: String::new(), color: false };
             let g = &built.graph;
             let walker = Walker::new(&rep);
             let from: Vec<_> = g.screens.iter().map(|s| walker.from(&s.nodes, &|_| false)).collect();

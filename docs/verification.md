@@ -60,7 +60,8 @@ the import. This affected 31 edges in the test app, and no screen count. waterli
 These are modelling choices that waterline and the oracle share, so agreement does not prove them right:
 
 - **Importing anything from a file runs its top-level code.** A change to that code reaches every importer of the
-  file.
+  file. A diff changes it when a statement that declares nothing (a `subscribe`, a listener, a plain call) is new or
+  runs differently. A removed one is named, but what it did is not followed: the graph is of the current code.
 - **Hubs.** Which files count as shared state is configured, not inferred; `--doctor` suggests candidates.
 - **Links come from string literals.** A path built at runtime from parts is not found, and waterline says so in its
   output.

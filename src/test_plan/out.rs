@@ -100,6 +100,11 @@ impl Item {
         self.action.as_ref().map_or(id.clone(), |a| format!("{id}.{a}"))
     }
 
+    /// Top-level code of a file.
+    fn is_top(&self, rep: &Report) -> bool {
+        rep.built.graph.node_name[self.node as usize] == waterline_core::INIT && self.form != Some(Form::Sql)
+    }
+
     fn of(&self, k: Kind) -> impl Iterator<Item = &Test> {
         self.tests.iter().filter(move |t| t.kind == k)
     }
@@ -110,11 +115,13 @@ impl Item {
         let file = rep.file(g.node_file[self.node as usize]);
         let name = match &self.action {
             Some(a) => format!("{}.{a}", g.node_name[self.node as usize]),
+            None if self.is_top(rep) => "(top-level code)".to_string(),
             None => g.node_name[self.node as usize].clone(),
         };
         println!("\n{}  {}", rep.b(&name), rep.d(&format!("{file}{}", self.line.map_or(String::new(), |l| format!(":{l}")))));
         let how = match self.form {
             None => "the source could not be read",
+            _ if self.is_top(rep) => "it runs when the file loads: import the file",
             Some(Form::Component) => "a component: draw it",
             Some(Form::Hook) => "a hook: call it from a component",
             Some(Form::Code) => "plain code: call it",

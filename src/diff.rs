@@ -7,9 +7,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::deletions::{self, Deletion, Deletions, Ranges};
+use crate::deletions::{self, Deletion, Deletions};
 use crate::members::Added;
+use crate::graph::Built;
 use crate::scope::Left;
+use crate::top_level::Tops;
 
 /// What a diff against the merge base says.
 #[derive(Default)]
@@ -17,6 +19,8 @@ pub struct Diffed {
     pub touched: Touched,
     /// The changed files `touched` has no entry for.
     pub left: Left,
+    /// The top-level code that changed in the files of `touched`.
+    pub top: Tops,
     /// The objects that only gained members.
     pub added: Vec<Added>,
     /// What `git diff` printed.
@@ -135,19 +139,19 @@ pub fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String
 
 /// Changed files since `merge_base` and their touched lines (`None`: a new file, staged or not).
 /// Untracked files count only under `sources` and only code or asset files: a checkout can hold thousands of
-/// untracked files that are not the app. `ranges` are the current declarations: lines that were only removed touch the
+/// untracked files that are not the app. `built` holds the current declarations: lines that were only removed touch the
 /// declarations that held them.
-pub fn read(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) -> Result<Diffed> {
+pub fn read(root: &Path, merge_base: &str, sources: &[String], built: &Built) -> Result<Diffed> {
     let text = git(
         root,
         &["diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", merge_base],
     )?;
     let (mut out, deleted) = parse_diff(&text);
-    deletions::add(root, merge_base, ranges, &deleted, &mut out)?;
-    let added = crate::same_code::leave_out(root, &text, ranges, &mut out);
+    deletions::add(root, merge_base, &built.ranges, &deleted, &mut out)?;
+    let (added, top) = crate::same_code::leave_out(root, &text, built, &mut out);
     let left = Left::of_diff(&text);
     if sources.is_empty() {
-        return Ok(Diffed { touched: out, left, added, text });
+        return Ok(Diffed { touched: out, top, left, added, text });
     }
     let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
     args.extend(sources.iter().map(String::as_str));
@@ -161,7 +165,7 @@ pub fn read(root: &Path, merge_base: &str, sources: &[String], ranges: &Ranges) 
     {
         out.insert(f.to_string(), None);
     }
-    Ok(Diffed { touched: out, left, added, text })
+    Ok(Diffed { touched: out, top, left, added, text })
 }
 
 /// Changed files with their added or replaced lines, and the hunks that only remove lines. Hunk sizes are counted, so a

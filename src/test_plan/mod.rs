@@ -214,7 +214,10 @@ struct Ask {
 fn ask(rep: &Report, n: u32) -> Ask {
     let g = &rep.built.graph;
     let ranges = rep.built.ranges.get(rep.file(g.node_file[n as usize])).into_iter().flatten();
-    let ranges: Vec<Lines> = ranges.filter(|r| r.0 == g.node_name[n as usize]).map(|r| (r.1, r.2)).collect();
+    let mut ranges: Vec<Lines> = ranges.filter(|r| r.0 == g.node_name[n as usize]).map(|r| (r.1, r.2)).collect();
+    if g.node_name[n as usize] == INIT {
+        ranges.extend(rep.top.get(rep.file(g.node_file[n as usize])).iter().flat_map(|t| &t.now));
+    }
     Ask { node: n, action: None, line: ranges.first().map(|r| r.0), ranges, parts: Vec::new(), parts_only: false }
 }
 
@@ -238,8 +241,9 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let users = test_reach::users(rep);
     let starts: Vec<u32> = starts.iter().copied().filter(|&n| !is_support(rep, n, &users)).collect();
     let (types, code): (Vec<u32>, Vec<u32>) = starts.iter().copied().partition(|n| rep.built.types.contains(n));
-    // Top-level code runs on import, and a re-export holds nothing: no test calls either.
-    let code: Vec<u32> = code.into_iter().filter(|&n| g.node_name[n as usize] != INIT && !rep.built.reexports.contains(&n)).collect();
+    // A re-export holds nothing, and top-level code runs on import: a test can check that only where it changed.
+    let plain = |n: u32| g.node_name[n as usize] != INIT || rep.top.get(rep.file(g.node_file[n as usize])).is_some_and(|t| !t.now.is_empty());
+    let code: Vec<u32> = code.into_iter().filter(|&n| plain(n) && !rep.built.reexports.contains(&n)).collect();
     let files: HashSet<String> = g.files.iter().cloned().collect();
     let resolver = Resolver::new(rep.cfg, &files);
     let asks = database::fold(rep, asks(rep, &code, actions));
@@ -262,6 +266,8 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         .enumerate()
         .map(|(i, a)| {
             let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
+            // A plain call at the top level runs too.
+            let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
             Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
         })
