@@ -392,7 +392,7 @@ fn gap(rep: &Report, it: &Item, users: &[Vec<u32>], said: &HashSet<String>, data
             }
             let (direct, far) = super::reaching(rep, it.node, users);
             let all: Vec<u32> = direct.into_iter().chain(far).collect();
-            let more = test_reach::hits(rep, &[it.node], users, &all).into_iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
+            let more = test_reach::running(rep, it.node, users, &all);
             near.iter().copied().chain(more).collect::<BTreeSet<_>>().into_iter().collect()
         })
     };
