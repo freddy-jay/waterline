@@ -3,8 +3,10 @@
 //! branch, once: the answer is kept in the git common directory, for every worktree. `main` or `master` is a guess, for
 //! a repo with no remote or one that does not answer: a clone can hold a `main` that is not the default branch.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -121,12 +123,18 @@ fn ask_once(root: &Path, state: &Path, ask: Ask, guess: bool) -> Option<String> 
     // branch itself is not in the clone, hooks do not ask on every event.
     let _ = std::fs::create_dir_all(state);
     let _ = std::fs::write(&tried, "");
-    let name = remote_head(root)?;
+    let name = answer(root)?;
     let tmp: PathBuf = state.join(format!("{KEPT}.{}", std::process::id()));
     if std::fs::write(&tmp, format!("{name}\n")).is_ok() {
         let _ = std::fs::rename(&tmp, state.join(KEPT));
     }
     Some(name)
+}
+
+/// The remote's answer. A run asks it once, also when it looks for its base again (`ahead`).
+fn answer(root: &Path) -> Option<String> {
+    static ASKED: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
+    ASKED.lock().unwrap().entry(root.to_path_buf()).or_insert_with(|| remote_head(root)).clone()
 }
 
 /// `git ls-remote --symref origin HEAD`, stopped after `LIMIT`. It never asks for a password: a prompt would hang a

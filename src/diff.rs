@@ -1,9 +1,10 @@
 //! A git diff to changed declarations: hunks are mapped onto declaration line ranges, a new file (staged
 //! or not) is every declaration in it, and a hunk that touches only imports or comments reaches nothing (`same_code`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -31,6 +32,23 @@ pub struct Diffed {
 pub type Touched = BTreeMap<String, Option<Vec<u32>>>;
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let Some(kept) = KEPT.get() else { return run_git(root, args) };
+    let key = (root.to_path_buf(), args.iter().map(|a| a.to_string()).collect());
+    let answer = kept.lock().unwrap().entry(key).or_default().clone();
+    answer.get_or_init(|| run_git(root, args).map_err(|e| format!("{e:#}"))).clone().map_err(|e| anyhow!(e))
+}
+
+type Kept = HashMap<(PathBuf, Vec<String>), Arc<OnceLock<Result<String, String>>>>;
+
+/// The answers of git, once `keep` is called.
+static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+
+/// From here on, `git` asks each question once: for a run that reads one state of the repository and ends.
+pub fn keep() {
+    KEPT.get_or_init(Mutex::default);
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<String> {
     crate::cache::count(&crate::cache::GIT);
     let t0 = std::time::Instant::now();
     // Git's parallel index preload costs more than it saves on these small reads (30 ms to under 10 for a status of
@@ -73,6 +91,23 @@ pub fn common_dir(root: &Path) -> Result<PathBuf> {
         Err(_) if gd.join("HEAD").exists() => Ok(gd),
         Err(_) => Ok(root.join(git(root, &["rev-parse", "--git-common-dir"])?.trim()).canonicalize()?),
     }
+}
+
+/// The commit checked out, short. Empty when there is none.
+pub fn head(root: &Path) -> String {
+    git(root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default()
+}
+
+/// The diff of the checkout against a commit, without context.
+pub fn text(root: &Path, since: &str) -> Result<String> {
+    git(root, &["diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", since])
+}
+
+/// The files under `dirs` that git does not know, one a line.
+pub fn untracked(root: &Path, dirs: &[String]) -> Result<String> {
+    let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
+    args.extend(dirs.iter().map(String::as_str));
+    git(root, &args)
 }
 
 /// The commit HEAD forked from `base` at: what a branch's changes are read against (`base` itself when git cannot
@@ -142,10 +177,7 @@ pub fn blobs(root: &Path, rev: &str, files: &[&str]) -> Result<Vec<Option<String
 /// untracked files that are not the app. `built` holds the current declarations: lines that were only removed touch the
 /// declarations that held them.
 pub fn read(root: &Path, merge_base: &str, sources: &[String], built: &Built) -> Result<Diffed> {
-    let text = git(
-        root,
-        &["diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", merge_base],
-    )?;
+    let text = text(root, merge_base)?;
     let (mut out, deleted) = parse_diff(&text);
     deletions::add(root, merge_base, &built.ranges, &deleted, &mut out)?;
     let (added, top) = crate::same_code::leave_out(root, &text, built, &mut out);
@@ -153,13 +185,11 @@ pub fn read(root: &Path, merge_base: &str, sources: &[String], built: &Built) ->
     if sources.is_empty() {
         return Ok(Diffed { touched: out, top, left, added, text });
     }
-    let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
-    args.extend(sources.iter().map(String::as_str));
     let wanted = |f: &str| {
         let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
         crate::resolve::CODE_EXT.contains(&ext) || crate::resolve::ASSET_EXT.contains(&ext) || ext == "sql"
     };
-    for f in git(root, &args)?
+    for f in untracked(root, sources)?
         .lines()
         .filter(|l| !l.is_empty() && wanted(l))
     {
