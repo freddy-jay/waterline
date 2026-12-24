@@ -80,6 +80,8 @@ pub struct Given {
     pub args: Vec<(Option<Text>, Vec<u32>)>,
     /// What decides whether the call runs.
     pub when: Vec<u32>,
+    /// The texts of one word written in it: `run(&["report", "--dry-run"])`.
+    pub words: Vec<String>,
 }
 
 /// What a local variable holds.
@@ -191,8 +193,10 @@ impl Walker<'_> {
         let mut when = self.around.clone();
         when.sort_unstable();
         when.dedup();
+        let mut words = Vec::new();
+        parts.iter().for_each(|(_, e)| spelled(e, &mut words));
         for to in fns {
-            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone() });
+            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone(), words: words.clone() });
         }
         // What the function gives back is not the open file.
         let mut i = 0;
@@ -267,6 +271,15 @@ impl Walker<'_> {
         }
     }
 
+    /// `Command::cargo_bin("shop")` of assert_cmd.
+    pub(super) fn starts(&mut self, name: &str, args: &[&Expr]) {
+        if matches!(name, "cargo_bin" | "cargo_bin_cmd" | "get_cargo_bin")
+            && let Some(Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. })) = args.first()
+        {
+            self.out.programs.push((self.nd, s.value()));
+        }
+    }
+
     pub(super) fn is_ask(name: &str) -> bool {
         ASKS.contains(&name)
     }
@@ -282,6 +295,11 @@ impl Walker<'_> {
     }
 
     pub(super) fn literal(&mut self, s: &str, at: u32) {
+        if let Some(p) = s.strip_prefix("CARGO_BIN_EXE_") {
+            self.out.programs.push((self.nd, p.to_string()));
+        } else if is_word(s) {
+            self.out.words.push((self.nd, s.to_string()));
+        }
         // A constant is read where it is used.
         if shouts(s) && !matches!(self.n.decl(self.nd).what, Some(What::Const | What::Static)) {
             self.sql(s, at);
@@ -501,6 +519,27 @@ impl Walker<'_> {
             let t = self.text(a);
             self.io(false, Thing::File(t), Vec::new(), line(at));
         }
+    }
+}
+
+fn is_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && !s.contains(char::is_whitespace)
+}
+
+/// The words written in an argument: a text, or a list of them.
+fn spelled(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) => out.extend(Some(s.value()).filter(|s| is_word(s))),
+        Expr::Reference(r) => spelled(&r.expr, out),
+        Expr::Paren(r) => spelled(&r.expr, out),
+        Expr::Array(a) => a.elems.iter().for_each(|e| spelled(e, out)),
+        Expr::MethodCall(c) => spelled(&c.receiver, out),
+        Expr::Macro(m) if m.mac.path.is_ident("vec") => {
+            if let Ok(v) = m.mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+                v.iter().for_each(|e| spelled(e, out));
+            }
+        }
+        _ => {}
     }
 }
 

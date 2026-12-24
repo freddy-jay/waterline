@@ -26,6 +26,9 @@ pub struct Graph {
     pub given: Vec<Given>,
     /// The uses of each function that runs one command or another.
     pub arms: Vec<Arm>,
+    /// Texts of one word in each declaration, and the programs of the repo it starts.
+    pub words: Vec<(u32, String)>,
+    pub programs: Vec<(u32, String)>,
     /// The text that a function gives back.
     pub texts: HashMap<u32, Text>,
     /// Files that did not parse: (file, why).
@@ -130,12 +133,14 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     })?;
     let mut uses = Vec::new();
     let mut unsure = Vec::new();
-    let (mut io, mut given, mut arms, mut texts) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
+    let (mut io, mut given, mut arms, mut words, mut programs, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), HashMap::new());
     for o in outs {
         io.extend(o.io);
         given.extend(o.given);
         arms.extend(o.arms);
         texts.extend(o.texts);
+        words.extend(o.words);
+        programs.extend(o.programs);
         uses.extend(o.uses);
         unsure.extend(o.unsure);
     }
@@ -157,7 +162,7 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     for (i, u) in uses.iter().enumerate() {
         users[u.to as usize].push(i as u32);
     }
-    Ok(Some(Graph { ws, names, uses, users, unsure, io, given, arms, texts, errors, ms: t0.elapsed().as_millis() }))
+    Ok(Some(Graph { ws, names, uses, users, unsure, io, given, arms, words, programs, texts, errors, ms: t0.elapsed().as_millis() }))
 }
 
 impl Graph {

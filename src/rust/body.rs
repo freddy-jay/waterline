@@ -65,6 +65,9 @@ pub struct Out {
     pub arms: Vec<Arm>,
     /// What the last line of a function gives back, when it is a text the source tells something of.
     pub texts: Vec<(u32, Text)>,
+    /// Texts of one word, and the programs of the repo that code starts, for `proof`.
+    pub words: Vec<(u32, String)>,
+    pub programs: Vec<(u32, String)>,
 }
 
 pub struct Walker<'n> {
@@ -746,12 +749,14 @@ impl Walker<'_> {
 
     /// A method on a value of unknown type: every method of that name the package can see, when they are few.
     fn by_name(&mut self, name: &str, at: u32) -> Option<Ty> {
-        let krate = &self.n.crates[self.n.modules[self.m].krate];
+        let here = self.n.modules[self.m].krate;
+        let krate = &self.n.crates[here];
         let sees = &self.n.sees[krate.package];
         let all: Vec<u32> = self.n.methods.get(name)?.iter().copied().filter(|&n| {
             self.n.of_file[self.n.node_file[n as usize] as usize].iter().any(|&m| {
                 let k = &self.n.crates[self.n.modules[m].krate];
-                k.package == krate.package || sees.contains(&k.package)
+                // Its own crate, or a library: no other crate can use what a program or a test holds.
+                self.n.modules[m].krate == here || k.lib && sees.contains(&k.package)
             })
         }).collect();
         if all.is_empty() {
@@ -810,6 +815,7 @@ impl Walker<'_> {
         {
             let given: Vec<&Expr> = c.args.iter().collect();
             self.words |= matches!(&o[..], [.., a, b] if a == "env" && (b == "args" || b == "args_os"));
+            self.starts(o.last().map_or("", String::as_str), &given);
             self.file_call(o, start, &given, at(c));
             if o.last().is_some_and(|n| Self::is_ask(n)) {
                 self.query(&given, at(c));
@@ -1095,6 +1101,8 @@ impl Walker<'_> {
             }
             if matches!(name.as_str(), "include_str" | "include_bytes") {
                 self.include(&args, m.path.span());
+            } else if name.starts_with("cargo_bin") {
+                self.starts(&name, &args.iter().collect::<Vec<_>>());
             } else if Self::is_ask(&name) {
                 self.query(&args.iter().collect::<Vec<_>>(), at);
             }

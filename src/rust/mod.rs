@@ -11,6 +11,7 @@ mod entries;
 mod graph;
 mod names;
 mod outside;
+mod proof;
 mod read;
 mod review;
 mod types;

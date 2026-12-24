@@ -227,6 +227,12 @@ What it reaches
   saves table       orders  saved by add_order (orders/src/db.rs:14)
                     read by recent (orders/src/db.rs:18)
 
+Tests that can run it: 3 of 214
+  cargo test -p pricing --lib -- --exact tests::adds_every_line
+    1 calls it
+  cargo test -p shop-cli --test report -- --exact a_month_is_added_up an_empty_month_is_zero
+    2 start the program
+
 `cargo test` does not build all the code that uses the change. Run too:
   cargo check -p orders --features export --benches
     checkout::main  orders/benches/checkout.rs:5  uses orders::cart::Cart::total
@@ -250,6 +256,16 @@ What it reaches is where the change comes out:
   written in the code (`rusqlite`, `sqlx`, `postgres`, ...), not queries that an ORM builds.
 
 Data kept in a struct's field by one method and saved by another is followed only when the same function holds the value.
+
+The tests that can run it are of two kinds:
+
+- **Tests that call it**, directly or through other code.
+- **Tests that start the program** (`env!("CARGO_BIN_EXE_shop")` or assert_cmd's `cargo_bin`) with a subcommand or flag that
+  reaches the change. The words are read from the test and its helpers: `run(&["report", "--dry-run"])`.
+
+When many tests only start the program, "start here" names those whose file or name shares a word with the change. That is a
+guess at where to begin; the commands under it have them all. Changed functions that no test was found for are listed last.
+Not seen: tests in doc comments, and tests that find the program's file in another way.
 
 `cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a
 feature that is off, for another platform, in a benchmark, in a member that is not a default one or in a package outside

@@ -102,6 +102,16 @@ impl Usual {
         out
     }
 
+    /// The features to add for a build of `nd` on this machine: none when the usual build has it. None: it needs another
+    /// platform.
+    pub fn features(&self, g: &Graph, nd: u32) -> Option<Vec<String>> {
+        let v = self.needs(g, nd, &Cfg::Always);
+        if v.is_empty() {
+            return Some(Vec::new());
+        }
+        v.into_iter().find(|(k, _)| k.target.is_none()).map(|(_, a)| a.features.into_iter().collect())
+    }
+
     /// The builds that hold a use of the change and that the usual one skips.
     pub fn skipped(&self, g: &Graph, r: &Reach) -> Vec<Skipped> {
         let mut by: BTreeMap<Key, Ask> = BTreeMap::new();
