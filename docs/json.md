@@ -396,7 +396,7 @@ With `--compact` the rows have no `chain`.
   `package` (`null` for code of one platform) and `used_by` (the changed declarations that use it, themselves or through a
   function that wraps it)
 - `old_copies[]`: stores that `persist` keeps on the device, where a copy of an older version stays, when the change is to
-  their state, their options or a type they are made with, not to actions alone: `id` and
+  their state, their options or a type they are made with, not to actions alone, and an older version kept them: `id` and
   `on_device` (as in [`--data`](#data-waterline---data-name))
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked

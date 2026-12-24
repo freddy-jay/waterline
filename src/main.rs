@@ -920,7 +920,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.test_plan {
-        let mut plan = test_plan::find(&rep, &starts, &actions, since.is_some().then_some(&touched), guards, cli.all);
+        let mut plan = test_plan::find(&rep, &starts, &actions, since.is_some().then_some(&touched), since.as_deref().map(|s| (s, diff_text.as_str())), guards, cli.all);
         if !cli.coverage.is_empty() {
             plan.cover(&rep, &cli.coverage)?;
         }
