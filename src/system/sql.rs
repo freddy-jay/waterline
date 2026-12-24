@@ -71,40 +71,27 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
                 i += 1;
             }
             i += 1;
-            let mut s = Vec::new();
-            while i < b.len() {
-                if b[i] == b'\'' {
-                    if b.get(i + 1) == Some(&b'\'') {
-                        s.push(b'\'');
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
+            let mut s = String::new();
+            loop {
+                let end = text[i..].find('\'').map_or(b.len(), |n| i + n);
+                s.push_str(&text[i..end]);
+                line += count(&b[i..end]);
+                i = (end + 1).min(b.len());
+                // `''` is a quote in the text.
+                if b.get(i) != Some(&b'\'') || end == b.len() {
                     break;
                 }
-                if b[i] == b'\n' {
-                    line += 1;
-                }
-                s.push(b[i]);
+                s.push('\'');
                 i += 1;
             }
-            out.push(Token { tok: Tok::Str(String::from_utf8_lossy(&s).into_owned()), line: start_line, at });
+            out.push(Token { tok: Tok::Str(s), line: start_line, at });
         } else if c == b'$' && let Some(tag_end) = dollar_tag(b, i) {
-            let tag = &b[i..=tag_end];
+            let tag = &text[i..=tag_end];
             let (start_line, at) = (line, i);
             let body_start = tag_end + 1;
-            let mut j = body_start;
-            let end = loop {
-                if j + tag.len() > b.len() {
-                    break None;
-                }
-                if &b[j..j + tag.len()] == tag {
-                    break Some(j);
-                }
-                j += 1;
-            };
+            let end = text[body_start..].find(tag).map(|n| body_start + n);
             let body_end = end.unwrap_or(b.len());
-            let body = String::from_utf8_lossy(&b[body_start..body_end]).into_owned();
+            let body = text[body_start..body_end].to_string();
             line += count(&b[i..body_end]);
             i = end.map_or(b.len(), |e| e + tag.len());
             out.push(Token { tok: Tok::Dollar(body), line: start_line, at });
@@ -114,7 +101,7 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
             while i < b.len() && b[i] != b'"' {
                 i += 1;
             }
-            let name = String::from_utf8_lossy(&b[start..i.min(b.len())]).into_owned();
+            let name = text[start..i].to_string();
             i = (i + 1).min(b.len());
             push_name(&mut out, name, line, start - 1);
         } else if c.is_ascii_alphabetic() || c == b'_' {
@@ -122,7 +109,7 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
                 i += 1;
             }
-            push_name(&mut out, String::from_utf8_lossy(&b[start..i]).to_ascii_lowercase(), line, start);
+            push_name(&mut out, text[start..i].to_ascii_lowercase(), line, start);
         } else if c.is_ascii_digit() {
             let at = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.') {
@@ -146,12 +133,12 @@ fn push_name(out: &mut Vec<Token>, name: String, line: u32, at: usize) {
     let n = out.len();
     if n >= 2
         && out[n - 1].tok == Tok::Punct('.')
-        && let Tok::Ident(prev) = &out[n - 2].tok
+        && let Tok::Ident(prev) = &mut out[n - 2].tok
     {
-        let joined = format!("{prev}.{name}");
-        let at = out[n - 2].at;
-        out.truncate(n - 2);
-        out.push(Token { tok: Tok::Ident(joined), line, at });
+        prev.push('.');
+        prev.push_str(&name);
+        out[n - 2].line = line;
+        out.pop();
         return;
     }
     out.push(Token { tok: Tok::Ident(name), line, at });
@@ -1299,8 +1286,8 @@ pub fn endpoint_in(s: &str) -> Option<String> {
     if s.len() <= PATH.len() {
         return None;
     }
-    let i = s.find(PATH)?;
-    let rest = &s[i + PATH.len()..];
+    // Looking for one letter is much faster than for a text.
+    let rest = s.match_indices('/').find_map(|(i, _)| s[i..].strip_prefix(PATH))?;
     let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     (!name.is_empty()).then_some(name)
 }
