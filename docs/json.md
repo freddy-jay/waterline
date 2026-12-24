@@ -796,6 +796,15 @@ With sets picked:
 - `notes[]`: what to know about the run: `release` (React ran in its build for release), `no_map` (a page's
   script has no source map) and `strict_mode` (React's development build ran with Strict Mode on)
 
+## Skipped: `waterline compiler`
+
+- `compiler`: the version of React Compiler, or null; `used_in`: the config file that names it, or null; `ms`; `screens`: how
+  many the app has; `compiled`: how many components and hooks were compiled
+- `skipped[]`: those that were not, the most used first and the ones turned off last: `name`, `file`, `line`, `screens` (how
+  many use it), `turned_off` (a directive such as `use no memo`), and `why[]`: `line`, `reason` in the compiler's words, `rule`:
+  the compiler's name for the kind of reason, both `line` and `rule` null when it names none
+- `unread[]`: files that Babel could not read: `file`, `error`
+
 ## Errors
 
 - `error`: the message. The exit code is 1.

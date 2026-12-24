@@ -10,6 +10,7 @@ mod cache;
 mod callers;
 mod changes;
 mod compare;
+mod compiler;
 mod comment_lines;
 mod config;
 mod conflicts;
@@ -320,6 +321,13 @@ enum Cmd {
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
+    /// List the components and hooks that React Compiler skips, with the line and the reason, those that the most screens
+    /// use first. Runs the project's own babel-plugin-react-compiler in Node, over the whole app. Works with --json.
+    Compiler {
+        /// List them all, not only the first twenty.
+        #[arg(long)]
+        all: bool,
+    },
     /// Runs one test program for `record`: cargo starts it.
     #[command(hide = true)]
     RecordOne {
@@ -458,6 +466,10 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
         Some(Cmd::Record { jobs, limit, cargo }) => {
             rust::record(&root, &rust::Recording { jobs, limit, cargo: &cargo, json: cli.json })?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::Compiler { all }) => {
+            compiler::run(&root, cli.config.as_deref(), cli.json, all)?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Cmd::Watch { all, command }) => return watch::watch(&root, cli.config.as_deref(), &command, cli.json, all),
