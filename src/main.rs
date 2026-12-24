@@ -594,7 +594,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     // These answers need the SQL whatever changed, or nearly always: it is read beside the code.
     let early = hook.is_none() && (cli.review || cli.impact || cli.test_plan || cli.data.is_some() || cli.doctor || cli.html.is_some());
     let sql = cfg.system.as_ref().filter(|_| early).map(|sys| system::Sql::start(&cfg.root, sys));
-    let mut built = graph::build_app(&cfg, adapter.as_ref())?;
+    // Never freed: the program ends with it.
+    let mut built = std::mem::ManuallyDrop::new(graph::build_app(&cfg, adapter.as_ref())?);
     let mut ms = t0.elapsed().as_millis();
     let mut engine = Engine::new(&built.graph);
     // It panics only where the same question fails again here.

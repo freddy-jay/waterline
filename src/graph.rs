@@ -676,8 +676,23 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .map(String::as_str)
         .collect();
 
+    // What the imports of each file resolve to, found at the same time: the edges are then made one after the other.
+    // `imports` (for `[entry]`) lists only what was asked for, so there nothing is found before.
+    let imports_of = |(f, m): (&String, &Module)| {
+        let named = m.bindings.values().map(|b| &b.spec).chain(m.reexports.iter().map(|r| &r.spec));
+        let whole = m.side_imports.iter().chain(&m.export_all).chain(m.decls.iter().flat_map(|d| &d.dynamic).map(|d| &d.0));
+        let mut found: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        for spec in named.chain(whole) {
+            if !found.contains_key(spec) {
+                found.insert(spec.clone(), resolver.resolve(f, spec));
+            }
+        }
+        (f.clone(), found)
+    };
+    let res_cache = if cfg.entry.is_empty() { files.par_iter().zip(&parsed).map(imports_of).collect() } else { Default::default() };
+
     let mut b = Builder {
-        res_cache: Default::default(),
+        res_cache,
         exp_cache: Default::default(),
         files: &files,
         mods: &mods,
@@ -1236,7 +1251,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     } else {
         b.res_cache.iter().flat_map(|(from, m)| m.values().map(move |to| (from, to))).filter(|(_, to)| !to.is_empty()).map(|(from, to)| (from.clone(), to.clone())).collect()
     };
-    Ok(Built {
+    let built = Built {
         graph,
         ranges,
         top,
@@ -1264,7 +1279,10 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         system,
         loose: HashSet::new(),
         unlinked: unlinked.map(|u| (deps, u)),
-    })
+    };
+    // Freeing what was parsed takes time that nothing needs to wait for.
+    std::thread::spawn(move || drop(parsed));
+    Ok(built)
 }
 
 #[cfg(test)]
