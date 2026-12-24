@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rustc_hash::FxHashMap;
+use rayon::prelude::*;
 use waterline_core::{Graph, TYPE_ONLY};
 
 use super::Crossing;
@@ -46,15 +47,16 @@ pub fn follow(cfg: &Config, g: &Graph, ranges: &Ranges, reexports: &HashSet<u32>
         let uses = |d: &FxHashMap<u32, u32>| names.iter().any(|n| d.get(n).is_some_and(|f| f & TYPE_ONLY == 0));
         (0..deps.len() as u32).filter(|&n| uses(&deps[n as usize])).collect()
     };
+    // Each may read and parse the file of a constant.
+    code.par_iter_mut().flat_map_iter(|x| x.calls.iter_mut().map(|c| (x.node, c))).for_each(|(node, c)| {
+        let Some(e) = c.select_say.take() else { return };
+        for t in values.texts(&Value::new(e, file(node))) {
+            c.select = std::mem::take(&mut c.select).with(joins::read(&t.head)).with(joins::read(&t.tail));
+        }
+    });
     let mut callers = PassedText::new(cfg, g, ranges, |n| passed_text::users(n, reexports, direct));
     let mut made: Vec<(u32, Call)> = Vec::new();
     for x in code.iter_mut() {
-        for c in &mut x.calls {
-            let Some(e) = c.select_say.take() else { continue };
-            for t in values.texts(&Value::new(e, file(x.node))) {
-                c.select = std::mem::take(&mut c.select).with(joins::read(&t.head)).with(joins::read(&t.tail));
-            }
-        }
         x.calls.retain(|c| {
             let Some(e) = &c.say else { return true };
             for s in callers.texts(&values, x.node, (c.line, 0), Value::new(e.clone(), file(x.node)), |t| t.whole) {
