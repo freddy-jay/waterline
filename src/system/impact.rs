@@ -9,6 +9,8 @@ mod layouts;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 use waterline_core::{ALL, PLATFORM_BITS, TYPE_ONLY, label_platforms};
 
@@ -269,8 +271,8 @@ impl<'a> Graph<'a> {
 impl Graph<'_> {
     /// The shortest runtime way forward from `from` to a node of `goal`, never into `blocked` or over `cut`; with
     /// `lazy`, not over those edges (dynamic imports) or inferred ones; with `hubs`, not on through shared state
-    /// (see `open`).
-    fn forward(&self, from: &[u32], goal: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&Edges>, hubs: bool, cut: &Edges) -> Option<Vec<u32>> {
+    /// (see `open`). `useful`: every node with a runtime way to `goal`, the only ones worth going to.
+    fn forward(&self, from: &[u32], goal: &HashSet<u32>, useful: &FxHashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&Edges>, hubs: bool, cut: &Edges) -> Option<Vec<u32>> {
         let mut parent = Parents::new(self.rep.built.graph.node_file.len());
         let mut q: VecDeque<u32> = VecDeque::new();
         for &s in from {
@@ -284,7 +286,7 @@ impl Graph<'_> {
                 return Some(parent.chain(cur));
             }
             for (n, flags) in self.rep.engine.deps(cur) {
-                if flags & TYPE_ONLY != 0 || parent.has(n) || blocked.contains(&n) || cut.contains(&(cur, n)) {
+                if flags & TYPE_ONLY != 0 || parent.has(n) || !useful.contains(&n) || blocked.contains(&n) || cut.contains(&(cur, n)) {
                     continue;
                 }
                 if lazy.is_some_and(|l| l.contains(&(cur, n)) || self.inferred.contains(&(cur, n))) {
@@ -403,30 +405,39 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
         }
     }
     let goal: HashSet<u32> = starts.iter().chain(changed_tests).copied().collect();
-    let lazy: HashSet<(u32, u32)> = rep.built.graph.lazy.iter().copied().collect();
-    let leads: HashSet<u32> = shared.all.parent.keys().copied().collect();
+    let lazy: Edges = rep.built.graph.lazy.iter().copied().collect();
+    let leads: FxHashSet<u32> = shared.all.parent.keys().copied().collect();
     let branches = Branches::new(rep, &leads, &goal);
-    let mut mocked = Vec::new();
-    for &t in &rep.built.tests {
+    let users: Vec<Vec<u32>> = g.rev.iter().map(|to| to.iter().filter(|(_, flags)| flags & TYPE_ONLY == 0).map(|e| e.0).collect()).collect();
+    let useful = crate::test_reach::leading(&goal, &users);
+    // The way of a test that runs the change, or, as an error, one over what it mocks.
+    let way = |&t: &u32| -> Option<Result<TestHit, TestHit>> {
         let own = &rep.engine.file_nodes[t as usize];
         if !own.iter().any(|n| shared.all.parent.contains_key(n) || goal.contains(n)) {
-            continue;
+            return None;
         }
         let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
         let none = HashSet::new();
         let tiers = [(Sure::Confirmed, &blocked, true, true), (Sure::Inferred, &blocked, false, true), (Sure::Shared, &blocked, false, false)];
-        let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| branches.way(|cut| g.forward(own, &goal, blocked, strict.then_some(&lazy), hubs, cut)).map(|w| (sure, w)));
+        let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| branches.way(|cut| g.forward(own, &goal, &useful, blocked, strict.then_some(&lazy), hubs, cut)).map(|w| (sure, w)));
         match found {
             Some((sure, w)) => {
                 let sure = if sure == Sure::Confirmed && !w.needs.is_empty() { Sure::Conditional } else { sure };
-                by_file.insert(t, TestHit { node: w.chain[0], sure, chain: w.chain, mock: None, needs: w.needs });
+                Some(Ok(TestHit { node: w.chain[0], sure, chain: w.chain, mock: None, needs: w.needs }))
             }
             None => {
-                if let Some(chain) = g.forward(own, &goal, &none, None, false, &Edges::new()) {
-                    let mock = chain.iter().copied().find(|n| blocked.contains(n));
-                    mocked.push(TestHit { node: chain[0], sure: Sure::Inferred, chain, mock, needs: Vec::new() });
-                }
+                let chain = g.forward(own, &goal, &useful, &none, None, false, &Edges::default())?;
+                let mock = chain.iter().copied().find(|n| blocked.contains(n));
+                Some(Err(TestHit { node: chain[0], sure: Sure::Inferred, chain, mock, needs: Vec::new() }))
             }
+        }
+    };
+    let ways: Vec<_> = rep.built.tests.par_iter().filter_map(|t| Some((*t, way(t)?))).collect();
+    let mut mocked = Vec::new();
+    for (t, way) in ways {
+        match way {
+            Ok(hit) => drop(by_file.insert(t, hit)),
+            Err(hit) => mocked.push(hit),
         }
     }
     let mut tests: Vec<TestHit> = by_file.into_values().collect();
