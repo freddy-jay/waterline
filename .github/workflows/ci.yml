@@ -77,6 +77,8 @@ jobs:
       - run: |
           git worktree add -q ../base HEAD^1
           (cd ../base && cargo build --release --locked && cp "$CARGO_TARGET_DIR/release/waterline" ../waterline-base)
+          # Cargo can take the base's own crates for these: only the packages they use are kept.
+          cargo clean --release -p waterline -p waterline-core
           cargo build --release --locked
       - run: |
           set -o pipefail
