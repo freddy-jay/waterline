@@ -319,6 +319,11 @@ pub enum HookAction {
     Stop,
 }
 
+/// Reading an app makes millions of small strings on every core. The allocator of the static Linux builds (musl) puts one
+/// lock around all of them, which made those builds several times slower than the others.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     // `waterline ... | head` closes stdout early: `println!` would panic. Leave quietly instead.
     let default_hook = std::panic::take_hook();
