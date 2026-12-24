@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "waterline"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "clap",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "waterline-core"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "rustc-hash",
  "serde",
