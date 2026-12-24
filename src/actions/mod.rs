@@ -15,10 +15,11 @@ pub mod results;
 pub mod state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 use waterline_core::{Engine, INIT, TYPE_ONLY, Tier, Timing};
 
@@ -26,6 +27,7 @@ use crate::diff::Touched;
 use crate::report::{Changed, Report};
 use crate::resolve::Resolver;
 use read::{Ask, Def, How, Keys, Source};
+use state::StateKeys;
 
 /// A screen that calls a changed action.
 pub struct Hit {
@@ -148,6 +150,10 @@ struct Finder<'r> {
     stores: Vec<u32>,
     resolver: Resolver<'r>,
     defs: Mutex<HashMap<u32, Option<Arc<Def>>>>,
+    /// By declaration: the stores that use it.
+    used_by: OnceLock<HashMap<u32, Vec<u32>>>,
+    /// By action, with the store or slice that holds it: what `action_keys` read.
+    writes: Mutex<HashMap<(u32, Keys), Option<Arc<(StateKeys, Vec<Keys>)>>>>,
 }
 
 /// Zustand's own functions that make a store. A default import goes by its local name.
@@ -168,7 +174,7 @@ impl<'r> Finder<'r> {
                 }
             }
         }
-        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: Mutex::default() }
+        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: Mutex::default(), used_by: OnceLock::new(), writes: Mutex::default() }
     }
 
     fn file(&self, n: u32) -> &'r str {
@@ -196,7 +202,7 @@ impl<'r> Finder<'r> {
     fn uses(&self, n: u32) -> BTreeSet<u32> {
         let mut out = BTreeSet::new();
         let mut stack: Vec<u32> = vec![n];
-        let mut seen = HashSet::from([n]);
+        let mut seen = FxHashSet::from_iter([n]);
         while let Some(x) = stack.pop() {
             for (t, flags) in self.rep.engine.deps(x) {
                 if flags & TYPE_ONLY != 0 || !seen.insert(t) {
@@ -226,8 +232,14 @@ impl<'r> Finder<'r> {
         if self.stores.contains(&n) {
             return vec![n];
         }
-        let near: Vec<u32> = self.stores.iter().copied().filter(|&s| self.uses(s).contains(&n)).collect();
-        near.into_iter().filter(|&s| self.parts(s).contains(&n)).collect()
+        let used_by = self.used_by.get_or_init(|| {
+            let mut by: HashMap<u32, Vec<u32>> = HashMap::new();
+            for &s in &self.stores {
+                self.uses(s).into_iter().for_each(|t| by.entry(t).or_default().push(s));
+            }
+            by
+        });
+        used_by.get(&n).into_iter().flatten().copied().filter(|&s| self.parts(s).contains(&n)).collect()
     }
 
     /// The nodes that stand for a declaration: itself and its re-exports.

@@ -21,12 +21,16 @@ pub mod tables;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oxc_span::Span;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::{Hit, INIT, Timing, label_has};
 
+use fills::{Fill, Filled};
+
+use super::carry::Word;
 use super::read::{self, Ask, Keys, Source};
 use super::state::{self, CALLED, StateKeys, Touches};
 use super::{Actions, Finder, makes_store};
@@ -201,6 +205,9 @@ pub struct Results<'r> {
     written: HashMap<Writer, Rc<Writes>>,
     /// The answers of `tables::reads_most`.
     most: HashMap<u32, bool>,
+    /// The answers of `all_filled`, and those of `fills` that were asked for ahead.
+    filled: HashMap<(u32, Word), Rc<Filled>>,
+    fills: HashMap<u32, Vec<Fill>>,
 }
 
 /// What a function writes itself, and the functions it calls.
@@ -240,15 +247,29 @@ impl Finder<'_> {
         let (mut seen, mut todo) = (HashSet::from([path.clone()]), vec![path.clone()]);
         while let Some(path) = todo.pop() {
             for &p in &parts {
-                let Some(def) = self.def(p) else { continue };
-                let Some(m) = def.actions().find(|m| m.path == path) else { continue };
-                let (file, name) = (self.file(p), self.name(p));
-                let Some((keys, runs)) = self.text(file).and_then(|t| state::action_writes(file, &t, name, m)) else { continue };
-                out.add(&keys);
-                todo.extend(runs.into_iter().filter(|r| seen.insert(r.clone())));
+                let Some(found) = self.action_writes(p, &path) else { continue };
+                out.add(&found.0);
+                todo.extend(found.1.iter().filter(|r| seen.insert((*r).clone())).cloned());
             }
         }
         out
+    }
+
+    /// The keys an action writes itself, and the actions it runs. Read once: changes share the actions they call.
+    fn action_writes(&self, holder: u32, path: &Keys) -> Option<Arc<(StateKeys, Vec<Keys>)>> {
+        let key = (holder, path.clone());
+        if let Some(known) = self.writes.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let read = || {
+            let def = self.def(holder)?;
+            let m = def.actions().find(|m| m.path == *path)?;
+            let file = self.file(holder);
+            state::action_writes(file, &self.text(file)?, self.name(holder), m).map(Arc::new)
+        };
+        let found = read();
+        self.writes.lock().unwrap().insert(key, found.clone());
+        found
     }
 
     /// What a value the store derives is made from: `open()` gives `orders` for `open: () => get().orders.filter(...)`.
@@ -372,6 +393,8 @@ impl<'r> Results<'r> {
             wide: HashMap::new(),
             written: HashMap::new(),
             most: HashMap::new(),
+            filled: HashMap::new(),
+            fills: HashMap::new(),
         }
     }
 

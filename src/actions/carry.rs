@@ -11,13 +11,14 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_semantic::{NodeId, SymbolId};
 use oxc_span::{GetSpan, Span};
+use rustc_hash::FxHashSet;
 
 use super::read::{File, Member, key_of, with_file};
 use super::state::StateKeys;
 use crate::parse::js_text;
 
 /// What stands for the data in the source.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Word {
     /// A function or a constant of the code.
     Name(String),
@@ -44,17 +45,75 @@ struct Carry<'f, 'a, 'b> {
     names: Vec<(u32, SymbolId)>,
 }
 
-/// What the declaration `decl`, or an action of the store `decl`, does with `word`.
-pub fn read(path: &str, text: &str, decl: &str, action: Option<&Member>, word: &Word) -> Option<Carried> {
+/// What to read: what the declaration `decl`, or an action of the store `decl`, does with `word`.
+pub struct Ask<'q> {
+    pub decl: &'q str,
+    pub action: Option<&'q Member>,
+    pub word: &'q Word,
+}
+
+/// The answer to each of `asks` about one file, which is parsed once. None when it cannot be read.
+pub fn read(path: &str, text: &str, asks: &[Ask]) -> Option<Vec<Carried>> {
     with_file(path, text, |f| {
-        let mut out = Carried::default();
         let mut own: HashMap<&str, String> = HashMap::new();
         for s in f.program.body.iter().filter_map(|s| if let Statement::ImportDeclaration(d) = s { Some(d) } else { None }).flat_map(|d| d.specifiers.iter().flatten()) {
             if let ImportDeclarationSpecifier::ImportSpecifier(s) = s {
                 own.insert(s.local.name.as_str(), s.imported.name().to_string());
             }
         }
-        let c = Carry::new(f, word, &own);
+        let mut words: HashMap<&Word, Carry> = HashMap::new();
+        asks.iter().map(|a| words.entry(a.word).or_insert_with(|| Carry::new(f, a.word, &own)).read(a, &own)).collect()
+    })
+}
+
+trait NodeOf {
+    fn as_identifier_id(&self) -> Option<NodeId>;
+}
+
+impl NodeOf for Expression<'_> {
+    fn as_identifier_id(&self) -> Option<NodeId> {
+        if let Expression::Identifier(id) = self { Some(id.node_id.get()) } else { None }
+    }
+}
+
+impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
+    fn new(f: &'f File<'a, 'b>, word: &Word, own: &HashMap<&str, String>) -> Self {
+        let (mut from, mut names, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let has = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].ends_with(part) && !text[i + w.len()..].starts_with(part));
+        for n in f.nodes.iter() {
+            let at = n.kind().span().start;
+            match (n.kind(), word) {
+                (AstKind::IdentifierReference(id), w) => {
+                    let sym = f.scoping.get_reference(id.reference_id()).symbol_id();
+                    if let Some(s) = sym.filter(|&s| f.scoping.symbol_scope_id(s) != f.scoping.root_scope_id()) {
+                        names.push((at, s));
+                    } else if matches!(w, Word::Name(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
+                        from.push(at);
+                    }
+                }
+                (AstKind::StaticMemberExpression(m), Word::Name(w)) if m.property.name == w.as_str() => from.push(m.property.span.start),
+                (AstKind::StaticMemberExpression(m), Word::Text(_)) if matches!(m.property.name.as_str(), "from" | "rpc") => {
+                    if matches!(f.nodes.parent_kind(n.id()), AstKind::CallExpression(c) if c.callee.span() == m.span) {
+                        calls.push(m.property.span.start);
+                    }
+                }
+                (AstKind::StringLiteral(s), Word::Text(w)) if has(&js_text(s.value), w) => from.push(at),
+                _ => {}
+            }
+        }
+        if from.is_empty() {
+            from = calls;
+        }
+        from.sort_unstable();
+        names.sort_unstable_by_key(|n| n.0);
+        Carry { f, from, names }
+    }
+
+    /// What the declaration, or its action, does with the word.
+    fn read(&self, ask: &Ask, own: &HashMap<&str, String>) -> Carried {
+        let (c, f, &Ask { decl, action, .. }) = (self, self.f, ask);
+        let mut out = Carried::default();
         if c.from.is_empty() {
             return out;
         }
@@ -106,56 +165,11 @@ pub fn read(path: &str, text: &str, decl: &str, action: Option<&Member>, word: &
             }
         }
         out
-    })
-}
-
-trait NodeOf {
-    fn as_identifier_id(&self) -> Option<NodeId>;
-}
-
-impl NodeOf for Expression<'_> {
-    fn as_identifier_id(&self) -> Option<NodeId> {
-        if let Expression::Identifier(id) = self { Some(id.node_id.get()) } else { None }
-    }
-}
-
-impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
-    fn new(f: &'f File<'a, 'b>, word: &Word, own: &HashMap<&str, String>) -> Self {
-        let (mut from, mut names, mut calls) = (Vec::new(), Vec::new(), Vec::new());
-        let part = |c: char| c.is_alphanumeric() || c == '_';
-        let has = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].ends_with(part) && !text[i + w.len()..].starts_with(part));
-        for n in f.nodes.iter() {
-            let at = n.kind().span().start;
-            match (n.kind(), word) {
-                (AstKind::IdentifierReference(id), w) => {
-                    let sym = f.scoping.get_reference(id.reference_id()).symbol_id();
-                    if let Some(s) = sym.filter(|&s| f.scoping.symbol_scope_id(s) != f.scoping.root_scope_id()) {
-                        names.push((at, s));
-                    } else if matches!(w, Word::Name(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
-                        from.push(at);
-                    }
-                }
-                (AstKind::StaticMemberExpression(m), Word::Name(w)) if m.property.name == w.as_str() => from.push(m.property.span.start),
-                (AstKind::StaticMemberExpression(m), Word::Text(_)) if matches!(m.property.name.as_str(), "from" | "rpc") => {
-                    if matches!(f.nodes.parent_kind(n.id()), AstKind::CallExpression(c) if c.callee.span() == m.span) {
-                        calls.push(m.property.span.start);
-                    }
-                }
-                (AstKind::StringLiteral(s), Word::Text(w)) if has(&js_text(s.value), w) => from.push(at),
-                _ => {}
-            }
-        }
-        if from.is_empty() {
-            from = calls;
-        }
-        from.sort_unstable();
-        names.sort_unstable_by_key(|n| n.0);
-        Carry { f, from, names }
     }
 
     /// Whether what is written at `span` is made from the word.
     fn carries(&self, span: Span) -> bool {
-        let (mut seen, mut todo) = (HashSet::new(), vec![span]);
+        let (mut seen, mut todo) = (FxHashSet::default(), vec![span]);
         while let Some(s) = todo.pop() {
             let first = self.from.partition_point(|&p| p < s.start);
             if self.from.get(first).is_some_and(|&p| p < s.end) {
@@ -269,7 +283,7 @@ mod tests {
 
     fn read_of(body: &str, word: Word) -> String {
         let src = format!("import {{ load, other, useBag, db }} from './x';\nexport async function f(given) {{ {body} }}\n");
-        let c = read("a.ts", &src, "f", None, &word).unwrap();
+        let c = read("a.ts", &src, &[Ask { decl: "f", action: None, word: &word }]).unwrap().remove(0);
         let mut out: Vec<String> = c.sets.iter().map(|(s, k)| format!("{}.{}", s.as_deref().unwrap_or(""), if k.any { "*".into() } else { k.named.iter().cloned().collect::<Vec<_>>().join(" ") })).collect();
         out.extend(c.given.iter().filter(|g| g.starts_with("set")).map(|g| format!("{g}()")));
         out.extend(c.returned.then(|| "back".to_string()));
@@ -301,7 +315,7 @@ mod tests {
 
     #[test]
     fn a_short_function_gives_it_back() {
-        let back = |src: &str| read("a.ts", src, "f", None, &Word::Name("load".into())).unwrap().returned;
+        let back = |src: &str| read("a.ts", src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap()[0].returned;
         assert!(back("export const f = (id) => load(id);"));
         assert!(back("export const f = queryOptions({ queryFn: () => load() });"));
         assert!(back("export const f = async () => { const { data } = await load(); return data; };"));

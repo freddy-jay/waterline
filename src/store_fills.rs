@@ -126,7 +126,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Shown {
             }
         }
         for ((&(n, _), calls), found) in code.iter().zip(far).zip(results.all_filled(&code)) {
-            fills.extend(found.keys.into_iter().map(|(store, action, keys)| Fill { store, by: n, action, keys, calls, screens: Vec::new() }));
+            fills.extend(found.keys.iter().cloned().map(|(store, action, keys)| Fill { store, by: n, action, keys, calls, screens: Vec::new() }));
             if found.returned && walk.is_function(n) {
                 next(n, walk.word(n), calls + 1, &mut seen, &mut todo);
             }
