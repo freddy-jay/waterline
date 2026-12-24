@@ -40,9 +40,9 @@ pub struct Same {
 }
 
 /// A changed declaration, or one action of a store.
-pub struct Change<'c> {
+pub struct Change {
     pub node: u32,
-    pub action: Option<&'c str>,
+    pub action: Option<String>,
 }
 
 fn words(ops: u8) -> Vec<&'static str> {
@@ -101,7 +101,15 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
 pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
     let (actions, files) = (Actions::default(), rep.built.graph.files.iter().cloned().collect());
     let mut views = Views::new(rep, &actions, &files);
-    views.results.read_stores_of(changes.iter().filter(|c| c.action.is_none()).map(|c| c.node));
+    let whole = || changes.iter().filter(|c| c.action.is_none()).map(|c| c.node);
+    let on_device = crate::device_storage::may_save(rep, whole());
+    let mut device = Vec::new();
+    rayon::in_place_scope(|s| {
+        if on_device {
+            s.spawn(|_| device = crate::device_storage::uses(rep));
+        }
+        views.results.read_stores_of(whole());
+    });
     // What each change saves: a table with the operations, or a store with its keys.
     let mut saved: BTreeMap<Data, Vec<(usize, u8, StateKeys)>> = BTreeMap::new();
     for (i, c) in changes.iter().enumerate() {
@@ -110,11 +118,12 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
                 saved.entry(Data::Table(t)).or_default().push((i, ops, StateKeys::default()));
             }
         }
-        for (s, keys) in views.results.stores_written(c.node, c.action) {
+        for (s, keys) in views.results.stores_written(c.node, c.action.as_deref()) {
             saved.entry(Data::Store(s)).or_default().push((i, 0, keys));
         }
     }
-    if crate::device_storage::may_save(rep, changes.iter().filter(|c| c.action.is_none()).map(|c| c.node)) {
+    if on_device {
+        views.keep_device(device);
         for u in views.device().iter().filter(|u| u.does != Does::Read) {
             for i in changes.iter().enumerate().filter(|(_, c)| c.action.is_none() && c.node == u.node).map(|c| c.0) {
                 let by = saved.entry(Data::Device(u.shelf, u.key.clone())).or_default();
@@ -140,7 +149,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
             Data::Store(s) => {
                 let used = views.results.of_store(s);
                 let meets = |k: &StateKeys| k.any || keys.any || !k.named.is_disjoint(&keys.named);
-                let changed: BTreeSet<&str> = by.iter().filter_map(|b| changes[b.0].action).map(|a| a.rsplit('.').next().unwrap_or(a)).collect();
+                let changed: BTreeSet<&str> = by.iter().filter_map(|b| changes[b.0].action.as_deref()).map(|a| a.rsplit('.').next().unwrap_or(a)).collect();
                 // What only calls the changed action runs the change itself.
                 let runs = |w: &crate::actions::results::StoreWrite| !w.actions.is_empty() && w.actions.iter().all(|a| changed.contains(a.as_str()));
                 let savers = used.writes.iter().filter(|w| !w.keys.is_empty() && meets(&w.keys) && !runs(w)).map(|w| (w.node, vec!["write"])).collect();
@@ -162,9 +171,17 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
             && savers.len() > FIRST
         {
             let mut alone: HashSet<u32> = HashSet::new();
-            for w in views.results.of_store(s).writes.iter().filter(|w| savers.iter().any(|(n, _)| *n == w.node)) {
-                if alone.len() < FIRST && views.store_starts(s, w, true).iter().any(|s| s.cause.is_alone()) {
-                    alone.insert(w.node);
+            let mut writes = views.results.of_store(s).writes;
+            writes.retain(|w| savers.iter().any(|(n, _)| *n == w.node));
+            for several in writes.chunks(super::at_once()) {
+                if alone.len() >= FIRST {
+                    break;
+                }
+                views.read_ahead(several.iter().map(|w| (w.node, views.words_of(s, w))).collect());
+                for w in several {
+                    if alone.len() < FIRST && views.store_starts(s, w, true).iter().any(|s| s.cause.is_alone()) {
+                        alone.insert(w.node);
+                    }
                 }
             }
             savers.sort_by_key(|(n, _)| !alone.contains(n));
@@ -190,7 +207,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
                     Data::Store(_) => vec!["write"],
                     _ => words(*ops),
                 };
-                let action = c.action.map_or(String::new(), |a| format!(".{a}"));
+                let action = c.action.as_ref().map_or(String::new(), |a| format!(".{a}"));
                 (format!("{}{action}", rep.decl_id(c.node)), format!("{}{action}", name(rep, c.node)), does)
             })
             .collect();

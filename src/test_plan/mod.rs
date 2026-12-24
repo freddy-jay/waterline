@@ -261,9 +261,28 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     // A re-export holds nothing, and top-level code runs on import: a test can check that only where it changed.
     let plain = |n: u32| g.node_name[n as usize] != INIT || rep.top.get(rep.file(g.node_file[n as usize])).is_some_and(|t| !t.now.is_empty());
     let code: Vec<u32> = code.into_iter().filter(|&n| plain(n) && !rep.built.reexports.contains(&n)).collect();
+    let asks = database::fold(rep, asks(rep, &code, actions));
+    // The code with the same data takes as long as all the rest, and needs only what the change is.
+    let changes: Vec<same::Change> = asks.iter().map(|a| same::Change { node: a.node, action: a.action.clone() }).collect();
+    let of = Of { starts, types, asks, users };
+    let (same_data, plan) = rayon::join(|| same::find(rep, &changes, all), || planned(rep, of, actions, touched, diff, guards, all));
+    Plan { same_data, ..plan }
+}
+
+/// What to plan: the changed declarations, and who uses each declaration of the app.
+struct Of {
+    starts: Vec<u32>,
+    types: Vec<u32>,
+    asks: Vec<Ask>,
+    users: Vec<Vec<u32>>,
+}
+
+/// The plan without the code with the same data.
+fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, diff: Option<(&str, &str)>, guards: crate::guards::Guards, all: bool) -> Plan {
+    let g = &rep.built.graph;
+    let Of { starts, types, asks, users } = of;
     let files: HashSet<String> = g.files.iter().cloned().collect();
     let resolver = Resolver::new(rep.cfg, &files);
-    let asks = database::fold(rep, asks(rep, &code, actions));
     let mut by_file: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, a) in asks.iter().enumerate().filter(|(_, a)| database::form(rep, a.node).is_none()) {
         by_file.entry(g.node_file[a.node as usize]).or_default().push(i);
@@ -322,7 +341,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
     let playwright = crate::playwright::find(rep, &starts, &confirmed);
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
-    // Neither the old copies and packages, nor the risk and the steps, nor the code with the same data needs another.
+    // Neither the old copies and packages, nor the risk and the steps needs another.
     let risks = || {
         let mut source = risk::Source::new(rep);
         let risk = risk::find(rep, &mut source, &items, &users, touched);
@@ -330,18 +349,16 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         let returns: Vec<_> = items.iter().map(|it| returned(rep, &source, it)).collect();
         (risk, saves, returns)
     };
-    let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
-    let ((risk, saves, returns), ((same_data, mixed), (packages, device, old_copies))) = rayon::join(risks, || {
+    let ((risk, saves, returns), (mixed, (packages, device, old_copies))) = rayon::join(risks, || {
         rayon::join(
-            || rayon::join(|| same::find(rep, &changes, all), || merges::find(rep, &items, &users, touched)),
+            || merges::find(rep, &items, &users, touched),
             || (packages::find(rep, &items, &said), device::find(rep, &items, &said), old_copies::find(rep, &items, &types, touched, diff)),
         )
     });
-    drop(changes);
     items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
     items.iter_mut().zip(mixed).for_each(|(it, m)| it.mixed = m);
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
-    Plan { items, same_data, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    Plan { items, same_data: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

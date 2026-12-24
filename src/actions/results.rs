@@ -501,6 +501,11 @@ impl<'r> Results<'r> {
         Some(def.actions().filter(|m| m.spans.iter().any(|&(a, b)| names(&text[a as usize..b as usize]))).map(|m| m.path.clone()).collect())
     }
 
+    /// Whether `n` is a store or a slice of one.
+    pub fn is_store(&self, n: u32) -> bool {
+        !self.fd.stores_of(n).is_empty()
+    }
+
     /// When `n` is a store or a slice of one: the code that runs its actions whose source has one of `words`, with the
     /// last names of these actions. None when it is neither.
     pub fn runs(&mut self, n: u32, words: &[&str]) -> Option<Vec<(u32, BTreeSet<String>)>> {
