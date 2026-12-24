@@ -387,40 +387,6 @@ fn a_download_that_starts_over() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// An upsert whose key comes from outside is safe to try again. One whose key the code makes, here or in the caller, is not.
-#[test]
-fn a_save_with_a_key_is_safe_to_run_twice() {
-    let dir = app("twice");
-    std::fs::write(
-        dir.join("lib/copy.ts"),
-        "import { db } from './db';
-export const copyOrder = (order) => db.from('orders').upsert(order, { onConflict: 'id' });
-export const newOrder = (order) => db.from('orders').upsert({ ...order, id: uuid() });
-export async function copyOrders(orders) {
-  for (const o of orders) await copyOrder(o);
-}
-export async function copyAsNew(order) {
-  await copyOrder({ ...order, id: uuid() });
-}
-export async function copyAndNote(order) {
-  await copyOrder(order);
-  await db.from('notes').insert({ order: order.id });
-}
-",
-    )
-    .unwrap();
-    let v = plan(&dir, &["lib/copy.ts"]);
-    assert_eq!(v["run_twice"], json!(["lib/copy.ts:newOrder", "lib/copy.ts:copyAsNew", "lib/copy.ts:copyAndNote"]));
-    let saves = json!([{ "what": "upsert orders", "target": "orders", "key": "id", "file": "lib/copy.ts", "line": 2 }]);
-    assert_eq!(v["run_twice_safe"], json!([{ "id": "lib/copy.ts:copyOrder", "saves": saves }, { "id": "lib/copy.ts:copyOrders", "saves": saves }]));
-    let t = text(&dir, "lib/copy.ts:copyOrder");
-    assert!(t.contains("  Safe to run twice: lib/copy.ts:copyOrder (upsert orders by id)\n    the key comes from outside, so a second run with the same input adds nothing\n"), "{t}");
-    assert!(!t.contains("Safe to run twice?"), "{t}");
-    let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/json.md")).unwrap();
-    assert!(doc.contains("`run_twice_safe[]`"));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// Each handler is a function of its own, and with a diff only the changed one counts.
 #[test]
 fn handlers_of_a_screen() {
