@@ -52,10 +52,10 @@ pub fn reads_most(rep: &Report, n: u32) -> bool {
     let (mut seen, mut todo, mut tables) = (HashSet::from([n]), vec![n], 0);
     while let Some(n) = todo.pop() {
         for (to, _) in rep.engine.deps(n) {
-            let read = s.access.get(&(n, to)).is_none_or(|a| a & op::READ != 0);
+            let read = || s.access.get(&(n, to)).is_none_or(|a| a & op::READ != 0);
             match kind(s, to) {
-                Some(Kind::Table) if read && seen.insert(to) => tables += 1,
-                Some(Kind::Function | Kind::View) if read && seen.insert(to) => todo.push(to),
+                Some(Kind::Table) if read() && seen.insert(to) => tables += 1,
+                Some(Kind::Function | Kind::View) if read() && seen.insert(to) => todo.push(to),
                 _ => {}
             }
         }

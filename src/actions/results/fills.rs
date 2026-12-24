@@ -38,7 +38,7 @@ impl Results<'_> {
         for calls in 1..=DEPTH {
             let mut code: Vec<(u32, Word)> = Vec::new();
             for f in from {
-                let (_, stand) = self.fd.names(f);
+                let stand = self.fd.stand(f);
                 let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
                 let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && seen.insert(c));
                 code.extend(used.map(|c| (c, Word::Name(self.fd.name(f).to_string()))));
@@ -105,7 +105,7 @@ impl Results<'_> {
             let runs: Vec<String> = if !named { Vec::new() } else { self.uses(s).runs.get(&n).into_iter().flatten().filter(|a| c.given.contains(a.rsplit('.').next().unwrap_or(a))).cloned().collect() };
             for a in runs {
                 let path: Keys = a.split('.').map(String::from).collect();
-                keys.add(&self.action_keys(s, &path));
+                keys.add(&self.fd.action_keys(s, &path));
             }
             if !keys.is_empty() {
                 out.keys.push((s, None, keys));
