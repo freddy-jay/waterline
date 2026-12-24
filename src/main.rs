@@ -59,6 +59,7 @@ mod test_plan;
 mod test_setup;
 mod test_reach;
 mod texts;
+mod top_level;
 mod translations;
 mod unchanged;
 mod values;
@@ -595,7 +596,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let mut engine = Engine::new(&built.graph);
     let commit = diff::git(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let color = std::io::stdout().is_terminal();
-    let mut rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: commit.clone(), color };
+    let top;
+    let mut rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top_level::NONE, ms, commit: commit.clone(), color };
 
     // What the branch changed, read once: for the hooks against the worktree's base, else against --diff BASE.
     // `--brief` or `--review` alone checks the branch, as the hook does.
@@ -629,16 +631,18 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let stacked = || stacked_on(&root, diff_arg.as_deref()?, base_from?);
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
-    let diff::Diffed { mut touched, mut left, added, text: diff_text } = match &since {
-        Some(mb) => diff::read(&root, mb, &diff_dirs, &built.ranges)?,
+    let diff::Diffed { mut touched, top: changed_top, mut left, added, text: diff_text } = match &since {
+        Some(mb) => diff::read(&root, mb, &diff_dirs, &built)?,
         None => Default::default(),
     };
+    top = changed_top;
+    rep.top = &top;
     // Members added to an object reach nothing until something reads them. A test plan still lists them: they are new
     // code to test.
-    let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(t, &built, &engine, &Default::default()).0) };
+    let unread = if cli.test_plan { Default::default() } else { members::leave_out(&rep, added, &mut touched, |t| from_diff(&rep, t, &Default::default()).0) };
     // Code moved word for word, and a re-export that hands on the same declaration as before, are no change of their own.
     let same = match &since {
-        Some(_) => unchanged::find(&rep, &diff_text, &touched, &from_diff(&touched, &built, &engine, &Default::default()).0),
+        Some(_) => unchanged::find(&rep, &diff_text, &touched, &from_diff(&rep, &touched, &Default::default()).0),
         None => Default::default(),
     };
 
@@ -649,7 +653,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             built.add_loose(f);
         }
         engine = Engine::new(&built.graph);
-        rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: commit.clone(), color };
+        rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top, ms, commit: commit.clone(), color };
     }
 
     // The SQL of `[system]` is read only when the answer depends on it.
@@ -657,7 +661,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         built.link_system(&cfg);
         ms = t0.elapsed().as_millis();
         engine = Engine::new(&built.graph);
-        rep = Report { cfg: &cfg, built: &built, engine: &engine, ms, commit, color };
+        rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top, ms, commit, color };
     }
 
     if let Some(files) = edit_files {
@@ -671,7 +675,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     }
     if let Some(action) = hook {
         let base = diff_arg.clone().unwrap_or_default();
-        let (starts, mut changed, skipped) = from_diff(&touched, &built, &engine, &same);
+        let (starts, mut changed, skipped) = from_diff(&rep, &touched, &same);
         unread.note(&mut changed);
         let impact = engine.impact(&starts);
         let apart = texts::apart(&rep, &touched, &starts, &changed, since.as_deref());
@@ -728,7 +732,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if let (true, Some(base), Some(since)) = (behind, &diff_arg, &since) {
-        let (starts, changed, skipped) = from_diff(&touched, &built, &engine, &same);
+        let (starts, changed, skipped) = from_diff(&rep, &touched, &same);
         let diff = changes::Diff { base, since, text: &diff_text, touched: &touched, starts: &starts, changed: &changed, skipped: &skipped };
         if let Some(path) = &cli.covers {
             let file = surfaces::covers::load(&covers_path(&root, path))?;
@@ -887,7 +891,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         }
     }
     let (starts, changed, skipped) = match &diff_arg {
-        Some(_) => from_diff(&touched, &built, &engine, &same),
+        Some(_) => from_diff(&rep, &touched, &same),
         None if targets.is_empty() && !sys_starts.is_empty() => (Vec::new(), Vec::new(), Vec::new()),
         None => {
             if cli.targets.is_empty() {
@@ -919,9 +923,11 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         let label = if changed.is_empty() {
             "nothing changed".to_string()
         } else {
+            let name = |n: &String| if n == INIT { "top-level code".to_string() } else { n.clone() };
+            let list = |n: &[String]| n.iter().map(name).collect::<Vec<_>>().join(",");
             let mut shown: Vec<String> = changed.iter().take(4).map(|c| match &c.names {
-                Some(n) if !n.is_empty() && n.len() <= 3 => format!("{}:{}", c.file, n.join(",")),
-                Some(n) if !n.is_empty() => format!("{}:{},+{}", c.file, n[..2].join(","), n.len() - 2),
+                Some(n) if !n.is_empty() && n.len() <= 3 => format!("{}:{}", c.file, list(n)),
+                Some(n) if !n.is_empty() => format!("{}:{},+{}", c.file, list(&n[..2]), n.len() - 2),
                 _ => c.file.clone(),
             }).collect();
             if changed.len() > 4 {
@@ -961,6 +967,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&plan.json(&rep, &changed, &skipped, cli.all)).unwrap());
         } else {
             plan.text(&rep, cli.all);
+            top_level::text(&rep);
             rep.text_skipped(&skipped);
         }
         return Ok(ExitCode::SUCCESS);
@@ -1110,7 +1117,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         // With a feature map, the commit hook reads the whole graph through it.
         return (action == HookAction::Commit && !rep.cfg.features.is_empty())
             || sql_touched()
-            || need::impact(rep, &from_diff(touched, rep.built, rep.engine, same).0);
+            || need::impact(rep, &from_diff(rep, touched, same).0);
     }
     // The words of the app's own code: the links lead to the server's.
     if cli.texts {
@@ -1121,7 +1128,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
         return true;
     }
     if cli.diff.is_some() && (cli.screen.is_some() || cli.surface.is_some() || cli.covers.is_some()) {
-        return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(touched, rep.built, rep.engine, same).0);
+        return sql_touched() || need::surfaces(rep) || need::impact(rep, &from_diff(rep, touched, same).0);
     }
     if cli.surfaces || cli.surface.is_some() || cli.journeys.is_some() || cli.covers.is_some() {
         return need::surfaces(rep);
@@ -1138,7 +1145,7 @@ fn needs_links(cli: &Cli, hook: Option<HookAction>, rep: &Report, edit_files: Op
     if journeys && need::surfaces(rep) {
         return true;
     }
-    let mut starts = from_diff(touched, rep.built, rep.engine, same).0;
+    let mut starts = from_diff(rep, touched, same).0;
     if !cli.sets.is_empty() {
         let Ok(planned) = plan::planned(&cli.sets) else { return false };
         let targets: Vec<String> = planned.into_iter().flat_map(|(_, t)| t).collect();
@@ -1167,7 +1174,7 @@ fn arch_against(root: &Path, config: Option<&Path>, arch: &mut architecture::Arc
     let badapter = routes::adapter(&bcfg)?;
     let bbuilt = graph::build(&bcfg, badapter.as_ref())?;
     let bengine = Engine::new(&bbuilt.graph);
-    let brep = Report { cfg: &bcfg, built: &bbuilt, engine: &bengine, ms: 0, commit: mb.clone(), color: false };
+    let brep = Report { cfg: &bcfg, built: &bbuilt, engine: &bengine, top: &top_level::NONE, ms: 0, commit: mb.clone(), color: false };
     let base = architecture::run(&brep, false, within)?;
     arch.against(&base, rev, mb);
     Ok(())
@@ -1265,7 +1272,8 @@ fn from_targets(
 }
 
 /// The declarations in the lines `diff::touched` gives, without those in `same`.
-fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, same: &unchanged::Unchanged) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
+fn from_diff(rep: &Report, touched: &diff::Touched, same: &unchanged::Unchanged) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
+    let (built, engine) = (rep.built, rep.engine);
     let g = &built.graph;
     let screen_nodes: std::collections::HashSet<u32> = g
         .screens
@@ -1308,18 +1316,22 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, sam
         let lines = if is_test { None } else { lines };
         let kept: Vec<u32> = engine.file_nodes[fi as usize].iter().copied().filter(|&n| same.has(n)).collect();
         let is_kept = |name: &str| kept.iter().any(|&n| g.node_name[n as usize] == name);
+        let top = rep.top.get(&f).filter(|_| lines.is_some());
         let names: Option<Vec<String>> = lines.map(|lines| {
             built.ranges[&f]
                 .iter()
                 .filter(|(n, a, b)| !is_kept(n) && lines.iter().any(|l| l >= a && l <= b))
                 .map(|(n, _, _)| n.clone())
+                // It has no range of its own there. A file that lost all of it has no node for it.
+                .chain((top.is_some() && engine.file_nodes[fi as usize].iter().any(|&n| g.node_name[n as usize] == INIT)).then(|| INIT.to_string()))
                 .collect()
         });
+        let gone = top.and_then(top_level::Top::gone_note);
         if names.as_ref().is_some_and(Vec::is_empty) {
             changed.push(Changed {
                 file: f,
                 names: Some(Vec::new()),
-                note: Some(if kept.is_empty() { report::QUIET } else { same.note(&kept) }.into()),
+                note: Some(gone.unwrap_or_else(|| if kept.is_empty() { report::QUIET } else { same.note(&kept) }.into())),
             });
             continue;
         }
@@ -1333,7 +1345,7 @@ fn from_diff(touched: &diff::Touched, built: &graph::Built, engine: &Engine, sam
                 starts.push(nd);
             }
         }
-        let note = names.is_none().then(|| "new or whole file".to_string());
+        let note = if names.is_none() { Some("new or whole file".to_string()) } else { gone };
         changed.push(Changed {
             file: f,
             names,

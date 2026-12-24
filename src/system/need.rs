@@ -84,7 +84,7 @@ mod tests {
     use crate::graph::{Built, build, build_app};
 
     fn report<'a>(cfg: &'a Config, built: &'a Built, engine: &'a Engine<'a>) -> Report<'a> {
-        Report { cfg, built, engine, ms: 0, commit: String::new(), color: false }
+        Report { cfg, built, engine, top: &crate::top_level::NONE, ms: 0, commit: String::new(), color: false }
     }
 
     /// Wherever the rules say the links are not needed, the graph without them gives the same answer as the whole one.

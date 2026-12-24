@@ -1048,6 +1048,7 @@ impl Report<'_> {
                 println!("  {}  {}", self.short(&c.file), self.d(c.note.as_deref().unwrap_or_default()));
             }
         }
+        crate::top_level::text(self);
         self.text_skipped(skipped);
         extra.text(self, all);
     }

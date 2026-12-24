@@ -24,7 +24,7 @@ use std::rc::Rc;
 use oxc_span::Span;
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use waterline_core::{Hit, Timing, label_has};
+use waterline_core::{Hit, INIT, Timing, label_has};
 
 use super::read::{self, Ask, Keys, Source};
 use super::state::{self, CALLED, StateKeys, Touches};
@@ -357,6 +357,11 @@ impl<'r> Results<'r> {
         name != "default" && name.starts_with(|c: char| c.is_lowercase()) && !self.fd.stores.contains(&n)
     }
 
+    /// The top-level code that a diff changes. It can write as a function does, but nothing calls it.
+    fn is_changed_top(&self, n: u32) -> bool {
+        self.fd.name(n) == INIT && self.rep.top.get(self.fd.file(n)).is_some_and(|t| !t.now.is_empty())
+    }
+
     /// What a function writes itself, and the functions it calls.
     fn step(&mut self, n: u32) -> (Vec<(Place, StateKeys)>, Vec<u32>) {
         let (mut writes, mut calls) = (Vec::new(), Vec::new());
@@ -465,7 +470,8 @@ impl<'r> Results<'r> {
             }
             Writer::Decl(n) => n,
         };
-        if !self.calls(start) {
+        let top = self.is_changed_top(start);
+        if !self.calls(start) && !top {
             return out;
         }
         let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
@@ -481,6 +487,9 @@ impl<'r> Results<'r> {
             if depth < DEPTH {
                 todo.extend(calls.into_iter().filter(|&c| seen.insert(c)).map(|c| (c, depth + 1)));
             }
+        }
+        if top {
+            return out;
         }
         if self.saves(start) {
             for (c, place, keys) in self.after(start) {
@@ -561,7 +570,7 @@ impl<'r> Results<'r> {
         let mut narrow = false;
         for &w in writers {
             let written = self.written(w);
-            writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if self.calls(n) && self.saves(n));
+            writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if (self.calls(n) || self.is_changed_top(n)) && self.saves(n));
             // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a
             // store. A store that half of the app reads (is it busy?) does not hide another one either.
             let mut near: [Option<u32>; 3] = [None; 3];
@@ -577,6 +586,7 @@ impl<'r> Results<'r> {
             narrow |= near[1].is_some();
             for (place, Written { keys, calls, caller }) in written {
                 let (id, name) = match w {
+                    Writer::Decl(n) if self.fd.name(n) == INIT => (self.rep.decl_id(n), "(top-level code)".to_string()),
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
                     Writer::Action(a) => (self.actions.list[a].id(self.rep), self.actions.list[a].label(self.rep)),
                 };

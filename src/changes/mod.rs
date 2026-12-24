@@ -127,7 +127,8 @@ impl<'r> Changes<'r> {
         let g = &self.rep.built.graph;
         let file = self.rep.file(g.node_file[n as usize]).to_string();
         let name = self.name(n);
-        let lines = self.rep.built.ranges.get(&file).and_then(|r| r.iter().find(|(x, ..)| *x == g.node_name[n as usize])).map(|r| (r.1, r.2));
+        let lines = if g.node_name[n as usize] == INIT { self.rep.top.get(&file).and_then(|t| t.now.first().copied()) } else { None };
+        let lines = lines.or_else(|| self.rep.built.ranges.get(&file)?.iter().find(|(x, ..)| *x == g.node_name[n as usize]).map(|r| (r.1, r.2)));
         Row { node: Some(n), name, line: lines.map(|l| l.0), lines, file, runs, platform, inferred: self.is_inferred(&chain), chain }
     }
 
@@ -146,7 +147,7 @@ impl<'r> Changes<'r> {
         }
         // The top-level code of a new or whole file is its imports: the other declarations say more.
         let named: HashSet<u32> = out.iter().filter_map(|r| r.node).filter(|&n| !is_init(n)).map(|n| g.node_file[n as usize]).collect();
-        out.retain(|r| r.node.is_none_or(|n| !is_init(n) || !named.contains(&g.node_file[n as usize])));
+        out.retain(|r| r.node.is_none_or(|n| !is_init(n) || self.rep.top.contains_key(&r.file) || !named.contains(&g.node_file[n as usize])));
         out
     }
 

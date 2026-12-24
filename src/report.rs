@@ -130,6 +130,8 @@ pub struct Report<'a> {
     pub cfg: &'a Config,
     pub built: &'a Built,
     pub engine: &'a Engine<'a>,
+    /// The top-level code that the diff changes, when the report is on one.
+    pub top: &'a crate::top_level::Tops,
     pub ms: u128,
     pub commit: String,
     pub color: bool,
@@ -692,8 +694,13 @@ impl Report<'_> {
         self.line_in(g.node_file[nd as usize], &g.node_name[nd as usize])
     }
 
-    /// The line a declaration starts on, by file and name.
+    /// The line a declaration starts on, by file and name. For top-level code, the first statement that changed.
     pub(crate) fn line_in(&self, file: u32, name: &str) -> Option<u32> {
+        if name == waterline_core::INIT
+            && let Some(t) = self.top.get(self.file(file))
+        {
+            return t.now.first().map(|l| l.0);
+        }
         self.built.ranges.get(self.file(file))?.iter().find(|(n, _, _)| n == name).map(|r| r.1)
     }
 

@@ -17,37 +17,54 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{ContentEq, GetSpan, SourceType};
 use rayon::prelude::*;
 
-use crate::deletions::Ranges;
 use crate::diff::Touched;
+use crate::graph::Built;
 use crate::members::{self, Added};
 use crate::props::Hunk;
+use crate::top_level::{self, Top, Tops};
 
 /// Takes the lines of declarations whose code is the same out of `touched`. `diff`: the text it came from, which also
-/// gives the base version of each file.
-pub fn leave_out(root: &Path, diff: &str, ranges: &Ranges, touched: &mut Touched) -> Vec<Added> {
+/// gives the base version of each file. On the way, the top-level code of both versions is compared (`top_level`).
+pub fn leave_out(root: &Path, diff: &str, built: &Built, touched: &mut Touched) -> (Vec<Added>, Tops) {
+    let hunks = crate::props::hunks(diff);
+    let holds = |(a, b): (u32, u32), lines: &[u32]| lines.iter().any(|l| (a..=b).contains(l));
+    // A removed statement leaves no line behind.
+    let top_may_change = |f: &str, lines: &[u32]| {
+        !crate::config::is_test_file(f)
+            && (built.top.get(f).is_some_and(|t| t.iter().any(|&r| holds(r, lines))) || hunks.get(f).is_some_and(|h| h.iter().any(|h| !h.old.is_empty())))
+    };
     let files: Vec<(&String, &mut Vec<u32>)> = touched
         .iter_mut()
         .filter_map(|(f, lines)| Some((f, lines.as_mut()?)))
         .filter(|(f, lines)| {
             let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
             crate::resolve::CODE_EXT.contains(&ext)
-                && ranges.get(*f).is_some_and(|r| r.iter().any(|(_, a, b)| lines.iter().any(|l| (a..=b).contains(&l))))
+                && built.ranges.get(*f).is_some_and(|r| r.iter().any(|&(_, a, b)| holds((a, b), lines)) || top_may_change(f, lines))
         })
         .collect();
     if files.is_empty() {
-        return Vec::new();
+        return Default::default();
     }
-    let hunks = crate::props::hunks(diff);
-    let added: Vec<Vec<Added>> = files
+    let read: Vec<(&String, Vec<Added>, Top)> = files
         .into_par_iter()
         .map(|(f, lines)| {
-            let Ok(now) = std::fs::read_to_string(root.join(f)) else { return Vec::new() };
-            let Some(hunks) = hunks.get(f) else { return Vec::new() };
-            let Some(was) = crate::props::undo(&now, hunks) else { return Vec::new() };
-            in_file(f, &was, &now, hunks, lines)
+            let compared = (|| {
+                let now = std::fs::read_to_string(root.join(f)).ok()?;
+                let hunks = hunks.get(f)?;
+                in_file(f, &crate::props::undo(&now, hunks)?, &now, hunks, lines)
+            })();
+            let (added, top) = compared.unwrap_or_else(|| (Vec::new(), Top::touched(built.top.get(f).map_or(&[], Vec::as_slice), lines)));
+            (f, added, top)
         })
         .collect();
-    added.into_iter().flatten().collect()
+    let (mut added, mut tops) = (Vec::new(), Tops::new());
+    for (f, more, top) in read {
+        added.extend(more);
+        if !top.is_empty() {
+            tops.insert(f.clone(), top);
+        }
+    }
+    (added, tops)
 }
 
 /// The names a top-level statement declares or re-exports, as `parse` names them. None: imports, export lists and
@@ -152,10 +169,11 @@ pub fn same_declaration<'a>(a: &Statement<'a>, b: &Statement<'a>) -> bool {
     }
 }
 
-fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32>) -> Vec<Added> {
+/// None when a version does not parse: `lines` stay as they are.
+fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32>) -> Option<(Vec<Added>, Top)> {
     let alloc = Allocator::default();
     let source = SourceType::from_path(Path::new(file)).unwrap_or_default();
-    let (Some(base), Some(program)) = (read(&alloc, source, was), read(&alloc, source, now)) else { return Vec::new() };
+    let (base, program) = (read(&alloc, source, was)?, read(&alloc, source, now)?);
     let line_starts: Vec<u32> = std::iter::once(0).chain(now.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
     let (before, after) = (by_name(&base), by_name(&program));
@@ -173,13 +191,18 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
             gained.insert(name, Added { file: file.to_string(), name: name.clone(), paths, lines });
         }
     }
+    let top = top_level::compare(was, &base, &program, line);
     // A line two declarations share stays when either changed.
     let spans: Vec<(u32, u32, bool)> = program
         .body
         .iter()
         .filter_map(|st| {
+            let (first, last) = (line(start(st)), line(st.span().end));
+            if top_level::is_code(st) {
+                return Some((first, last, !top.now.contains(&(first, last))));
+            }
             let names = names(st);
-            (!names.is_empty()).then(|| (line(start(st)), line(st.span().end), names.iter().all(|n| same.contains(n.as_str()))))
+            (!names.is_empty()).then(|| (first, last, names.iter().all(|n| same.contains(n.as_str()))))
         })
         .collect();
     lines.retain(|&l| {
@@ -194,7 +217,7 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
     let alone = |a: &Added| spans.iter().filter(|(x, y, same)| !same && *x <= a.lines.1 && a.lines.0 <= *y).count() == 1;
     let mut gained: Vec<Added> = gained.into_values().filter(alone).collect();
     gained.sort_by_key(|a| a.lines);
-    gained
+    Some((gained, top))
 }
 
 #[cfg(test)]
@@ -204,7 +227,7 @@ mod tests {
     /// The lines left of a change to every line, and the members only added.
     fn left(was: &str, now: &str) -> (Vec<u32>, Vec<String>) {
         let mut lines: Vec<u32> = (1..=now.lines().count() as u32).collect();
-        let added = in_file("a.tsx", was, now, &[], &mut lines);
+        let added = in_file("a.tsx", was, now, &[], &mut lines).map(|x| x.0).unwrap_or_default();
         (lines, added.iter().flat_map(Added::names).collect())
     }
 

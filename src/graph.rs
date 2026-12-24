@@ -42,6 +42,8 @@ pub struct Built {
     pub graph: Graph,
     /// file -> (declaration, first line, last line), for diff mode.
     pub ranges: HashMap<String, Vec<(String, u32, u32)>>,
+    /// file -> the lines of each statement of its top-level code, which `ranges` leaves out. Only files that have some.
+    pub top: HashMap<String, Vec<(u32, u32)>>,
     /// `file -> specifier` for local imports that found no file.
     pub unresolved: Vec<String>,
     /// Files the parser could not read fully.
@@ -1186,6 +1188,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             parse_errors.push((f.clone(), e.clone()));
         }
     }
+    let top = files.iter().zip(&parsed).filter(|(_, m)| !m.top.is_empty()).map(|(f, m)| (f.clone(), m.top.clone())).collect();
     let state_files = files
         .iter()
         .zip(&parsed)
@@ -1231,6 +1234,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     Ok(Built {
         graph,
         ranges,
+        top,
         unresolved,
         parse_errors,
         file_index: b.file_ids.clone(),
