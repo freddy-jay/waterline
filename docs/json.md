@@ -787,8 +787,11 @@ With sets picked:
 - `redraws`: `drew` (component redraws), `idle` (of these, how many drew the same), and two lists of components that drew by
   themselves, `nothing_changed[]` and `much_for_little[]`. Each entry has `name`, `code` (`name`, `file`, `line`, or null),
   `times`, `drew` and `idle` (all times together), `most` (components in one update), `ms`, `why` (`what`: `state` or
-  `context`, `fields[]` that changed, `equal`: another object that holds the same), and in `much_for_little` often `along`: the
+  `context`, `fields[]` that changed, `equal`: another object that holds the same), `compiled` (by React Compiler; null: not known), and in `much_for_little` often `along`: the
   component that costs most, with `code`, `times`, `idle` and `new_props[]` (empty: `memo` skips it)
+  - `compiler`, null when nothing drew again: `state` (`compiled`: some components were, `not_compiled`: none, `both`: the
+    same component ran both ways, `unknown`), `compiled` of how many `components` of the app, and `used_in`: the config file
+    that names React Compiler, or null
 - `notes[]`: what keeps the report from naming code: `release` (React ran in its build for release) and `no_map` (a page's
   script has no source map)
 

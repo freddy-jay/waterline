@@ -1784,6 +1784,14 @@ not a change. The line is that of an element the component makes.
   the component of the app that costs most. With the same props, `memo` skips it. Otherwise the props that are new each
   time are named: keep those the same first.
 
+**React Compiler.** It skips most redraws that change nothing, so the counts of code that it did not compile say little about
+an app that ships compiled. The report says how many of the components it lists were compiled, and warns when none was but a
+config file of the project names React Compiler. That is common in unit tests, which often build the app another way: watch a
+compiled development build instead. When other components were compiled, an entry says that this one was not: the
+compiler leaves out what it can't be sure of, and the rules of `eslint-plugin-react-hooks` can say why. A component counts as
+compiled by the cache it asks React for. A class, and a component whose code is not known, can't be told: with only
+those the report says it does not know. A release build has no names, so it is not known there either.
+
 It works in tests that render with React, such as Testing Library in Vitest or Jest. A draw by the test itself (`rerender`) is
 not listed. Names, lines and times need React's development build, and its times are longer than those of a release.
 An effect that changes something outside React, such as a map or a canvas, is not seen: look at the component before you

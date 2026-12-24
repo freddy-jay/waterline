@@ -62,13 +62,14 @@ fn needless_redraws_are_listed_with_their_cause() {
         "drew": 63,
         "idle": 60,
         "nothing_changed": [{
-            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 31, "most": 31, "ms": 0.0,
+            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 31, "most": 31, "ms": 0.0, "compiled": false,
             "why": { "what": "state", "fields": [], "equal": true },
         }],
         "much_for_little": [{
-            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 29, "most": 31, "ms": 0.0,
+            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 29, "most": 31, "ms": 0.0, "compiled": false,
             "why": { "what": "state", "fields": ["picked"], "equal": false }, "along": row,
         }],
+        "compiler": { "state": "not_compiled", "compiled": 0, "components": 2, "used_in": "app.json" },
     }));
     assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
 }

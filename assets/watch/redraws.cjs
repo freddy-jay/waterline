@@ -55,11 +55,28 @@ module.exports = ({ say, now, test }, target = globalThis) => {
     }
   };
 
-  /** Where a component is written: an element it makes keeps the stack it was made on (React 19) or its file (18). */
+  /**
+   * Whether React Compiler made this component. What it makes begins by asking for a cache of a fixed size, which React
+   * keeps with the component. A compiled hook asks for one too, so the size must also be in the component's first lines.
+   * Undefined when it cannot be told: a class, or code whose text is not there.
+   */
+  const compiled = ({ tag, type, updateQueue, memoizedState }) => {
+    const code = tag === FORWARD_REF ? type.render : type;
+    const text = typeof code === 'function' && tag !== CLASS ? Function.prototype.toString.call(code) : '';
+    if (!text.includes('{') || /\[(native code|bytecode)\]/.test(text)) return undefined;
+    // React 19 has a place for it, before that it is in the first hook.
+    const hook = memoizedState?.memoizedState?.[0];
+    const cache = updateQueue?.memoCache?.data?.[0] ?? (hook?.[Symbol.for('react.memo_cache_sentinel')] ? hook : undefined);
+    if (!cache) return false;
+    const start = text.slice(text.indexOf('{') + 1).slice(0, 300);
+    return new RegExp(`=\\s*(\\(0,\\s*)?[\\w$.\\["'\\]]+\\)?\\(${cache.length}\\)`).test(start);
+  };
+
+  /** Where a component is written, and whether it was compiled: an element it makes keeps the stack it was made on (React 19) or its file (18). */
   const places = new WeakMap();
   const lines = (fiber) => {
     const { _debugStack: stack, _debugSource: source } = fiber;
-    if (source) return [`at (${source.fileName}:${source.lineNumber}:1)`];
+    if (source) return [`at ${source.fileName}:${source.lineNumber}:1`];
     return typeof stack?.stack === 'string' ? stack.stack.split('\n').slice(1, 12).map((l) => l.trim()) : [];
   };
   const place = (fiber) => {
@@ -73,7 +90,7 @@ module.exports = ({ say, now, test }, target = globalThis) => {
           if (below) return below;
         }
       };
-      found = { inside: made(fiber.child) ?? [], outside: lines(fiber) };
+      found = { inside: made(fiber.child) ?? [], outside: lines(fiber), compiled: compiled(fiber) };
       places.set(fiber.type, found);
     }
     return found;

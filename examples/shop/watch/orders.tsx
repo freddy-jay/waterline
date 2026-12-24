@@ -1,5 +1,7 @@
 // A page that wastes work on purpose, for `waterline watch`: see `watch.spec.ts`.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+// @ts-expect-error The types leave it out: only compiled code asks for it.
+import { c } from 'react/compiler-runtime';
 import { createRoot } from 'react-dom/client';
 
 const ids = Array.from({ length: 30 }, (_, i) => i + 1);
@@ -16,6 +18,18 @@ const loadShop = () => new Promise((done) => {
 
 function OrderRow({ id, name }: { id: number; name: string }) {
   return <li>{id}: {name}</li>;
+}
+
+/** As React Compiler writes it: the text stays the same, so React keeps the element. */
+function Heading({ title }: { title: string }) {
+  const $ = c(2);
+  const [, setTick] = useState({ n: 0 });
+  useEffect(() => setTick({ n: 0 }), []);
+  if ($[0] !== title) {
+    $[0] = title;
+    $[1] = <h1>{title}</h1>;
+  }
+  return $[1] as ReactNode;
 }
 
 function Orders() {
@@ -39,4 +53,4 @@ function Orders() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<Orders />);
+createRoot(document.getElementById('root')!).render(<><Heading title="Orders" /><Orders /></>);
