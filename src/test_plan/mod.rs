@@ -20,6 +20,7 @@ mod old_copies;
 mod out;
 mod packages;
 mod paths;
+mod returns;
 mod risk;
 mod saves;
 mod steps;
@@ -120,6 +121,8 @@ pub struct Item {
     /// Test files that use something else of the same file: where a first test of it would fit.
     pub beside: Vec<u32>,
     pub saves: steps::Saves,
+    /// For a database function: where it returns without saving.
+    pub returns: std::sync::Arc<[returns::Return]>,
 }
 
 impl Item {
@@ -260,7 +263,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         .map(|(i, a)| {
             let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
         })
         .collect();
     // The graph knows what a store uses, not which action does: an action uses what its lines name.
@@ -296,6 +299,12 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let risk = risk::find(rep, &mut source, &items, &users, touched);
     let saves = steps::find(rep, &mut source, &items, touched);
     items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
+    for it in items.iter_mut().filter(|it| it.form == Some(Form::Sql) && !it.parts_only) {
+        let info = rep.built.system.as_ref().and_then(|s| s.info.get(&it.node));
+        if let Some(i) = info.filter(|i| i.kind == sql::Kind::Function) {
+            it.returns = source.returns(i.key.split('/').next().unwrap_or(&i.key));
+        }
+    }
     let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
     let same_data = same::find(rep, &changes, all);
     Plan { items, same_data, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }

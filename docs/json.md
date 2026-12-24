@@ -322,11 +322,13 @@ With `--compact` the rows have no `chain`.
     `default`, `left out`, `an item`, `it fails`). `null` when the report does not know the path. A report does not
     tell a default that was given, or a loop over nothing
   - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
-  - `saves[]`: the functions in it that can stop with a part saved: `function` (its name, or `null`), `line` and `steps[]`, in
+  - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
+    `line`
+  - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in
     the order they run:
     - `line`, `through` (the function called for it, else `null`), `transaction` (its saves are one transaction)
     - `saves[]`: `what` (`update orders`), `target` (`orders`, or `null`), `file`, `line`, `sure` (`false` when the source does
-      not say whether the call saves)
+      not say whether the call saves), `returns_unsaved[]` (of the database function it calls, as above)
     - `stays[]`: the steps that stay saved when this one fails: `line`, `sure` (`false`: only if that step ran)
     - `looped`: it runs once per item, so what was saved for earlier items stays too
     - `goes_on`: the loop goes on with the later items after this step failed: `line` (what lets it: a `continue`, a check

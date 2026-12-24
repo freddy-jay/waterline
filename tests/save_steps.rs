@@ -112,14 +112,14 @@ fn one_save_or_one_of_two_leaves_nothing_behind() {
     assert_eq!(
         of("payOrder"),
         json!([{ "function": "payOrder", "line": 3, "steps": [
-            { "line": 4, "through": null, "saves": [{ "what": "update orders", "target": "orders", "file": "lib/orders.ts", "line": 4, "sure": true }],
+            { "line": 4, "through": null, "saves": [{ "what": "update orders", "target": "orders", "file": "lib/orders.ts", "line": 4, "sure": true, "returns_unsaved": [] }],
               "stays": [], "looped": false, "goes_on": null, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
-            { "line": 6, "through": null, "saves": [{ "what": "update order_lines", "target": "order_lines", "file": "lib/orders.ts", "line": 6, "sure": true }],
+            { "line": 6, "through": null, "saves": [{ "what": "update order_lines", "target": "order_lines", "file": "lib/orders.ts", "line": 6, "sure": true, "returns_unsaved": [] }],
               "stays": [{ "line": 4, "sure": true }], "looped": false, "goes_on": null, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
         ] }])
     );
     let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/json.md")).unwrap();
-    for key in ["run_twice", "function", "steps", "through", "stays", "looped", "goes_on", "together", "transaction", "after_failure", "undone_by", "target"] {
+    for key in ["run_twice", "function", "steps", "through", "stays", "looped", "goes_on", "together", "transaction", "after_failure", "undone_by", "target", "returns_unsaved"] {
         assert!(doc.contains(&format!("`{key}`")) || doc.contains(&format!("`{key}[]`")), "{key} is not in docs/json.md");
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -174,6 +174,75 @@ export const state = (id) => db.rpc('order_state', { p: id });
     let saves = |name: &str| plan(&dir, &[&format!("lib/finish.ts:{name}")])["risk"]["reasons"][0]["saves"].clone();
     assert_eq!(saves("close"), json!({ "what": "calls finish_order, which writes to the database", "file": "lib/finish.ts", "line": 7, "sure": true }));
     assert_eq!(saves("state"), Value::Null);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A database function that answers without saving looks like success to the code that calls it.
+#[test]
+fn a_database_function_that_returns_without_saving() {
+    let dir = app("returns");
+    std::fs::create_dir_all(dir.join("supabase/migrations")).unwrap();
+    std::fs::write(
+        dir.join("supabase/migrations/1.sql"),
+        "create table orders (id text primary key, closed_at timestamptz);
+create table order_lines (id text primary key, order_id text);
+create function pay_order(p_order text, p_line text) returns text language plpgsql as $$
+declare v orders;
+begin
+  select * into v from orders where id = p_order;
+  if v.closed_at is not null then return v.id; end if;
+  insert into order_lines (id, order_id) values (p_line, p_order);
+  return v.id;
+end $$;
+create function pay(p_order text, p_line text) returns text language plpgsql as $$
+begin
+  if p_line is null then raise exception 'no line'; end if;
+  return pay_order(p_order, p_line);
+end $$;
+create function keep() returns trigger language plpgsql as $$
+begin
+  if new.id is null then return null; end if;
+  insert into order_lines (id) values (new.id);
+  return new;
+end $$;
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/pay.ts"),
+        "import { db } from './db';
+export async function pay(order, line) {
+  const { data, error } = await db.rpc('pay', { p_order: order, p_line: line });
+  if (error || !data) throw error ?? new Error('not paid');
+}
+export async function payAndNote(order, line) {
+  await db.from('notes').insert({ order });
+  await db.rpc('pay_order', { p_order: order, p_line: line });
+}
+export async function payLater(order) {
+  await payAndNote(order, null);
+}
+export function handlers(order) {
+  const save = () => db.rpc('pay_order', { p_order: order });
+  return { onPress: async () => { await save(); } };
+}
+",
+    )
+    .unwrap();
+    let t = text(&dir, "lib/pay.ts");
+    let why = "returns without saving when v.closed_at is not null (supabase/migrations/1.sql:7)";
+    assert!(t.contains(&format!("  Saves\n    :3  call pay   {why}\n")), "{t}");
+    assert!(t.contains(&format!("    :8  call pay_order   if this fails, the insert into notes at :7 stays\n         {why}\n")), "{t}");
+    // Several calls in one step, and a call in a function of its own.
+    assert!(t.contains(&format!("    :11  payAndNote: insert notes, call pay_order (:7)   pay_order {why}\n")), "{t}");
+    assert!(t.contains(&format!("  Saves  save :14\n    :14  call pay_order   {why}\n")) && !t.contains("the function at :15"), "{t}");
+    let returns = json!([{ "when": "v.closed_at is not null", "file": "supabase/migrations/1.sql", "line": 7 }]);
+    let v = plan(&dir, &["lib/pay.ts:pay"]);
+    assert_eq!(v["plan"][0]["saves"][0]["steps"][0]["saves"][0]["returns_unsaved"], returns);
+    // The function itself. What a trigger function returns is saved after it.
+    let t = text(&dir, "supabase/migrations/1.sql");
+    assert!(t.contains("    returns without saving when v.closed_at is not null (:7)\n"), "{t}");
+    assert!(!t.contains("new.id is null"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -7,14 +7,16 @@
 //!
 //! Each changed declaration is judged alone, and the change is as risky as the worst one.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::{INIT, TYPE_ONLY, Tier};
 
 use super::paths::{Form, Lines};
+use super::returns::{self, Return};
 use super::saves::{self, Facts, How};
 use super::{Item, Seam, packages};
 use crate::diff::Touched;
@@ -104,6 +106,9 @@ pub(super) struct Source<'r> {
     files: HashMap<u32, Option<Facts>>,
     /// Database functions by name, with whether they write: in their body, or in a function that it calls.
     functions: HashMap<String, bool>,
+    /// The definitions of each one: several for overloads.
+    defined: HashMap<String, Vec<u32>>,
+    returns: RefCell<HashMap<String, Arc<[Return]>>>,
 }
 
 impl<'r> Source<'r> {
@@ -135,10 +140,57 @@ impl<'r> Source<'r> {
             queue.extend(callers.get(&n).into_iter().flatten().copied().filter(|&c| writes.insert(c)));
         }
         let mut functions: HashMap<String, bool> = HashMap::new();
+        let mut defined: HashMap<String, Vec<u32>> = HashMap::new();
         for (n, name) in names {
+            defined.entry(name.clone()).or_default().push(n);
             *functions.entry(name).or_default() |= writes.contains(&n);
         }
-        Source { rep, files: HashMap::new(), functions }
+        Source { rep, files: HashMap::new(), functions, defined, returns: RefCell::default() }
+    }
+
+    /// Where a database function returns without saving, also in a function whose answer it returns. Empty when it is
+    /// not known: for overloads, a trigger function, another language.
+    pub fn returns(&self, function: &str) -> Arc<[Return]> {
+        if let Some(known) = self.returns.borrow().get(function) {
+            return known.clone();
+        }
+        let mut out = Vec::new();
+        self.returns_of(function, DEPTH, &mut out);
+        let out: Arc<[Return]> = out.into();
+        self.returns.borrow_mut().insert(function.to_string(), out.clone());
+        out
+    }
+
+    fn returns_of(&self, function: &str, depth: u32, out: &mut Vec<Return>) {
+        let Some(&[node]) = self.defined.get(function).map(Vec::as_slice) else { return };
+        if self.writes(function) != Some(true) {
+            return;
+        }
+        let g = &self.rep.built.graph;
+        let file = g.node_file[node as usize];
+        let text = std::fs::read_to_string(self.rep.cfg.root.join(self.rep.file(file))).unwrap_or_default();
+        let ranges = super::ask(self.rep, node).ranges;
+        let mut here: Vec<_> = sql::statements(&text).into_iter().filter(|(a, z, _)| ranges.iter().any(|(x, y)| x <= a && z <= y)).map(|s| s.2).collect();
+        // Several functions on one line.
+        if here.len() > 1 {
+            here.retain(|t| (1..t.len()).any(|i| sql::word(t, i - 1) == "function" && sql::norm(sql::word(t, i)) == function));
+        }
+        let [t] = here.as_slice() else { return };
+        // What a trigger function returns is the row, which is saved after it.
+        if (1..t.len()).any(|i| sql::word(t, i - 1) == "returns" && sql::word(t, i) == "trigger") {
+            return;
+        }
+        let Some((body, line)) = sql::quoted_body(t) else { return };
+        let body = returns::read(&body, line, &|n| self.writes(&sql::norm(n)) == Some(true));
+        for (when, line) in body.returns {
+            let r = Return { when, file, line };
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        for f in body.hands_to.iter().filter(|_| depth > 0) {
+            self.returns_of(&sql::norm(f), depth - 1, out);
+        }
     }
 
     /// Whether a database function writes, itself or through another one. None when no migration defines it.
