@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::body::{Given, Io, Piece, Sure, Text, Thing, param};
 use super::cfg::Build;
 use super::graph::{Graph, Reach};
+use super::proof::is_test;
 use super::workspace::Kind;
 
 /// A saved file or table, with the code that saves it and the code that reads it, each with its line.
@@ -16,6 +17,8 @@ pub struct Saved {
     pub name: String,
     pub by: Vec<(u32, u32)>,
     pub read: Vec<(u32, u32)>,
+    /// The tests that read it, looked up only when no other code does.
+    pub tests: Vec<(u32, u32)>,
     pub sure: Sure,
 }
 
@@ -91,26 +94,70 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
             Thing::File(t) => ("file", tidy(&whole(g, t, 0))),
             Thing::Table(t) => ("table", t.clone()),
         };
-        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), sure });
+        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), tests: Vec::new(), sure });
         s.sure = s.sure.min(sure);
         s.by.push((f.io.from, f.io.line));
     }
-    for ((what, name), s) in &mut out {
-        for f in all.iter().filter(|f| !f.io.save) {
-            let same = match &f.io.thing {
-                Thing::File(t) => *what == "file" && same_file(name, &tidy(&whole(g, t, 0))),
-                Thing::Table(t) => *what == "table" && t == name,
-            };
-            if same {
-                s.read.push((f.io.from, f.io.line));
-            }
-        }
-        for v in [&mut s.by, &mut s.read] {
-            v.sort_unstable();
-            v.dedup();
+    let mut out: Vec<Saved> = out.into_values().collect();
+    for s in &mut out {
+        s.read = all.iter().filter(|f| !f.io.save && is_of(g, f, s)).map(|f| (f.io.from, f.io.line)).collect();
+    }
+    if out.iter().any(|s| s.read.is_empty() && s.is_named()) {
+        let reads = test_reads(g);
+        for s in out.iter_mut().filter(|s| s.read.is_empty() && s.is_named()) {
+            s.tests = reads.iter().filter(|f| is_of(g, f, s)).flat_map(|f| tests_of(g, f)).collect();
         }
     }
-    out.into_values().collect()
+    for v in out.iter_mut().flat_map(|s| [&mut s.by, &mut s.read, &mut s.tests]) {
+        v.sort_unstable();
+        v.dedup();
+    }
+    out
+}
+
+/// Whether a read is of this file or table.
+fn is_of(g: &Graph, f: &Full, s: &Saved) -> bool {
+    match &f.io.thing {
+        Thing::File(t) => s.what == "file" && same_file(&s.name, &tidy(&whole(g, t, 0))),
+        Thing::Table(t) => s.what == "table" && *t == s.name,
+    }
+}
+
+/// Every read in a test, or in code that a test tells what to read.
+fn test_reads(g: &Graph) -> Vec<Full> {
+    let mut calls: BTreeMap<u32, Vec<&Given>> = BTreeMap::new();
+    for c in &g.given {
+        calls.entry(c.to).or_default().push(c);
+    }
+    let mut tests: HashMap<u32, bool> = HashMap::default();
+    let mut only = |nd: u32| *tests.entry(nd).or_insert_with(|| only_tests(g, nd));
+    g.io.iter().filter(|io| !io.save).flat_map(|io| full(io, &calls)).filter(|f| f.through.last().is_some_and(|&n| only(n))).collect()
+}
+
+/// The tests that run a read of test code, each with the line that reads or calls what does. The function that reads,
+/// when no test is known to call it.
+fn tests_of(g: &Graph, f: &Full) -> Vec<(u32, u32)> {
+    let top = f.through[f.through.len() - 1];
+    if is_test(g, top) {
+        let line = f.through.iter().rev().nth(1).and_then(|&n| g.uses_of(top).iter().find(|u| u.to == n)).map_or(f.io.line, |u| u.line);
+        return vec![(top, line)];
+    }
+    let (mut out, mut seen, mut now) = (Vec::new(), HashSet::from_iter([top]), vec![top]);
+    while let Some(nd) = now.pop() {
+        for u in g.users(nd).filter(|u| u.sure == Sure::Confirmed) {
+            if seen.insert(u.from) {
+                if is_test(g, u.from) {
+                    out.push((u.from, u.line));
+                } else {
+                    now.push(u.from);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push((f.io.from, f.io.line));
+    }
+    out
 }
 
 /// A save or read once per way its callers fill it in.

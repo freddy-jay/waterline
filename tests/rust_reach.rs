@@ -70,3 +70,116 @@ fn a_function_with_the_name_of_its_module_is_found() {
     let v = run_in(&dir, &["src/price.rs:price"]).0;
     assert_eq!(ids(&v["users"]), ["src/lib.rs:twice"]);
 }
+
+/// The crate `shop`, which saves `data/orders.txt`, with one more file.
+fn shop(tag: &str, file: &str, text: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |f: &str, t: &str| {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    };
+    write("Cargo.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    write("src/main.rs", "fn main() -> std::io::Result<()> { shop::export() }\n");
+    let lib = r#"pub fn total() -> u32 { 40 }
+pub fn save(name: &str, text: &str) -> std::io::Result<()> { std::fs::write(format!("{}/data/{name}", env!("CARGO_MANIFEST_DIR")), text) }
+pub fn export() -> std::io::Result<()> { save("orders.txt", &total().to_string()) }
+"#;
+    match file {
+        "src/lib.rs" => write(file, &format!("{lib}{text}")),
+        _ => {
+            write("src/lib.rs", &format!("{lib}{}", if file == "src/checks.rs" { "#[cfg(test)]\nmod checks;\n" } else { "" }));
+            write(file, text);
+        }
+    }
+    dir
+}
+
+/// Who reads `data/orders.txt`: other code, then tests, each with its line; and the line of the text report.
+fn readers(dir: &std::path::Path) -> (Vec<String>, Vec<String>, String) {
+    let mut v = run_in(dir, &["--review", "src/lib.rs:total"]).0;
+    let f = v["rust"]["reaches"]["files"][0].take();
+    assert_eq!(f["file"], "data/orders.txt");
+    let list = |k: &str| f[k].as_array().unwrap().iter().map(|r| format!("{}:{}", r["id"].as_str().unwrap(), r["line"])).collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--review", "src/lib.rs:total"]).current_dir(dir).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text.lines().skip_while(|l| !l.contains("saves file")).nth(1).unwrap().trim().to_string();
+    (list("read_by"), list("read_by_tests"), line)
+}
+
+#[test]
+fn a_test_that_reads_the_saved_file_is_named() {
+    let literal = "#[test]\nfn matches() {\n    let text = std::fs::read_to_string(\"data/orders.txt\").unwrap();\n    assert_eq!(text, shop::total().to_string());\n}\n";
+    let (code, tests, line) = readers(&shop("reads-literal", "tests/orders.rs", literal));
+    assert!(code.is_empty());
+    assert_eq!(tests, ["tests/orders.rs:matches:3"]);
+    assert_eq!(line, "only tests read it: matches (tests/orders.rs:3)");
+
+    let (_, tests, _) = readers(&shop("reads-included", "tests/orders.rs", "#[test]\nfn matches() {\n    assert_eq!(include_str!(\"../data/orders.txt\"), \"40\");\n}\n"));
+    assert_eq!(tests, ["tests/orders.rs:matches:3"]);
+}
+
+#[test]
+fn a_helper_that_builds_the_path_leads_to_the_tests_that_call_it() {
+    // The helper is told the name: only the test that gives this one counts.
+    let told = r#"fn read(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+#[test]
+fn matches() {
+    assert_eq!(read("orders.txt"), "40");
+}
+#[test]
+fn another_file() {
+    assert_eq!(read("prices.txt"), "7");
+}
+"#;
+    assert_eq!(readers(&shop("reads-told", "tests/orders.rs", told)).1, ["tests/orders.rs:matches:6"]);
+
+    // The helper only makes the path.
+    let path = r#"fn path(name: &str) -> String {
+    format!("{}/data/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+#[test]
+fn matches() {
+    assert_eq!(std::fs::read_to_string(path("orders.txt")).unwrap(), "40");
+}
+"#;
+    assert_eq!(readers(&shop("reads-path", "tests/orders.rs", path)).1, ["tests/orders.rs:matches:6"]);
+
+    // The helper knows the whole path.
+    let whole = r#"fn orders() -> String {
+    std::fs::read_to_string(format!("{}/data/orders.txt", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+#[test]
+fn matches() {
+    assert_eq!(orders(), "40");
+}
+"#;
+    assert_eq!(readers(&shop("reads-whole", "tests/orders.rs", whole)).1, ["tests/orders.rs:matches:6"]);
+}
+
+#[test]
+fn tests_inside_the_crate_that_read_the_file_are_named() {
+    let test = "    #[test]\n    fn matches() {\n        assert_eq!(std::fs::read_to_string(\"data/orders.txt\").unwrap(), \"40\");\n    }\n";
+    assert_eq!(readers(&shop("reads-inside", "src/lib.rs", &format!("#[cfg(test)]\nmod tests {{\n{test}}}\n"))).1, ["src/lib.rs:tests::matches:8"]);
+    assert_eq!(readers(&shop("reads-checks", "src/checks.rs", test)).1, ["src/checks.rs:matches:3"]);
+}
+
+#[test]
+fn other_code_that_reads_the_file_is_named_without_the_tests() {
+    let both = "pub fn load() -> String { std::fs::read_to_string(\"data/orders.txt\").unwrap() }\n#[test]\nfn matches() { assert_eq!(std::fs::read_to_string(\"data/orders.txt\").unwrap(), \"40\"); }\n";
+    let (code, tests, line) = readers(&shop("reads-both", "src/lib.rs", both));
+    assert_eq!(code, ["src/lib.rs:load:4"]);
+    assert!(tests.is_empty());
+    assert_eq!(line, "read by load (src/lib.rs:4)");
+}
+
+#[test]
+fn a_test_that_saves_the_file_or_reads_another_is_not_a_reader() {
+    let text = "#[test]\nfn other() {\n    std::fs::write(\"data/orders.txt\", \"1\").unwrap();\n    std::fs::read_to_string(\"data/prices.txt\").unwrap();\n}\n";
+    let (_, tests, line) = readers(&shop("reads-none", "tests/orders.rs", text));
+    assert!(tests.is_empty());
+    assert_eq!(line, "no code found that reads it");
+}

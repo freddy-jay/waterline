@@ -253,7 +253,8 @@ What it reaches is where the change comes out:
 - **Saved files and tables**: only those whose content, name or condition comes from the change, not every file the same
   code writes. The data is followed through variables, open files, calls and what they give back. `{month}` is known only
   when the program runs. The code that reads the same file or table is listed under it: it can behave differently too,
-  although it calls nothing that changed. Files: `std::fs`, `tokio::fs`, `File`, `OpenOptions`, `include_str!`. Tables: SQL
+  although it calls nothing that changed. When only tests read it, the line names them: `only tests read it:
+  file_matches_the_code (tests/orders.rs:3)`. Files: `std::fs`, `tokio::fs`, `File`, `OpenOptions`, `include_str!`. Tables: SQL
   written in the code (`rusqlite`, `sqlx`, `postgres`, ...), not queries that an ORM builds.
 
 Data kept in a struct's field by one method and saved by another is followed only when the same function holds the value.
