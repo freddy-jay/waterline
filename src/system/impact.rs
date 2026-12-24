@@ -79,6 +79,7 @@ pub struct TestHit {
     pub needs: Vec<Need>,
 }
 
+#[derive(Default)]
 pub struct Impact {
     pub hits: Vec<Hit>,
     /// The layouts it reaches: no entry points, but a break in one shows on every screen it wraps.
@@ -324,6 +325,22 @@ fn sure_of(rep: &Report, nodes: &[u32], walks: [(&Reach, Sure); 4]) -> Option<(S
 
 /// `changed_tests`: changed code in test files. It reaches no entry point, but the tests it is in are to be run.
 pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::guards::Guards) -> Impact {
+    // The ways that no import shows need nothing of the walks.
+    let ((refreshes, (contexts, fills)), ((kept, passes), mut out)) = rayon::join(
+        || rayon::join(|| crate::query_cache::find(rep, starts), || rayon::join(|| crate::contexts::find(rep, starts), || crate::store_fills::find(rep, starts))),
+        || {
+            rayon::join(
+                || rayon::join(|| crate::device_storage::find(rep, starts), || crate::route_params::find(rep, starts)),
+                || walked(rep, starts, changed_tests, guards),
+            )
+        },
+    );
+    out.unknown.extend(refreshes.unknown.iter().cloned());
+    Impact { refreshes, contexts, fills, kept, passes, ..out }
+}
+
+/// What the graph tells: the entry points, the tests, and what the change depends on.
+fn walked(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::guards::Guards) -> Impact {
     let none = HashSet::new();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let mut g = Graph::new(rep, inferred);
@@ -445,18 +462,8 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
     mocked.sort_by_key(|t| (t.chain.len(), t.node));
     let test_total = rep.built.tests.len() + rep.built.system.as_ref().map_or(0, |s| s.sql_tests.len());
     let confirmed = tests.iter().filter(|t| t.sure <= Sure::Inferred).map(|t| rep.file(rep.built.graph.node_file[t.node as usize]).to_string()).chain(guards.tests(rep)).collect();
-    // None of these needs another.
-    let ((playwright, refreshes), ((contexts, fills), (kept, passes))) = rayon::join(
-        || rayon::join(|| crate::playwright::find(rep, starts, &confirmed), || crate::query_cache::find(rep, starts)),
-        || {
-            rayon::join(
-                || rayon::join(|| crate::contexts::find(rep, starts), || crate::store_fills::find(rep, starts)),
-                || rayon::join(|| crate::device_storage::find(rep, starts), || crate::route_params::find(rep, starts)),
-            )
-        },
-    );
-    unknown.extend(refreshes.unknown.iter().cloned());
-    Impact { hits, layouts, depends, unknown, refreshes, contexts, fills, kept, passes, tests, mocked, playwright, guards, test_total }
+    let playwright = crate::playwright::find(rep, starts, &confirmed);
+    Impact { hits, layouts, depends, unknown, tests, mocked, playwright, guards, test_total, ..Default::default() }
 }
 
 /// For a change to tables or columns: which entry points read them and which save to them. The walk back is made again

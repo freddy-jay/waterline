@@ -139,6 +139,7 @@ pub struct Unresolved {
     pub why: String,
 }
 
+#[derive(Default)]
 pub struct Suggestions {
     pub list: Vec<Suggestion>,
     /// Those a `test.skip` or `test.fixme` leaves out: no cover in a default run, and not in `run`.
