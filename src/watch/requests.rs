@@ -84,7 +84,7 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet) -> Found {
         // Each test starts anew: what an earlier one asked for says nothing.
         let mut scopes: BTreeMap<Option<&str>, Vec<Seen>> = BTreeMap::new();
         for e in &p.events {
-            let Event::Request(r) = e;
+            let Event::Request(r) = e else { continue };
             total += 1;
             let Some(code) = stack::app(root, &r.stack) else {
                 by_tests += 1;
