@@ -1,0 +1,299 @@
+//! Requests that were not needed: the same read again although nothing was saved in between, and one request for each
+//! item of a list where one could ask for all.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use globset::GlobSet;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::stack::{self, Frame};
+use super::{Event, Process, count};
+
+/// The same read later than this is a refresh, not a repeat.
+const AGAIN: f64 = 5_000.0;
+/// This many alike, one after another, are a loop. Fewer are often a page that shows a few things.
+const LOOP: usize = 5;
+/// A loop goes on when the next one starts this soon after the last one ended.
+const PAUSE: f64 = 1_000.0;
+
+#[derive(Deserialize)]
+pub struct Request {
+    method: String,
+    origin: String,
+    path: String,
+    query: Vec<String>,
+    key: Option<String>,
+    #[serde(default)]
+    graphql: bool,
+    test: Option<String>,
+    stack: Vec<String>,
+    start: f64,
+    end: f64,
+    status: Option<u16>,
+}
+
+/// A kind of request and the code that sends it.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Kind {
+    method: String,
+    path: String,
+    query: Vec<String>,
+    code: Vec<Frame>,
+}
+
+#[derive(Default)]
+struct Again {
+    /// How many were not needed, and the most in one test or process.
+    times: usize,
+    most: usize,
+    /// Of these, sent before the first one had its answer.
+    together: usize,
+    ms: f64,
+}
+
+#[derive(Default)]
+struct Loop {
+    runs: usize,
+    most: usize,
+    /// Whether the next one waited for the one before.
+    one_by_one: bool,
+    ms: f64,
+}
+
+pub struct Found {
+    pub total: usize,
+    /// Sent by the tests themselves: these are not judged.
+    by_tests: usize,
+    again: Vec<(Kind, Again)>,
+    loops: Vec<(Kind, Loop)>,
+}
+
+/// One request with what is worked out once.
+struct Seen<'a> {
+    r: &'a Request,
+    kind: Kind,
+    read: bool,
+}
+
+pub fn find(root: &Path, processes: &[Process], reads: &GlobSet) -> Found {
+    let (mut total, mut by_tests) = (0, 0);
+    let (mut again, mut loops) = (BTreeMap::new(), BTreeMap::new());
+    for p in processes {
+        // Each test starts anew: what an earlier one asked for says nothing.
+        let mut scopes: BTreeMap<Option<&str>, Vec<Seen>> = BTreeMap::new();
+        for e in &p.events {
+            let Event::Request(r) = e;
+            total += 1;
+            let Some(code) = stack::app(root, &r.stack) else {
+                by_tests += 1;
+                continue;
+            };
+            let read = matches!(r.method.as_str(), "GET" | "HEAD" | "OPTIONS") || r.graphql || reads.is_match(&r.path);
+            let kind = Kind { method: r.method.clone(), path: shape(&r.path), query: r.query.clone(), code };
+            scopes.entry(r.test.as_deref()).or_default().push(Seen { r, kind, read });
+        }
+        for mut seen in scopes.into_values() {
+            seen.sort_by(|a, b| a.r.start.total_cmp(&b.r.start));
+            find_again(&seen, &mut again);
+            find_loops(&seen, &mut loops);
+        }
+    }
+    let (mut again, mut loops): (Vec<_>, Vec<_>) = (again.into_iter().collect(), loops.into_iter().collect());
+    again.sort_by_key(|(_, a): &(Kind, Again)| std::cmp::Reverse(a.times));
+    loops.sort_by_key(|(_, l): &(Kind, Loop)| std::cmp::Reverse(l.most));
+    Found { total, by_tests, again, loops }
+}
+
+fn find_again(seen: &[Seen], out: &mut BTreeMap<Kind, Again>) {
+    let mut last: HashMap<&str, &Request> = HashMap::new();
+    let mut here: HashMap<&Kind, usize> = HashMap::new();
+    // By origin: when the last save that has started was done.
+    let mut saved: HashMap<&str, f64> = HashMap::new();
+    for s in seen {
+        if !s.read {
+            let end = saved.entry(&s.r.origin).or_default();
+            *end = end.max(s.r.end);
+            continue;
+        }
+        let Some(before) = s.r.key.as_deref().and_then(|k| last.insert(k, s.r)) else { continue };
+        // A request that failed is sent again for a reason.
+        let failed = before.status.is_none_or(|s| s >= 400);
+        if failed || s.r.start - before.end > AGAIN || saved.get(s.r.origin.as_str()).is_some_and(|&end| end > before.start) {
+            continue;
+        }
+        let a = out.entry(s.kind.clone()).or_default();
+        a.times += 1;
+        a.together += usize::from(s.r.start < before.end);
+        a.ms += s.r.end - s.r.start;
+        let n = here.entry(&s.kind).or_default();
+        *n += 1;
+        a.most = a.most.max(*n);
+    }
+}
+
+fn find_loops(seen: &[Seen], out: &mut BTreeMap<Kind, Loop>) {
+    let mut kinds: BTreeMap<&Kind, Vec<&Request>> = BTreeMap::new();
+    for s in seen {
+        // One page after another has to wait: the next address is in the answer.
+        let paged = s.kind.query.iter().any(|q| matches!(q.as_str(), "page" | "offset" | "cursor" | "after" | "before" | "page_token" | "pageToken"));
+        if !paged {
+            kinds.entry(&s.kind).or_default().push(s.r);
+        }
+    }
+    for (kind, all) in kinds {
+        let mut run: Vec<&Request> = Vec::new();
+        let mut end = f64::MIN;
+        for r in all.into_iter().map(Some).chain([None]) {
+            if let Some(r) = r.filter(|r| run.is_empty() || r.start - end < PAUSE) {
+                // The same one again is not the next item.
+                if r.key.is_none() || run.iter().all(|x| x.key != r.key) {
+                    run.push(r);
+                }
+                end = end.max(r.end);
+                continue;
+            }
+            if run.len() >= LOOP {
+                let l = out.entry(kind.clone()).or_default();
+                l.runs += 1;
+                l.one_by_one |= run.windows(2).all(|w| w[1].start >= w[0].end);
+                l.most = l.most.max(run.len());
+                l.ms += end - run[0].start;
+            }
+            run.clear();
+            if let Some(r) = r {
+                end = r.end;
+                run.push(r);
+            }
+        }
+    }
+}
+
+/// `/orders/17/lines` as `/orders/:id/lines`.
+fn shape(path: &str) -> String {
+    let is_id = |s: &str| {
+        let digits = s.bytes().filter(u8::is_ascii_digit).count();
+        !s.is_empty() && (digits == s.len() || (s.len() >= 16 && digits >= 2 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))))
+    };
+    path.split('/').map(|s| if is_id(s) { ":id" } else { s }).collect::<Vec<_>>().join("/")
+}
+
+impl Kind {
+    fn text(&self) -> String {
+        let query = if self.query.is_empty() { String::new() } else { format!("?{}", self.query.join("&")) };
+        format!("{} {}{query}", self.method, self.path)
+    }
+
+    fn json(&self) -> Value {
+        json!({ "method": self.method, "path": self.path, "query": self.query, "code": self.code.iter().map(Frame::json).collect::<Vec<_>>() })
+    }
+
+    fn print_code(&self) {
+        match &self.code[..] {
+            [] => println!("      sent by code outside the repo's files"),
+            code => code.iter().enumerate().for_each(|(i, f)| println!("      {}{}", if i == 0 { "" } else { "from " }, f.text())),
+        }
+    }
+}
+
+impl Found {
+    pub fn json(&self) -> Value {
+        let with = |k: &Kind, more: Value| {
+            let mut v = k.json();
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        json!({
+            "total": self.total,
+            "by_tests": self.by_tests,
+            "again": self.again.iter().map(|(k, a)| with(k, json!({ "times": a.times, "most": a.most, "together": a.together, "ms": a.ms.round() }))).collect::<Vec<_>>(),
+            "loops": self.loops.iter().map(|(k, l)| with(k, json!({ "runs": l.runs, "most": l.most, "one_by_one": l.one_by_one, "ms": l.ms.round() }))).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn text(&self, all: bool) {
+        let shown = if all { usize::MAX } else { 10 };
+        let more = |n: usize| {
+            if n > shown {
+                println!("  {} more: --all", n - shown);
+            }
+        };
+        if !self.again.is_empty() {
+            println!("\nThe same read again, with nothing saved in between");
+            for (k, a) in self.again.iter().take(shown) {
+                let together = match a.together {
+                    0 => String::new(),
+                    n if n == a.times => ", before the first had its answer".to_string(),
+                    n => format!(", {n} before the first had its answer"),
+                };
+                println!("  {}\n    {} not needed, up to {} in one go{together}, {:.0} ms", k.text(), a.times, a.most, a.ms);
+                k.print_code();
+            }
+            more(self.again.len());
+        }
+        if !self.loops.is_empty() {
+            println!("\nOne request for each item of a list");
+            for (k, l) in self.loops.iter().take(shown) {
+                let how = if l.one_by_one { "each waits for the one before" } else { "sent at the same time" };
+                println!("  {}\n    up to {} in a row, {}, {how}, {:.0} ms", k.text(), l.most, count(l.runs, "time"), l.ms);
+                k.print_code();
+            }
+            more(self.loops.len());
+        }
+        if self.again.is_empty() && self.loops.is_empty() && self.total > 0 {
+            println!("No read was repeated without need, and none ran in a loop.");
+        }
+        if self.by_tests > 0 {
+            println!("\n{} sent by the tests themselves: not judged.", count(self.by_tests, "request"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(method: &str, key: &str, start: f64, status: u16) -> Event {
+        Event::Request(Request {
+            method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], key: Some(key.into()),
+            graphql: false, test: None, stack: vec![], start, end: start + 10.0, status: Some(status),
+        })
+    }
+
+    fn found(events: Vec<Event>) -> Found {
+        find(Path::new("/"), &[Process { events }], &GlobSet::empty())
+    }
+
+    #[test]
+    fn a_read_again_counts_only_when_nothing_explains_it() {
+        let times = |v: Vec<Event>| found(v).again.iter().map(|(_, a)| (a.times, a.together)).collect::<Vec<_>>();
+        assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("GET", "a", 20.0, 200)]), [(1, 0)]);
+        assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("GET", "a", 5.0, 200)]), [(1, 1)]);
+        // Another address, a save in between or still going on, a failure, and a refresh much later.
+        assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("GET", "b", 20.0, 200)]), []);
+        assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("POST", "s", 12.0, 200), request("GET", "a", 30.0, 200)]), []);
+        assert_eq!(times(vec![request("POST", "s", 0.0, 200), request("GET", "a", 5.0, 200), request("GET", "a", 20.0, 200)]), []);
+        assert_eq!(times(vec![request("GET", "a", 0.0, 500), request("GET", "a", 20.0, 200)]), []);
+        assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("GET", "a", 9_000.0, 200)]), []);
+        // A save that was done before the first read.
+        assert_eq!(times(vec![request("POST", "s", 0.0, 200), request("GET", "a", 15.0, 200), request("GET", "a", 30.0, 200)]), [(1, 0)]);
+    }
+
+    #[test]
+    fn five_alike_are_a_loop() {
+        let row = |n: usize, step: f64| (0..n).map(|i| request("GET", &i.to_string(), i as f64 * step, 200)).collect::<Vec<_>>();
+        let loops = |v| found(v).loops.iter().map(|(_, l)| (l.most, l.one_by_one)).collect::<Vec<_>>();
+        assert_eq!(loops(row(4, 20.0)), []);
+        assert_eq!(loops(row(5, 20.0)), [(5, true)]);
+        assert_eq!(loops(row(6, 1.0)), [(6, false)]);
+        assert_eq!(loops(row(6, 2_000.0)), []);
+    }
+
+    #[test]
+    fn ids_leave_the_path() {
+        assert_eq!(shape("/orders/17/lines"), "/orders/:id/lines");
+        assert_eq!(shape("/o/3f2b8c1e-0000-4000-8000-1234567890ab"), "/o/:id");
+        assert_eq!(shape("/rest/v1/order_lines"), "/rest/v1/order_lines");
+    }
+}

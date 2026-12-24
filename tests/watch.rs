@@ -1,0 +1,50 @@
+//! `waterline watch`: a small Node program with a server of its own, and what is said about the requests it sends.
+
+mod common;
+
+use std::process::{Command, Output};
+
+use common::*;
+use serde_json::{Value, json};
+
+fn watch(args: &[&str]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+    c.arg("watch").args(args).arg("--repo").arg(fixture("watch")).args(["--", "node", "run.js"]).current_dir(fixture("watch"));
+    c.output().unwrap()
+}
+
+/// `GET /user: loadUser < openPage`, with the numbers named.
+fn rows(v: &Value, list: &str, numbers: &[&str]) -> Vec<(String, Vec<Value>)> {
+    let row = |r: &Value| {
+        let code: Vec<&str> = r["code"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        (format!("{} {}: {}", r["method"].as_str().unwrap(), r["path"].as_str().unwrap(), code.join(" < ")), numbers.iter().map(|n| r[*n].clone()).collect())
+    };
+    let mut rows: Vec<_> = v["requests"][list].as_array().unwrap().iter().map(row).collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+#[test]
+fn needless_requests_are_listed_with_their_code() {
+    let out = watch(&["--json"]);
+    assert_eq!(out.status.code(), Some(3), "it exits as the command does");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the command prints this"));
+    assert_eq!((&v["exit"], &v["requests"]["total"], &v["requests"]["by_tests"]), (&json!(3), &json!(17), &json!(2)));
+    // Not `/name`, which is read again after a save, nor `/setup`, which a test asks for.
+    assert_eq!(rows(&v, "again", &["times", "together"]), [
+        ("GET /plain:  < plain < ".to_string(), vec![json!(1), json!(0)]),
+        ("GET /user: get < loadUser < openPage < ".to_string(), vec![json!(1), json!(1)]),
+        ("POST /rpc/get_total: total < ".to_string(), vec![json!(1), json!(0)]),
+    ]);
+    assert_eq!(rows(&v, "loops", &["most", "runs", "one_by_one"]), [("GET /orders/:id: get < loadOrder < loadAll < ".to_string(), vec![json!(6), json!(1), json!(true)])]);
+}
+
+#[test]
+fn the_text_names_no_value() {
+    let out = watch(&[]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("the command prints this\n"), "{text}");
+    assert!(text.contains("GET /user?token\n") && text.contains("from loadAll  src/orders.js:10"), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+}

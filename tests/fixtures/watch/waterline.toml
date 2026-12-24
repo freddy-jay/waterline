@@ -1,0 +1,2 @@
+[watch]
+reads = ["/rpc/get_*"]

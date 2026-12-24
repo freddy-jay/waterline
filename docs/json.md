@@ -770,6 +770,17 @@ With sets picked:
   to edge functions (`.functions.invoke('x')`, a function URL), are not imports: they are in `pairs`, never in `cycles`,
   `fan_in` or `fan_out`.
 
+## Watch: `waterline watch`
+
+- `command[]`, `exit` (its exit code), `ms`, and `processes`: how many sent a request
+- `requests`: `total`, `by_tests` (sent by the tests themselves, not judged), and two lists. Each entry has `method`, `path`
+  (`:id` for an id), `query[]` (names only) and `code[]` (`name`, `file`, `line`, the nearest first; empty when no file of
+  the repo is known).
+  - `again[]`: the same read with nothing saved in between: `times` (not needed), `most` (in one test or process), `together`
+    (of `times`, sent before the first had its answer), `ms`
+  - `loops[]`: one request for each item: `runs`, `most` (requests in one run), `one_by_one` (each waits for the one
+    before), `ms`
+
 ## Errors
 
 - `error`: the message. The exit code is 1.

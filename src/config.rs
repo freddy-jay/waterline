@@ -53,6 +53,9 @@ pub struct FileConfig {
     pub verify: Option<crate::scenarios::config::Verify>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
     pub translations: Option<crate::translations::RulesFile>,
+    /// For `waterline watch`, which reads it with `watch`.
+    #[allow(dead_code)]
+    pub watch: Option<crate::watch::WatchFile>,
 }
 
 /// `base` alone, without the detection `Config::load` does: the hooks and `--conflicts` need it before any config.
@@ -68,6 +71,18 @@ pub fn base(root: &Path, explicit: Option<&Path>) -> Result<Option<String>> {
         Some(b) if !crate::base::is_revision(&b) => bail!("base = {b:?} in {}: write a branch name", path.display()),
         b => Ok(b),
     }
+}
+
+/// `[watch]` alone: any repo can be watched, also one without an app that waterline knows.
+pub fn watch(root: &Path, explicit: Option<&Path>) -> Result<crate::watch::WatchFile> {
+    #[derive(Deserialize)]
+    struct Only {
+        watch: Option<crate::watch::WatchFile>,
+    }
+    let path = explicit.map(Path::to_path_buf).unwrap_or_else(|| root.join(CONFIG_FILE));
+    let Ok(text) = fs::read_to_string(&path) else { return Ok(Default::default()) };
+    let only: Only = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+    Ok(only.watch.unwrap_or_default())
 }
 
 #[derive(Debug, Clone)]
