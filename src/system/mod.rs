@@ -25,7 +25,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 use calls::Target;
@@ -339,6 +339,61 @@ fn label(kind: Kind, key: &str, multi: &HashSet<String>) -> String {
     }
 }
 
+/// The nodes of the live definitions, found by a name without making a key for each question.
+struct Names<'s> {
+    ids: FxHashMap<Kind, FxHashMap<&'s str, u32>>,
+    /// Per table, its columns by name.
+    columns: FxHashMap<&'s str, FxHashMap<&'s str, u32>>,
+    /// Per name of a function, its overloads by key.
+    functions: FxHashMap<&'s str, Vec<(&'s str, u32)>>,
+}
+
+impl<'s> Names<'s> {
+    /// `ids` are the nodes of `schema.defs`, in its order.
+    fn new(schema: &'s Schema, ids: &[u32]) -> Names<'s> {
+        let mut out = Names { ids: Default::default(), columns: Default::default(), functions: Default::default() };
+        for ((k, key), &id) in schema.defs.keys().zip(ids) {
+            out.ids.entry(*k).or_default().insert(key, id);
+            match k {
+                Kind::Column => {
+                    if let Some((t, c)) = key.rsplit_once('.') {
+                        out.columns.entry(t).or_default().insert(c, id);
+                    }
+                }
+                Kind::Function => {
+                    if let Some((n, _)) = key.rsplit_once('/') {
+                        out.functions.entry(n).or_default().push((key, id));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn get(&self, k: Kind, key: &str) -> Option<u32> {
+        self.ids.get(&k)?.get(key).copied()
+    }
+
+    /// The node of a definition of the schema.
+    fn id(&self, (k, key): &(Kind, String)) -> u32 {
+        self.ids[k][key.as_str()]
+    }
+
+    /// The table of that name, or else the view.
+    fn table(&self, name: &str) -> Option<u32> {
+        self.get(Kind::Table, name).or_else(|| self.get(Kind::View, name))
+    }
+
+    fn column(&self, table: &str, name: &str) -> Option<u32> {
+        self.columns.get(table)?.get(name).copied()
+    }
+
+    fn overloads(&self, name: &str) -> &[(&'s str, u32)] {
+        self.functions.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Reads the SQL and links it with the code. `entries`: the entry points among the code files.
 pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> SystemBuilt {
     let Linker { node, edge, ranges } = l;
@@ -368,15 +423,15 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
         }
         n
     };
-    let mut by_key: HashMap<(Kind, String), u32> = HashMap::new();
+    let mut ids: Vec<u32> = Vec::with_capacity(schema.defs.len());
     let add_range = |ranges: &mut HashMap<String, Vec<(String, u32, u32)>>, file: &str, name: &str, lines: (u32, u32)| {
         ranges.entry(file.to_string()).or_default().push((name.to_string(), lines.0, lines.1));
     };
-    for (k, d) in &schema.defs {
+    for d in schema.defs.values() {
         let name = unique(&d.file, label(d.kind, &d.key));
         let id = node(&d.file, &name);
         add_range(ranges, &d.file, &name, d.lines);
-        by_key.insert(k.clone(), id);
+        ids.push(id);
         out.info.insert(id, NodeInfo { kind: d.kind, key: d.key.clone(), roles: d.roles.clone(), role: Role::Def });
     }
     for (d, why) in &schema.replaced {
@@ -390,13 +445,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
         ranges.entry(f).or_default();
     }
 
-    // Per table, its columns by name.
-    let mut column_ids: HashMap<&str, HashMap<&str, u32>> = HashMap::new();
-    for ((_, key), &id) in by_key.iter().filter(|((k, _), _)| *k == Kind::Column) {
-        if let Some((t, c)) = key.rsplit_once('.') {
-            column_ids.entry(t).or_default().insert(c, id);
-        }
-    }
+    let names = Names::new(&schema, &ids);
     let entry_of_name: HashMap<String, u32> = out.entries.iter().map(|e| (e.name.clone(), e.node)).collect();
 
     // What a use points at: (node, inferred).
@@ -415,23 +464,19 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     };
     let resolve = |u: &Use, inf: bool, tables: &[String], out: &mut Vec<(u32, bool)>| match u {
         Use::Call(n) => {
-            let exact = schema.overloads(n, None);
+            let exact = names.overloads(n);
             if !exact.is_empty() {
-                out.extend(exact.iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).map(|&id| (id, inf)));
+                out.extend(exact.iter().map(|&(_, id)| (id, inf)));
             } else {
                 let short = n.rsplit('.').next().unwrap_or(n);
-                out.extend(schema.overloads(short, None).iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone()))).map(|&id| (id, true)));
+                out.extend(names.overloads(short).iter().map(|&(_, id)| (id, true)));
             }
         }
         Use::Table(n) | Use::Save(n, _) => {
-            for k in [Kind::Table, Kind::View] {
-                if let Some(&id) = by_key.get(&(k, n.clone())) {
-                    out.push((id, inf));
-                }
-            }
+            out.extend([Kind::Table, Kind::View].into_iter().filter_map(|k| names.get(k, n)).map(|id| (id, inf)));
         }
         Use::Column(c) => {
-            out.extend(tables.iter().filter_map(|t| column_ids.get(t.as_str())?.get(c.as_str())).map(|&id| (id, true)));
+            out.extend(tables.iter().filter_map(|t| names.column(t, c)).map(|id| (id, true)));
         }
         Use::Endpoint(n) => {
             if let Some(&id) = entry_of_name.get(n) {
@@ -443,7 +488,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     let mut save_nodes: HashMap<(u32, u8), u32> = HashMap::new();
     for d in schema.defs.values().filter(|d| matches!(d.kind, Kind::Policy | Kind::Trigger) && d.ops & op::READ == 0) {
         let Some((key, td)) = d.table.as_ref().map(|t| (Kind::Table, t.clone())).and_then(|k| Some((k.clone(), schema.defs.get(&k)?))) else { continue };
-        let table = by_key[&key];
+        let Some(table) = names.get(key.0, &key.1) else { continue };
         for (o, word) in op::SAVES.into_iter().filter(|(o, _)| d.ops & o != 0) {
             save_nodes.entry((table, o)).or_insert_with(|| {
                 let id = node(&td.file, &unique(&td.file, format!("{word} on {}", d.table.as_ref().unwrap())));
@@ -463,17 +508,17 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     }
     // A trigger on a table no migration makes has no table to hang on.
     for (k, d) in schema.defs.iter().filter(|(_, d)| d.kind == Kind::Trigger && d.ops & op::DELETE != 0) {
-        if let Some(t) = d.table.as_ref().filter(|t| !by_key.contains_key(&(Kind::Table, (*t).clone()))) {
+        if let Some(t) = d.table.as_ref().filter(|t| names.get(Kind::Table, t).is_none()) {
             let all = *cascades.entry(t).or_insert_with(|| node(&d.file, &unique(&d.file, format!("foreign key effects of a delete on {t}"))));
-            out.link(all, by_key[k], d.sometimes, edge);
+            out.link(all, names.id(k), d.sometimes, edge);
         }
     }
     for c in schema.cascades.iter() {
-        let (Some(&all), Some(&table)) = (cascades.get(c.to.as_str()), by_key.get(&(Kind::Table, c.from.clone()))) else { continue };
+        let (Some(&all), Some(table)) = (cascades.get(c.to.as_str()), names.get(Kind::Table, &c.from)) else { continue };
         *out.access.entry((all, table)).or_default() |= c.op;
         out.link(all, table, false, edge);
         for (k, d) in schema.defs.iter().filter(|(_, d)| d.kind == Kind::Trigger && d.ops & c.op != 0 && d.table.as_ref() == Some(&c.from)) {
-            out.link(all, by_key[k], d.sometimes, edge);
+            out.link(all, names.id(k), d.sometimes, edge);
         }
         if let Some(&next) = cascades.get(c.from.as_str()).filter(|&&n| c.op == op::DELETE && n != all) {
             out.link(all, next, false, edge);
@@ -498,7 +543,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
                 Use::Save(n, ops) => (n, *ops),
                 _ => continue,
             };
-            let t = by_key.get(&(Kind::Table, name.clone())).or_else(|| by_key.get(&(Kind::View, name.clone()))).copied();
+            let t = names.table(name);
             if let Some(t) = t {
                 *out.access.entry((from, t)).or_default() |= ops;
             }
@@ -517,17 +562,14 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
             out.link(from, t, inf, edge);
         }
         // A column is read or saved as its table is.
-        let named: FxHashSet<&String> = uses.iter().filter_map(|(u, _)| if let Use::Column(c) = u { Some(c) } else { None }).collect();
-        for (t, c) in tables.iter().flat_map(|t| schema.columns.get(t).into_iter().flatten().map(move |c| (t, c))).filter(|(_, c)| named.contains(c)) {
-            if let (Some(&tid), Some(&cid)) = (by_key.get(&(Kind::Table, t.clone())), by_key.get(&(Kind::Column, format!("{t}.{c}"))))
-                && let Some(&ops) = out.access.get(&(from, tid))
-            {
-                out.access.insert((from, cid), ops);
-            }
+        for t in &tables {
+            let Some(&ops) = names.get(Kind::Table, t).and_then(|tid| out.access.get(&(from, tid))) else { continue };
+            let columns = uses.iter().filter_map(|(u, _)| if let Use::Column(c) = u { names.column(t, c) } else { None });
+            out.access.extend(columns.map(|c| ((from, c), ops)));
         }
     };
     for (k, d) in &schema.defs {
-        let id = by_key[k];
+        let id = names.id(k);
         link_uses(id, &d.uses, d.table.as_ref(), d.kind == Kind::Policy, &mut out, edge);
         for u in &d.unknown {
             out.unknown.push((id, u.clone()));
@@ -535,8 +577,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
         // A table depends on its policies: a read goes through them. What only a save meets, a trigger or a policy
         // for inserts, hangs on the save's node. A column depends on its table.
         if let (Some(t), true) = (&d.table, matches!(d.kind, Kind::Policy | Kind::Trigger | Kind::Column)) {
-            let tk = (Kind::Table, t.clone());
-            if let Some(&tid) = by_key.get(&tk) {
+            if let Some(tid) = names.get(Kind::Table, t) {
                 if d.kind == Kind::Column {
                     edge(id, tid, 0);
                 } else if d.ops & op::READ != 0 {
@@ -562,7 +603,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     }
     // A change made after the definition: what it changes depends on it.
     for c in &schema.changes {
-        let target = by_key.get(&c.target).copied();
+        let target = names.get(c.target.0, &c.target.1);
         let key = &c.target.1;
         let what = match c.target.0 {
             Kind::Function => format!("{} {}", c.verb, label(Kind::Function, key)),
@@ -607,15 +648,14 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
             let targets: Vec<(u32, bool)> = match c.target {
                 Target::Rpc => {
                     let n = sql::norm(name);
-                    let keys = schema.overloads(&n, None);
-                    let ids: Vec<(String, u32)> = keys.iter().filter_map(|k| by_key.get(&(Kind::Function, k.clone())).map(|&id| (k.clone(), id))).collect();
+                    let ids = names.overloads(&n);
                     match ids.len() {
                         0 => Vec::new(),
                         1 => vec![(ids[0].1, c.inferred)],
                         _ => {
                             // Overloads: the argument names pick the one that runs, the way PostgREST does.
-                            let fits = |k: &String| match &c.args {
-                                Some(args) => schema.defs.get(&(Kind::Function, k.clone())).and_then(|d| sql::takes(&d.params, args)),
+                            let fits = |k: &str| match &c.args {
+                                Some(args) => schema.defs.get(&(Kind::Function, k.to_string())).and_then(|d| sql::takes(&d.params, args)),
                                 None => None,
                             };
                             let sure: Vec<u32> = ids.iter().filter(|(k, _)| fits(k) == Some(true)).map(|&(_, id)| id).collect();
@@ -637,7 +677,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
                 }
                 Target::Table => {
                     let n = sql::norm(name);
-                    let t = by_key.get(&(Kind::Table, n.clone())).or_else(|| by_key.get(&(Kind::View, n.clone()))).copied();
+                    let t = names.table(&n);
                     link_saves(x.node, &n, t, c.ops, c.inferred, &mut out, edge);
                     if let Some(t) = t {
                         tables.push((n, c.ops));
@@ -673,7 +713,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
             let own = c.name.as_deref().filter(|_| c.target == Target::Table).map(sql::norm);
             let mut joined: Vec<Option<String>> = Vec::new();
             for j in &c.select.joins {
-                let known = |t: &String| by_key.contains_key(&(Kind::Table, t.clone())) || by_key.contains_key(&(Kind::View, t.clone()));
+                let known = |t: &String| names.table(t).is_some();
                 let outer = j.on.map_or(own.as_ref(), |i| joined[i].as_ref());
                 let t = Some(sql::norm(&j.name)).filter(known).or_else(|| schema.cascades.to(outer?, &j.name).map(String::from));
                 joined.push(t);
@@ -681,9 +721,9 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
             let of_joins = joined.iter().zip(&c.select.joins).map(|(t, j)| (t, &j.columns, true));
             for (t, columns, join) in std::iter::once((&own, &c.select.columns, false)).chain(of_joins) {
                 let Some(t) = t else { continue };
-                let table = by_key.get(&(Kind::Table, t.clone())).or_else(|| by_key.get(&(Kind::View, t.clone()))).filter(|_| join);
-                let columns = columns.iter().filter_map(|c| by_key.get(&(Kind::Column, format!("{t}.{c}"))));
-                for (&id, inferred) in table.map(|t| (t, c.inferred)).into_iter().chain(columns.map(|c| (c, true))) {
+                let table = names.table(t).filter(|_| join);
+                let columns = columns.iter().filter_map(|c| names.column(t, c));
+                for (id, inferred) in table.map(|t| (t, c.inferred)).into_iter().chain(columns.map(|c| (c, true))) {
                     if edge(x.node, id, 0) && inferred {
                         out.inferred.insert((x.node, id));
                     }
@@ -697,30 +737,22 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
         // Columns: names in the declaration's strings that are columns of a table it reads or writes.
         tables.sort();
         tables.dedup();
-        let names: HashSet<&String> = x.strings.iter().collect();
         for (t, ops) in &tables {
             let whole = x.calls.iter().any(|c| c.whole && c.target == Target::Table && c.name.as_deref().is_some_and(|n| sql::norm(n) == *t));
-            for c in schema.columns.get(t).into_iter().flatten() {
-                if names.contains(c)
-                    && let Some(&id) = by_key.get(&(Kind::Column, format!("{t}.{c}")))
-                {
-                    edge(x.node, id, 0);
-                    out.inferred.insert((x.node, id));
-                    *out.access.entry((x.node, id)).or_default() |= ops;
-                    if whole {
-                        out.whole.insert((x.node, id));
-                    }
+            for id in x.strings.iter().filter_map(|c| names.column(t, c)) {
+                edge(x.node, id, 0);
+                out.inferred.insert((x.node, id));
+                *out.access.entry((x.node, id)).or_default() |= ops;
+                if whole {
+                    out.whole.insert((x.node, id));
                 }
             }
         }
     }
 
     // Generated types: every declaration of the file is typed by the whole schema.
-    let schema_nodes: Vec<u32> = by_key
-        .iter()
-        .filter(|((k, _), _)| matches!(k, Kind::Table | Kind::View | Kind::Column | Kind::Function))
-        .map(|(_, &id)| id)
-        .collect();
+    let schema_nodes: Vec<u32> =
+        [Kind::Table, Kind::View, Kind::Column, Kind::Function].iter().filter_map(|k| names.ids.get(k)).flat_map(|m| m.values().copied()).collect();
     for &n in &code.types {
         for &t in &schema_nodes {
             edge(n, t, waterline_core::TYPE_ONLY);

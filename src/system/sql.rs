@@ -6,7 +6,7 @@
 //! the latest definition of a function wins, as it does on the database.
 
 use super::cascade::{self, Cascades};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
@@ -292,8 +292,6 @@ pub struct Schema {
     /// such a function used is not read.
     pub replaced: Vec<(Def, &'static str)>,
     pub changes: Vec<Change>,
-    /// Column names per table key.
-    pub columns: HashMap<String, Vec<String>>,
     /// Foreign keys that pass a delete on to their table.
     pub cascades: Cascades,
 }
@@ -317,13 +315,6 @@ impl Schema {
                 body_uses(&tokens(&text, line), &mut d.uses, &mut d.unknown, false);
             }
         });
-        s.columns.clear();
-        for d in s.defs.values() {
-            if d.kind == Kind::Column {
-                let (t, c) = d.key.rsplit_once('.').unwrap_or(("", &d.key));
-                s.columns.entry(t.to_string()).or_default().push(c.to_string());
-            }
-        }
         s
     }
 
