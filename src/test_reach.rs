@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
@@ -49,7 +51,7 @@ pub struct Tests {
 /// Where a walk may go: only through `useful` nodes, never into `blocked`, never over `cut`, and over a dynamic
 /// `import()` edge only when `lazy` is None.
 struct Rules<'a> {
-    useful: &'a dyn Fn(u32) -> bool,
+    useful: &'a (dyn Fn(u32) -> bool + Sync),
     blocked: &'a HashSet<u32>,
     lazy: Option<&'a Edges>,
     cut: &'a Edges,
@@ -98,8 +100,8 @@ pub fn users(rep: &Report) -> Vec<Vec<u32>> {
 }
 
 /// Every node with a runtime way to `goal`, and `goal`: the forward walks stay inside it. `rev` is `users`.
-fn leading(goal: &HashSet<u32>, rev: &[Vec<u32>]) -> HashSet<u32> {
-    let mut useful = goal.clone();
+pub fn leading(goal: &HashSet<u32>, rev: &[Vec<u32>]) -> FxHashSet<u32> {
+    let mut useful: FxHashSet<u32> = goal.iter().copied().collect();
     let mut queue: Vec<u32> = goal.iter().copied().collect();
     while let Some(n) = queue.pop() {
         for &from in &rev[n as usize] {
@@ -127,10 +129,10 @@ pub fn running(rep: &Report, start: u32, rev: &[Vec<u32>], tests: &[u32]) -> Vec
             return false;
         }
         let blocked = mocked(rep, t);
-        let rules = Rules { useful: &|n| useful.contains(&n), blocked: &blocked, lazy: None, cut: &Edges::new() };
-        blocked.is_disjoint(&useful) || walk(rep, own, &goal, &rules).is_some()
+        let rules = Rules { useful: &|n| useful.contains(&n), blocked: &blocked, lazy: None, cut: &Edges::default() };
+        !blocked.iter().any(|n| useful.contains(n)) || walk(rep, own, &goal, &rules).is_some()
     };
-    tests.iter().copied().filter(|&t| runs(t)).collect()
+    tests.par_iter().copied().filter(|&t| runs(t)).collect()
 }
 
 /// The files among `tests` with a way to `starts`, sorted by kind and distance. `rev` is `users`.
@@ -139,29 +141,30 @@ pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Ve
     let goal: HashSet<u32> = starts.iter().copied().collect();
     let useful = leading(&goal, rev);
     let none = HashSet::new();
-    let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
+    let lazy: Edges = g.lazy.iter().copied().collect();
     let branches = Branches::new(rep, &useful, &goal);
-    let mut hits = Vec::new();
-    for &t in tests {
+    let hit = |&t: &u32| -> Option<Hit> {
         let own = &rep.engine.file_nodes[t as usize];
         if !own.iter().any(|n| useful.contains(n)) {
-            continue;
+            return None;
         }
         let blocked = mocked(rep, t);
         // Direct: the test's own code imports it (a static import, through barrel entries at most). An `import()`,
         // as a mock factory's `...await import('./Button')` is, only loads it for other code to use.
         let useful = |n: u32| useful.contains(&n);
         let near = |n: u32| (g.node_file[n as usize] == t || rep.built.reexports.contains(&n) || goal.contains(&n)) && useful(n);
-        let ways = |useful: &dyn Fn(u32) -> bool, blocked: &HashSet<u32>, lazy: Option<&Edges>| branches.way(|cut| walk(rep, own, &goal, &Rules { useful, blocked, lazy, cut }));
+        let ways = |useful: &(dyn Fn(u32) -> bool + Sync), blocked: &HashSet<u32>, lazy: Option<&Edges>| branches.way(|cut| walk(rep, own, &goal, &Rules { useful, blocked, lazy, cut }));
         if let Some(w) = ways(&near, &blocked, Some(&lazy)) {
-            hits.push(Hit { file: t, kind: Kind::Direct, chain: w.chain, mock: None, needs: w.needs });
+            Some(Hit { file: t, kind: Kind::Direct, chain: w.chain, mock: None, needs: w.needs })
         } else if let Some(w) = ways(&useful, &blocked, Some(&lazy)).or_else(|| ways(&useful, &blocked, None)) {
-            hits.push(Hit { file: t, kind: Kind::Integration, chain: w.chain, mock: None, needs: w.needs });
-        } else if let Some(chain) = walk(rep, own, &goal, &Rules { useful: &useful, blocked: &none, lazy: None, cut: &Edges::new() }) {
+            Some(Hit { file: t, kind: Kind::Integration, chain: w.chain, mock: None, needs: w.needs })
+        } else {
+            let chain = walk(rep, own, &goal, &Rules { useful: &useful, blocked: &none, lazy: None, cut: &Edges::default() })?;
             let mock = chain.iter().copied().find(|n| blocked.contains(n));
-            hits.push(Hit { file: t, kind: Kind::Mocked, chain, mock, needs: Vec::new() });
+            Some(Hit { file: t, kind: Kind::Mocked, chain, mock, needs: Vec::new() })
         }
-    }
+    };
+    let mut hits: Vec<Hit> = tests.par_iter().filter_map(hit).collect();
     hits.sort_by(|a, b| (a.kind, a.chain.len(), rep.file(a.file)).cmp(&(b.kind, b.chain.len(), rep.file(b.file))));
     hits
 }

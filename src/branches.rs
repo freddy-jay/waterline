@@ -2,16 +2,17 @@
 //! imports, but a test that leaves the flag off never runs the change. So each walk looks for a way with no such edge
 //! first, and only when there is none is the test conditional, with the tests on the way it would take.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::{Mutex, RwLock};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use waterline_core::TYPE_ONLY;
 
 use crate::report::Report;
 use crate::scenarios::Need;
 use crate::states::Seen;
 
-pub type Edges = HashSet<(u32, u32)>;
+pub type Edges = FxHashSet<(u32, u32)>;
 
 /// Parent pointers of a forward walk. Node ids are dense and a query walks once per test or more, so a list beats a map.
 pub struct Parents(Vec<u32>);
@@ -60,21 +61,22 @@ pub struct Way {
     pub needs: Vec<Need>,
 }
 
-/// What one query has read about edges. An edge is conditional or not whatever test walks over it.
+/// What one query has read about edges. An edge is conditional or not whatever test walks over it, so the tests can be
+/// walked in any order, at the same time.
 pub struct Branches<'a> {
     rep: &'a Report<'a>,
     /// Every node with a runtime way to the change, and the change.
-    leads: &'a HashSet<u32>,
+    leads: &'a FxHashSet<u32>,
     goal: &'a HashSet<u32>,
     seen: Seen<'a>,
-    read: RefCell<HashMap<(u32, u32), Vec<Need>>>,
+    read: Mutex<FxHashMap<(u32, u32), Vec<Need>>>,
     /// The edges found conditional so far.
-    cut: RefCell<Edges>,
+    cut: RwLock<Edges>,
 }
 
 impl<'a> Branches<'a> {
-    pub fn new(rep: &'a Report<'a>, leads: &'a HashSet<u32>, goal: &'a HashSet<u32>) -> Self {
-        Branches { rep, leads, goal, seen: Seen::new(rep), read: RefCell::default(), cut: RefCell::default() }
+    pub fn new(rep: &'a Report<'a>, leads: &'a FxHashSet<u32>, goal: &'a HashSet<u32>) -> Self {
+        Branches { rep, leads, goal, seen: Seen::new(rep), read: Mutex::default(), cut: RwLock::default() }
     }
 
     /// The tests that every use of `to` in `from` sits behind.
@@ -86,7 +88,12 @@ impl<'a> Branches<'a> {
             }
             self.rep.engine.deps(n).filter(|&(t, flags)| flags & TYPE_ONLY == 0 && self.leads.contains(&t)).map(|d| d.0).collect()
         };
-        self.read.borrow_mut().entry((from, to)).or_insert_with(|| self.rep.behind(&self.seen, from, to, &on)).clone()
+        if let Some(known) = self.read.lock().unwrap().get(&(from, to)) {
+            return known.clone();
+        }
+        let found = self.rep.behind(&self.seen, from, to, &on);
+        self.read.lock().unwrap().insert((from, to), found.clone());
+        found
     }
 
     /// The needs of a chain, first node first.
@@ -104,14 +111,14 @@ impl<'a> Branches<'a> {
     /// shortest.
     pub fn way(&self, walk: impl Fn(&Edges) -> Option<Vec<u32>>) -> Option<Way> {
         loop {
-            let Some(chain) = walk(&self.cut.borrow()) else { break };
+            let Some(chain) = walk(&self.cut.read().unwrap()) else { break };
             let shut: Vec<(u32, u32)> = chain.windows(2).map(|w| (w[0], w[1])).filter(|&(a, b)| !self.on(a, b).is_empty()).collect();
             if shut.is_empty() {
                 return Some(Way { chain, needs: Vec::new() });
             }
-            self.cut.borrow_mut().extend(shut);
+            self.cut.write().unwrap().extend(shut);
         }
-        let chain = walk(&Edges::new())?;
+        let chain = walk(&Edges::default())?;
         let needs = self.along(&chain);
         Some(Way { chain, needs })
     }

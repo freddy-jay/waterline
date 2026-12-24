@@ -15,9 +15,8 @@
 //! known: the review does not say which state a platform shows. Literal platform checks (`Platform.OS`) already split
 //! the verify lists by platform.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -71,20 +70,20 @@ struct Refs {
 pub struct Seen<'r> {
     resolver: Resolver<'r>,
     /// By declaration, and by where the functions it calls return an element (None: not looked at).
-    refs: RefCell<HashMap<(u32, Option<KeyPath>), Option<Rc<Refs>>>>,
+    refs: Mutex<HashMap<(u32, Option<KeyPath>), Arc<OnceLock<Option<Refs>>>>>,
     /// (screen node, change, change, platform bit) to whether one state draws both.
-    together: RefCell<HashMap<(u32, u32, u32, u8), bool>>,
+    together: Mutex<HashMap<(u32, u32, u32, u8), bool>>,
     /// The build flags a test reads through constants, by its declaration, text and line.
-    flags: RefCell<HashMap<(u32, String, u32), Vec<Flag>>>,
+    flags: Mutex<HashMap<(u32, String, u32), Vec<Flag>>>,
 }
 
 impl<'r> Seen<'r> {
     pub fn new(rep: &Report<'r>) -> Seen<'r> {
         Seen {
             resolver: Resolver::over(rep.cfg, &rep.built.graph.files),
-            refs: RefCell::default(),
-            together: RefCell::default(),
-            flags: RefCell::default(),
+            refs: Mutex::default(),
+            together: Mutex::default(),
+            flags: Mutex::default(),
         }
     }
 }
@@ -226,7 +225,7 @@ impl Report<'_> {
             file: self.file(self.built.graph.node_file[site as usize]).to_string(),
             line: *line,
             site,
-            flags: seen.flags.borrow().get(&(site, test.clone(), *line)).cloned().unwrap_or_default(),
+            flags: seen.flags.lock().unwrap().get(&(site, test.clone(), *line)).cloned().unwrap_or_default(),
         }
     }
 
@@ -250,8 +249,11 @@ impl Report<'_> {
         false
     }
 
-    fn refs_of(&self, seen: &Seen, site: u32, path: Option<&KeyPath>) -> Option<Rc<Refs>> {
-        seen.refs.borrow_mut().entry((site, path.cloned())).or_insert_with(|| self.refs_in(seen, site, path).map(Rc::new)).clone()
+    /// Empty when the source cannot be read. Read once, also when several threads ask for it.
+    fn refs_of(&self, seen: &Seen, site: u32, path: Option<&KeyPath>) -> Arc<OnceLock<Option<Refs>>> {
+        let of = seen.refs.lock().unwrap().entry((site, path.cloned())).or_default().clone();
+        of.get_or_init(|| self.refs_in(seen, site, path));
+        of
     }
 
     /// True when one state of the screen at `root` can draw both `a` and `b` on a platform (its bit): some declaration
@@ -259,11 +261,11 @@ impl Report<'_> {
     /// one of the two and draws the other. A reference whose branches cannot be read counts as always drawn.
     fn drawn_together(&self, seen: &Seen, root: u32, a: u32, b: u32, platform: u8) -> bool {
         let key = (root, a.min(b), a.max(b), platform);
-        if let Some(&known) = seen.together.borrow().get(&key) {
+        if let Some(&known) = seen.together.lock().unwrap().get(&key) {
             return known;
         }
         let found = self.find_together(seen, root, a, b, platform);
-        seen.together.borrow_mut().insert(key, found);
+        seen.together.lock().unwrap().insert(key, found);
         found
     }
 
@@ -342,7 +344,7 @@ impl Report<'_> {
     /// The uses in `site` of `next`. When `next` is a function called there that only returns the elements on the way
     /// to the change, these are the uses of those elements.
     fn uses_of(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>, calls: u32) -> Option<Vec<Use>> {
-        let uses = self.named(seen, &*self.refs_of(seen, site, None)?, site, next)?;
+        let uses = self.named(seen, self.refs_of(seen, site, None).get()?.as_ref()?, site, next)?;
         if calls == 0 || !uses.iter().any(|u| u.called) {
             return Some(uses);
         }
@@ -362,7 +364,7 @@ impl Report<'_> {
         }
         let mut out = Vec::new();
         for p in &paths {
-            out.extend(self.named(seen, &*self.refs_of(seen, site, Some(p))?, site, next)?);
+            out.extend(self.named(seen, self.refs_of(seen, site, Some(p)).get()?.as_ref()?, site, next)?);
         }
         Some(out)
     }
@@ -427,7 +429,7 @@ impl Report<'_> {
         let saw = |e: &Expression, arm: &Arm| {
             let read: BTreeSet<Flag> = of_env.iter().filter(|(pos, _)| (e.span().start..e.span().end).contains(pos)).map(|(_, f)| f.clone()).collect();
             if !read.is_empty() {
-                seen.flags.borrow_mut().insert((site, arm.0.clone(), arm.2), read.into_iter().collect());
+                seen.flags.lock().unwrap().insert((site, arm.0.clone(), arm.2), read.into_iter().collect());
             }
         };
         let mut by_name: HashMap<String, Vec<Use>> = HashMap::new();
