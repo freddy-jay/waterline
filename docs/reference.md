@@ -450,7 +450,10 @@ What to check: 1 screen covers the changes that reach a screen
 - When the change saves and nothing shows it, the review says `no screen found that shows what it saves`.
 - A write to a store is `useRecords.setState(...)` or a call to an action, in the changed function or in one it calls, up to three
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
-- Only each change's nearest writes are printed, and the rest are counted: `--all` prints them, and JSON has them all.
+- Only each change's nearest writes are printed. The rest are counted, with the first three screens that read them:
+  `shows the result: +2 more stores, read on /orders, /stock`, or `may also show on /orders, /stock: they read 2 other
+  stores` when a suggested screen shows the nearest one. A store that at least half of the screens read is only counted.
+  `--all` prints them all, and so does JSON.
 - A called function that writes to more than three stores, itself or in the functions it calls, is not followed: a
   sync that can clear every store says nothing about the screens that read them. The review then says so, when it names
   no other screen: `sendOrder writes 4 stores, not followed: review it by name`. When it is the changed function, it is

@@ -102,6 +102,14 @@ pub struct Shown {
     on_pick: bool,
 }
 
+impl Shown {
+    /// Its screens as the text names them, each once.
+    fn urls(&self, rep: &Report) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.screens.iter().map(|x| rep.screen_label(x.0)).filter(|u| seen.insert(u.clone())).collect()
+    }
+}
+
 /// A screen that reads a key.
 #[derive(Clone)]
 struct Reads {
@@ -903,6 +911,22 @@ pub fn wide_text(rep: &Report, wide: &[Wide], all: bool) -> Vec<String> {
     out
 }
 
+/// The screens that read the places of `rest` and are not among the first ones of `told`: the best of each place, then
+/// the second of each. What half of the app reads points at no screen, so it is left out.
+fn other_screens(rep: &Report, told: &[&Shown], rest: &[&Shown]) -> Vec<String> {
+    let lists: Vec<Vec<String>> = rest.iter().filter(|s| s.main || !rep.is_many(s.screens.len())).map(|s| s.urls(rep)).collect();
+    let known: HashSet<String> = told.iter().flat_map(|s| s.urls(rep).into_iter().take(FIRST)).collect();
+    let mut out: Vec<String> = Vec::new();
+    for i in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
+        for u in lists.iter().filter_map(|l| l.get(i)) {
+            if !known.contains(u) && !out.contains(u) {
+                out.push(u.clone());
+            }
+        }
+    }
+    out
+}
+
 /// `shows the result (inferred): /history, which reads records of useRecords, written by sync`
 pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
     let first = if all { usize::MAX } else { FIRST };
@@ -914,18 +938,14 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
         }
         out
     };
-    let mut out: Vec<String> = list
+    let (told, rest): (Vec<&Shown>, Vec<&Shown>) = list.iter().partition(|s| all || s.nearest);
+    let rest: Vec<&Shown> = told.iter().skip(first).copied().chain(rest).collect();
+    let mut out: Vec<String> = told
         .iter()
-        .filter(|s| all || s.nearest)
         .take(first)
         .map(|s| {
             let name = |n: u32| &rep.built.graph.node_name[n as usize];
-            let mut urls: Vec<String> = Vec::new();
-            for u in s.screens.iter().map(|x| rep.screen_label(x.0)) {
-                if !urls.contains(&u) {
-                    urls.push(u);
-                }
-            }
+            let urls = s.urls(rep);
             let reads = if urls.len() == 1 { "which reads" } else { "which read" };
             let keys = some(s.keys.named.iter().cloned().collect());
             let what = match s.place {
@@ -950,19 +970,21 @@ pub fn text(rep: &Report, list: &[Shown], all: bool) -> Vec<String> {
             format!("{how} the result (inferred): {}, {reads} {what}, {did} by {by}", some(urls))
         })
         .collect();
-    let more = list.len() - out.len();
-    if more > 0 {
+    if !rest.is_empty() {
+        let more = rest.len();
         let stores = match (list.iter().all(|s| matches!(s.place, Place::Store(_))), more) {
             (true, 1) => "store",
             (true, _) => "stores",
             (false, 1) => "place it writes to",
             (false, _) => "places it writes to",
         };
+        let on = some(other_screens(rep, &told[..told.len().min(first)], &rest));
         // With no line above: a suggested screen shows the nearest result, and only distant writes are left.
-        out.push(if out.is_empty() {
-            format!("may also show on screens that read {more} other {stores} (--all lists them)")
-        } else {
-            format!("shows the result: +{more} more {stores} (--all lists them)")
+        out.push(match (out.is_empty(), on.is_empty()) {
+            (true, true) => format!("may also show on screens that read {more} other {stores} (--all lists them)"),
+            (true, false) => format!("may also show on {on}: they read {more} other {stores} (--all lists them)"),
+            (false, true) => format!("shows the result: +{more} more {stores} (--all lists them)"),
+            (false, false) => format!("shows the result: +{more} more {stores}, read on {on} (--all lists them)"),
         });
     }
     out
