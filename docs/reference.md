@@ -455,6 +455,11 @@ More about the screens named:
 - A changed helper counts when what it gives is written to a store: `setState({ orders: sorted(rows) })` names the
   screens that read `orders`, `written by pull, which calls sorted`. The value is followed as in
   [`--impact`](#across-the-system---impact), three calls away at most.
+- The value is also followed into a function that is called with it: after `const list = await fetchOrders(); keep(list)`,
+  what `keep` writes from `list` counts, `written by keep from what fetchOrders gives`. Each such function is one more
+  call away. An error (`const { data, error } = await fetchOrders()`) is not followed into one, nor is a value that goes
+  to a method of an object (`repo.keep(list)`). Nor is one that is only used while a function inside runs (`onEnd: () => log(list)`) or that
+  only chooses (`keep(list.length ? 1 : 2)`).
 - A key that at least half of the screens read, such as `busy` in a header, is only counted (`+1 more store`) when
   something else is written that fewer screens read.
 - Screens that may draw a store's value come before those that only decide something with it: `disabled={!orders.length}`,
@@ -1373,8 +1378,8 @@ Who shows what it puts in a store (inferred)
 
 The value is followed from the call to the key it is written to, through local names, `.then(...)`, an action of the store
 (`setOrders(rows)`) and functions that give it back, three calls away at most. What is only written after the call
-(`await loadOrders(); setState({ ready: true })`) is left out. A value handed to another function that writes the store
-is not followed.
+(`await loadOrders(); setState({ ready: true })`) is left out. A function that is called with the value (`keep(rows)`) is
+read from the parameter that gets it, and is one more call away.
 
 The device takes data to other screens as well: one screen saves a text under a key, and another one reads that key.
 For a change that saves to AsyncStorage, SecureStore, `localStorage` or `sessionStorage`, itself or in functions it
