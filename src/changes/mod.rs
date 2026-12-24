@@ -10,7 +10,8 @@ pub mod shown;
 mod unchecked;
 mod walk;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -154,7 +155,7 @@ impl<'r> Changes<'r> {
     /// The changed texts that a call in `place` asks for, one row for all languages.
     fn texts(&self, place: Place, only: &dyn Fn(&Asks) -> bool) -> (Vec<Row>, usize) {
         let mut rows: BTreeMap<&str, Row> = BTreeMap::new();
-        let mut near: HashSet<&str> = HashSet::new();
+        let mut near: HashSet<&str> = HashSet::default();
         for (file, d) in self.copy.configured(self.rep) {
             for k in &d.keys {
                 let Some(asks) = k.places.at(place) else { continue };
@@ -194,12 +195,12 @@ impl<'r> Changes<'r> {
         let mut rows = self.rows(&found, &own);
         rows.extend(self.texts(Place::Screen(si), &|_| true).0);
 
-        let pages: HashSet<u32> = if g.layouts_mount { g.screens.iter().flat_map(|s| &s.files).copied().collect() } else { HashSet::new() };
+        let pages: HashSet<u32> = if g.layouts_mount { g.screens.iter().flat_map(|s| &s.files).copied().collect() } else { HashSet::default() };
         let mut around: Vec<Row> = Vec::new();
         let mut had: HashSet<(String, String)> = rows.iter().map(|r| (r.file.clone(), r.name.clone())).collect();
         for (li, l) in g.layouts.iter().enumerate().filter(|(_, l)| l.wraps.contains(&si)) {
             let found = self.walker.from(&[l.node], &|n| pages.contains(&g.node_file[n as usize]));
-            let more = self.rows(&found, &HashMap::new()).into_iter().chain(self.texts(Place::Layout(li as u32), &|_| true).0);
+            let more = self.rows(&found, &HashMap::default()).into_iter().chain(self.texts(Place::Layout(li as u32), &|_| true).0);
             around.extend(more.filter(|r| had.insert((r.file.clone(), r.name.clone()))));
         }
         self.sort(&mut rows);
@@ -213,8 +214,8 @@ impl<'r> Changes<'r> {
         // that component is the popup's is not known.
         let card = s.kind == "notice" && !s.inside.is_empty();
         let found = self.walker.from(if card { &s.inside } else { &s.nodes }, &|_| false);
-        let mut rows = self.rows(&found, &HashMap::new());
-        let mut had = HashSet::new();
+        let mut rows = self.rows(&found, &HashMap::default());
+        let mut had = HashSet::default();
         let mut near = 0;
         for &si in screens {
             let (texts, others) = self.texts(Place::Screen(si), &|a| found.contains_key(&a.node));
@@ -329,13 +330,13 @@ impl<'r> Changes<'r> {
 
     /// What an answer about the whole app cannot vouch for.
     pub fn not_checked(&self, all: bool) -> Vec<String> {
-        let mut out = self.unchecked.text(self.rep, &HashSet::new(), all);
+        let mut out = self.unchecked.text(self.rep, &HashSet::default(), all);
         out.extend(self.open_texts());
         out
     }
 
     pub fn not_checked_json(&self) -> Value {
-        let mut v = self.unchecked.json(self.rep, &HashSet::new());
+        let mut v = self.unchecked.json(self.rep, &HashSet::default());
         v["texts"] = json!(self.open_texts());
         v
     }
@@ -343,7 +344,7 @@ impl<'r> Changes<'r> {
     /// Changed texts that no call is known to ask for, and dictionaries whose keys were not matched.
     fn open_texts(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let mut lost: HashSet<&str> = HashSet::new();
+        let mut lost: HashSet<&str> = HashSet::default();
         for (f, d) in self.copy.configured(self.rep) {
             out.extend(d.reason.as_ref().map(|r| format!("{}: {r}", self.rep.short(f))));
             lost.extend(d.keys.iter().filter(|k| k.places.certain().chain(k.places.possible()).next().is_none()).map(|k| k.name.as_str()));

@@ -4,7 +4,7 @@
 //! the one a bundler would pick, and it must work on a bare checkout with no `node_modules`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -58,7 +58,7 @@ impl<'c> Resolver<'c> {
         Resolver {
             cfg,
             files,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(HashMap::default()),
             stems: OnceLock::new(),
         }
     }
@@ -174,7 +174,7 @@ impl<'c> Resolver<'c> {
 
     fn by_stem(&self) -> HashMap<String, Vec<String>> {
         // (extension, platform) by their place in the lists: the order of the answer.
-        let mut found: HashMap<&str, Vec<((usize, usize), &str)>> = HashMap::with_capacity(self.files.len());
+        let mut found: HashMap<&str, Vec<((usize, usize), &str)>> = HashMap::with_capacity_and_hasher(self.files.len(), Default::default());
         for f in self.files.iter() {
             let Some((stem, ext)) = f.rsplit_once('.') else { continue };
             let Some(e) = CODE_EXT.iter().position(|x| *x == ext) else { continue };

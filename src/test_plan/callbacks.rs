@@ -1,7 +1,7 @@
 //! A function that hands a callback to a helper: `mergeById(mine, theirs, (m, t) => ({ ...m, count: t.count }))`. When
 //! the callback runs is decided in the helper, so its conditions belong to the plan of the function that calls it.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;

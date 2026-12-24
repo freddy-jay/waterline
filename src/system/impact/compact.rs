@@ -9,7 +9,7 @@ const LISTED: usize = 10;
 
 /// `changed` is as in the full answer; `skipped` is how many changed files are not in the graph.
 pub fn json(rep: &Report, imp: &Impact, changed: Value, skipped: usize) -> Value {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
     let hits = |s: Sure| imp.hits.iter().filter(|h| h.sure == s).count();

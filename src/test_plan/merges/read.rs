@@ -1,7 +1,8 @@
 //! What one file says about merges by id: where two copies of an item are found by the same id and made into one, where a
 //! field of an item is changed, and which list each item comes from.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -593,7 +594,7 @@ pub fn read(path: &str, text: &str) -> Option<Facts> {
     let sem = SemanticBuilder::new().with_build_nodes(true).build(&ret.program).semantic;
     let starts = std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
     let mut out = Facts::default();
-    let mut r = Reader { nodes: sem.nodes(), scoping: sem.scoping(), starts, inits: HashMap::new(), fields: HashMap::new(), funs: HashMap::new(), named: HashMap::new() };
+    let mut r = Reader { nodes: sem.nodes(), scoping: sem.scoping(), starts, inits: HashMap::default(), fields: HashMap::default(), funs: HashMap::default(), named: HashMap::default() };
     functions(&sem, &mut r, &mut out);
     for n in sem.nodes().iter() {
         let AstKind::VariableDeclarator(d) = n.kind() else { continue };

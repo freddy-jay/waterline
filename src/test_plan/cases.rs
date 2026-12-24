@@ -2,7 +2,7 @@
 //! A case counts when the name is written in it, in a local helper it uses, or in a `beforeEach` around it. A title says
 //! what its author meant to check, not that the check is right.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -127,7 +127,7 @@ pub fn using(path: &str, text: &str, name: &str, from: &dyn Fn(&str) -> bool, wo
         }
     }
     // `let move; beforeEach(async () => { ({ move } = await import('./move')) })` is not followed.
-    let mut hit: HashSet<NodeId> = HashSet::new();
+    let mut hit: HashSet<NodeId> = HashSet::default();
     let mut seen: HashSet<SymbolId> = syms.iter().copied().collect();
     while let Some(sym) = syms.pop() {
         for r in scoping.get_resolved_references(sym) {

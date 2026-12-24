@@ -1,7 +1,8 @@
 //! What of a change only a phone or tablet can show: a gesture, the camera, a notification. Read from the packages it
 //! uses and the platform its files are for. What to try there is the reader's to decide.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use serde_json::{Value, json};
 
@@ -119,7 +120,7 @@ pub fn find(rep: &Report, items: &[Item], said: &[Option<HashSet<String>>]) -> V
     let mut out: BTreeMap<(Option<String>, String), BTreeSet<u32>> = BTreeMap::new();
     for (it, said) in items.iter().zip(said) {
         // One step: a function that wraps the package. A component that wraps it did not change.
-        let uses = packages::near(rep, it.node, said.as_ref(), &HashSet::new(), 1);
+        let uses = packages::near(rep, it.node, said.as_ref(), &HashSet::default(), 1);
         for (_, u) in uses.iter().filter(|(n, _)| *n == it.node || !g.node_name[*n as usize].starts_with(char::is_uppercase)) {
             if let Some(f) = feature(own, &u.spec, &u.imported) {
                 out.entry((Some(u.spec.clone()), f.to_string())).or_default().insert(it.node);

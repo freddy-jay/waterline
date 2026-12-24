@@ -3,7 +3,8 @@
 //! A node is one top-level declaration in one file, so the graph knows that `HomeCard` uses `formatWeight` from
 //! `lib/format.ts` and not the other 40 things that file exports.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fs;
 
 use anyhow::Result;
@@ -148,7 +149,7 @@ impl Built {
         let g = &mut self.graph;
         let code_files = g.files.len();
         crate::system::names::follow(cfg, g, &self.ranges, &self.reexports, &deps, &mut code.crossings);
-        let mut ids: HashMap<(u32, String), u32> = HashMap::new();
+        let mut ids: HashMap<(u32, String), u32> = HashMap::default();
         let mut node = |f: &str, name: &str| {
             let fi = *self.file_index.entry(f.to_string()).or_insert_with(|| {
                 g.files.push(f.to_string());
@@ -460,7 +461,7 @@ impl<'a> Builder<'a> {
 
     /// As `definers`, but a name the file does not export falls back to its top-level code.
     fn resolve_name(&mut self, file: &str, name: &str) -> Vec<u32> {
-        let out = self.definers(file, name, &mut HashSet::new());
+        let out = self.definers(file, name, &mut HashSet::default());
         if !out.is_empty() {
             return out;
         }
@@ -572,7 +573,7 @@ impl<'a> Builder<'a> {
             }
         }
         let mut merged: Vec<(u32, u8)> = Vec::new();
-        let mut at: HashMap<u32, usize> = HashMap::new();
+        let mut at: HashMap<u32, usize> = HashMap::default();
         for (n, m) in out {
             match at.get(&n) {
                 Some(&i) => merged[i].1 |= m,
@@ -592,7 +593,7 @@ impl<'a> Builder<'a> {
             return v.clone();
         }
         let mut names = Vec::new();
-        self.exported_names(file, &mut HashSet::new(), &mut names);
+        self.exported_names(file, &mut HashSet::default(), &mut names);
         let v = std::rc::Rc::new(names.into_iter().collect::<HashSet<_>>());
         self.exp_cache.insert(file.to_string(), v.clone());
         v
@@ -616,7 +617,7 @@ impl<'a> Builder<'a> {
 /// Plain files whose platform twins together cover web, ios and android.
 fn shadowed(files: &[String]) -> FxHashSet<String> {
     let base = |f: &str| f.rsplit_once('.').map_or(f, |(s, _)| s).to_string();
-    let mut taken: HashMap<String, u8> = HashMap::new();
+    let mut taken: HashMap<String, u8> = HashMap::default();
     for f in files {
         if let Some(p) = platform_of(f) {
             let stem = base(f);
@@ -654,7 +655,7 @@ fn ty_flag(type_only: bool) -> u32 {
 }
 
 fn dedup(v: &mut Vec<u32>) {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     v.retain(|x| seen.insert(*x));
 }
 
@@ -733,8 +734,8 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         fmask: files.iter().cloned().zip(file_platforms(&files)).collect(),
         shadowed: shadowed(&files),
         extra: Vec::new(),
-        star_lines: HashMap::new(),
-        rex: HashSet::new(),
+        star_lines: HashMap::default(),
+        rex: HashSet::default(),
     };
     for f in b.files {
         b.file(f);
@@ -747,22 +748,22 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
 
     let mut deps: Deps = Vec::new();
     let mut links: Vec<(u32, Vec<String>)> = Vec::new();
-    let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::new();
-    let mut package_uses: HashMap<u32, Vec<PackageUse>> = HashMap::new();
-    let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::new();
-    let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::new();
-    let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::new();
-    let mut wraps: HashMap<u32, String> = HashMap::new();
+    let mut packages: HashMap<u32, Vec<(String, String)>> = HashMap::default();
+    let mut package_uses: HashMap<u32, Vec<PackageUse>> = HashMap::default();
+    let mut calls: HashMap<u32, Vec<(String, Option<String>)>> = HashMap::default();
+    let mut objects: HashMap<u32, Vec<(String, crate::surfaces::scan::Keys)>> = HashMap::default();
+    let mut elements: HashMap<u32, Vec<(String, u32, Option<String>)>> = HashMap::default();
+    let mut wraps: HashMap<u32, String> = HashMap::default();
     let mut moves: Vec<(u32, Vec<(u32, Move)>)> = Vec::new();
     let mut far: Vec<(u32, &[(String, Target)], &[crate::surfaces::far::Shown])> = Vec::new();
-    let mut returns: HashMap<u32, Vec<String>> = HashMap::new();
-    let mut navigates: HashMap<u32, Vec<(&'static str, Target)>> = HashMap::new();
-    let mut field_paths: HashMap<u32, HashMap<String, Vec<String>>> = HashMap::new();
+    let mut returns: HashMap<u32, Vec<String>> = HashMap::default();
+    let mut navigates: HashMap<u32, Vec<(&'static str, Target)>> = HashMap::default();
+    let mut field_paths: HashMap<u32, HashMap<String, Vec<String>>> = HashMap::default();
     // What a name a declaration uses stands for in another file: the declarations, and the field of them it reads.
-    let mut called: HashMap<(u32, String), (Vec<u32>, Option<String>)> = HashMap::new();
+    let mut called: HashMap<(u32, String), (Vec<u32>, Option<String>)> = HashMap::default();
     let mut unresolved: Vec<String> = Vec::new();
     let mut loads: Vec<(String, String)> = Vec::new();
-    let mut whole: HashSet<(u32, u32)> = HashSet::new();
+    let mut whole: HashSet<(u32, u32)> = HashSet::default();
     let targets_for = |b: &mut Builder, file: &str, spec: &str, unresolved: &mut Vec<String>| {
         let t = b.resolve(file, spec);
         if t.is_empty() && resolver.is_local(spec) {
@@ -788,7 +789,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                     Some(tm) if tm.has(INIT) => side.push((b.node(&t, INIT), hop)),
                     Some(_) => loads.push((file.clone(), t.clone())),
                     None => {
-                        let more = b.module_nodes(&t, &mut HashSet::new());
+                        let more = b.module_nodes(&t, &mut HashSet::default());
                         side.extend(more.into_iter().map(|(n, mk)| (n, narrow(hop, mk))));
                     }
                 }
@@ -880,7 +881,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 for t in targets_for(&mut b, file, &bd.spec, &mut unresolved) {
                     let hop = b.res_mask(&bd.spec, &t);
                     let targets: Vec<(u32, u8)> = if bd.imported == "*" {
-                        b.module_nodes(&t, &mut HashSet::new())
+                        b.module_nodes(&t, &mut HashSet::default())
                     } else {
                         b.resolve_name(&t, &bd.imported).into_iter().map(|n| (n, ALL)).collect()
                     };
@@ -905,7 +906,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                             .flat_map(|n| b.resolve_name(&t, n))
                             .map(|n| (n, ALL))
                             .collect(),
-                        None => b.module_nodes(&t, &mut HashSet::new()),
+                        None => b.module_nodes(&t, &mut HashSet::default()),
                     };
                     for (n, mk) in targets {
                         add_edge(&mut deps, id, n, with_platform(ty_flag(*ty) | LAZY, narrow(hop, mk)));
@@ -922,7 +923,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             for t in targets_for(&mut b, file, &r.spec, &mut unresolved) {
                 let hop = b.res_mask(&r.spec, &t);
                 let targets: Vec<(u32, u8)> = if r.imported == "*" {
-                    b.module_nodes(&t, &mut HashSet::new())
+                    b.module_nodes(&t, &mut HashSet::default())
                 } else {
                     b.resolve_name(&t, &r.imported).into_iter().map(|n| (n, ALL)).collect()
                 };
@@ -960,7 +961,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 for spec in &m.export_all {
                     for t in targets_for(&mut b, file, spec, &mut unresolved) {
                         let hop = b.res_mask(spec, &t);
-                        for (n, mk) in b.module_nodes(&t, &mut HashSet::new()) {
+                        for (n, mk) in b.module_nodes(&t, &mut HashSet::default()) {
                             add_edge(&mut deps, init, n, with_platform(0, narrow(hop, mk)));
                         }
                     }
@@ -972,7 +973,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             let mut names: Vec<String> = b.exports(file).iter().cloned().collect();
             names.sort_unstable();
             for name in names.into_iter().filter(|n| n != "default") {
-                b.definers(file, &name, &mut HashSet::new());
+                b.definers(file, &name, &mut HashSet::default());
             }
         }
     }
@@ -983,9 +984,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
     } else {
         Vec::new()
     };
-    let mut mocks: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut package_mocks: HashMap<u32, Vec<PackageMock>> = HashMap::new();
-    let mut setup_mocks: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut mocks: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut package_mocks: HashMap<u32, Vec<PackageMock>> = HashMap::default();
+    let mut setup_mocks: HashMap<u32, Vec<u32>> = HashMap::default();
     let mut whole_mocks: Vec<(u32, u32, bool)> = Vec::new();
     let mut setups = crate::test_setup::Setups::new(&cfg.root);
     for &t in &tests {
@@ -1008,7 +1009,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
                 match names {
                     Some(names) => {
                         for n in names {
-                            let nodes = b.definers(&target, n, &mut HashSet::new());
+                            let nodes = b.definers(&target, n, &mut HashSet::default());
                             mocks.entry(t).or_default().extend(nodes);
                         }
                     }
@@ -1131,7 +1132,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         screens
     };
     // The declarations that a name in the code of `nd` is, in its own file or imported.
-    let mut meant: HashMap<u32, HashMap<String, Vec<u32>>> = HashMap::new();
+    let mut meant: HashMap<u32, HashMap<String, Vec<u32>>> = HashMap::default();
     let mut resolve = |nd: u32, name: &str| -> Vec<u32> {
         if let Some(found) = meant.get(&nd).and_then(|m| m.get(name)) {
             return found.clone();
@@ -1206,7 +1207,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .map(|(i, _)| i as u32)
         .collect();
 
-    let mut ranges = HashMap::new();
+    let mut ranges = HashMap::default();
     let mut parse_errors = Vec::new();
     for (f, m) in files.iter().zip(&parsed) {
         ranges.insert(
@@ -1303,7 +1304,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         wraps,
         moves: move_edges,
         system,
-        loose: HashSet::new(),
+        loose: HashSet::default(),
         unlinked: unlinked.map(|u| (deps, u)),
     };
     // Freeing what was parsed takes time that nothing needs to wait for.

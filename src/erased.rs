@@ -1,7 +1,7 @@
 //! Types that are gone when the code runs. A type alias or an interface has no runtime value, so an import that takes
 //! a whole module (`import * as ui`, `await import('./ui')`) uses the module's values and never its types.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use waterline_core::TYPE_ONLY;
 

@@ -1310,7 +1310,7 @@ fn from_targets(
 fn from_diff(rep: &Report, touched: &diff::Touched, same: &unchanged::Unchanged) -> (Vec<u32>, Vec<Changed>, Vec<Skipped>) {
     let (built, engine) = (rep.built, rep.engine);
     let g = &built.graph;
-    let screen_nodes: std::collections::HashSet<u32> = g
+    let screen_nodes: rustc_hash::FxHashSet<u32> = g
         .screens
         .iter()
         .flat_map(|s| s.nodes.iter().copied())

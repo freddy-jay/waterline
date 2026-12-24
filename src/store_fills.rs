@@ -4,7 +4,8 @@
 //! Inferred, not proven: what the change gives is followed through functions to the key it is written to
 //! (`actions::carry`), and a component reads that key. What the change writes to a store itself counts whole.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -115,7 +116,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Shown {
         }
     }
     // The functions that are called with the data.
-    let mut given: HashSet<(u32, Word)> = HashSet::new();
+    let mut given: HashSet<(u32, Word)> = HashSet::default();
     while !todo.is_empty() {
         let mut code: Vec<(u32, Word)> = Vec::new();
         let mut far: Vec<u32> = Vec::new();

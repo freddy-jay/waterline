@@ -1,7 +1,7 @@
 //! Reads one source file for `query_cache`: the queries its declarations read, and the ones they refresh or write.
 //! React Query (`useQuery`, `invalidateQueries`, ...) and SWR (`useSWR`, `mutate`).
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use oxc_allocator::Allocator;

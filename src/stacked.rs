@@ -1,7 +1,7 @@
 //! Whether the branch is built on another one that is not in the base: its changes are then counted as this branch's.
 //! Only said, with the command that sets the parent as the base (`waterline base`): choosing it unasked could be wrong.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ pub fn find(root: &Path, base: &str) -> Option<Stacked> {
         return None;
     }
     let pushed = current.map(|c| format!("origin/{c}"));
-    let mut tips: HashMap<&str, &str> = HashMap::new();
+    let mut tips: HashMap<&str, &str> = HashMap::default();
     for r in &rows {
         // `symref`: `origin/HEAD`, another name of a listed branch.
         if r[0] != "*" && r[1].is_empty() && Some(r[3]) != pushed.as_deref() && is_plain(r[3]) {

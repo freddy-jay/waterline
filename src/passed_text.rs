@@ -1,7 +1,7 @@
 //! A text that a function is given by whoever calls it: in `const call = (name) => db.rpc(name)`, the name is written
 //! where `call('list_orders')` is. So the text belongs to that code, and `call` itself says nothing.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ pub struct PassedText<'a> {
 
 impl<'a> PassedText<'a> {
     pub fn new(cfg: &'a Config, g: &'a Graph, ranges: &'a Ranges, users: impl Fn(u32) -> Vec<u32> + 'a) -> PassedText<'a> {
-        PassedText { cfg, g, ranges, users: Box::new(users), read: HashMap::new() }
+        PassedText { cfg, g, ranges, users: Box::new(users), read: HashMap::default() }
     }
 
     fn file(&self, n: u32) -> &'a str {
@@ -97,7 +97,7 @@ fn within(of: &[(String, u32, u32)], name: &str, line: u32) -> bool {
 
 /// `node` and the re-exports that stand for it, then what uses one of them. `direct`: what uses one of a set, itself.
 pub fn users(node: u32, reexports: &HashSet<u32>, direct: impl Fn(&HashSet<u32>) -> Vec<u32>) -> Vec<u32> {
-    let mut names = HashSet::from([node]);
+    let mut names = HashSet::from_iter([node]);
     loop {
         let (passed_on, out): (Vec<u32>, Vec<u32>) = direct(&names).into_iter().partition(|n| reexports.contains(n));
         let before = names.len();

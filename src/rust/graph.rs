@@ -1,7 +1,8 @@
 //! The declarations of every Rust file and what each uses. Each file is parsed once: one thread keeps its syntax while
 //! all share the declarations, which the walk of the bodies needs from every other file.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, anyhow, bail};
@@ -137,8 +138,8 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     })?;
     let mut uses = Vec::new();
     let mut unsure = Vec::new();
-    let (mut io, mut given, mut arms, mut words, mut programs, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), HashMap::new());
-    let (mut asked, mut gives) = (Vec::new(), HashMap::new());
+    let (mut io, mut given, mut arms, mut words, mut programs, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), HashMap::default());
+    let (mut asked, mut gives) = (Vec::new(), HashMap::default());
     for o in outs {
         asked.extend(o.asked);
         gives.extend(o.gives);

@@ -2,7 +2,7 @@
 //! (`coverage-final.json`), which Jest writes by default and Vitest with `--coverage.reporter=json`. It turns "a test
 //! reaches this" into "this ran". It says nothing about what a test checked, or which test it was.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt;
 use std::path::Path;
 

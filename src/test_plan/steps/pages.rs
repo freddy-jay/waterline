@@ -3,7 +3,7 @@
 //! moves it on, and the pages go into a list of the function. Anything in the loop that may keep a page or the place, or
 //! a failure that ends the loop as if it were the last page, and it says nothing.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -103,7 +103,7 @@ impl<'a> Visit<'a> for Body {
             self.declared.entry(n.clone()).and_modify(|d| d.0 = Start::Other).or_insert((start, it.span.start));
         }
         let waits = it.init.as_ref().is_some_and(|e| matches!(e.get_inner_expression(), Expression::AwaitExpression(_)));
-        let outer = std::mem::replace(&mut self.into, if waits { Names::new() } else { names });
+        let outer = std::mem::replace(&mut self.into, if waits { Names::default() } else { names });
         walk::walk_variable_declarator(self, it);
         self.into = outer;
     }
@@ -290,7 +290,7 @@ impl<'a> Visit<'a> for Loop<'_> {
 
     fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(i) = &it.argument {
-            self.gives([i.name.to_string()], &Names::new(), false);
+            self.gives([i.name.to_string()], &Names::default(), false);
         }
     }
 
@@ -309,7 +309,7 @@ impl<'a> Visit<'a> for Loop<'_> {
         self.unclear |= matches!(how(it), Some(How::Database | How::Device));
         for f in it.arguments.iter().filter_map(|a| a.as_expression()) {
             if let Expression::ArrowFunctionExpression(f) = f.get_inner_expression() {
-                let mut of = Names::new();
+                let mut of = Names::default();
                 if let Expression::StaticMemberExpression(m) = it.callee.get_inner_expression() {
                     of = names_in(&m.object);
                 }
@@ -425,14 +425,14 @@ impl Pages<'_> {
         let mut l = Loop {
             errors: self.errors,
             values: Vec::new(),
-            declared: Names::new(),
+            declared: Names::default(),
             waits: Vec::new(),
             collects: Vec::new(),
             loose: Vec::new(),
             returns: Vec::new(),
             calls: Vec::new(),
-            ends: Names::new(),
-            counts: Names::new(),
+            ends: Names::default(),
+            counts: Names::default(),
             checked: false,
             unclear: false,
             failing: false,

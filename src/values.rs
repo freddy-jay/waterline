@@ -4,7 +4,7 @@
 //! Only what the source says is followed: a value that depends on what happens at runtime is unknown, never guessed.
 //! A choice (`a ? b : c`, a function with two returns, a loop over a list) gives every value it can have.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -429,7 +429,7 @@ impl Module {
                     }
                 }
                 Statement::ExportDeclaration(d) => {
-                    let mut made = HashMap::new();
+                    let mut made = HashMap::default();
                     lower.declared(&d.declaration, &mut made);
                     out.exports.extend(made.keys().map(|k| (k.clone(), k.clone())));
                     out.values.extend(made);
@@ -808,7 +808,7 @@ mod tests {
         std::fs::write(dir.join("b.ts"), b).unwrap();
         std::fs::write(dir.join("package.json"), "{}").unwrap();
         let cfg = Config::load(&dir, None).unwrap();
-        let files = HashSet::from(["a.ts".to_string(), "b.ts".to_string()]);
+        let files = HashSet::from_iter(["a.ts".to_string(), "b.ts".to_string()]);
         let values = Values::new(&cfg, &files);
         let out = values.texts(&Value::new(Expr::Name("x".into()), "a.ts")).iter().map(Text::to_string).collect::<Vec<_>>().join(" or ");
         std::fs::remove_dir_all(&dir).unwrap();

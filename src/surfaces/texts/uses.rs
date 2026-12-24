@@ -3,7 +3,7 @@
 //! code: its words count when a component or a hook runs it on an event (`onPress={() => save()}`), and not when an effect
 //! or other code does. When in doubt they count.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -16,7 +16,7 @@ use crate::surfaces::triggers::attr_name;
 /// Each use of a top-level name or an import: position, the name its own file gives it, and whether its words count.
 pub fn uses(sem: &Semantic) -> Vec<(u32, String, bool)> {
     let (nodes, scoping) = (sem.nodes(), sem.scoping());
-    let mut imported: HashMap<SymbolId, String> = HashMap::new();
+    let mut imported: HashMap<SymbolId, String> = HashMap::default();
     for n in nodes.iter() {
         if let AstKind::ImportSpecifier(s) = n.kind() {
             imported.insert(s.local.symbol_id(), s.imported.name().to_string());

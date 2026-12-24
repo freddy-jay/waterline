@@ -8,7 +8,8 @@
 //! Each changed declaration is judged alone, and the change is as risky as the worst one.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -114,9 +115,9 @@ pub(super) struct Source<'r> {
 impl<'r> Source<'r> {
     pub fn new(rep: &'r Report<'r>) -> Self {
         let g = &rep.built.graph;
-        let mut names: HashMap<u32, String> = HashMap::new();
-        let mut writes: HashSet<u32> = HashSet::new();
-        let mut texts: HashMap<u32, String> = HashMap::new();
+        let mut names: HashMap<u32, String> = HashMap::default();
+        let mut writes: HashSet<u32> = HashSet::default();
+        let mut texts: HashMap<u32, String> = HashMap::default();
         for (&n, i) in rep.built.system.iter().flat_map(|s| &s.info).filter(|(_, i)| i.kind == sql::Kind::Function && i.role == Role::Def) {
             let f = g.node_file[n as usize];
             let text = texts.entry(f).or_insert_with(|| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).unwrap_or_default());
@@ -129,7 +130,7 @@ impl<'r> Source<'r> {
             }
         }
         // From each function that writes to the ones that call it.
-        let mut callers: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut callers: HashMap<u32, Vec<u32>> = HashMap::default();
         for &n in names.keys() {
             for (to, _) in rep.engine.deps(n).filter(|(to, _)| names.contains_key(to)) {
                 callers.entry(to).or_default().push(n);
@@ -139,13 +140,13 @@ impl<'r> Source<'r> {
         while let Some(n) = queue.pop() {
             queue.extend(callers.get(&n).into_iter().flatten().copied().filter(|&c| writes.insert(c)));
         }
-        let mut functions: HashMap<String, bool> = HashMap::new();
-        let mut defined: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut functions: HashMap<String, bool> = HashMap::default();
+        let mut defined: HashMap<String, Vec<u32>> = HashMap::default();
         for (n, name) in names {
             defined.entry(name.clone()).or_default().push(n);
             *functions.entry(name).or_default() |= writes.contains(&n);
         }
-        Source { rep, files: HashMap::new(), functions, defined, returns: RefCell::default() }
+        Source { rep, files: HashMap::default(), functions, defined, returns: RefCell::default() }
     }
 
     /// Where a database function returns without saving, also in a function whose answer it returns. Empty when it is
@@ -286,7 +287,7 @@ fn data(src: &mut Source, it: &Item, lines: &BTreeSet<u32>, said: &HashSet<Strin
     if own.as_ref().is_some_and(|d| d.sure) {
         return own;
     }
-    let mut seen = HashSet::from([it.node]);
+    let mut seen = HashSet::from_iter([it.node]);
     let mut at = vec![(it.node, Vec::new())];
     let mut maybe = own;
     for _ in 0..DEPTH {
@@ -363,7 +364,7 @@ fn sql_test_runs(rep: &Report, node: u32, users: &[Vec<u32>]) -> bool {
         let of = i.key.split_once('/')?.0;
         sys.info.iter().find(|(_, t)| t.kind == sql::Kind::Table && t.role == Role::Def && t.key == of).map(|(&n, _)| n)
     };
-    let (mut seen, mut queue) = (HashSet::from([node]), vec![node]);
+    let (mut seen, mut queue) = (HashSet::from_iter([node]), vec![node]);
     while let Some(n) = queue.pop() {
         for u in users[n as usize].iter().copied().chain(table(n)) {
             if sys.sql_tests.contains(&u) {

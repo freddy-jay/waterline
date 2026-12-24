@@ -1,6 +1,7 @@
 //! `--covers FILE --diff BASE`: the changed screens and popups that no entry opens, and the entries to do again.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 
@@ -37,7 +38,7 @@ impl<'c> Since<'c> {
     pub fn find(rep: &'c Report, s: &Surfaces, edges: &Edges, covered: &'c Covered, diff: &'c Diff<'c>) -> Since<'c> {
         let changes = Changes::new(rep, diff);
         let shown = changes.shown(s, edges);
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         let mut hits = Vec::new();
         for item in &covered.items {
             let names = match item.to {
@@ -45,7 +46,7 @@ impl<'c> Since<'c> {
                 To::Surface(i) => shown.popups.get(&i),
             };
             if let Some(names) = names {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let names = names.iter().map(|x| x.1.clone()).filter(|x| seen.insert(x.clone())).collect();
                 hits.push(Hit { item, names, opened_from: opened_from(rep, s, edges, item, &mut cache), shown_on: shown_on(rep, s, item) });
             }

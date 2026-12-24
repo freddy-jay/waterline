@@ -9,7 +9,8 @@ mod html;
 mod site;
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use anyhow::{Result, bail};
@@ -206,7 +207,7 @@ fn canonical_path(page: &Page) -> Option<String> {
 /// New page to old page, where one page gone and one new have the same title and no other page of theirs has it.
 fn same_title(gone: &[String], before: &BTreeMap<String, Page>, fresh: &[String], after: &BTreeMap<String, Page>) -> BTreeMap<String, String> {
     fn by_title<'a>(files: &'a [String], pages: &'a BTreeMap<String, Page>) -> HashMap<&'a str, Option<&'a String>> {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for f in files {
             if let Some(t) = pages[f].title.as_deref().filter(|t| !t.is_empty()) {
                 m.entry(t).and_modify(|v| *v = None).or_insert(Some(f));
@@ -295,13 +296,13 @@ fn middle<'a, T: PartialEq>(a: &'a [T], b: &'a [T]) -> (&'a [T], &'a [T]) {
 /// What one list has and the other does not, counting repeats. Items in the same place between what both have, and as
 /// many on each side, are pairs: one took the place of the other.
 fn delta<'a, T>(a: &'a [T], b: &'a [T], key: impl Fn(&T) -> &String) -> Vec<(Option<&'a T>, Option<&'a T>)> {
-    let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut count: HashMap<&str, (usize, usize)> = HashMap::default();
     a.iter().for_each(|x| count.entry(key(x)).or_default().0 += 1);
     b.iter().for_each(|x| count.entry(key(x)).or_default().1 += 1);
     // The place of an item is how many shared items come before it.
     let mut places: BTreeMap<usize, (Vec<&T>, Vec<&T>)> = BTreeMap::new();
     for (list, new) in [(a, false), (b, true)] {
-        let mut shared: HashMap<&str, usize> = HashMap::new();
+        let mut shared: HashMap<&str, usize> = HashMap::default();
         let mut place = 0;
         for x in list {
             let (n, m) = count[key(x).as_str()];
@@ -329,7 +330,7 @@ fn delta<'a, T>(a: &'a [T], b: &'a [T], key: impl Fn(&T) -> &String) -> Vec<(Opt
 
 /// One change per set of pages: a menu entry and its link changed on the same pages are read together.
 fn group(pages: &[Compared]) -> Vec<Change> {
-    let mut on: HashMap<&Piece, Vec<usize>> = HashMap::new();
+    let mut on: HashMap<&Piece, Vec<usize>> = HashMap::default();
     let mut order: Vec<&Piece> = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         for piece in &p.pieces {
@@ -348,7 +349,7 @@ fn group(pages: &[Compared]) -> Vec<Change> {
         }
     }
     let mut changes: Vec<Change> = Vec::new();
-    let mut by_pages: HashMap<Vec<usize>, usize> = HashMap::new();
+    let mut by_pages: HashMap<Vec<usize>, usize> = HashMap::default();
     for piece in order {
         let set = on.remove(piece).unwrap_or_default();
         let at = *by_pages.entry(set).or_insert_with_key(|set| {

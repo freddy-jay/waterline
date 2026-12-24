@@ -8,7 +8,8 @@ mod control;
 mod out;
 pub mod same;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 use anyhow::{Result, bail};
@@ -171,8 +172,8 @@ impl<'r> Views<'r> {
             kept: None,
             users: crate::test_reach::users(rep),
             entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
-            screens: HashMap::new(),
-            ahead: HashMap::new(),
+            screens: HashMap::default(),
+            ahead: HashMap::default(),
         }
     }
 
@@ -303,7 +304,7 @@ impl<'r> Views<'r> {
 
     /// The entry points that run a declaration.
     fn behind(&self, n: u32) -> Vec<usize> {
-        let (mut seen, mut todo, mut out) = (HashSet::from([n]), vec![n], BTreeSet::new());
+        let (mut seen, mut todo, mut out) = (HashSet::from_iter([n]), vec![n], BTreeSet::new());
         while let Some(n) = todo.pop() {
             match self.entries.get(&n) {
                 // What requests an entry point does not run its code.
@@ -345,7 +346,7 @@ impl<'r> Views<'r> {
     /// `alone`: stops at the first cause that is no press, and leaves the screens out.
     fn starts_until(&mut self, saver: u32, first: Words, alone: bool) -> Vec<Start> {
         let mut out: Vec<Start> = Vec::new();
-        let mut seen = HashSet::from([saver]);
+        let mut seen = HashSet::from_iter([saver]);
         // The last: an effect on the way starts it already, so a component without a control says nothing more.
         let mut todo: VecDeque<(u32, Words, u32, bool)> = VecDeque::from([(saver, first, 0, false)]);
         let mut read = 0;

@@ -2,7 +2,7 @@
 //! that points a package at a file of the repo, and Jest's `__mocks__` folder. Read from the Vitest or Jest config next
 //! to the tests. The config is code, and is not run: a value it computes in a way not known here is left out.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -82,7 +82,7 @@ pub struct Setups<'r> {
 
 impl<'r> Setups<'r> {
     pub fn new(root: &'r Path) -> Self {
-        Setups { root, configs: HashMap::new() }
+        Setups { root, configs: HashMap::default() }
     }
 
     /// What is replaced for a test file: by the first project of the nearest config that includes it.
@@ -270,7 +270,7 @@ fn folder(dir: &Path, scope: &str) -> Vec<Replaced> {
 fn eval(name: &str, text: &str, dir: &str) -> Val {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(name)).unwrap_or_default()).parse();
-    let mut e = Eval { dir, vars: HashMap::new(), depth: 0 };
+    let mut e = Eval { dir, vars: HashMap::default(), depth: 0 };
     let mut out = Val::Unknown;
     for s in &ret.program.body {
         match s {

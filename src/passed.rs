@@ -6,7 +6,8 @@
 //! A name that now stands for another, unchanged declaration is still a change: every importer gets something else. So
 //! is one in a new file that takes the place of another for the same import.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use serde_json::{Value, json};
 
@@ -43,11 +44,11 @@ pub fn find(rep: &Report, files: &Files, now: &Tree, was: &Tree, moved: &Moved, 
         .collect();
     for n in candidates(rep, starts) {
         let (file, name) = (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
-        let Some(to) = now.origins(file, name, &mut HashSet::new()).filter(|o| !o.is_empty()) else { continue };
+        let Some(to) = now.origins(file, name, &mut HashSet::default()).filter(|o| !o.is_empty()) else { continue };
         let old = files.old_path(file);
         let same = || {
             let before = if was.files.contains(old) {
-                was.origins(old, name, &mut HashSet::new())
+                was.origins(old, name, &mut HashSet::default())
             } else {
                 was.replaced(old, name)
             };

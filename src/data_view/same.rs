@@ -1,7 +1,8 @@
 //! What else touches the data a change saves: two pieces of code that both change a row are where the surprises are, and
 //! each can have its own tests while no test runs the two together. For `--test-plan`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -83,7 +84,7 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
         let mocked: HashSet<u32> = rep.built.mocks.get(&t).into_iter().flatten().copied().collect();
         let mut seen = vec![false; g.node_name.len()];
         let mut todo = rep.engine.file_nodes[t as usize].clone();
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         while let Some(n) = todo.pop() {
             if std::mem::replace(&mut seen[n as usize], true) || mocked.contains(&n) {
                 continue;
@@ -170,7 +171,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
         if let Data::Store(s) = data
             && savers.len() > FIRST
         {
-            let mut alone: HashSet<u32> = HashSet::new();
+            let mut alone: HashSet<u32> = HashSet::default();
             let mut writes = views.results.of_store(s).writes;
             writes.retain(|w| savers.iter().any(|(n, _)| *n == w.node));
             for several in writes.chunks(super::at_once()) {

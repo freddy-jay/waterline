@@ -4,7 +4,7 @@
 //! Only what the source says. The name and the storage are followed through constants and functions, and so is the call:
 //! `create(kept('cart', creator))` with a `kept` of your own that calls `persist`.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value as Json, json};
 
@@ -34,7 +34,7 @@ pub struct Kept {
 pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
     // Most apps have no such store, and then no source is read.
     if stores.is_empty() || !rep.built.packages.values().flatten().any(|(spec, name)| is_persist(spec, name)) {
-        return HashMap::new();
+        return HashMap::default();
     }
     let g = &rep.built.graph;
     let files: HashSet<String> = g.files.iter().cloned().collect();

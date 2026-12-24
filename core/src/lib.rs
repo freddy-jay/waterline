@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -234,7 +235,7 @@ pub fn file_platforms(files: &[String]) -> Vec<u8> {
             None => (stem.to_string(), None),
         }
     };
-    let mut taken: HashMap<String, u8> = HashMap::new();
+    let mut taken: HashMap<String, u8> = HashMap::default();
     for f in files {
         if let (base, Some(p)) = split(f) {
             *taken.entry(base).or_default() |= mask_of_name(p);
@@ -520,7 +521,7 @@ impl<'g> Engine<'g> {
             (self.reach(starts, false, false), self.reach(starts, true, false))
         };
         let mut out = Impact::default();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         // The same walks once per platform, over the edges that run on it.
         let by_platform = [
             self.per_platform(starts, false, true, 0, &near),
@@ -608,7 +609,7 @@ impl<'g> Engine<'g> {
         for si in changed {
             let p = self.reach(&self.linkers[si as usize], false, true);
             let mut from: Vec<(u32, Vec<u32>)> = Vec::new();
-            let mut got = HashSet::new();
+            let mut got = HashSet::default();
             for &nd in &p.order {
                 for &s2 in self.screens_of(nd) {
                     if s2 != si && got.insert(s2) {
@@ -647,7 +648,7 @@ impl<'g> Engine<'g> {
     /// The layouts `w` reaches, each once, with the chain that shows it. `skip` is the one `w` was walked with.
     fn layout_hits(&self, starts: &[u32], skip: u32, w: LayoutWalks) -> Vec<LayoutHit> {
         let mut out = Vec::new();
-        let mut seen_layouts = HashSet::new();
+        let mut seen_layouts = HashSet::default();
         // A layout that only runs the change (through a side-effect import) has a timing too: the same walks over
         // every edge, without events and effects, then without unknown callbacks. Built only when such a layout exists.
         let near_layouts: HashSet<u32> = w.near.order.iter().filter_map(|n| self.layout_of_node.get(n).copied()).collect();

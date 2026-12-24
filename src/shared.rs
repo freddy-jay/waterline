@@ -2,7 +2,8 @@
 //! cherry-picked into a QA branch, say). There is nothing left to coordinate on it. Whole files are compared as they
 //! are on disk, uncommitted edits included, or in the commit of a pull request; when they differ, or cannot be read, nothing is guessed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 /// Where a set's files are read from.

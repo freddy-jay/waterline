@@ -1,7 +1,7 @@
 //! What must be typed for a part of a program to run, as conditions on the words of the command line, and whether the
 //! words that a test gives can fulfil them.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
@@ -184,7 +184,7 @@ fn typed(w: &str, s: &Start) -> Answer {
 
 /// The flags of the programs of the repo that take no value. The other flags take the word after them.
 pub fn switches(n: &Names) -> HashSet<&str> {
-    let (mut alone, mut with) = (HashSet::new(), HashSet::new());
+    let (mut alone, mut with) = (HashSet::default(), HashSet::default());
     for d in n.sources.iter().flat_map(|s| &s.decls) {
         for (field, t) in d.typed.iter().filter(|(_, t)| t.starts_with('-')) {
             let of = d.fields.iter().find(|(f, _)| f == field).map(|(_, w)| w);
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn every_target_is_of_a_kind() {
         // `!targets.is_empty() && !review && targets.iter().all(|t| is_rust(t))`
-        let gives = HashMap::from([(7, Ask::One(vec![Ask::Text(How::Ends, ".rs".into()), Ask::Text(How::Holds, ".rs:".into())]))]);
+        let gives = HashMap::from_iter([(7, Ask::One(vec![Ask::Text(How::Ends, ".rs".into()), Ask::Text(How::Holds, ".rs:".into())]))]);
         let asks = Asks { gives };
         let can = |a: &Ask, s: &Start| asks.can(a, s) != [false; 2];
         let t = || Ask::Typed("<TARGETS>".into());
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn what_a_flag_takes_is_no_value() {
-        let (alone, sub) = (HashSet::from(["--json"]), HashSet::from(["init"]));
+        let (alone, sub) = (HashSet::from_iter(["--json"]), HashSet::from_iter(["init"]));
         let v = |l: &[&str]| holds_value(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &alone, &sub);
         assert!(v(&["--json", "a.rs"]));
         assert!(!v(&["--diff", "HEAD"]) && !v(&["init", "x"]) && !v(&["--json"]));

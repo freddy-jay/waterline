@@ -5,7 +5,8 @@
 //! action writes, with no change to the state it starts with or to its type, is not seen. A store that the change itself
 //! adds, or starts to keep, has no old copies.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 
@@ -88,7 +89,7 @@ fn changes_data(rep: &Report, n: u32, touched: Option<&Touched>) -> bool {
 
 /// Whether a store is made with one of `types`, itself or through other types.
 fn has_type(rep: &Report, store: u32, types: &HashSet<u32>) -> bool {
-    let (mut seen, mut todo) = (HashSet::from([store]), vec![store]);
+    let (mut seen, mut todo) = (HashSet::from_iter([store]), vec![store]);
     while let Some(n) = todo.pop() {
         if types.contains(&n) {
             return true;

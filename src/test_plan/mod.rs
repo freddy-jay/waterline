@@ -32,7 +32,8 @@ mod steps;
 use crate::data_view::same;
 pub use risk::{reads, saves_itself};
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -334,7 +335,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     let mut screens: Vec<(usize, u32, bool)> = hit.draws.iter().map(|h| (h.chain.len(), h.screen, h.timing == Timing::Later)).collect();
     screens.extend(actions.list.iter().flat_map(|a| &a.hits).map(|h| (h.chain.len(), h.screen, h.timing == Timing::Later)));
     screens.sort_unstable();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let screens: Vec<(u32, bool)> = screens.into_iter().filter(|s| seen.insert(s.1)).map(|s| (s.1, s.2)).collect();
     let layouts = hit.layouts.iter().filter(|l| l.tier == Tier::Draws).map(|l| l.layout).collect::<BTreeSet<_>>().len();
     // A spec that imports the change is among the tests already.
@@ -367,7 +368,7 @@ fn reaching(rep: &Report, node: u32, users: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>)
     let g = &rep.built.graph;
     let is_test: HashSet<u32> = rep.built.tests.iter().copied().collect();
     let walk = |on: &dyn Fn(u32) -> bool| {
-        let (mut seen, mut files, mut out) = (HashSet::from([node]), HashSet::new(), Vec::new());
+        let (mut seen, mut files, mut out) = (HashSet::from_iter([node]), HashSet::default(), Vec::new());
         let mut queue = std::collections::VecDeque::from([node]);
         while let Some(n) = queue.pop_front() {
             let f = g.node_file[n as usize];

@@ -1,7 +1,8 @@
 //! The code of the app before and after a diff, read file by file when asked, and what a name stands for in each.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -178,7 +179,7 @@ impl<'t> Tree<'t> {
         }
         let mut out = Origins::new();
         for f in &found {
-            out.extend(self.origins(f, name, &mut HashSet::new())?);
+            out.extend(self.origins(f, name, &mut HashSet::default())?);
         }
         Some(out)
     }
@@ -229,7 +230,7 @@ impl<'t> Tree<'t> {
 /// The files a diff renames (new path to old path) and deletes (with their text). Hunk sizes are counted, so a removed
 /// line that itself starts with `--` is not read as a header.
 fn gone(diff: &str) -> (HashMap<String, String>, HashMap<String, String>) {
-    let (mut renamed, mut deleted) = (HashMap::new(), HashMap::new());
+    let (mut renamed, mut deleted) = (HashMap::default(), HashMap::default());
     let mut from = "";
     let mut is_deleted = false;
     let mut cur: Option<(&str, String)> = None;
@@ -270,7 +271,7 @@ mod tests {
         let d = "diff --git a/a.sql b/a.sql\ndeleted file mode 100644\n--- a/a.sql\n+++ /dev/null\n@@ -1,2 +0,0 @@\n--- a/note\n-x\n\
                  diff --git a/o.ts b/n.ts\nsimilarity index 90%\nrename from o.ts\nrename to n.ts\n--- a/o.ts\n+++ b/n.ts\n@@ -1 +1 @@\n-x\n+y";
         let (renamed, deleted) = gone(d);
-        assert_eq!(renamed, HashMap::from([("n.ts".to_string(), "o.ts".to_string())]));
-        assert_eq!(deleted, HashMap::from([("a.sql".to_string(), "-- a/note\nx\n".to_string())]));
+        assert_eq!(renamed, HashMap::from_iter([("n.ts".to_string(), "o.ts".to_string())]));
+        assert_eq!(deleted, HashMap::from_iter([("a.sql".to_string(), "-- a/note\nx\n".to_string())]));
     }
 }

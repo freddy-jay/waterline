@@ -3,7 +3,8 @@
 //! screen shown in several tab stacks, and platform files (`.web.tsx`) merge into one screen. The router copies an
 //! `(a,b)` folder into `(a)` and into `(b)`, so its layout also wraps the screens in those, and theirs wrap its screens.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap as HashMap;
 
 use super::{Adapter, RouteLayout, RouteScreen, RouteTable, bracket_match, is_group};
 
@@ -47,7 +48,7 @@ fn wrap_copies(screens: &[RouteScreen], layouts: &mut [RouteLayout], prefix: &st
             folders.entry(f[prefix.len()..].rsplit_once('/').map_or("", |(dir, _)| dir)).or_default().push(i);
         }
     }
-    let mut under: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    let mut under: HashMap<String, BTreeSet<usize>> = HashMap::default();
     for (dir, inside) in folders {
         for copy in copies(dir).into_iter().flatten() {
             under.entry(copy).or_default().extend(&inside);

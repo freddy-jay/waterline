@@ -14,7 +14,8 @@ mod together;
 mod widths;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashMap as HashMap;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};

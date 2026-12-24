@@ -4,7 +4,8 @@
 //! Inferred, not proven: two keys are the same when the source says so, or may be when each has a part that is only
 //! known at runtime. A store that a library writes to the device by itself (`persist`) is in `persisted`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use oxc_allocator::Allocator;

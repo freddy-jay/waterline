@@ -1,7 +1,8 @@
 //! Requests that were not needed: the same read again although nothing was saved in between, and one request for each
 //! item of a list where one could ask for all.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use globset::GlobSet;
@@ -132,7 +133,7 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet, mut database: O
 fn callers(root: &Path, processes: &[Process]) -> Vec<Option<Vec<Frame>>> {
     let requests = processes.iter().flat_map(|p| &p.events).filter_map(|e| if let Event::Request(r) = e { Some(r) } else { None });
     let (mut codes, paths): (Vec<_>, Vec<_>) = requests.map(|r| (stack::app(root, &r.stack), shape(&r.path))).unzip();
-    let mut asked: HashMap<(&str, u32), HashSet<&str>> = HashMap::new();
+    let mut asked: HashMap<(&str, u32), HashSet<&str>> = HashMap::default();
     for (code, path) in codes.iter().zip(&paths) {
         for f in code.iter().flatten() {
             asked.entry((&f.file, f.line)).or_default().insert(path);
@@ -149,8 +150,8 @@ fn callers(root: &Path, processes: &[Process]) -> Vec<Option<Vec<Frame>>> {
 }
 
 fn find_again(seen: &[Seen], out: &mut BTreeMap<Kind, Again>) {
-    let mut last: HashMap<&str, &Request> = HashMap::new();
-    let mut here: HashMap<&Kind, usize> = HashMap::new();
+    let mut last: HashMap<&str, &Request> = HashMap::default();
+    let mut here: HashMap<&Kind, usize> = HashMap::default();
     let mut saves: Vec<&Seen> = Vec::new();
     for s in seen {
         if !s.read {

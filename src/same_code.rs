@@ -8,7 +8,7 @@
 
 pub mod plain;
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -113,7 +113,7 @@ fn start(st: &Statement) -> u32 {
 }
 
 pub fn by_name<'p, 'a>(program: &'p Program<'a>) -> HashMap<String, Vec<&'p Statement<'a>>> {
-    let mut out: HashMap<String, Vec<&Statement>> = HashMap::new();
+    let mut out: HashMap<String, Vec<&Statement>> = HashMap::default();
     for st in &program.body {
         for n in names(st) {
             out.entry(n).or_default().push(st);
@@ -178,8 +178,8 @@ fn in_file(file: &str, was: &str, now: &str, hunks: &[Hunk], lines: &mut Vec<u32
     let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
     let (before, after) = (by_name(&base), by_name(&program));
 
-    let mut same: HashSet<&str> = HashSet::new();
-    let mut gained: HashMap<&str, Added> = HashMap::new();
+    let mut same: HashSet<&str> = HashSet::default();
+    let mut gained: HashMap<&str, Added> = HashMap::default();
     for (name, sts) in &after {
         let Some(olds) = before.get(name) else { continue };
         if sts.len() == olds.len() && sts.iter().zip(olds).all(|(a, b)| a.content_eq(b) || same_but_export(a, b)) {

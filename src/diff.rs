@@ -1,7 +1,8 @@
 //! A git diff to changed declarations: hunks are mapped onto declaration line ranges, a new file (staged
 //! or not) is every declaration in it, and a hunk that touches only imports or comments reaches nothing (`same_code`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};

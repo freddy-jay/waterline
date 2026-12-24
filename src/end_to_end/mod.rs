@@ -7,7 +7,8 @@
 mod maestro;
 mod manual;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -130,7 +131,7 @@ pub fn find(rep: &Report, starts: &[u32], screens: &[u32], suggested: &playwrigh
     if screens.is_empty() {
         return out;
     }
-    let mut router = Router { rep, adapter, known: HashMap::new() };
+    let mut router = Router { rep, adapter, known: HashMap::default() };
     let schemes = crate::scenarios::maestro::schemes(rep.cfg);
     let on_phone = playwright::affected(rep, starts, &["ios", "android"]);
     out.flows = flows(&mut router, &schemes, &on_phone);
@@ -160,7 +161,7 @@ fn flows(router: &mut Router, schemes: &[String], affected: &HashMap<u32, usize>
         return out;
     }
     for (file, links) in maestro::read(router.rep.cfg) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut visits = Vec::new();
         for l in links {
             let Some(path) = app_path(&l.path, schemes) else { continue };

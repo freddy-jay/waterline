@@ -14,7 +14,8 @@ mod read;
 pub mod results;
 pub mod state;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, bail};
@@ -239,7 +240,7 @@ impl<'r> Finder<'r> {
             return vec![n];
         }
         let used_by = self.used_by.get_or_init(|| {
-            let mut by: HashMap<u32, Vec<u32>> = HashMap::new();
+            let mut by: HashMap<u32, Vec<u32>> = HashMap::default();
             for &s in &self.stores {
                 self.uses(s).into_iter().for_each(|t| by.entry(t).or_default().push(s));
             }
@@ -365,7 +366,7 @@ impl<'r> Finder<'r> {
 
     /// Every search the changed actions lead to.
     fn search_all(&mut self, roots: Vec<Key>) -> HashMap<Key, Vec<Step>> {
-        let mut done: HashMap<Key, Vec<Step>> = HashMap::new();
+        let mut done: HashMap<Key, Vec<Step>> = HashMap::default();
         let mut round = roots;
         while !round.is_empty() {
             // One read of each file for all the actions of a store.

@@ -1,6 +1,7 @@
 //! Where a change comes out: the commands of a program, the routes of a server and the public functions of a library.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::body::Sure;
 use super::data::only_tests;
@@ -34,7 +35,7 @@ fn is_route(s: &str) -> bool {
 }
 
 pub fn commands(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Command> {
-    let mut arms: Arms = HashMap::new();
+    let mut arms: Arms = HashMap::default();
     for a in g.arms.iter().filter(|a| !is_route(&a.under)) {
         arms.entry(a.from).or_default().insert((a.to, &a.under));
     }
@@ -52,7 +53,7 @@ pub fn commands(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Command> {
         }
         let Some(&main) = n.modules[k.root].decls.get("main").and_then(|v| v.iter().find(|m| r.steps.contains_key(m))) else { continue };
         let mut names = BTreeSet::new();
-        let mut walk = Walk { g, changed, r, arms: &arms, above: &above, seen: HashSet::new(), out: &mut names };
+        let mut walk = Walk { g, changed, r, arms: &arms, above: &above, seen: HashSet::default(), out: &mut names };
         walk.from(main, "");
         let program = if t.kind == Kind::Example { format!("example {}", t.name) } else { t.name.clone() };
         out.extend(names.into_iter().map(|c| Command { name: format!("{program} {c}").trim_end().to_string(), node: main, sure: r.sure[&main] }));

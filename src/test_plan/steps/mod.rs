@@ -6,7 +6,8 @@ mod out;
 mod pages;
 mod read;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -219,8 +220,8 @@ impl Finder<'_, '_> {
         // The steps that save, and where each one of the source went: a transaction is one step.
         let mut steps: Vec<Step> = Vec::new();
         let mut at: Vec<Option<usize>> = Vec::with_capacity(f.steps.len());
-        let mut open: HashMap<u32, usize> = HashMap::new();
-        let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut open: HashMap<u32, usize> = HashMap::default();
+        let mut groups: HashMap<u32, Vec<usize>> = HashMap::default();
         let found: Vec<(Option<String>, Through)> = f
             .steps
             .iter()
@@ -311,7 +312,7 @@ fn within(l: Lines, ranges: &[Lines]) -> bool {
 /// What each item saves, in the order of `items`.
 pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touched: Option<&Touched>) -> Vec<Saves> {
     let g = &rep.built.graph;
-    let mut finder = Finder { src, rep, files: HashMap::new() };
+    let mut finder = Finder { src, rep, files: HashMap::default() };
     items
         .iter()
         .map(|it| {

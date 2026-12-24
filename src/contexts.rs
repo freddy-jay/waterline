@@ -6,7 +6,8 @@
 //!
 //! Inferred, not proven: a nearer provider of the same context may give another value.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -95,7 +96,7 @@ fn read(path: &str, text: &str, names: &HashSet<String>, lines: (u32, u32)) -> U
 
 impl<'r> Contexts<'r> {
     pub fn new(rep: &'r Report<'r>) -> Contexts<'r> {
-        let mut out = Contexts { rep, given: HashMap::new(), taken: BTreeMap::new() };
+        let mut out = Contexts { rep, given: HashMap::default(), taken: BTreeMap::new() };
         if rep.built.context.is_empty() {
             return out;
         }
@@ -106,7 +107,7 @@ impl<'r> Contexts<'r> {
             if rep.built.reexports.contains(&n) || rep.built.context.contains(&n) || crate::config::is_test_file(rep.file(g.node_file[n as usize])) {
                 continue;
             }
-            let (mut todo, mut seen) = (vec![n], HashSet::new());
+            let (mut todo, mut seen) = (vec![n], HashSet::default());
             while let Some(x) = todo.pop() {
                 for (to, flags) in rep.engine.deps(x) {
                     if flags & TYPE_ONLY != 0 {
@@ -182,7 +183,7 @@ impl<'r> Contexts<'r> {
 
 /// What a file calls each context: its own name, or the one an import gives it.
 fn local_names<'c>(path: &str, text: &str, contexts: impl Iterator<Item = (u32, &'c str)>) -> HashMap<String, u32> {
-    let mut out: HashMap<String, u32> = HashMap::new();
+    let mut out: HashMap<String, u32> = HashMap::default();
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
     let imports: Vec<(String, String)> = ret
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn a_provider_gives_and_a_hook_takes() {
         let uses = |src: &str| {
-            let u = read("a.tsx", src, &HashSet::from(["Orders".to_string()]), (1, u32::MAX));
+            let u = read("a.tsx", src, &HashSet::from_iter(["Orders".to_string()]), (1, u32::MAX));
             (!u.gives.is_empty(), !u.takes.is_empty())
         };
         for (src, want) in [

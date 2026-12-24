@@ -5,7 +5,8 @@
 //! or popup, or the control that leads to the step, does. Only declared entries are listed, nothing is guessed, and nothing is run or written: the
 //! entries are not screens, edges or tests, so no count changes.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;

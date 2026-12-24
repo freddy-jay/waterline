@@ -7,7 +7,8 @@
 //! - code that used another declaration of that name now gets this one,
 //! - the two files differ in a directive such as `'use client'`, or its new file is a route or a layout.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -154,8 +155,8 @@ pub fn find(rep: &Report, files: &Files, now: &Tree, was: &Tree, look: &Look, to
 
     // The code of both sides, each file read once.
     let alloc = Allocator::default();
-    let mut old_trees: HashMap<&str, Option<Program>> = HashMap::new();
-    let mut new_trees: HashMap<&str, Option<Program>> = HashMap::new();
+    let mut old_trees: HashMap<&str, Option<Program>> = HashMap::default();
+    let mut new_trees: HashMap<&str, Option<Program>> = HashMap::default();
     let read = |t: &Tree, f: &str| {
         let text = alloc.alloc_str(&t.text(f)?);
         same_code::read(&alloc, SourceType::from_path(Path::new(f)).unwrap_or_default(), text)
@@ -227,7 +228,7 @@ pub fn find(rep: &Report, files: &Files, now: &Tree, was: &Tree, look: &Look, to
     for (f, old) in edited {
         let Some(m) = now.module(f) else { continue };
         for (local, b) in &m.bindings {
-            let Some(to) = now.behind(f, &b.spec, &b.imported, &mut HashSet::new()) else { continue };
+            let Some(to) = now.behind(f, &b.spec, &b.imported, &mut HashSet::default()) else { continue };
             let hit: Vec<usize> = if b.imported == "*" {
                 let whole: HashSet<&str> = to.iter().map(|o| o.0.as_str()).collect();
                 (0..same.len()).filter(|&i| whole.contains(same[i].0.file.as_str())).collect()
@@ -286,7 +287,7 @@ enum Stands {
 fn stands_for(t: &Tree, file: &str, name: &str) -> Stands {
     let Some(m) = t.module(file) else { return Stands::Unknown((file.to_string(), name.to_string())) };
     if let Some(b) = m.bindings.get(name) {
-        return match t.behind(file, &b.spec, &b.imported, &mut HashSet::new()).filter(|o| !o.is_empty()) {
+        return match t.behind(file, &b.spec, &b.imported, &mut HashSet::default()).filter(|o| !o.is_empty()) {
             Some(o) => Stands::For(o),
             None => Stands::Unknown((path_of(file, &b.spec), b.imported.clone())),
         };

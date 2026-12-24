@@ -1,7 +1,8 @@
 //! What "nothing changed" cannot vouch for: a package with another version, and changed files the graph does not hold
 //! or cannot place. Said with every answer, so a quiet screen is not taken for a proof.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use serde_json::{Value, json};
 

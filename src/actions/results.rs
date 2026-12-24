@@ -19,7 +19,8 @@ mod fills;
 pub mod main_screens;
 pub mod tables;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -133,7 +134,7 @@ impl Shown {
 
     /// Its screens as the text names them, each once.
     fn urls(&self, rep: &Report) -> Vec<String> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.screens.iter().map(|x| rep.screen_label(x.0)).filter(|u| seen.insert(u.clone())).collect()
     }
 }
@@ -282,7 +283,7 @@ impl Finder<'_> {
     fn action_keys(&self, store: u32, path: &Keys) -> StateKeys {
         let parts: Vec<u32> = std::iter::once(store).chain(self.parts(store)).collect();
         let mut out = StateKeys::default();
-        let (mut seen, mut todo) = (HashSet::from([path.clone()]), vec![path.clone()]);
+        let (mut seen, mut todo) = (HashSet::from_iter([path.clone()]), vec![path.clone()]);
         while let Some(path) = todo.pop() {
             for &p in &parts {
                 let Some(found) = self.action_writes(p, &path) else { continue };
@@ -316,7 +317,7 @@ impl Finder<'_> {
         // Each with whether its value may be drawn: what it is made from is then drawn too.
         let called = |k: &StateKeys, drawn: bool| -> Vec<(String, bool)> { k.named.iter().filter_map(|n| Some((n.strip_suffix(CALLED)?.to_string(), drawn && k.drawn.contains(n)))).collect() };
         let mut todo = called(keys, true);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some((name, drawn)) = todo.pop() {
             if !seen.insert((name.clone(), drawn)) {
                 continue;
@@ -385,7 +386,7 @@ impl Finder<'_> {
     fn uses_in(&self, &Asked { store, ref paths, .. }: &Asked, read: Vec<InFile>) -> Uses {
         let rep = self.rep;
         let mut out = Uses { actions: paths.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()).collect(), ..Default::default() };
-        let mut of_action: HashMap<usize, StateKeys> = HashMap::new();
+        let mut of_action: HashMap<usize, StateKeys> = HashMap::default();
         for InFile { file, touches, runs } in read {
             let nodes = &rep.engine.file_nodes[rep.built.file_index[&file] as usize];
             let named = |name: &str| nodes.iter().copied().find(|&n| rep.built.graph.node_name[n as usize] == name);
@@ -421,19 +422,19 @@ impl<'r> Results<'r> {
             rep,
             actions,
             fd: Finder::new(rep, stores),
-            uses: HashMap::new(),
+            uses: HashMap::default(),
             cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
-            refreshed: HashMap::new(),
-            tables: HashMap::new(),
-            saves: HashMap::new(),
-            hits: HashMap::new(),
-            steps: HashMap::new(),
-            wide: HashMap::new(),
-            written: HashMap::new(),
-            most: HashMap::new(),
-            filled: HashMap::new(),
-            fills: HashMap::new(),
-            may_write: HashMap::new(),
+            refreshed: HashMap::default(),
+            tables: HashMap::default(),
+            saves: HashMap::default(),
+            hits: HashMap::default(),
+            steps: HashMap::default(),
+            wide: HashMap::default(),
+            written: HashMap::default(),
+            most: HashMap::default(),
+            filled: HashMap::default(),
+            fills: HashMap::default(),
+            may_write: HashMap::default(),
         }
     }
 
@@ -670,7 +671,7 @@ impl<'r> Results<'r> {
             return (out, Vec::new());
         }
         let mut wide = Vec::new();
-        let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
+        let (mut seen, mut todo) = (HashSet::from_iter([start]), VecDeque::from([(start, 0)]));
         let mut level = None;
         while let Some((n, depth)) = todo.pop_front() {
             if level != Some(depth) {
@@ -717,7 +718,7 @@ impl<'r> Results<'r> {
     /// there is any. `known`: functions that were read already.
     fn past(&mut self, wide: u32, depth: u32, known: &HashSet<u32>, out: &mut BTreeMap<Place, Written>) -> bool {
         let mut found = false;
-        let (mut seen, mut todo) = (HashSet::from([wide]), VecDeque::from([(wide, depth)]));
+        let (mut seen, mut todo) = (HashSet::from_iter([wide]), VecDeque::from([(wide, depth)]));
         while let Some((n, depth)) = todo.pop_front() {
             let step = self.step(n);
             for (place, keys) in step.writes.iter().filter(|w| !self.main(w.0).is_empty()) {
@@ -754,7 +755,7 @@ impl<'r> Results<'r> {
     /// The declarations that read a key of a place: those that may draw it, and those that only check it.
     fn reading(&mut self, place: Place, key: Option<&String>) -> (Vec<u32>, Vec<u32>) {
         // Of a store: the readers that may draw the value.
-        let mut draw: HashSet<u32> = HashSet::new();
+        let mut draw: HashSet<u32> = HashSet::default();
         let nodes: Vec<u32> = match (place, key) {
             (Place::Store(store), _) => {
                 let uses = self.uses(store);
@@ -780,7 +781,7 @@ impl<'r> Results<'r> {
     /// The screens of one platform that draw what reads a key, each once, and whether that is at least half of the app.
     /// What the config gives a main screen for says enough, however many read it.
     fn shown(&mut self, place: Place, key: Option<&String>, plat: &str) -> (Vec<Reads>, bool) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         // One that draws the value comes before one that checks it.
         let reads: Vec<Reads> = self.readers(place, key).iter().filter(|r| label_has(r.hit.platform.as_deref(), plat) && seen.insert(r.hit.screen)).cloned().collect();
         let main = self.main(place);

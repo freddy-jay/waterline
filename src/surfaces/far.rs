@@ -3,7 +3,7 @@
 //! collects both sides in each file with the shapes read here, and `Follow` joins them once the graph knows which
 //! declaration each name is.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::ast::*;
 
@@ -270,7 +270,7 @@ impl<'m> Follow<'m> {
     pub fn popups(&self, node: u32, to: &Target, resolve: &mut Resolve) -> Vec<(u32, Element)> {
         let mut out = Vec::new();
         if !self.own.is_empty() || !self.by_store.is_empty() {
-            self.walk(node, to, &Value::On, DEEP, &mut HashSet::new(), resolve, &mut out);
+            self.walk(node, to, &Value::On, DEEP, &mut HashSet::default(), resolve, &mut out);
         }
         out
     }

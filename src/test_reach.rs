@@ -2,7 +2,8 @@
 //! code imports, through every runtime edge (types do not run). A test that would reach the change only through a
 //! module it mocks (`vi.mock`, `jest.mock`) replaces it, so it cannot check it.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -121,7 +122,7 @@ fn mocked(rep: &Report, test: u32) -> HashSet<u32> {
 /// The files among `tests` that run `start`: the ones `hits` has that are not `Mocked`. It asks only whether there is
 /// a way, not for the shortest one or what must hold on it.
 pub fn running(rep: &Report, start: u32, rev: &[Vec<u32>], tests: &[u32]) -> Vec<u32> {
-    let goal = HashSet::from([start]);
+    let goal = HashSet::from_iter([start]);
     let useful = leading(&goal, rev);
     let runs = |t: u32| {
         let own = &rep.engine.file_nodes[t as usize];
@@ -140,7 +141,7 @@ pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Ve
     let g = &rep.built.graph;
     let goal: HashSet<u32> = starts.iter().copied().collect();
     let useful = leading(&goal, rev);
-    let none = HashSet::new();
+    let none = HashSet::default();
     let lazy: Edges = g.lazy.iter().copied().collect();
     let branches = Branches::new(rep, &useful, &goal);
     let hit = |&t: &u32| -> Option<Hit> {
@@ -239,7 +240,7 @@ impl Tests {
     /// with a known runner are listed with `runner: null`. Playwright's specs never go to another runner.
     pub fn commands(&self, rep: &Report) -> Vec<Run> {
         let runs = self.hits.iter().filter(|h| h.kind != Kind::Mocked).map(|h| h.file);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut files: Vec<String> =
             runs.chain(self.reads.iter().map(|r| r.file)).filter(|&t| seen.insert(t)).map(|t| rep.file(t).to_string()).collect();
         files.extend(self.guards.tests(rep));

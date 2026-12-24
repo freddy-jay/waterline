@@ -2,7 +2,7 @@
 //! (a table), `.on('postgres_changes', { table })` (its saves), `.functions.invoke('name')` and `fetch('.../functions/v1/name')` (an edge function), plus the short
 //! strings beside them, which may name columns.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -146,7 +146,7 @@ impl<'a> Visit<'a> for Calls<'a, '_> {
 
 impl<'a, 'b> Calls<'a, 'b> {
     pub fn new(lower: Lower<'a, 'b>) -> Self {
-        Calls { lower, calls: Vec::new(), strings: Vec::new(), chained: HashMap::new(), selects: HashMap::new() }
+        Calls { lower, calls: Vec::new(), strings: Vec::new(), chained: HashMap::default(), selects: HashMap::default() }
     }
 
     /// `.insert(row)` on `on`: note it for the `.from('t')` the chain starts with. A select after a save returns the

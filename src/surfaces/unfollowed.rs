@@ -2,7 +2,7 @@
 //! either really not there (a tab, a deep link, dead code) or written in a way that is not followed, so the reports say
 //! it instead of leaving it out.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 
@@ -43,7 +43,7 @@ pub fn find<'b>(rep: &'b Report, s: &'b Surfaces, edges: &Edges) -> Unfollowed<'
 
 /// The screens with the path of this one in their code, that none of its known moves leaves from.
 pub fn openers<'b>(rep: &'b Report, s: &Surfaces, si: u32, edges: &Edges) -> Vec<&'b str> {
-    let mut cache = HashMap::new();
+    let mut cache = HashMap::default();
     let known: HashSet<String> =
         edges.reaching(To::Screen(si)).into_iter().flat_map(|e| Edges::from_ids(rep, s, e.owner, &mut cache)).collect();
     let own = rep.built.graph.screens[si as usize].url.as_str();

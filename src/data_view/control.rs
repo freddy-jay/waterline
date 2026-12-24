@@ -2,7 +2,8 @@
 //! Read from the source: `<Button onPress={() => send(order)}>`, also through names of the declaration that hold or
 //! call the save (`const { mutate } = useSendOrder()`, `const submit = () => mutate(order)`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -228,7 +229,7 @@ pub fn find(path: &str, text: &str, lines: (u32, u32), words: Words) -> Found {
         _ => false,
     };
     let given = r.own.iter().any(|&n| given(n));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let starts = r.starts().into_iter().filter(|(at, _)| seen.insert(*at)).map(|(at, w)| (line(at), w)).collect();
     Found { starts, draws, given }
 }

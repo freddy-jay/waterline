@@ -1,7 +1,8 @@
 //! The changes sorted by the smallest thing that shows them: a popup when nothing outside popups draws the change,
 //! else the screen. A change on at least half of the screens stands apart, as naming them all says nothing.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use waterline_core::Tier;
 
@@ -64,7 +65,7 @@ impl<'r> Changes<'r> {
         let g = &rep.built.graph;
         let mut out = Shown { all: g.screens.iter().map(|s| &s.url).collect::<HashSet<_>>().len(), ..Default::default() };
         // The code that is a popup and nothing else.
-        let mut popup_of: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut popup_of: HashMap<u32, Vec<usize>> = HashMap::default();
         for (i, s) in surfaces.list.iter().enumerate() {
             for &n in s.inside.iter().chain(s.nodes.iter().filter(|_| s.is_named())) {
                 popup_of.entry(n).or_default().push(i);
@@ -72,7 +73,7 @@ impl<'r> Changes<'r> {
         }
         let outside = |n: u32| popup_of.contains_key(&n);
         let screens: Vec<HashSet<u32>> = g.screens.iter().map(|s| self.walker.shown(&s.nodes, &outside)).collect();
-        let pages: HashSet<u32> = if g.layouts_mount { g.screens.iter().flat_map(|s| &s.files).copied().collect() } else { HashSet::new() };
+        let pages: HashSet<u32> = if g.layouts_mount { g.screens.iter().flat_map(|s| &s.files).copied().collect() } else { HashSet::default() };
         let layouts: Vec<HashSet<u32>> =
             g.layouts.iter().map(|l| self.walker.shown(&[l.node], &|n| outside(n) || pages.contains(&g.node_file[n as usize]))).collect();
         let mut own: BTreeMap<usize, Vec<u32>> = BTreeMap::new();

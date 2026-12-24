@@ -2,7 +2,8 @@
 //! the states it draws, and whether its text is translated. Read from the changed declarations, what they draw and
 //! call, and the chain from the screen down to them; no other file is parsed again.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -608,7 +609,7 @@ impl Read {
 /// file (`Panel.web.tsx`) is followed on its own platform, its plain twin on the others.
 fn around(rep: &Report, changed: &[u32], above: &[u32], on: u8) -> Vec<(u32, u32, bool)> {
     let g = &rep.built.graph;
-    let mut dist: HashMap<u32, (u32, bool)> = HashMap::new();
+    let mut dist: HashMap<u32, (u32, bool)> = HashMap::default();
     let mut order = Vec::new();
     let mut queue: VecDeque<(u32, u32, bool)> = changed.iter().map(|&n| (n, 0, true)).collect();
     queue.extend(above.iter().rev().enumerate().map(|(i, &n)| (n, i as u32 + 1, false)));
@@ -751,7 +752,7 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32],
     let read = &*read_files;
 
     let mut out = Facts::default();
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen: HashSet<(u32, u32)> = HashSet::default();
     // Each field with the declaration that draws it.
     let mut fields: Vec<(u32, Field)> = Vec::new();
     for &(n, distance, below) in &nodes {
@@ -806,12 +807,12 @@ pub fn find(rep: &Report, read_files: &mut Read, changed: &[u32], above: &[u32],
         }
     }
     // One row per element and name; the field inside a listed wrapper adds nothing.
-    let mut keep: HashSet<(String, Option<String>)> = HashSet::new();
+    let mut keep: HashSet<(String, Option<String>)> = HashSet::default();
     let has_wrapper = fields.iter().any(|(_, f)| f.name.is_some());
     fields.retain(|(_, f)| (f.name.is_some() || !has_wrapper) && keep.insert((f.element.clone(), f.name.clone())));
     // A wrapper field (`<QtyField name="quantity"/>`) takes what the field inside it takes, however deep the walk ended.
     for (n, f) in &mut fields {
-        let inner = inside_of(rep, read_files, *n, &f.element, on, &mut HashSet::new());
+        let inner = inside_of(rep, read_files, *n, &f.element, on, &mut HashSet::default());
         f.numeric |= inner.numeric;
         f.max_length = f.max_length.or(inner.max_length);
     }

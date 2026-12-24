@@ -8,7 +8,8 @@
 
 pub mod since;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -173,7 +174,7 @@ impl Covered {
             let c = self.count(screens);
             println!("  {what}: {} of {} covered, {} skipped, {} missing", c.covered, c.all, c.skipped, c.missing);
         }
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         for (what, screens) in [("Screens", true), ("Popups", false)] {
             let missing: Vec<&Item> = self.items.iter().filter(|x| x.is_missing() && x.is_screen() == screens).collect();
             if missing.is_empty() {
@@ -210,7 +211,7 @@ impl Covered {
     }
 
     pub fn json(&self, rep: &Report, s: &Surfaces, edges: &Edges) -> Value {
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         let count = |screens| {
             let c = self.count(screens);
             json!({ "count": c.all, "covered": c.covered, "skipped": c.skipped, "missing": c.missing })

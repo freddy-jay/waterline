@@ -2,7 +2,7 @@
 //! that hold text (`label`, `confirmLabel`, `title`, `placeholder`). Each with the element that shows it and the popups
 //! it is written inside. Positions become lines; `texts` gives each to the declaration that holds it.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::rc::Rc;
 
 use oxc_allocator::Allocator;
@@ -109,7 +109,7 @@ pub fn scan(path: &str, src: &str, functions: &[String], rules: &Rules) -> File 
         titles,
         elements: Vec::new(),
         frames: Vec::new(),
-        done: HashSet::new(),
+        done: HashSet::default(),
         texts: Vec::new(),
         drawn: Vec::new(),
     };

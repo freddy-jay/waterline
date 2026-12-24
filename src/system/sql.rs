@@ -6,7 +6,8 @@
 //! the latest definition of a function wins, as it does on the database.
 
 use super::cascade::{self, Cascades};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashSet as HashSet;
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
@@ -1285,7 +1286,7 @@ pub fn endpoint_in(s: &str) -> Option<String> {
 
 /// SQL words and common built-ins that are never a user's function, table or column.
 pub fn is_keyword(n: &str) -> bool {
-    static WORDS: LazyLock<HashSet<&str>> = LazyLock::new(|| HashSet::from([
+    static WORDS: LazyLock<HashSet<&str>> = LazyLock::new(|| HashSet::from_iter([
         "select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "on", "join", "left", "right", "inner",
         "outer", "full", "cross", "lateral", "using", "group", "by", "order", "having", "limit", "offset", "union", "all",
         "distinct", "case", "when", "then", "else", "end", "begin", "declare", "return", "returns", "returning", "if",

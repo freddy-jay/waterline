@@ -1,6 +1,7 @@
 //! The keys of a store that a declaration fills with what a function or a table gives it (`carry`).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 use std::rc::Rc;
 
 use rayon::prelude::*;
@@ -64,7 +65,7 @@ impl Results<'_> {
         if self.fd.stores.is_empty() {
             return nodes.iter().map(|_| Vec::new()).collect();
         }
-        let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from([n]), from: vec![n], handed: Vec::new(), given: HashSet::new(), out: Vec::new() }).collect();
+        let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from_iter([n]), from: vec![n], handed: Vec::new(), given: HashSet::default(), out: Vec::new() }).collect();
         for calls in 1..=DEPTH {
             let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(w).into_iter().chain(std::mem::take(&mut w.handed)).collect()).collect();
             let mut filled = self.all_filled(&code.concat()).into_iter();

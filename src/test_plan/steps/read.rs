@@ -2,7 +2,8 @@
 //! from the source: both sides of a condition count, a side that returns ends there, and a callback that a call runs
 //! itself (`rows.forEach((r) => ...)`) is part of the function around it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use oxc_allocator::{Allocator, ArenaVec};
@@ -213,7 +214,7 @@ pub fn read(path: &str, text: &str, known: &HashSet<String>) -> Vec<Function> {
     let mut own = Names::default();
     own.visit_program(&ret.program);
     let starts = std::iter::once(0).chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
-    let mut r = Reader { starts, known, own: own.functions, errors: own.errors, out: Vec::new(), frame: Frame::default(), depth: 0, name: None, waited: HashSet::new(), ids: 0 };
+    let mut r = Reader { starts, known, own: own.functions, errors: own.errors, out: Vec::new(), frame: Frame::default(), depth: 0, name: None, waited: HashSet::default(), ids: 0 };
     r.visit_program(&ret.program);
     r.out.sort_by_key(|f| (f.lines.0, std::cmp::Reverse(f.lines.1)));
     for d in pages::read(&ret.program, text, &r.errors) {
@@ -968,7 +969,7 @@ mod tests {
 
     /// `5 update orders after 3?`: a step, its line and what may be done before it. `?`: not on every way.
     fn steps(body: &str) -> Vec<String> {
-        let known = HashSet::from(["takeStock".to_string(), "isMissing".to_string()]);
+        let known = HashSet::from_iter(["takeStock".to_string(), "isMissing".to_string()]);
         let text = format!("async function f() {{\n{body}\n}}\n");
         let all = read("a.ts", &text, &known);
         let mut f = all.into_iter().find(|f| f.name.as_deref() == Some("f")).unwrap();
@@ -1070,7 +1071,7 @@ mod tests {
 
     /// Whether the loop goes on after each step failed: the line that lets it, `?` for a result nobody checks, or no.
     fn goes_on(body: &str) -> Vec<String> {
-        let known = HashSet::from(["takeStock".to_string()]);
+        let known = HashSet::from_iter(["takeStock".to_string()]);
         let all = read("a.ts", &format!("async function f() {{\n{body}\n}}\n"), &known);
         let f = all.into_iter().find(|f| f.name.as_deref() == Some("f")).unwrap();
         let say = |i| match f.flow.goes_on(i) {
@@ -1158,7 +1159,7 @@ mod tests {
     #[test]
     fn a_handler_is_a_function_of_its_own() {
         let text = "function Page() {\n  const go = async () => {\n    await fetch('/api/pay', { method: 'POST' });\n    await AsyncStorage.setItem('paid', '1');\n  };\n  useEffect(() => { db.from('a').insert(1); }, []);\n  return <Button onPress={go} />;\n}\n";
-        let all = read("a.tsx", text, &HashSet::new());
+        let all = read("a.tsx", text, &HashSet::default());
         let of = |n: Option<&str>| all.iter().filter(|f| f.name.as_deref() == n).map(|f| (f.lines, f.nested, f.steps.len())).collect::<Vec<_>>();
         assert_eq!((of(Some("Page")), of(Some("go")), of(None)), (vec![((1, 8), false, 0)], vec![((2, 5), true, 2)], vec![((6, 6), true, 1)]));
         let go = &all.iter().find(|f| f.name.as_deref() == Some("go")).unwrap().steps;

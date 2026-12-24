@@ -2,7 +2,7 @@
 //! app is at the `baseURL` of the config; a URL in the spec starts with text or with a constant of the file. A value
 //! from the environment counts as its fallback (`process.env.PORT ?? 4000`), which the config and the specs share.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -177,7 +177,7 @@ impl<'a> Visit<'a> for Bases<'_> {
 /// Every `baseURL` of a Playwright config. None of them when one is not known.
 pub fn app(config: &Program) -> App {
     let known = Constants::read(config);
-    let mut b = Bases { known: &known, app: App::new(), unknown: false };
+    let mut b = Bases { known: &known, app: App::default(), unknown: false };
     b.visit_program(config);
-    if b.unknown { App::new() } else { b.app }
+    if b.unknown { App::default() } else { b.app }
 }
