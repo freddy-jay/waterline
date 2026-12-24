@@ -355,6 +355,9 @@ With `--compact` the rows have no `chain`.
     `default`, `left out`, `an item`, `it fails`). `null` when the report does not know the path. A report does not
     tell a default that was given, or a loop over nothing
   - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
+  - `by_position[]`: lists that are read with the index of another list, so the two are matched by position: `list` and `with`
+    (as written), `line`, `has_id` (the items of `with` are seen to have an id), `changed` (`null` without a diff; without
+    `--all`, those with no changed line in the code that runs per item are left out)
   - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in

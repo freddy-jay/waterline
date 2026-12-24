@@ -12,6 +12,7 @@
 //! took it from the code would repeat the code's mistakes. A test that reaches a declaration is not known to take any one
 //! of its paths: the graph says what a test loads, not which arguments it passes. A coverage report does (`coverage`).
 
+mod by_position;
 mod cases;
 mod coverage;
 mod database;
@@ -114,6 +115,8 @@ pub struct Item {
     /// None when the source could not be read.
     pub form: Option<Form>,
     pub paths: Vec<PathPoint>,
+    /// Lists it reads with the index of another list.
+    pub by_position: Vec<by_position::ByPosition>,
     /// By kind, nearest first: every direct one, the nearest that reach it through other code, and those that mock it.
     pub tests: Vec<Test>,
     /// Other test files with some way to it.
@@ -272,11 +275,11 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
         .into_iter()
         .enumerate()
         .map(|(i, a)| {
-            let (form, paths) = shapes.remove(&i).map_or((None, Vec::new()), |s| (Some(s.form), s.paths));
+            let (form, paths, by_position) = shapes.remove(&i).map_or((None, Vec::new(), Vec::new()), |s| (Some(s.form), s.paths, s.by_position));
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
         })
         .collect();
     // The graph knows what a store uses, not which action does: an action uses what its lines name.

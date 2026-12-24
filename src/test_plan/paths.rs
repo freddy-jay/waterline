@@ -12,6 +12,8 @@ use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType, Span};
 
+use super::by_position::{self, ByPosition};
+
 /// First and last line, 1-based.
 pub type Lines = (u32, u32);
 /// A line from 1 and a column from 0 in UTF-16 units, as coverage reports count.
@@ -104,6 +106,7 @@ pub struct PathPoint {
 pub struct Shape {
     pub form: Form,
     pub paths: Vec<PathPoint>,
+    pub by_position: Vec<ByPosition>,
 }
 
 /// One declaration, or one part of it, to read.
@@ -179,7 +182,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
     };
     let say = |s: Span| one_line(text, s);
     let mut out: Vec<(Shape, bool, bool, bool)> =
-        wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new() }, false, false, false)).collect();
+        wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new(), by_position: Vec::new() }, false, false, false)).collect();
     let mut compares: Vec<Vec<(Span, Bound)>> = wants.iter().map(|_| Vec::new()).collect();
     for node in sem.nodes().iter() {
         let kind = node.kind();
@@ -289,6 +292,13 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
         *has_func |= func;
         shape.paths.extend(found);
         compares[i].extend(bound.map(|b| (span, b)));
+    }
+    for f in by_position::find(&sem) {
+        let at = line(f.list.start);
+        let Some(i) = wants.iter().position(|w| w.ranges.iter().any(|&(a, b)| a <= at && at <= b)) else { continue };
+        let whole = line(f.whole.start)..=line(f.whole.end.saturating_sub(1));
+        let changed = wants[i].touched.map(|t| t.is_none_or(|t| t.iter().any(|l| whole.contains(l))));
+        out[i].0.by_position.push(ByPosition { list: say(f.list), with: say(f.with), line: at, has_id: f.has_id, changed });
     }
     let shapes = out.into_iter().zip(compares).zip(wants).map(|(((mut s, jsx, hook, func), compares), w)| {
         s.form = match (jsx, hook, func) {

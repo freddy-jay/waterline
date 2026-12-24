@@ -490,3 +490,34 @@ fn risk_ignores_comment_edits_beside_a_real_one() {
     assert_eq!(saves(closes.replace("    log('saved')", "    // log('saved')")).as_deref(), Some("saves on the device"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two lists joined by the index: the plan says so, and with a diff only where the join is in the change.
+#[test]
+fn lists_matched_by_position() {
+    let dir = app("position");
+    let file = |notes: &str| format!("export function join(saved, notes) {{\n  return saved.lines.map((l, i) => ({{ id: l.id, {notes} }}));\n}}\n\nexport function names(saved, notes) {{\n  log(saved);\n  return saved.lines.map((l, i) => (notes[i] ? {{ ...l, note: notes[i] }} : l));\n}}\n");
+    std::fs::write(dir.join("lib/notes.ts"), file("note: notes[i]")).unwrap();
+    let text = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).arg("--test-plan").args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let v = plan(&dir, &["lib/notes.ts:join"]);
+    assert_eq!(v["plan"][0]["by_position"], json!([{ "list": "notes", "with": "saved.lines", "line": 2, "has_id": true, "changed": null }]));
+    let t = text(&["lib/notes.ts:join"]);
+    assert!(t.contains("    :2  notes is matched to saved.lines by position, not by id: test the same items in another order\n"), "{t}");
+    let t = text(&["lib/notes.ts:names"]);
+    assert!(t.contains("    :7  notes is matched to saved.lines by position: if the items have an id, test them in another order\n"), "{t}");
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    // Joined by id now, and a change beside the other join.
+    std::fs::write(dir.join("lib/notes.ts"), file("note: notes[l.id]").replace("log(saved)", "log(notes)")).unwrap();
+    let v = plan(&dir, &[]);
+    assert_eq!(list(&v["plan"], "id"), ["lib/notes.ts:join", "lib/notes.ts:names"]);
+    assert_eq!((&v["plan"][0]["by_position"], &v["plan"][1]["by_position"]), (&json!([]), &json!([])));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

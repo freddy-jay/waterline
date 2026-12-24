@@ -167,6 +167,9 @@ impl Item {
         } else if self.paths.is_empty() && self.form != Some(Form::Sql) && self.level().is_some() {
             println!("    {}", rep.d("no condition: one way through"));
         }
+        for p in self.by_position.iter().filter(|p| all || p.changed != Some(false)).take(limit(4)) {
+            println!("    {}  {}", rep.d(&format!(":{}", p.line)), p.text());
+        }
         let own = g.node_file[self.node as usize];
         for r in self.returns.iter().take(limit(8)) {
             println!("    {}", r.text(rep, own));
@@ -282,6 +285,7 @@ impl Item {
             "level": self.level().map(Level::word),
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
             "paths_unchanged": self.paths.len() - paths.len(),
+            "by_position": self.by_position.iter().filter(|p| all || p.changed != Some(false)).map(|p| p.json()).collect::<Vec<_>>(),
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),
             "returns_unsaved": super::returns::json(rep, &self.returns),

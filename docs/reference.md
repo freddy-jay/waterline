@@ -962,6 +962,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
   With a diff, paths that no changed line is in are only counted.
+- **matched by position** is a list read with the index of another one, as [below](#two-lists-matched-by-position).
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
@@ -1048,6 +1049,24 @@ flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
 it should: take expected results from the requirement. A symbol that does not exist yet is not seen.
+
+### Two lists matched by position
+
+`saved.lines.map((l, i) => ({ id: l.id, note: notes[i] }))` puts a note on whatever line is in the same place. When one of
+the two lists comes in another order, or misses an item, the notes land on the wrong lines. The plan says where:
+
+```text
+    :5  notes is matched to saved.lines by position, not by id: test the same items in another order
+```
+
+- It counts in `map`, `forEach`, `filter`, `reduce` and the like, in `for (let i = 0; i < lines.length; i++)`, and in
+  `for (const [i, line] of lines.entries())`.
+- The items of the first list have to be seen as things of their own: their `id`, `_id` or `uuid` is read, or they are
+  copied into a new object. In the second case it says `if the items have an id`.
+- Left out: a list made from the other one in the same file, or both from the same list, a constant, a list the code
+  fills itself, a ref, and code that compares the two at the index.
+- A list from a call at the read (`getNotes()[i]`) is not seen. The order may well be sure to be the same: waterline does
+  not know.
 
 ### A save that stops halfway
 
