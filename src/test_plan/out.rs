@@ -187,6 +187,7 @@ impl Item {
             println!("    {}", rep.b(&format!("no test uses it directly{at}")));
         }
         self.saves.text(rep, g.node_file[self.node as usize], all);
+        super::merges::text(rep, &self.mixed, all);
         if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
             println!("  {}", rep.b("Integration"));
             for m in self.meets.iter().take(limit(8)) {
@@ -290,6 +291,7 @@ impl Item {
             "by_position": self.by_position.iter().filter(|p| all || p.changed != Some(false)).map(|p| p.json()).collect::<Vec<_>>(),
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),
+            "mixed_by_merge": super::merges::json(rep, &self.mixed),
             "returns_unsaved": super::returns::json(rep, &self.returns),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),
