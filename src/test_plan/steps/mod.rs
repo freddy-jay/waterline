@@ -3,6 +3,7 @@
 
 mod after;
 mod out;
+mod pages;
 mod read;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -74,6 +75,17 @@ pub struct Saves {
     pub sequences: Vec<Sequence>,
     /// One of its saves goes over the network, where the answer can be lost.
     pub network: bool,
+    /// Downloads that keep nothing until the last page.
+    pub downloads: Vec<Download>,
+}
+
+pub struct Download {
+    /// The function it is in. None for the declaration itself, or one without a name.
+    pub function: Option<String>,
+    /// Of the loop.
+    pub line: u32,
+    /// Where the pages are first used.
+    pub kept: u32,
 }
 
 type File = Rc<Vec<Function>>;
@@ -185,6 +197,24 @@ impl Finder<'_, '_> {
         out
     }
 
+    /// Whether a function that code of `node` calls keeps something itself: on the device, or in the database.
+    fn keeps(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Some((node, file, ranges, i)) = self.callee(node, file, ranges, name) else { return false };
+        let functions = self.file(file);
+        functions[i].steps.iter().any(|s| match &s.act {
+            Act::Save(w) => match w.how {
+                How::Device | How::Database => true,
+                How::Rpc(_) => self.save(w, file, s.line).is_some_and(|s| s.sure),
+                // It may be how the page is asked for.
+                How::Send | How::Invoke(_) => false,
+            },
+            Act::Call(n) => n != name && self.keeps(node, file, &ranges, n, depth - 1),
+        })
+    }
+
     fn sequence(&mut self, node: u32, file: u32, ranges: &[Lines], f: &Function) -> Sequence {
         // The steps that save, and where each one of the source went: a transaction is one step.
         let mut steps: Vec<Step> = Vec::new();
@@ -294,6 +324,13 @@ pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touch
             let Some(lines) = finder.src.facts(file).map(|f| f.around(&it.ranges, changed)) else { return Saves::default() };
             let functions = finder.file(file);
             let mut out = Saves::default();
+            for f in functions.iter().filter(|f| within(f.lines, &it.ranges)) {
+                for d in f.downloads.iter().filter(|d| (d.lines.0..=d.lines.1).any(|l| lines.contains(&l))) {
+                    if !d.calls.iter().any(|c| finder.keeps(it.node, file, &it.ranges, c, DEPTH)) {
+                        out.downloads.push(Download { function: f.name.clone().filter(|_| f.nested), line: d.lines.0, kept: d.kept });
+                    }
+                }
+            }
             for f in functions.iter().filter(|f| within(f.lines, &it.ranges) && f.steps.iter().any(|s| lines.contains(&s.line))) {
                 let s = finder.sequence(it.node, file, &it.ranges, f);
                 out.network |= s.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.network);

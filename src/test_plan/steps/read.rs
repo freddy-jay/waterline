@@ -13,6 +13,7 @@ use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::after::{Flow, names_in, names_set};
+use super::pages;
 use crate::parse::static_string;
 use crate::test_plan::paths::Lines;
 use crate::test_plan::saves::{How, chain, how, writes_sql};
@@ -62,6 +63,17 @@ pub struct Function {
     pub steps: Vec<Step>,
     /// Which loops go on after a step failed.
     pub flow: Flow,
+    /// The downloads in it that keep nothing until the last page.
+    pub downloads: Vec<Download>,
+}
+
+pub struct Download {
+    /// Of the loop.
+    pub lines: Lines,
+    /// Where the pages are first used.
+    pub kept: u32,
+    /// Functions called in the loop.
+    pub calls: Vec<String>,
 }
 
 /// Decides which steps failed, now that it is known which of them save: the last one before the condition that does, and
@@ -146,7 +158,7 @@ fn holds_function(e: &Expression) -> bool {
     is_function(e) || matches!(e.get_inner_expression(), Expression::CallExpression(c) if c.arguments.first().and_then(|a| a.as_expression()).is_some_and(is_function) && callee(c).last().is_some_and(|n| n.starts_with("use")))
 }
 
-fn callee(c: &CallExpression) -> Vec<String> {
+pub(super) fn callee(c: &CallExpression) -> Vec<String> {
     let mut names = Vec::new();
     chain(&c.callee, &mut names);
     names
@@ -204,6 +216,13 @@ pub fn read(path: &str, text: &str, known: &HashSet<String>) -> Vec<Function> {
     let mut r = Reader { starts, known, own: own.functions, errors: own.errors, out: Vec::new(), frame: Frame::default(), depth: 0, name: None, waited: HashSet::new(), ids: 0 };
     r.visit_program(&ret.program);
     r.out.sort_by_key(|f| (f.lines.0, std::cmp::Reverse(f.lines.1)));
+    for d in pages::read(&ret.program, text, &r.errors) {
+        let d = Download { lines: (r.line(d.at.start), r.line(d.at.end)), kept: r.line(d.kept), calls: d.calls };
+        let around = r.out.iter_mut().filter(|f| f.lines.0 <= d.lines.0 && d.lines.1 <= f.lines.1);
+        if let Some(f) = around.min_by_key(|f| f.lines.1 - f.lines.0) {
+            f.downloads.push(d);
+        }
+    }
     r.out
 }
 
@@ -322,7 +341,7 @@ fn of_error(e: &Expression, errors: &HashSet<String>) -> bool {
 
 /// Whether a condition holds after a failure: `error`, `!res.ok`, `error?.code === '23505'`, `isTimeout(error)`.
 /// `Some(false)`: when it does not hold.
-fn fails(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
+pub(super) fn fails(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
     let word = |n: &str| if names_error(n) { Some(true) } else { matches!(n, "ok" | "success").then_some(false) };
     match e.get_inner_expression() {
         Expression::Identifier(i) if errors.contains(i.name.as_str()) => Some(true),
@@ -388,7 +407,7 @@ fn tells(field: &str) -> bool {
 }
 
 /// Whether a condition reads an error, or a success, anywhere.
-fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
+pub(super) fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
     struct Find<'s>(&'s HashSet<String>, bool);
     impl<'a> Visit<'a> for Find<'_> {
         fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
@@ -405,7 +424,7 @@ fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
 }
 
 /// Whether a call gives its error back and does not throw it: a Supabase query, or an answer of `fetch`.
-fn gives_error(e: &Expression) -> bool {
+pub(super) fn gives_error(e: &Expression) -> bool {
     let e = match e.get_inner_expression() {
         Expression::AwaitExpression(a) => a.argument.get_inner_expression(),
         e => e,
@@ -484,7 +503,7 @@ impl Reader<'_> {
         let mut f = std::mem::replace(&mut self.frame, outer);
         f.flow.open_end = f.state.is_some();
         let lines = (self.line(span.start), self.line(span.end));
-        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow });
+        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow, downloads: Vec::new() });
     }
 
     /// A callback that is run where it stands: its `return` ends the callback alone.
