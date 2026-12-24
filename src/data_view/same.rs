@@ -77,6 +77,8 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
         }
         todo.extend(users[n as usize].iter().copied().filter(|&u| seen.insert(u)));
     }
+    // Only through code that leads to one of them.
+    let useful = crate::test_reach::leading(wanted, users);
     let of = |t: u32| {
         let mocked: HashSet<u32> = rep.built.mocks.get(&t).into_iter().flatten().copied().collect();
         let mut seen = vec![false; g.node_name.len()];
@@ -89,7 +91,7 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
             if wanted.contains(&n) {
                 out.insert(n);
             }
-            todo.extend(rep.engine.deps(n).filter(|d| d.1 & TYPE_ONLY == 0).map(|d| d.0));
+            todo.extend(rep.engine.deps(n).filter(|d| d.1 & TYPE_ONLY == 0 && useful.contains(&d.0)).map(|d| d.0));
         }
         (t, out)
     };
@@ -99,6 +101,7 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
 pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
     let (actions, files) = (Actions::default(), rep.built.graph.files.iter().cloned().collect());
     let mut views = Views::new(rep, &actions, &files);
+    views.results.read_stores_of(changes.iter().filter(|c| c.action.is_none()).map(|c| c.node));
     // What each change saves: a table with the operations, or a store with its keys.
     let mut saved: BTreeMap<Data, Vec<(usize, u8, StateKeys)>> = BTreeMap::new();
     for (i, c) in changes.iter().enumerate() {
