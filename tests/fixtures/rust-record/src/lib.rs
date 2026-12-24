@@ -19,6 +19,20 @@ pub const fn twice(n: u32) -> u32 {
     n * 2
 }
 
+#[derive(Default)]
+pub struct Tally(u32);
+
+impl Tally {
+    fn and(self, n: u32) -> Tally {
+        Tally(self.0 + n)
+    }
+}
+
+/// The source does not say of which type `t` is, and types of the standard library have an `and` too.
+pub fn letters(words: &[&str]) -> Option<u32> {
+    words.iter().map(|w| u32::try_from(w.len()).ok()).try_fold(Tally::default(), |t, n| Some(t.and(n?))).map(|t| t.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +51,10 @@ mod tests {
     #[test]
     fn doubles() {
         assert_eq!(twice(2), 4);
+    }
+
+    #[test]
+    fn counts_letters() {
+        assert_eq!(letters(&["tea", "rum"]), Some(6));
     }
 }

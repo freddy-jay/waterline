@@ -17,7 +17,7 @@ fn repo(tag: &str) -> PathBuf {
     assert_eq!(v.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), [
         "schema", "waterline", "build", "commit", "total", "recorded", "failed", "slow", "ignored", "unseen", "functions", "unmarked", "file", "ms"
     ]);
-    assert_eq!((&v["total"], &v["recorded"]), (&json!(8), &json!(6)), "{v}");
+    assert_eq!((&v["total"], &v["recorded"]), (&json!(9), &json!(7)), "{v}");
     assert_eq!(v["failed"], json!(["|--test program|needs_a_file_git_does_not_have"]));
     assert_eq!(v["ignored"], json!(["|--lib|tests::slow_words"]));
     dir
@@ -54,6 +54,10 @@ fn a_record_names_the_tests_that_ran_a_change() {
     assert_eq!(listed(&dir, &["src/lib.rs:MARK"]).0, ["a_long_word"]);
     // So is a `const fn`, which can run while the code is built.
     assert_eq!(listed(&dir, &["src/lib.rs:twice"]), (vec!["tests::doubles".into()], vec![]));
+    // A test can run what the source does not lead to: there is no way to show.
+    let v = run_in(&dir, &["--review", "src/lib.rs:Tally::and"]).0;
+    let test = &v["rust"]["tests"]["run"][0]["tests"][0];
+    assert_eq!((&test["name"], &test["ran"], &test["chain"]), (&json!("tests::counts_letters"), &json!(true), &Value::Null), "{v}");
     // A package inside the repo that is asked about on its own has no part in that record.
     copy_dir(&fixture("rust-record"), &dir.join("inner"));
     let v = run_in(&dir.join("inner"), &["--review", "src/lib.rs:long"]).0;
@@ -77,7 +81,7 @@ fn what_changed_since_the_record_is_asked_of_the_source() {
     assert_eq!(v["rust"]["tests"]["recorded"]["behind"], 0);
     let text = Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--review", "src/lib.rs:twice"]).current_dir(&dir).output().unwrap();
     let text = String::from_utf8_lossy(&text.stdout).into_owned();
-    assert!(text.contains("Tests that ran it: 1 of 9 (recorded at "), "{text}");
+    assert!(text.contains("Tests that ran it: 1 of 10 (recorded at "), "{text}");
     assert!(text.contains("  1 more can run it: "), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
