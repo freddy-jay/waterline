@@ -262,10 +262,13 @@ The tests that can run it are of two kinds:
 - **Tests that call it**, directly or through other code.
 - **Tests that start the program** (`env!("CARGO_BIN_EXE_shop")` or assert_cmd's `cargo_bin`) with a subcommand or flag that
   reaches the change. The words are read from the test and its helpers: `run(&["report", "--dry-run"])`.
+  With clap's derive, the conditions in the program are checked against those words: `if cli.all && !cli.json`, an early
+  `return`, and what is asked of a value, such as `cli.files.iter().all(|f| f.ends_with(".csv"))`. A condition on anything
+  else, such as a config file or the state of Git, leaves the test in the list.
 
-When many tests only start the program, "start here" names those whose file or name shares a word with the change. That is a
-guess at where to begin; the commands under it have them all. Changed functions that no test was found for are listed last.
-Not seen: tests in doc comments, and tests that find the program's file in another way.
+When many tests only start the program, "start here" names those whose file or name shares a word with the change, from
+six test files at most. That is a guess at where to begin; the commands under it have them all. Changed functions that no test was found for are listed last.
+Code that nearly every command runs is listed with nearly every such test, as the words cannot tell them apart. Not seen: tests in doc comments, and tests that find the program's file in another way.
 
 `cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a
 feature that is off, for another platform, in a benchmark, in a member that is not a default one or in a package outside

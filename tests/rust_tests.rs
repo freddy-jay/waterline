@@ -44,3 +44,26 @@ fn each_package_of_a_workspace_has_its_command() {
     assert_eq!(commands(&v), ["cargo test -p pricing --lib -- --exact tests::adds_every_line", "cargo test -p orders --test checkout", "cargo test -p orders --test invoices"]);
     assert_eq!(v["untested"], serde_json::json!([]));
 }
+
+/// The tests that can run a function of `rust-words`, by name.
+fn who_runs(function: &str) -> Vec<String> {
+    let v = tests("rust-words", &format!("src/main.rs:{function}"));
+    let mut names: Vec<String> = v["run"].as_array().unwrap().iter().flat_map(|r| r["tests"].as_array().unwrap()).map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn what_a_test_types_decides_what_it_can_run() {
+    // `all(|f| is_table(f))`, no other flag, and the file in a constant, in a variable or given without the helper.
+    assert_eq!(who_runs("tables"), ["a_table", "a_table_from_a_constant", "a_table_in_a_variable", "a_text_then_a_table_without_the_helper"]);
+    assert_eq!(who_runs("names"), ["a_list"]);
+    assert_eq!(who_runs("joined"), ["joined_tables"]);
+}
+
+#[test]
+fn code_after_an_early_return_is_not_run_by_what_returned() {
+    let all = who_runs("texts");
+    assert!(["a_text", "a_text_then_a_table_without_the_helper"].iter().all(|t| all.iter().any(|n| n == t)), "{all:?}");
+    assert!(!all.iter().any(|t| t == "joined_tables"), "{all:?}");
+}

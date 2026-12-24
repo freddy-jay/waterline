@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, anyhow, bail};
 
+use super::ask::{Asked, Asks};
 use super::body::{self, Arm, Given, Io, Out, Sure, Text, Unsure, Use};
 use super::cfg::Cfg;
 use super::names::Names;
@@ -26,6 +27,9 @@ pub struct Graph {
     pub given: Vec<Given>,
     /// The uses of each function that runs one command or another.
     pub arms: Vec<Arm>,
+    /// What must be typed for the uses of a function to run, for `proof`.
+    pub asked: Vec<Asked>,
+    pub asks: Asks,
     /// Texts of one word in each declaration, and the programs of the repo it starts.
     pub words: Vec<(u32, String)>,
     pub programs: Vec<(u32, String)>,
@@ -134,7 +138,10 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     let mut uses = Vec::new();
     let mut unsure = Vec::new();
     let (mut io, mut given, mut arms, mut words, mut programs, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), HashMap::new());
+    let (mut asked, mut gives) = (Vec::new(), HashMap::new());
     for o in outs {
+        asked.extend(o.asked);
+        gives.extend(o.gives);
         io.extend(o.io);
         given.extend(o.given);
         arms.extend(o.arms);
@@ -162,7 +169,7 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     for (i, u) in uses.iter().enumerate() {
         users[u.to as usize].push(i as u32);
     }
-    Ok(Some(Graph { ws, names, uses, users, unsure, io, given, arms, words, programs, texts, errors, ms: t0.elapsed().as_millis() }))
+    Ok(Some(Graph { ws, names, uses, users, unsure, io, given, arms, asked, asks: Asks { gives }, words, programs, texts, errors, ms: t0.elapsed().as_millis() }))
 }
 
 impl Graph {
