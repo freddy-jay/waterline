@@ -10,6 +10,7 @@ use super::changes::{self, Changes};
 use super::data::{self, Saved};
 use super::entries::{self, Command, Endpoint};
 use super::graph::{self, Graph, Reach};
+use super::proof::{self, Proof};
 use crate::config::Config;
 use crate::report::{BUILD, SCHEMA, VERSION};
 
@@ -22,6 +23,7 @@ pub struct Review {
     endpoints: Vec<Endpoint>,
     public: Vec<u32>,
     saved: Vec<Saved>,
+    proof: Proof,
     /// The base as given and the commit compared with. None with targets.
     base: Option<(String, String)>,
 }
@@ -42,13 +44,18 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
         None => Changes { nodes: g.targets(targets)?, ..Changes::default() },
     };
     let reach = g.reach(&changes.nodes);
-    let skipped = if changes.nodes.is_empty() { Vec::new() } else { Usual::new(&g, &changes.nodes).skipped(&g, &reach) };
+    let (skipped, proof) = if changes.nodes.is_empty() {
+        Default::default()
+    } else {
+        let usual = Usual::new(&g, &changes.nodes);
+        (usual.skipped(&g, &reach), proof::find(&g, &changes.nodes, &reach, &usual))
+    };
     let (commands, endpoints, public, saved) = if changes.nodes.is_empty() {
         Default::default()
     } else {
         (entries::commands(&g, &changes.nodes, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &changes.nodes, &reach))
     };
-    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, base }))
+    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, proof, base }))
 }
 
 impl Review {
@@ -93,6 +100,7 @@ impl Review {
             "no_code_change": c.quiet,
             "other_files": c.other,
             "reaches": self.reaches(compact),
+            "tests": self.tests(compact),
             "usual_check": self.usual(),
             "builds_skipped": self.skipped.iter().map(|s| json!({ "command": s.command, "package": s.package, "note": s.note, "holds": s.nodes.iter().map(used).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "parse_errors": g.errors.iter().map(|(f, e)| json!({ "file": f, "error": e })).collect::<Vec<_>>(),
@@ -121,6 +129,23 @@ impl Review {
             "public": self.public.iter().map(|&n| with(at(n, self.reach.sure[&n]), "name", &g.full(n))).collect::<Vec<_>>(),
             "files": stored("file"),
             "tables": stored("table"),
+        })
+    }
+
+    fn tests(&self, compact: bool) -> Value {
+        let (g, p) = (&self.g, &self.proof);
+        let test = |t: &proof::Test| {
+            let mut v = json!({ "id": g.names.id(t.node), "name": t.name, "how": if t.program { "program" } else { "calls" }, "sure": t.sure.word(), "ignored": t.ignored });
+            if !compact {
+                v["chain"] = if t.program { Value::Null } else { json!(self.chain(t.node)) };
+            }
+            v
+        };
+        json!({
+            "total": p.total,
+            "start_with": p.first.as_ref().map(|r| json!({ "command": r.command, "tests": r.tests.iter().map(|t| g.names.id(t.node)).collect::<Vec<_>>() })),
+            "run": p.runs.iter().map(|r| json!({ "command": r.command, "tests": r.tests.iter().map(test).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "untested": p.untested.iter().map(|&n| g.names.id(n)).collect::<Vec<_>>(),
         })
     }
 
@@ -159,6 +184,7 @@ impl Review {
         }
         if n > 0 {
             self.reaches_text(all);
+            self.tests_text(all);
             self.builds_text(all);
         }
         if !g.errors.is_empty() {
@@ -201,6 +227,38 @@ impl Review {
         }
         if self.saved.len() > 8 && !all {
             println!("  +{} more saved (--all lists them)", self.saved.len() - 8);
+        }
+    }
+
+    fn tests_text(&self, all: bool) {
+        let (g, p) = (&self.g, &self.proof);
+        let n: usize = p.runs.iter().map(|r| r.tests.len()).sum();
+        if n == 0 {
+            println!("\nNo test found that runs it, among {}.", p.total);
+            return;
+        }
+        println!("\nTests that can run it: {n} of {}", p.total);
+        if let Some(r) = &p.first {
+            println!("  {}\n    start here: {} whose names are closest to the change", r.command, r.tests.len());
+        }
+        let most = if all { usize::MAX } else { 8 };
+        for r in p.runs.iter().take(most) {
+            let calls = r.tests.iter().filter(|t| !t.program).count();
+            let how = [(calls, "call it"), (r.tests.len() - calls, "start the program")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {}", if *n == 1 { w.replacen("call", "calls", 1).replacen("start", "starts", 1) } else { w.to_string() })).collect::<Vec<_>>().join(", ");
+            let maybe = r.tests.iter().filter(|t| !t.program && t.sure == Sure::Inferred).count();
+            println!("  {}\n    {how}{}", r.command, if maybe > 0 { format!(" ({maybe} only through a trait or a name, so maybe not)") } else { String::new() });
+            let ignored = r.tests.iter().filter(|t| t.ignored).count();
+            if ignored > 0 {
+                println!("    {ignored} marked #[ignore]: add --include-ignored after --");
+            }
+        }
+        if p.runs.len() > most {
+            println!("  +{} more commands (--all lists them)", p.runs.len() - most);
+        }
+        if !p.untested.is_empty() {
+            let shown = if all { usize::MAX } else { 5 };
+            let more = if p.untested.len() > shown { format!(", +{} more", p.untested.len() - shown) } else { String::new() };
+            println!("  no test found for: {}{more}", p.untested.iter().take(shown).map(|&n| g.full(n)).collect::<Vec<_>>().join(", "));
         }
     }
 

@@ -75,6 +75,14 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
   - `public[]`: functions that other crates can name: `name` and the same keys
   - `files[]` and `tables[]`: `file` or `table`, `sure`, `saved_by[]` and `read_by[]`, each `id` and `line`. In a file,
     `{name}` is a part known only when it runs.
+- `tests`: the tests that can run the change
+  - `total`: every test in the repository
+  - `start_with`: `command` and `tests[]` (ids) of the tests closest to the change by name, or `null`. Only when many
+    tests start the program.
+  - `run[]`: `command`, and its `tests[]`: `id`, `name` (as `cargo test` writes it; `null` when a macro makes several),
+    `how` (`calls`, or `program` when it starts a program with a command that reaches the change), `sure`, `ignored`,
+    and `chain` (`null` for `program`)
+  - `untested[]`: ids of the changed functions that no test found runs
 - `usual_check`: the command whose gaps `builds_skipped` lists
 - `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and
   `holds`, the code only that build has and that uses the change: `id`, `line`, `chain`

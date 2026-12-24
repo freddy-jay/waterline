@@ -12,6 +12,9 @@ use super::workspace::Kind;
 #[derive(Debug)]
 pub struct Command {
     pub name: String,
+    pub program: String,
+    /// The subcommand and flags. Empty: it runs without them.
+    pub under: String,
     pub node: u32,
     pub sure: Sure,
 }
@@ -55,7 +58,7 @@ pub fn commands(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Command> {
         let mut walk = Walk { g, changed, r, arms: &arms, above: &above, seen: HashSet::new(), out: &mut names };
         walk.from(main, "");
         let program = if t.kind == Kind::Example { format!("example {}", t.name) } else { t.name.clone() };
-        out.extend(names.into_iter().map(|c| Command { name: format!("{program} {c}").trim_end().to_string(), node: main, sure: r.sure[&main] }));
+        out.extend(names.into_iter().map(|c| Command { name: format!("{program} {c}").trim_end().to_string(), program: t.name.clone(), under: c, node: main, sure: r.sure[&main] }));
     }
     out
 }

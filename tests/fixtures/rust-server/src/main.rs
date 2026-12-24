@@ -43,10 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::serve(l, routes::all()).await?;
         }
         Some(Cmd::Report { month, dry_run }) => {
-            let text = report::sales(&db::open()?, &month)?;
             if dry_run {
                 println!("{}", report::heading(&month));
             } else {
+                let text = report::sales(&db::open()?, &month)?;
                 report::save(&month, &text)?;
             }
         }

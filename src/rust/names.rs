@@ -28,6 +28,7 @@ pub struct Module {
 }
 
 pub struct Crate {
+    pub lib: bool,
     pub package: usize,
     /// Index in the package's targets.
     pub target: usize,
@@ -165,7 +166,7 @@ impl Names {
                 let Some(&file) = index.get(&t.root) else { continue };
                 let krate = self.crates.len();
                 let cfg = t.required.iter().fold(Cfg::Always, |c, f| c.and(Cfg::Feature(f.clone())));
-                self.crates.push(Crate { package: pi, target: ti, root: self.modules.len() });
+                self.crates.push(Crate { package: pi, target: ti, lib: t.kind == Kind::Lib, root: self.modules.len() });
                 if t.kind == Kind::Lib {
                     self.lib_of[pi] = Some(krate);
                 }

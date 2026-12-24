@@ -150,9 +150,13 @@ fn rust() {
     let v = run_in(&fixture("rust"), &["--review", "pricing::total"]).0;
     starts_with_head(&v);
     assert_eq!(&keys(&v)[3..], ["base", "merge_base", "rust"]);
-    assert_eq!(keys(&v["rust"]), ["changed", "removed", "no_code_change", "other_files", "reaches", "usual_check", "builds_skipped", "parse_errors", "ms"]);
+    assert_eq!(keys(&v["rust"]), ["changed", "removed", "no_code_change", "other_files", "reaches", "tests", "usual_check", "builds_skipped", "parse_errors", "ms"]);
     assert_eq!(keys(&v["rust"]["builds_skipped"][0]), ["command", "package", "note", "holds"]);
     assert_eq!(keys(&v["rust"]["builds_skipped"][0]["holds"][0]), ["id", "line", "chain"]);
+    let t = &v["rust"]["tests"];
+    assert_eq!(keys(t), ["total", "start_with", "run", "untested"]);
+    assert_eq!(keys(&t["run"][0]), ["command", "tests"]);
+    assert_eq!(keys(&t["run"][0]["tests"][0]), ["id", "name", "how", "sure", "ignored", "chain"]);
     let v = run_in(&fixture("rust-server"), &["--review", "src/prices.rs:with_tax"]).0;
     let r = &v["rust"]["reaches"];
     assert_eq!(keys(r), ["commands", "endpoints", "public", "files", "tables"]);

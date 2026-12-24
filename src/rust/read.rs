@@ -51,6 +51,9 @@ pub struct Decl {
     pub public: bool,
     /// Has a test attribute: `cargo test` runs it.
     pub test: bool,
+    pub ignored: bool,
+    /// The first name given to a macro at the top level: of the test it writes, when it writes one.
+    pub makes: Option<String>,
     /// The `impl` it is in, an index in `Source::impls`, or the trait, an index in `Source::decls`.
     pub in_impl: Option<usize>,
     pub in_trait: Option<usize>,
@@ -180,6 +183,13 @@ fn is_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| matches!(ident(&s.ident).as_str(), "test" | "rstest" | "test_case" | "quickcheck" | "wasm_bindgen_test")))
 }
 
+/// Whether the tokens of a macro hold `#[test]`.
+fn has_test(t: &TokenStream) -> bool {
+    let v: Vec<TokenTree> = t.clone().into_iter().collect();
+    v.windows(2).any(|w| matches!(w, [TokenTree::Punct(p), TokenTree::Group(g)] if p.as_char() == '#' && matches!(g.stream().into_iter().last(), Some(TokenTree::Ident(i)) if i == "test")))
+        || v.iter().any(|t| matches!(t, TokenTree::Group(g) if has_test(&g.stream())))
+}
+
 fn public(v: &Visibility) -> bool {
     matches!(v, Visibility::Public(_))
 }
@@ -214,7 +224,7 @@ impl Reader {
         let path = self.within.iter().cloned().chain([name.clone()]).collect::<Vec<_>>().join("::");
         // Doc comments are attributes too: a change to one is no change to the code, but its lines are the item's.
         let first = line(whole);
-        Decl { what: Some(what), within: self.within.clone(), name, path, first, cfg, public: vis.is_some_and(public), test: is_test(attrs), mentions, derived, ..Decl::default() }
+        Decl { what: Some(what), within: self.within.clone(), name, path, first, cfg, public: vis.is_some_and(public), test: is_test(attrs), ignored: attrs.iter().any(|a| a.path().is_ident("ignore")), mentions, derived, ..Decl::default() }
     }
 
     fn add(&mut self, d: Decl, body: Option<Body>) -> usize {
@@ -346,6 +356,7 @@ impl Reader {
                     let exported = m.attrs.iter().any(|a| a.path().is_ident("macro_export"));
                     let mut d = self.decl(What::Macro, ident(name), span, &m.attrs, None);
                     d.public = exported;
+                    d.test = has_test(&m.mac.tokens);
                     self.add(d, Some(Body::Tokens(m.mac.tokens)));
                 }
                 None => {
@@ -358,6 +369,11 @@ impl Reader {
                     let called = m.mac.path.segments.last().map(|s| ident(&s.ident)).unwrap_or_default();
                     let mut d = self.decl(What::Made, format!("{called}!@{}", line(span)), span, &m.attrs, None);
                     d.mentions.push((names(&m.mac.path), line(span)));
+                    d.test = has_test(&m.mac.tokens);
+                    d.makes = match m.mac.tokens.clone().into_iter().next() {
+                        Some(TokenTree::Ident(i)) if !d.test => Some(ident(&i)),
+                        _ => None,
+                    };
                     self.add(d, Some(Body::Tokens(m.mac.tokens)));
                 }
             },
