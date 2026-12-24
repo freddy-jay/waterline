@@ -1,11 +1,12 @@
 //! The keys of a store that a declaration fills with what a function or a table gives it (`carry`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
 use rayon::prelude::*;
 
-use super::super::carry::{self, Carried, Word};
-use super::super::read::Keys;
+use super::super::carry::{self, Ask, Carried, Word};
+use super::super::read::{Keys, Member};
 use super::super::state::StateKeys;
 use super::{DEPTH, Results, WIDE};
 
@@ -26,50 +27,88 @@ pub(super) struct Fill {
     pub calls: u32,
 }
 
+/// A search for `Fill`s: the declarations it saw, the functions it is at, and what it found.
+struct Way {
+    seen: HashSet<u32>,
+    from: Vec<u32>,
+    out: Vec<Fill>,
+}
+
 impl Results<'_> {
     /// The stores that get what `n` gives back: `useBag.setState({ orders: sorted(rows) })`. None for a helper whose
     /// value goes to many stores, such as one that makes ids.
     pub(super) fn fills(&mut self, n: u32) -> Vec<Fill> {
-        let mut out: Vec<Fill> = Vec::new();
-        if self.fd.stores.is_empty() {
-            return out;
+        match self.fills.remove(&n) {
+            Some(known) => known,
+            None => self.fills_of(&[n]).remove(0),
         }
-        let (mut seen, mut from) = (HashSet::from([n]), vec![n]);
+    }
+
+    /// Finds the `fills` of all these changes in one go, so that each file on the way is read once for all of them.
+    pub fn fills_ahead(&mut self, nodes: impl Iterator<Item = u32>) {
+        let new: Vec<u32> = nodes.collect::<BTreeSet<_>>().into_iter().filter(|&n| self.calls(n) && !self.is_changed_top(n)).collect();
+        let found = self.fills_of(&new);
+        self.fills.extend(new.into_iter().zip(found));
+    }
+
+    fn fills_of(&mut self, nodes: &[u32]) -> Vec<Vec<Fill>> {
+        if self.fd.stores.is_empty() {
+            return nodes.iter().map(|_| Vec::new()).collect();
+        }
+        let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from([n]), from: vec![n], out: Vec::new() }).collect();
         for calls in 1..=DEPTH {
-            let mut code: Vec<(u32, Word)> = Vec::new();
-            for f in from {
-                let stand = self.fd.stand(f);
-                let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
-                let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && seen.insert(c));
-                code.extend(used.map(|c| (c, Word::Name(self.fd.name(f).to_string()))));
-            }
-            let filled = self.all_filled(&code);
-            from = Vec::new();
-            for ((c, _), f) in code.into_iter().zip(filled) {
-                out.extend(f.keys.into_iter().map(|(store, _, keys)| Fill { store, keys, by: c, calls }));
-                if f.returned && self.calls(c) {
-                    from.push(c);
+            let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(w)).collect();
+            let mut filled = self.all_filled(&code.concat()).into_iter();
+            for (way, code) in ways.iter_mut().zip(code) {
+                for ((c, _), f) in code.into_iter().zip(filled.by_ref()) {
+                    way.out.extend(f.keys.iter().cloned().map(|(store, _, keys)| Fill { store, keys, by: c, calls }));
+                    if f.returned && self.calls(c) {
+                        way.from.push(c);
+                    }
                 }
             }
         }
-        if out.iter().map(|f| f.store).collect::<BTreeSet<_>>().len() > WIDE { Vec::new() } else { out }
+        let few = |out: &Vec<Fill>| out.iter().map(|f| f.store).collect::<BTreeSet<_>>().len() <= WIDE;
+        ways.into_iter().map(|w| if few(&w.out) { w.out } else { Vec::new() }).collect()
     }
 
-    /// `filled` for each of `list`: the files are read at the same time.
-    pub fn all_filled(&mut self, list: &[(u32, Word)]) -> Vec<Filled> {
+    /// What calls the functions the search is at, with the name it calls each by.
+    fn callers(&self, way: &mut Way) -> Vec<(u32, Word)> {
+        let mut code: Vec<(u32, Word)> = Vec::new();
+        for f in std::mem::take(&mut way.from) {
+            let stand = self.fd.stand(f);
+            let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
+            let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && way.seen.insert(c));
+            code.extend(used.map(|c| (c, Word::Name(self.fd.name(f).to_string()))));
+        }
+        code
+    }
+
+    /// `filled` for each of `list`: each file is read once, and several at the same time.
+    pub fn all_filled(&mut self, list: &[(u32, Word)]) -> Vec<Rc<Filled>> {
         let (rep, stores) = (self.rep, &self.fd.stores);
         let g = &rep.built.graph;
-        let code = |(n, word): &(u32, Word)| {
+        let mut by_file: BTreeMap<u32, BTreeSet<&(u32, Word)>> = BTreeMap::new();
+        for ask in list.iter().filter(|a| !self.filled.contains_key(a)) {
+            by_file.entry(g.node_file[ask.0 as usize]).or_default().insert(ask);
+        }
+        let read = by_file.into_iter().collect::<Vec<_>>().into_par_iter().map(|(file, asked)| {
             // A store is read action by action.
-            if stores.contains(n) {
-                return None;
-            }
-            let file = rep.file(g.node_file[*n as usize]);
-            let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
-            carry::read(file, &text, &g.node_name[*n as usize], None, word)
-        };
-        let read: Vec<Option<Carried>> = list.par_iter().map(code).collect();
-        list.iter().zip(read).map(|((n, word), c)| self.filled(*n, word, c)).collect()
+            let asks: Vec<Ask> = asked.iter().filter(|a| !stores.contains(&a.0)).map(|(n, word)| Ask { decl: &g.node_name[*n as usize], action: None, word }).collect();
+            let read = || {
+                let file = rep.file(file);
+                let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
+                carry::read(file, &text, &asks)
+            };
+            let mut read = if asks.is_empty() { None } else { read() }.map(Vec::into_iter);
+            asked.into_iter().map(|a| (a, if stores.contains(&a.0) { None } else { read.as_mut().and_then(Iterator::next) })).collect::<Vec<_>>()
+        });
+        let read: Vec<Vec<(&(u32, Word), Option<Carried>)>> = read.collect();
+        for (ask, c) in read.into_iter().flatten() {
+            let found = self.filled(ask.0, &ask.1, c);
+            self.filled.insert(ask.clone(), Rc::new(found));
+        }
+        list.iter().map(|a| self.filled[a].clone()).collect()
     }
 
     fn filled(&mut self, n: u32, word: &Word, c: Option<Carried>) -> Filled {
@@ -79,9 +118,11 @@ impl Results<'_> {
         if !stores.is_empty() {
             let Some(text) = self.fd.text(file) else { return out };
             let Some(def) = self.fd.def(n) else { return out };
-            for m in def.actions() {
+            let actions: Vec<&Member> = def.actions().collect();
+            let asks: Vec<Ask> = actions.iter().map(|&m| Ask { decl: name, action: Some(m), word }).collect();
+            for (m, c) in actions.iter().zip(carry::read(file, &text, &asks).into_iter().flatten()) {
                 let mut keys = StateKeys::default();
-                for (store, k) in carry::read(file, &text, name, Some(m), word).into_iter().flat_map(|c| c.sets) {
+                for (store, k) in c.sets {
                     if store.is_none_or(|s| s == name) {
                         keys.add(&k);
                     }

@@ -462,6 +462,8 @@ impl Report<'_> {
     fn add_results(&self, items: &[Item], verify: &mut [(&'static str, Vec<Pick>)], actions: &Actions) {
         let files = self.built.graph.files.iter().cloned().collect();
         let mut found = results::Results::new(self, actions, &files);
+        let covered = verify.iter().flat_map(|(_, picks)| picks).flat_map(|p| &p.covers).flat_map(|&i| &items[i].members);
+        found.fills_ahead(covered.copied());
         for (plat, picks) in verify {
             let picked: BTreeSet<u32> = picks.iter().map(|p| p.screen).collect();
             let mut done = BTreeSet::new();
