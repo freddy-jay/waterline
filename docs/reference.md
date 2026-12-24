@@ -1071,6 +1071,10 @@ the next sync may repair it.
   it: a `continue`, a check that does not leave the loop, or a `catch` inside it. A result that nothing checks counts for
   Supabase calls and `fetch`, which give an error back. The test to write is then: the first of two items fails, and the
   second works. Nothing is said when the source does not show it, as in a `while`, or when a helper gets the error.
+- The same goes for a loop that calls a function which saves: `the later items are still sent (sendOne returns after a
+  failure, :12)`. When the function throws the error, the loop stops, unless it catches it. `may still be sent` means that
+  it returns after some failures and throws after others, or that the loop has another way out after the call. When the
+  function hands the error to something that waterline does not follow, the plan says that it is not clear.
 - The saves of a transaction (`db.transaction(...)`, `prisma.$transaction(...)`, `BEGIN` to `COMMIT`) are one step. The ones in a
   `Promise.all` run at the same time: one can fail and the other stay.
 - Code in a `catch`, or under `if (error)`, `if (error?.code === '23505')` and `if (!res.ok)`, runs

@@ -361,8 +361,10 @@ With `--compact` the rows have no `chain`.
     - `stays[]`: the steps that stay saved when this one fails: `line`, `sure` (`false`: only if that step ran)
     - `looped`: it runs once per item, so what was saved for earlier items stays too
     - `goes_on`: the loop goes on with the later items after this step failed: `line` (what lets it: a `continue`, a check
-      without a way out, a `catch`; `null` when there is no such line) and `unchecked` (nothing looks at the result). `null`
-      when it stops, or the source does not show it
+      without a way out, a `catch`; `null` when there is no such line), `unchecked` (nothing looks at the result), `by` (the
+      called function that returns after the failure: `function` and `file`, which `line` is in; else `null`) and `sure`
+      (`false`: only after some failures, or, without a `line` and `by`, not clear from the called function). `null` when
+      it stops, or the source does not show it
     - `together[]`: lines of the steps that run at the same time
     - `after_failure`: it runs only when another step failed; `undone_by[]`: lines of such steps that save to the same place
       as one in `stays[]`

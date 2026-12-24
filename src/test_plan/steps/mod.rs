@@ -16,6 +16,7 @@ use super::paths::{Form, Lines};
 use super::returns::Return;
 use super::risk::{self, Source};
 use super::saves::How;
+use after::{Back, Fails};
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::system::sql;
@@ -76,6 +77,22 @@ pub struct Saves {
 }
 
 type File = Rc<Vec<Function>>;
+
+/// What a call of a function saves.
+#[derive(Default)]
+struct Through {
+    saves: Vec<Save>,
+    /// What the caller sees when one of them fails.
+    fails: Fails,
+    /// The function returns a value.
+    gives: bool,
+}
+
+/// How a save itself fails.
+fn fails(w: &Write) -> Fails {
+    let returns = w.gives_error.then_some(Back { line: None, handed: true, by: None });
+    Fails { throws: returns.is_none(), returns, unknown: false }
+}
 
 struct Finder<'a, 'r> {
     src: &'a mut Source<'r>,
@@ -138,25 +155,34 @@ impl Finder<'_, '_> {
     }
 
     /// What a call of `name` saves when all goes well.
-    fn through(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, depth: usize) -> Vec<Save> {
+    fn through(&mut self, node: u32, file: u32, ranges: &[Lines], name: &str, depth: usize) -> Through {
         if depth == 0 {
-            return Vec::new();
+            return Through::default();
         }
-        let Some((node, file, ranges, i)) = self.callee(node, file, ranges, name) else { return Vec::new() };
+        let Some((node, file, ranges, i)) = self.callee(node, file, ranges, name) else { return Through::default() };
         let functions = self.file(file);
+        let flow = &functions[i].flow;
         let mut steps = functions[i].steps.clone();
-        let saves: Vec<Vec<Save>> = steps
+        let found: Vec<Through> = steps
             .iter()
             .map(|s| match &s.act {
                 // What a helper keeps on the device is mostly a cache or a log.
-                Act::Save(w) if w.how == How::Device => Vec::new(),
-                Act::Save(w) => self.save(w, file, s.line).into_iter().collect(),
+                Act::Save(w) if w.how == How::Device => Through::default(),
+                Act::Save(w) => Through { saves: self.save(w, file, s.line).into_iter().collect(), fails: fails(w), gives: w.gives_error },
                 Act::Call(n) if n != name => self.through(node, file, &ranges, n, depth - 1),
-                Act::Call(_) => Vec::new(),
+                Act::Call(_) => Through::default(),
             })
             .collect();
-        read::settle(&mut steps, &saves.iter().map(|s| !s.is_empty()).collect::<Vec<_>>());
-        steps.iter().zip(saves).filter(|(s, _)| s.handles.is_none()).flat_map(|(_, s)| s).collect()
+        read::settle(&mut steps, &found.iter().map(|t| !t.saves.is_empty()).collect::<Vec<_>>());
+        let mut out = Through { gives: flow.gives, ..Default::default() };
+        for (n, (_, t)) in steps.iter().zip(found).enumerate().filter(|(_, (s, t))| s.handles.is_none() && !t.saves.is_empty()) {
+            out.fails.add(flow.seen(n, &t.fails, t.gives));
+            out.saves.extend(t.saves);
+        }
+        if let Some(b) = out.fails.returns.as_mut().filter(|b| b.by.is_none() && !(b.handed && b.line.is_none())) {
+            b.by = Some((name.to_string(), file));
+        }
+        out
     }
 
     fn sequence(&mut self, node: u32, file: u32, ranges: &[Lines], f: &Function) -> Sequence {
@@ -165,17 +191,17 @@ impl Finder<'_, '_> {
         let mut at: Vec<Option<usize>> = Vec::with_capacity(f.steps.len());
         let mut open: HashMap<u32, usize> = HashMap::new();
         let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
-        let found: Vec<(Option<String>, Vec<Save>)> = f
+        let found: Vec<(Option<String>, Through)> = f
             .steps
             .iter()
             .map(|s| match &s.act {
-                Act::Save(w) => (None, self.save(w, file, s.line).into_iter().collect()),
+                Act::Save(w) => (None, Through { saves: self.save(w, file, s.line).into_iter().collect(), ..Default::default() }),
                 Act::Call(n) => (Some(n.clone()), self.through(node, file, ranges, n, DEPTH)),
             })
             .collect();
         let mut source = f.steps.clone();
-        read::settle(&mut source, &found.iter().map(|(_, s)| !s.is_empty()).collect::<Vec<_>>());
-        for (n, (s, (through, saves))) in source.iter().zip(found).enumerate() {
+        read::settle(&mut source, &found.iter().map(|(_, t)| !t.saves.is_empty()).collect::<Vec<_>>());
+        for (n, (s, (through, Through { saves, fails, gives }))) in source.iter().zip(found).enumerate() {
             if saves.is_empty() {
                 at.push(None);
                 continue;
@@ -201,7 +227,11 @@ impl Finder<'_, '_> {
                     None => stays.push((d, sure)),
                 }
             }
-            steps.push(Step { line: s.line, through: through.filter(|_| atomic.is_none()), saves, stays, looped: s.looped, goes_on: f.flow.goes_on(n).filter(|_| s.looped), together: Vec::new(), transaction: atomic.is_some(), after_failure: s.handles.is_some(), undone_by: Vec::new() });
+            let goes_on = match &through {
+                Some(_) => f.flow.goes_on_after(n, &fails, gives),
+                None => f.flow.goes_on(n),
+            };
+            steps.push(Step { line: s.line, through: through.filter(|_| atomic.is_none()), saves, stays, looped: s.looped, goes_on: goes_on.filter(|_| s.looped), together: Vec::new(), transaction: atomic.is_some(), after_failure: s.handles.is_some(), undone_by: Vec::new() });
             at.push(Some(i));
         }
         for g in groups.values().filter(|g| g.len() > 1) {

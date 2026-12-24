@@ -136,7 +136,79 @@ fn a_loop_that_goes_on_after_a_failure() {
     assert!(t.contains("    :11  call move_stock, which may save   if this fails, what was saved for earlier items stays\n"), "{t}");
     let v = plan(&dir, &["lib/moves.ts"]);
     let of = |i: usize| v["plan"][i]["saves"][0]["steps"][0]["goes_on"].clone();
-    assert_eq!((of(0), of(1)), (json!({ "line": 5, "unchecked": false }), Value::Null));
+    assert_eq!((of(0), of(1)), (json!({ "line": 5, "unchecked": false, "sure": true, "by": null }), Value::Null));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The loop calls a function that saves: whether it goes on depends on what that function does after a failure.
+#[test]
+fn a_loop_that_goes_on_through_a_function() {
+    const SENT: &str = ", and the later items are still sent";
+    const MAY: &str = ", and the later items may still be sent";
+    const UNCLEAR: &str = "; whether the later items are still sent is not clear from sendOne";
+    let sent = |at: &str| format!("{SENT} (sendOne returns after a failure, {at})");
+    let may = |at: &str| format!("{MAY} (sendOne can return after a failure, {at})");
+    let call = "await sendOne(m);";
+    let rpc = "const { error } = await db.rpc('move_stock', m);\n";
+    // The body of the loop, the body of `sendOne` from line 7, and what the plan says.
+    let cases: Vec<(&str, String, String)> = vec![
+        // It returns.
+        (call, format!("{rpc}if (!error) done(m);"), sent(":8")),
+        (call, format!("{rpc}if (error) return;\ndone(m);"), sent(":8")),
+        (call, format!("{rpc}if (error) {{\nlog(error);\nreturn;\n}}\ndone(m);"), sent(":10")),
+        (call, format!("{rpc}if (!error) return;\nlog(error);"), sent(":8")),
+        (call, format!("{rpc}if (error) log(error);\nif (error) return;\ndone(m);"), sent(":9")),
+        (call, format!("try {{\n{rpc}if (error) throw error;\n}} catch (e) {{\nlog(e);\n}}"), sent(":10")),
+        (call, "await prisma.move.create(m).catch(() => {});".into(), sent(":7")),
+        (call, "await db.rpc('move_stock', m);\ndone(m);".into(), format!("{SENT}, as nothing in sendOne checks its result")),
+        (call, "return db.rpc('move_stock', m);".into(), format!("{SENT}, as nothing checks its result")),
+        // It throws.
+        (call, format!("{rpc}if (error) throw error;"), String::new()),
+        (call, format!("{rpc}if (!error) return;\nthrow error;"), String::new()),
+        (call, format!("{rpc}if (error) log(error);\nif (error) throw error;"), String::new()),
+        (call, format!("try {{\n{rpc}if (error) throw error;\n}} catch (e) {{\nlog(e);\nthrow e;\n}}"), String::new()),
+        (call, format!("for (let attempt = 0; attempt < 3; attempt++) {{\n{rpc}if (!error) return;\n}}\nthrow new Error('not sent');"), String::new()),
+        (call, "await prisma.move.create(m);".into(), String::new()),
+        (call, "await db.from('moves').insert(m).throwOnError();".into(), String::new()),
+        // The loop catches it, and goes on or not.
+        ("try { await sendOne(m); } catch (e) { log(e); }", format!("{rpc}if (error) throw error;"), format!("{SENT} (:4)")),
+        ("try { await sendOne(m); } catch (e) { throw e; }", format!("{rpc}if (error) throw error;"), String::new()),
+        ("try { await sendOne(m); } catch (e) { throw e; }", format!("{rpc}if (error) return;"), sent(":8")),
+        // It returns after some failures.
+        (call, format!("{rpc}if (error) {{\nif (error.code === '23505') return;\nthrow error;\n}}"), may(":9")),
+        (call, format!("{rpc}if (error?.code === '23505') return;\nif (error) throw error;"), may(":8")),
+        (call, format!("{rpc}if (error) return;\nawait prisma.note.create(m);"), may(":8")),
+        // The loop may stop for it.
+        ("await sendOne(m); if (stopped) break;", format!("{rpc}if (error) {{ stopped = true; return; }}"), may(":8")),
+        // The loop looks at what it gives.
+        ("const { error } = await sendOne(m); if (error) break;", "return db.rpc('move_stock', m);".into(), String::new()),
+        ("const { error } = await sendOne(m); if (error) continue; done(m);", "return db.rpc('move_stock', m);".into(), format!("{SENT} (:4)")),
+        ("if (!(await sendOne(m))) break;", format!("{rpc}return !error;"), UNCLEAR.into()),
+        (call, format!("{rpc}return !error;"), format!("{SENT}, as nothing checks its result")),
+        // Not known what it does with the error.
+        (call, format!("{rpc}check(error);"), UNCLEAR.into()),
+    ];
+    let dir = app("goes-on-through");
+    for (i, (each, body, want)) in cases.iter().enumerate() {
+        let file = format!("lib/moves{i}.ts");
+        std::fs::write(dir.join(&file), format!("import {{ db }} from './db';\nexport async function sendAll(moves) {{\n  for (const m of moves) {{\n    {each}\n  }}\n}} async function sendOne(m) {{\n{body}\n}}\n")).unwrap();
+        let t = text(&dir, &format!("{file}:sendAll"));
+        let line = t.lines().find(|l| l.contains("  :4  sendOne: ")).unwrap_or_else(|| panic!("{each}\n{body}\n{t}"));
+        assert_eq!(line.split_once("what was saved for earlier items stays").unwrap().1, want, "{each}\n{body}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The function that returns after the failure may be two calls away, in another file.
+#[test]
+fn a_loop_that_goes_on_through_another_file() {
+    let dir = app("goes-on-far");
+    std::fs::write(dir.join("lib/send.ts"), "import { db } from './db';\nexport async function post(m) {\n  const { error } = await db.rpc('move_stock', m);\n  if (error) return;\n  done(m);\n}\n").unwrap();
+    std::fs::write(dir.join("lib/moves.ts"), "import { post } from './send';\nexport async function sendAll(moves) {\n  for (const m of moves) await sendOne(m);\n}\nasync function sendOne(m) {\n  await post(m);\n}\n").unwrap();
+    let t = text(&dir, "lib/moves.ts:sendAll");
+    assert!(t.contains("stays, and the later items are still sent (post returns after a failure, lib/send.ts:4)\n"), "{t}");
+    let v = plan(&dir, &["lib/moves.ts:sendAll"]);
+    assert_eq!(v["plan"][0]["saves"][0]["steps"][0]["goes_on"], json!({ "line": 4, "unchecked": false, "sure": true, "by": { "function": "post", "file": "lib/send.ts" } }));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
