@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/main.tsx --bundle --outfile=dist/app.js --jsx=automatic --define:WRONG=${WRONG:-false}",
+    "build:watch": "esbuild watch/orders.tsx --bundle --sourcemap --outfile=dist/orders.js --jsx=automatic",
     "typecheck": "tsc --noEmit",
     "scenarios": "playwright test"
   },

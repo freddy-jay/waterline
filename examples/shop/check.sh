@@ -8,7 +8,9 @@ rm -rf e2e
 "$waterline" --repo . --scenarios src/components/CartLine.tsx:CartLine --playwright e2e
 npm run -s typecheck
 npm run -s build
+npm run -s build:watch
 npx playwright test
+"$waterline" watch --repo . --json -- npx playwright test watch | node watch/check.mjs
 
 WRONG=true npm run -s build
 if out="$(npx playwright test e2e 2>&1)"; then
