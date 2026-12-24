@@ -3,7 +3,8 @@
 //! when no screen it picked is one of them, and says where else it shows when one is.
 //!
 //! A sync may also call a function that touches many stores at once, such as one that clears the local data on sign
-//! out. That says little about the change, so such a function is not followed, and the nearest writes come first.
+//! out. That says little about the change, so of such a function only the stores with a main screen (`main_screens`) are
+//! followed, and the review says so when there is none. The nearest writes come first.
 //!
 //! What is written is a key of a Zustand store, a query in the query cache, or a table. Often the changed function only
 //! sends the data, and the one that calls it writes the store or refreshes the query after, so the writes of its callers
@@ -34,7 +35,8 @@ use crate::report::Report;
 
 /// How many calls away from the changed function a write is looked for.
 pub const DEPTH: u32 = 3;
-/// A called function that writes to more stores than this, itself or in the functions it calls, is not followed.
+/// Of a called function that writes to more stores than this, itself or in the functions it calls, only the stores that
+/// the config names a main screen for are followed.
 const WIDE: usize = 3;
 const FIRST: usize = 3;
 const FIRST_COMPACT: usize = 10;
@@ -63,6 +65,17 @@ pub struct Found {
     pub on_pick: bool,
     /// They write or send something, and no screen was found that shows it.
     pub none: bool,
+    /// Functions they call that write to too many stores to be followed.
+    pub wide: Vec<Wide>,
+}
+
+/// A called function that was not followed, as it writes to many stores and the config names a main screen for none.
+#[derive(PartialEq)]
+pub struct Wide {
+    node: u32,
+    stores: usize,
+    /// No screen is named for some change that calls it.
+    alone: bool,
 }
 
 /// One place a pick's changes write to, and the screens that read what they write.
@@ -111,6 +124,8 @@ struct Written {
     calls: u32,
     /// The function that writes it after it calls the change.
     caller: Option<u32>,
+    /// Found only past a function that writes to many stores: it does not hide a write further away.
+    wide: bool,
 }
 
 /// A change that writes to a store: its id, its name and what it writes. `nearest`: it writes nothing nearer.
@@ -431,16 +446,16 @@ impl<'r> Results<'r> {
                 }
             }
             // A component also writes what has nothing to do with this save.
-            if self.calls(c) && !self.is_wide(c) {
+            if self.calls(c) && self.wide(c).is_none() {
                 out.extend(self.step(c).0.into_iter().filter(|w| matches!(w.0, Place::Store(_))).map(|(p, k)| (c, p, k)));
             }
         }
         out
     }
 
-    /// It writes to many stores, itself or in the functions it calls. A function that only calls such a one is not
-    /// wide for it.
-    fn is_wide(&mut self, n: u32) -> bool {
+    /// How many stores it writes to, itself or in the functions it calls, when they are many. A function that only calls
+    /// such a one is not wide for it.
+    fn wide(&mut self, n: u32) -> Option<usize> {
         let (writes, calls) = self.step(n);
         let of = |w: (Place, StateKeys)| if let Place::Store(s) = w.0 { Some(s) } else { None };
         let mut stores: BTreeSet<u32> = writes.into_iter().filter_map(of).collect();
@@ -450,11 +465,12 @@ impl<'r> Results<'r> {
                 stores.extend(own);
             }
         }
-        stores.len() > WIDE
+        Some(stores.len()).filter(|&n| n > WIDE)
     }
 
-    /// The places a change writes to.
-    fn written(&mut self, w: Writer) -> BTreeMap<Place, Written> {
+    /// The places a change writes to, and the functions it calls that were not followed: how many stores each writes, and
+    /// how many calls away it is.
+    fn written(&mut self, w: Writer) -> (BTreeMap<Place, Written>, Vec<(u32, usize, u32)>) {
         let mut out: BTreeMap<Place, Written> = BTreeMap::new();
         let start = match w {
             Writer::Action(a) => {
@@ -466,17 +482,19 @@ impl<'r> Results<'r> {
                         out.insert(Place::Store(s), Written { keys, ..Default::default() });
                     }
                 }
-                return out;
+                return (out, Vec::new());
             }
             Writer::Decl(n) => n,
         };
         let top = self.is_changed_top(start);
         if !self.calls(start) && !top {
-            return out;
+            return (out, Vec::new());
         }
+        let mut wide = Vec::new();
         let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
         while let Some((n, depth)) = todo.pop_front() {
-            if n != start && self.is_wide(n) {
+            if n != start && let Some(stores) = self.wide(n) {
+                wide.push((n, stores, depth));
                 continue;
             }
             let (writes, calls) = self.step(n);
@@ -488,8 +506,11 @@ impl<'r> Results<'r> {
                 todo.extend(calls.into_iter().filter(|&c| seen.insert(c)).map(|c| (c, depth + 1)));
             }
         }
+        if !self.rep.cfg.verify.shown_on.is_empty() {
+            wide.retain(|&(n, _, depth)| !self.past(n, depth, &seen, &mut out));
+        }
         if top {
-            return out;
+            return (out, wide);
         }
         if self.saves(start) {
             for (c, place, keys) in self.after(start) {
@@ -505,7 +526,25 @@ impl<'r> Results<'r> {
                 w.keys.add(&f.keys);
             }
         }
-        out
+        (out, wide)
+    }
+
+    /// Adds what a function that writes to many stores, `depth` calls away, writes to those with a main screen. Whether
+    /// there is any. `known`: functions that were read already.
+    fn past(&mut self, wide: u32, depth: u32, known: &HashSet<u32>, out: &mut BTreeMap<Place, Written>) -> bool {
+        let mut found = false;
+        let (mut seen, mut todo) = (HashSet::from([wide]), VecDeque::from([(wide, depth)]));
+        while let Some((n, depth)) = todo.pop_front() {
+            let (writes, calls) = self.step(n);
+            for (place, keys) in writes.into_iter().filter(|w| !self.main(w.0).is_empty()) {
+                found = true;
+                out.entry(place).or_insert_with(|| Written { calls: depth, wide: true, ..Default::default() }).keys.add(&keys);
+            }
+            if depth < DEPTH {
+                todo.extend(calls.into_iter().filter(|&c| !known.contains(&c) && seen.insert(c)).map(|c| (c, depth + 1)));
+            }
+        }
+        found
     }
 
     /// The screens that draw what reads a key of a place.
@@ -568,13 +607,14 @@ impl<'r> Results<'r> {
         let mut writes = false;
         // Something is written that points at some screens, not at half of the app.
         let mut narrow = false;
+        let mut wide: BTreeMap<u32, Wide> = BTreeMap::new();
         for &w in writers {
-            let written = self.written(w);
+            let (written, not_followed) = self.written(w);
             writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if (self.calls(n) || self.is_changed_top(n)) && self.saves(n));
             // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a
             // store. A store that half of the app reads (is it busy?) does not hide another one either.
             let mut near: [Option<u32>; 3] = [None; 3];
-            for (&place, x) in &written {
+            for (&place, x) in written.iter().filter(|(_, x)| !x.wide) {
                 for k in each(&x.keys) {
                     let (hits, many) = self.shown(place, k, plat);
                     if !hits.is_empty() {
@@ -584,7 +624,10 @@ impl<'r> Results<'r> {
                 }
             }
             narrow |= near[1].is_some();
-            for (place, Written { keys, calls, caller }) in written {
+            for (node, stores, _) in not_followed {
+                wide.entry(node).or_insert(Wide { node, stores, alone: false }).alone |= near[1].or(near[2]).is_none();
+            }
+            for (place, Written { keys, calls, caller, .. }) in written {
                 let (id, name) = match w {
                     Writer::Decl(n) if self.fd.name(n) == INIT => (self.rep.decl_id(n), "(top-level code)".to_string()),
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
@@ -656,8 +699,10 @@ impl<'r> Results<'r> {
             }
         }
         out.sort_by_key(|s| (!s.main, !s.nearest, s.calls, s.on_pick, s.place));
-        let none = writes && !on_pick && !everywhere && out.is_empty();
-        Found { list: out, on_pick, none }
+        // One that is itself changed was followed.
+        let wide: Vec<Wide> = wide.into_values().filter(|x| !writers.iter().any(|w| matches!(w, Writer::Decl(n) if *n == x.node))).collect();
+        let none = writes && !on_pick && !everywhere && out.is_empty() && wide.is_empty();
+        Found { list: out, on_pick, none, wide }
     }
 }
 
@@ -694,6 +739,21 @@ pub fn json(rep: &Report, list: &[Shown], compact: bool) -> Value {
         })
     };
     json!(list.iter().map(one).collect::<Vec<_>>())
+}
+
+pub fn wide_json(rep: &Report, wide: &[Wide]) -> Value {
+    json!(wide.iter().map(|w| json!({ "id": rep.decl_id(w.node), "stores": w.stores })).collect::<Vec<_>>())
+}
+
+/// `sendOrder writes 4 stores, not followed: review it by name`. Without `all`, only where no screen is named.
+pub fn wide_text(rep: &Report, wide: &[Wide], all: bool) -> Vec<String> {
+    let told: Vec<&Wide> = wide.iter().filter(|w| all || w.alone).collect();
+    let first = if all { usize::MAX } else { FIRST };
+    let mut out: Vec<String> = told.iter().take(first).map(|w| format!("{} writes {} stores, not followed: review it by name", rep.built.graph.node_name[w.node as usize], w.stores)).collect();
+    if told.len() > first {
+        out.push(format!("+{} more functions not followed (--all lists them)", told.len() - first));
+    }
+    out
 }
 
 /// `shows the result (inferred): /history, which reads records of useRecords, written by sync`

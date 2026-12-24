@@ -159,6 +159,8 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     reads these keys too), `written_by` (ids of the changes),
     `after[]` (ids of functions that call a change and then write it for them, or write what it gives; usually empty), `screens[]` (`screen`, and `reader`: the id of the declaration that reads the store on it, the best first: those from `[verify.shown_on]`, then those that may draw the value)
     and `screens_more`
+  - `not_followed[]` (only when there are some): functions that the changes call and that write to too many stores, none
+    of them in `[verify.shown_on]`, so what they write is not in `shows_result`: `id`, `stores` (how many)
   - `other_callers` (only when there are some): declarations that use a changed function in a row it covers and that no
     screen of this platform's list draws: `id`, `uses` (ids of the changed functions), `screen` (the nearest that draws
     it), `screens_more` (how many more do). Not given for a `broad` row.
@@ -185,6 +187,7 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `passes`: as in the review
   - `later`: as in the review
   - `shows_result`: as in the review, with `url` in place of `screen`; the first 10 screens
+  - `not_followed`: as in the review
   - `other_callers`: as in the review, with `url` in place of `screen`: the first 10, and `other_callers_more`
 - `verify_same`
 - `uncovered[]`: `id`, `layouts` (layout hits), `contexts` (as in the review, at most 10 `screens` with their `url`)

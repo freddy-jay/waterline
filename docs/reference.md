@@ -452,7 +452,9 @@ What to check: 1 screen covers the changes that reach a screen
   calls away. A key that cannot be read (`setState(patch)`) counts as any key.
 - Only each change's nearest writes are printed, and the rest are counted: `--all` prints them, and JSON has them all.
 - A called function that writes to more than three stores, itself or in the functions it calls, is not followed: a
-  sync that can clear every store says nothing about the screens that read them. When it is the changed function, it is.
+  sync that can clear every store says nothing about the screens that read them. The review then says so, when it names
+  no other screen: `sendOrder writes 4 stores, not followed: review it by name`. When it is the changed function, it is
+  followed. So are its stores with a line in [`[verify.shown_on]`](#the-screen-that-shows-the-main-data).
 - The first line is given for any change a screen runs only on an event or effect, with or without a store.
 - Not covered: other state libraries, databases and caches.
 
@@ -466,7 +468,8 @@ When most screens read a store and only one or two are where people look at it, 
 ```
 
 Those screens then come first in the line, and the line comes before the ones for other stores. It is always printed,
-however many screens read the store and however far away the write is. A screen is only named when it reads what the
+however many screens read the store, and also when the function that writes it writes to many others. The write may be
+up to three calls away from the change. A screen is only named when it reads what the
 change writes. When a suggested screen reads the store too, but is not one of these, the review still says that opening
 it may not show the change. `--doctor` lists entries that name no store or no screen.
 
