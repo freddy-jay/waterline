@@ -455,6 +455,20 @@ impl<'a, 'b> File<'a, 'b> {
         }
     }
 
+    /// The function a top-level declaration is, also inside a call: `debounce((rows) => ...)`.
+    pub(super) fn function_of(&self, name: &str) -> Option<Func<'a, 'b>> {
+        match self.top(name)? {
+            Top::Func(f) => Some((&f.params, f.node_id.get())),
+            Top::Expr(e) => {
+                let mut e = e.get_inner_expression();
+                while let Expression::CallExpression(c) = e {
+                    e = c.arguments.first()?.as_expression()?.get_inner_expression();
+                }
+                func_of(e)
+            }
+        }
+    }
+
     /// The top-level declaration a node is in, by its name in the graph.
     pub(super) fn decl_of(&self, at: NodeId) -> String {
         let mut name = None;

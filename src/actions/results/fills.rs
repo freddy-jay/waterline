@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rayon::prelude::*;
 
-use super::super::carry::{self, Ask, Carried, Word};
+use super::super::carry::{self, Arg, Ask, Carried, Word};
 use super::super::read::{Keys, Member};
 use super::super::state::StateKeys;
 use super::{DEPTH, Results, WIDE};
@@ -17,26 +17,35 @@ pub struct Filled {
     pub keys: Vec<(u32, Option<String>, StateKeys)>,
     /// It gives the data back to what calls it.
     pub returned: bool,
+    /// The functions it calls with the data, each with what stands for the data there. Only those that may write a store.
+    pub handed: Vec<(u32, Word)>,
 }
 
-/// A store that a caller fills with what a function gives it, and how many calls away the caller is.
+/// A store that a caller fills with what a function gives it, and how many calls away the caller is. A function that a
+/// caller hands it to is one more call away.
 pub(super) struct Fill {
     pub store: u32,
     pub keys: StateKeys,
     pub by: u32,
     pub calls: u32,
+    /// The caller was only given the data by another caller.
+    handed: bool,
 }
 
 /// A search for `Fill`s: the declarations it saw, the functions it is at, and what it found.
 struct Way {
     seen: HashSet<u32>,
     from: Vec<u32>,
+    /// The functions that are called with the data, to read next, and all that were.
+    handed: Vec<(u32, Word)>,
+    given: HashSet<(u32, Word)>,
     out: Vec<Fill>,
 }
 
 impl Results<'_> {
     /// The stores that get what `n` gives back: `useBag.setState({ orders: sorted(rows) })`. None for a helper whose
-    /// value goes to many stores, such as one that makes ids.
+    /// value goes to many stores, such as one that makes ids. When only the functions it is handed to make them many, those
+    /// are left out.
     pub(super) fn fills(&mut self, n: u32) -> Vec<Fill> {
         match self.fills.remove(&n) {
             Some(known) => known,
@@ -55,21 +64,31 @@ impl Results<'_> {
         if self.fd.stores.is_empty() {
             return nodes.iter().map(|_| Vec::new()).collect();
         }
-        let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from([n]), from: vec![n], out: Vec::new() }).collect();
+        let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from([n]), from: vec![n], handed: Vec::new(), given: HashSet::new(), out: Vec::new() }).collect();
         for calls in 1..=DEPTH {
-            let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(w)).collect();
+            let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(w).into_iter().chain(std::mem::take(&mut w.handed)).collect()).collect();
             let mut filled = self.all_filled(&code.concat()).into_iter();
-            for (way, code) in ways.iter_mut().zip(code) {
-                for ((c, _), f) in code.into_iter().zip(filled.by_ref()) {
-                    way.out.extend(f.keys.iter().cloned().map(|(store, _, keys)| Fill { store, keys, by: c, calls }));
-                    if f.returned && self.calls(c) {
+            for ((way, code), &start) in ways.iter_mut().zip(code).zip(nodes) {
+                for ((c, word), f) in code.into_iter().zip(filled.by_ref()) {
+                    let handed = word.is_given();
+                    way.out.extend(f.keys.iter().cloned().map(|(store, _, keys)| Fill { store, keys, by: c, calls, handed }));
+                    // What the change writes itself is told already.
+                    way.handed.extend(f.handed.iter().filter(|&h| h.0 != start && way.given.insert(h.clone())).cloned());
+                    // What is handed the data has other callers, with other data.
+                    if f.returned && !handed && self.calls(c) {
                         way.from.push(c);
                     }
                 }
             }
         }
-        let few = |out: &Vec<Fill>| out.iter().map(|f| f.store).collect::<BTreeSet<_>>().len() <= WIDE;
-        ways.into_iter().map(|w| if few(&w.out) { w.out } else { Vec::new() }).collect()
+        let few = |out: &[Fill]| out.iter().map(|f| f.store).collect::<BTreeSet<_>>().len() <= WIDE;
+        let told = |Way { mut out, .. }: Way| {
+            if !few(&out) {
+                out.retain(|f| !f.handed);
+            }
+            if few(&out) { out } else { Vec::new() }
+        };
+        ways.into_iter().map(told).collect()
     }
 
     /// What calls the functions the search is at, with the name it calls each by.
@@ -120,7 +139,9 @@ impl Results<'_> {
             let Some(def) = self.fd.def(n) else { return out };
             let actions: Vec<&Member> = def.actions().collect();
             let asks: Vec<Ask> = actions.iter().map(|&m| Ask { decl: name, action: Some(m), word }).collect();
+            let mut handed = BTreeSet::new();
             for (m, c) in actions.iter().zip(carry::read(file, &text, &asks).into_iter().flatten()) {
+                handed.extend(c.handed);
                 let mut keys = StateKeys::default();
                 for (store, k) in c.sets {
                     if store.is_none_or(|s| s == name) {
@@ -131,10 +152,12 @@ impl Results<'_> {
                     out.keys.extend(stores.iter().map(|&s| (s, Some(m.path.join(".")), keys.clone())));
                 }
             }
+            out.handed = self.handed(n, handed);
             return out;
         }
         let Some(c) = c else { return out };
         out.returned = c.returned;
+        out.handed = self.handed(n, c.handed);
         if c.sets.is_empty() && c.given.is_empty() {
             return out;
         }
@@ -153,5 +176,29 @@ impl Results<'_> {
             }
         }
         out
+    }
+
+    /// The functions that `n` calls by these names, when they may write a store.
+    fn handed(&mut self, n: u32, names: BTreeSet<(String, Arg)>) -> Vec<(u32, Word)> {
+        let mut out = Vec::new();
+        for (name, arg) in names {
+            for t in self.fd.called(n, &name) {
+                if self.calls(t) && self.may_write(t, DEPTH - 2) && self.fd.stores_of(t).is_empty() {
+                    out.push((t, Word::Given(self.fd.name(t).to_string(), arg.clone())));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a function uses a store, itself or in a function at most `more` calls away: only then its file is read.
+    fn may_write(&mut self, n: u32, more: u32) -> bool {
+        if let Some(&known) = self.may_write.get(&(n, more)) {
+            return known;
+        }
+        let uses = self.fd.uses(n);
+        let may = uses.iter().any(|u| self.fd.stores.contains(u)) || (more > 0 && uses.into_iter().any(|u| self.calls(u) && self.may_write(u, more - 1)));
+        self.may_write.insert((n, more), may);
+        may
     }
 }

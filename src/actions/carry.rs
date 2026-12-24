@@ -4,6 +4,9 @@
 //!
 //! A value is followed back through local names: what made them, what they are assigned, and the call that hands a
 //! callback its argument (`load().then((rows) => ...)`). A condition carries nothing.
+//!
+//! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
+//! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -24,6 +27,22 @@ pub enum Word {
     Name(String),
     /// A table or a function of the database: a text that has it, or, when no text does, any call to the database.
     Text(String),
+    /// What the function of this name is called with.
+    Given(String, Arg),
+}
+
+impl Word {
+    pub fn is_given(&self) -> bool {
+        matches!(self, Word::Given(..))
+    }
+}
+
+/// One argument of a call.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Arg {
+    at: usize,
+    /// Only this key of it: `keep({ rows, at: 1 })`.
+    key: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -33,16 +52,21 @@ pub struct Carried {
     pub sets: Vec<(Option<String>, StateKeys)>,
     /// The last names of the functions called with it: `useBag.getState().setOrders(rows)`.
     pub given: BTreeSet<String>,
+    /// The functions of the code called with it, by the name their file or import has, and the argument that has it.
+    pub handed: BTreeSet<(String, Arg)>,
     /// The declaration gives it back.
     pub returned: bool,
 }
 
+/// What a load calls the part that says what went wrong.
+const ERROR: &str = "error";
+
 struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
     /// Where the word is.
-    from: Vec<u32>,
+    from: Vec<(u32, NodeId)>,
     /// The local names, where they are read.
-    names: Vec<(u32, SymbolId)>,
+    names: Vec<(u32, SymbolId, NodeId)>,
 }
 
 /// What to read: what the declaration `decl`, or an action of the store `decl`, does with `word`.
@@ -81,31 +105,34 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         let (mut from, mut names, mut calls) = (Vec::new(), Vec::new(), Vec::new());
         let part = |c: char| c.is_alphanumeric() || c == '_';
         let has = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].ends_with(part) && !text[i + w.len()..].starts_with(part));
+        if let Word::Given(decl, arg) = word {
+            from = f.given(decl, arg);
+        }
         for n in f.nodes.iter() {
             let at = n.kind().span().start;
             match (n.kind(), word) {
                 (AstKind::IdentifierReference(id), w) => {
                     let sym = f.scoping.get_reference(id.reference_id()).symbol_id();
                     if let Some(s) = sym.filter(|&s| f.scoping.symbol_scope_id(s) != f.scoping.root_scope_id()) {
-                        names.push((at, s));
+                        names.push((at, s, n.id()));
                     } else if matches!(w, Word::Name(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
-                        from.push(at);
+                        from.push((at, n.id()));
                     }
                 }
-                (AstKind::StaticMemberExpression(m), Word::Name(w)) if m.property.name == w.as_str() => from.push(m.property.span.start),
+                (AstKind::StaticMemberExpression(m), Word::Name(w)) if m.property.name == w.as_str() => from.push((m.property.span.start, n.id())),
                 (AstKind::StaticMemberExpression(m), Word::Text(_)) if matches!(m.property.name.as_str(), "from" | "rpc") => {
                     if matches!(f.nodes.parent_kind(n.id()), AstKind::CallExpression(c) if c.callee.span() == m.span) {
-                        calls.push(m.property.span.start);
+                        calls.push((m.property.span.start, n.id()));
                     }
                 }
-                (AstKind::StringLiteral(s), Word::Text(w)) if has(&js_text(s.value), w) => from.push(at),
+                (AstKind::StringLiteral(s), Word::Text(w)) if has(&js_text(s.value), w) => from.push((at, n.id())),
                 _ => {}
             }
         }
         if from.is_empty() {
             from = calls;
         }
-        from.sort_unstable();
+        from.sort_unstable_by_key(|n| n.0);
         names.sort_unstable_by_key(|n| n.0);
         Carry { f, from, names }
     }
@@ -136,7 +163,15 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         },
                         _ => None,
                     };
-                    if args().next().is_none() || !inside() {
+                    let then = c.then(call);
+                    if (then.is_none() && args().next().is_none()) || !inside() {
+                        continue;
+                    }
+                    out.handed.extend(then.and_then(|e| c.function(e, own)).map(|name| (name, Arg { at: 0, key: None })));
+                    if let Some(name) = c.function(&call.callee, own) {
+                        out.handed.extend(call.arguments.iter().enumerate().flat_map(|(at, a)| c.handed(a).into_iter().map(move |key| Arg { at, key })).map(|a| (name.clone(), a)));
+                    }
+                    if args().next().is_none() {
                         continue;
                     }
                     match (store, call.arguments.first()) {
@@ -167,22 +202,113 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         out
     }
 
+    /// The function that `load().then(keep)` or `rows.forEach(keep)` calls with it.
+    fn then(&self, call: &'b CallExpression<'a>) -> Option<&'b Expression<'a>> {
+        let Expression::StaticMemberExpression(m) = call.callee.get_inner_expression() else { return None };
+        let e = call.arguments.first()?.as_expression()?;
+        let named = matches!(e.get_inner_expression(), Expression::Identifier(_) | Expression::StaticMemberExpression(_));
+        (named && matches!(m.property.name.as_str(), "then" | "forEach" | "map" | "flatMap") && self.hands(m.object.span())).then_some(e)
+    }
+
+    /// The name of a function at the top level of this file or another: `keep`, or `orders.keep` of `import * as orders`.
+    fn function(&self, e: &Expression, own: &HashMap<&str, String>) -> Option<String> {
+        let f = self.f;
+        let symbol = |id: &IdentifierReference| f.scoping.get_reference(id.reference_id()).symbol_id();
+        match e.get_inner_expression() {
+            Expression::Identifier(id) => {
+                let top = symbol(id).is_some_and(|s| f.scoping.symbol_scope_id(s) == f.scoping.root_scope_id());
+                top.then(|| own.get(id.name.as_str()).cloned().unwrap_or_else(|| id.name.to_string()))
+            }
+            Expression::StaticMemberExpression(m) => match m.object.get_inner_expression() {
+                Expression::Identifier(id) if symbol(id).is_some_and(|s| matches!(f.nodes.kind(f.scoping.symbol_declaration(s)), AstKind::ImportNamespaceSpecifier(_))) => Some(m.property.name.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What of an argument is made from the word: some keys of an object, or all of it (None).
+    fn handed(&self, a: &Argument) -> Vec<Option<String>> {
+        match a.as_expression().map(|e| e.get_inner_expression()) {
+            Some(Expression::ObjectExpression(o)) => {
+                let part = |p: &ObjectPropertyKind| match p {
+                    ObjectPropertyKind::ObjectProperty(p) => self.hands(p.value.span()).then(|| key_of(&p.key)),
+                    ObjectPropertyKind::SpreadProperty(s) => self.hands(s.argument.span()).then_some(None),
+                    ObjectPropertyKind::MethodProperty(_) => None,
+                };
+                o.properties.iter().filter_map(part).collect()
+            }
+            // A function it is not called with: `later(() => keep(rows))`.
+            Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) => Vec::new(),
+            _ if self.hands(a.span()) => vec![None],
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether what is written at `span` is made from the word.
     fn carries(&self, span: Span) -> bool {
+        self.made(span, true)
+    }
+
+    /// The same, to be handed on: it is in the value itself, and more than what went wrong.
+    fn hands(&self, span: Span) -> bool {
+        self.made(span, false)
+    }
+
+    /// Whether what is written at `span` is made from the word. `all`: also when it is only the error of it, or when a
+    /// function that is written there uses it.
+    fn made(&self, span: Span, all: bool) -> bool {
         let (mut seen, mut todo) = (FxHashSet::default(), vec![span]);
         while let Some(s) = todo.pop() {
-            let first = self.from.partition_point(|&p| p < s.start);
-            if self.from.get(first).is_some_and(|&p| p < s.end) {
+            let first = self.from.partition_point(|p| p.0 < s.start);
+            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s)) {
                 return true;
             }
             let first = self.names.partition_point(|n| n.0 < s.start);
-            for &(_, sym) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
+            for &(_, sym, n) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
+                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s))) {
+                    continue;
+                }
                 if seen.insert(sym) {
                     self.origins(sym, &mut todo);
                 }
             }
         }
         false
+    }
+
+    /// Whether what is read at `n` may be in the value of the code at `span` around it. Not when it is only used while a
+    /// function in there runs: `useSync({ onEnd: () => log(rows) })`, `useCallback(() => { log(rows); return 1; })`. Nor
+    /// when it only chooses: `rows.length ? 1 : 2`.
+    fn gives(&self, n: NodeId, span: Span) -> bool {
+        let nodes = self.f.nodes;
+        let mut returned = false;
+        for a in nodes.ancestor_ids(n) {
+            let kind = nodes.kind(a);
+            let at = kind.span();
+            if at.start < span.start || at.end > span.end {
+                break;
+            }
+            match kind {
+                AstKind::ReturnStatement(_) => returned = true,
+                AstKind::ConditionalExpression(c) if nodes.kind(n).span().start < c.test.span().end => return false,
+                AstKind::ArrowFunctionExpression(f) if !std::mem::take(&mut returned) && f.body.as_expression().is_none() => return false,
+                AstKind::Function(_) if !std::mem::take(&mut returned) => return false,
+                AstKind::ObjectProperty(p) if key_of(&p.key).is_some_and(|k| k.strip_prefix("on").is_some_and(|k| k.starts_with(char::is_uppercase))) => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// `result.error`, `const { error } = await load()`.
+    fn is_error(&self, n: NodeId, sym: SymbolId) -> bool {
+        if matches!(self.f.nodes.parent_kind(n), AstKind::StaticMemberExpression(m) if m.property.name == ERROR) {
+            return true;
+        }
+        let AstKind::VariableDeclarator(d) = self.f.nodes.kind(self.f.scoping.symbol_declaration(sym)) else { return false };
+        let BindingPattern::ObjectPattern(o) = &d.id else { return false };
+        o.properties.iter().any(|p| key_of(&p.key).as_deref() == Some(ERROR) && p.value.get_binding_identifiers().iter().any(|i| i.symbol_id() == sym))
     }
 
     /// What gives a local name its value.
@@ -256,6 +382,35 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         // `setState(rows)`.
         keys.any |= objects.is_empty() && keys.is_empty();
         keys
+    }
+}
+
+impl<'a, 'b> File<'a, 'b> {
+    /// Where the function `decl` reads what an argument of its call gives, in the order of the source.
+    fn given(&self, decl: &str, arg: &Arg) -> Vec<(u32, NodeId)> {
+        let Some((params, _)) = self.function_of(decl) else { return Vec::new() };
+        let Some(p) = params.items.get(arg.at).map(|p| &p.pattern).or(params.rest.as_ref().map(|r| &r.rest.argument)) else { return Vec::new() };
+        let mut nodes: Vec<NodeId> = Vec::new();
+        let all = |p: &BindingPattern| p.get_binding_identifiers().iter().flat_map(|i| self.refs(i.symbol_id())).collect::<Vec<_>>();
+        // The names a pattern gives to the key.
+        let named = |o: &ObjectPattern, key: &str| -> Vec<NodeId> {
+            let of = o.properties.iter().filter(|p| key_of(&p.key).is_none_or(|k| k == key)).map(|p| &p.value).flat_map(&all);
+            of.chain(o.rest.iter().flat_map(|r| all(&r.argument))).collect()
+        };
+        match (p, &arg.key) {
+            (BindingPattern::ObjectPattern(o), Some(key)) => nodes.extend(named(o, key)),
+            (BindingPattern::BindingIdentifier(i), Some(key)) => {
+                for r in self.refs(i.symbol_id()) {
+                    match self.nodes.parent_kind(r) {
+                        AstKind::StaticMemberExpression(m) if m.property.name != key.as_str() => {}
+                        AstKind::VariableDeclarator(d) if let BindingPattern::ObjectPattern(o) = &d.id => nodes.extend(named(o, key)),
+                        _ => nodes.push(r),
+                    }
+                }
+            }
+            _ => nodes.extend(all(p)),
+        }
+        nodes.into_iter().map(|n| (self.nodes.kind(n).span().start, n)).collect()
     }
 }
 

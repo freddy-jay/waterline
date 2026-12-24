@@ -244,6 +244,8 @@ pub struct Results<'r> {
     /// The answers of `all_filled`, and those of `fills` that were asked for ahead.
     filled: HashMap<(u32, Word), Rc<Filled>>,
     fills: HashMap<u32, Vec<Fill>>,
+    /// The answers of `may_write`.
+    may_write: HashMap<(u32, u32), bool>,
 }
 
 /// What a function writes itself, and the functions it calls.
@@ -431,6 +433,7 @@ impl<'r> Results<'r> {
             most: HashMap::new(),
             filled: HashMap::new(),
             fills: HashMap::new(),
+            may_write: HashMap::new(),
         }
     }
 

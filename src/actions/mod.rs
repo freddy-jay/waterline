@@ -218,6 +218,12 @@ impl<'r> Finder<'r> {
         out
     }
 
+    /// What `n` uses by this name, which is the one its import has.
+    fn called(&self, n: u32, name: &str) -> BTreeSet<u32> {
+        let named = self.rep.engine.deps(n).into_iter().filter(|&(t, flags)| flags & TYPE_ONLY == 0 && self.name(t) == name);
+        named.flat_map(|(t, _)| if self.rep.built.reexports.contains(&t) { self.uses(t) } else { BTreeSet::from([t]) }).collect()
+    }
+
     /// The slices of a store: functions it uses that return a part of it.
     fn parts(&self, store: u32) -> Vec<u32> {
         if self.def(store).is_none_or(|d| d.parts.is_empty()) {

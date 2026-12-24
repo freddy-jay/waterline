@@ -114,6 +114,8 @@ pub fn find(rep: &Report, starts: &[u32]) -> Shown {
             next(n, walk.word(n), 1, &mut seen, &mut todo);
         }
     }
+    // The functions that are called with the data.
+    let mut given: HashSet<(u32, Word)> = HashSet::new();
     while !todo.is_empty() {
         let mut code: Vec<(u32, Word)> = Vec::new();
         let mut far: Vec<u32> = Vec::new();
@@ -125,9 +127,13 @@ pub fn find(rep: &Report, starts: &[u32]) -> Shown {
                 far.push(calls);
             }
         }
-        for ((&(n, _), calls), found) in code.iter().zip(far).zip(results.all_filled(&code)) {
+        for (((n, word), calls), found) in code.iter().zip(far).zip(results.all_filled(&code)) {
+            let n = *n;
             fills.extend(found.keys.iter().cloned().map(|(store, action, keys)| Fill { store, by: n, action, keys, calls, screens: Vec::new() }));
-            if found.returned && walk.is_function(n) {
+            if calls < DEPTH {
+                todo.extend(found.handed.iter().filter(|&h| !starts.contains(&h.0) && given.insert(h.clone())).map(|(t, word)| (*t, word.clone(), calls + 1)));
+            }
+            if found.returned && !word.is_given() && walk.is_function(n) {
                 next(n, walk.word(n), calls + 1, &mut seen, &mut todo);
             }
         }
