@@ -20,13 +20,13 @@ pub mod sql;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use crate::config::Config;
 use calls::Target;
 use sql::{Kind, Schema, Use, op};
 
@@ -239,10 +239,10 @@ pub fn entries(sys: &System, code_files: &[String], mut node: impl FnMut(&str) -
         .collect()
 }
 
-fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
+fn read_dir_sql(root: &Path, dirs: &[String]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for d in dirs {
-        let path = cfg.root.join(d);
+        let path = root.join(d);
         if path.is_file() {
             found.push((d.clone(), path));
             continue;
@@ -250,7 +250,7 @@ fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
         let walker = ignore::WalkBuilder::new(&path).require_git(false).build();
         for e in walker.flatten() {
             if e.file_type().is_some_and(|t| t.is_file()) && e.path().extension().is_some_and(|x| x == "sql")
-                && let Ok(rel) = e.path().strip_prefix(&cfg.root)
+                && let Ok(rel) = e.path().strip_prefix(root)
             {
                 found.push((rel.to_string_lossy().replace('\\', "/"), e.path().to_path_buf()));
             }
@@ -259,6 +259,40 @@ fn read_dir_sql(cfg: &Config, dirs: &[String]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = found.into_par_iter().filter_map(|(f, path)| Some((f, fs::read_to_string(path).ok()?))).collect();
     out.sort_by(|a, b| a.0.rsplit('/').next().cmp(&b.0.rsplit('/').next()).then(a.0.cmp(&b.0)));
     out
+}
+
+/// The SQL of the app, read. It needs nothing of the code, so it can be read while the code is.
+pub struct Sql {
+    files: Vec<String>,
+    schema: Schema,
+    /// Each SQL test: its file, its last line and what it uses.
+    tests: Vec<(String, u32, Vec<(Use, bool)>)>,
+}
+
+impl Sql {
+    pub fn read(root: &Path, sys: &System) -> Sql {
+        Self::read_dirs(root, &sys.migrations, &sys.sql_tests)
+    }
+
+    /// Reads it on another thread.
+    pub fn start(root: &Path, sys: &System) -> std::thread::JoinHandle<Sql> {
+        let (root, migrations, tests) = (root.to_path_buf(), sys.migrations.clone(), sys.sql_tests.clone());
+        std::thread::spawn(move || Self::read_dirs(&root, &migrations, &tests))
+    }
+
+    fn read_dirs(root: &Path, migrations: &[String], tests: &[String]) -> Sql {
+        let test = |(f, text): (String, String)| {
+            let last = text.lines().count().max(1) as u32;
+            let mut uses = Vec::new();
+            sql::body_uses(&sql::tokens(&text, 1), &mut uses, &mut Vec::new(), false);
+            uses.retain(|(u, _)| !matches!(u, Use::Column(_)));
+            (f, last, uses)
+        };
+        let tests = read_dir_sql(root, tests).into_par_iter().map(test).collect();
+        let migrations = read_dir_sql(root, migrations);
+        let schema = Schema::read(&migrations);
+        Sql { files: migrations.into_iter().map(|m| m.0).collect(), schema, tests }
+    }
 }
 
 /// The entry name of a file: its directory for `index.*`, else its name without extensions.
@@ -300,12 +334,11 @@ fn label(kind: Kind, key: &str, multi: &HashSet<String>) -> String {
 }
 
 /// Reads the SQL and links it with the code. `entries`: the entry points among the code files.
-pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> SystemBuilt {
+pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> SystemBuilt {
     let Linker { node, edge, ranges } = l;
     let mut out = SystemBuilt { entries, ..Default::default() };
-    let migrations = read_dir_sql(cfg, &sys.migrations);
-    out.sql_files = migrations.len();
-    let schema = Schema::read(&migrations);
+    let Sql { files, schema, tests } = sql;
+    out.sql_files = files.len();
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut multi: HashSet<String> = HashSet::new();
     for (k, key) in schema.defs.keys() {
@@ -347,8 +380,8 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
         out.info.insert(id, NodeInfo { kind: d.kind, key: d.key.clone(), roles: d.roles.clone(), role: Role::Replaced });
     }
     // Make sure a migration with no definition still is a file of the graph.
-    for (f, _) in &migrations {
-        ranges.entry(f.clone()).or_default();
+    for f in files {
+        ranges.entry(f).or_default();
     }
 
     // Per table, its columns by name.
@@ -689,14 +722,7 @@ pub fn link(cfg: &Config, sys: &System, entries: Vec<Entry>, code: &Unlinked, l:
     }
 
     // SQL tests: a test runs the functions it calls and reads the tables it names.
-    let read = |(f, text): (String, String)| {
-        let last = text.lines().count().max(1) as u32;
-        let mut uses = Vec::new();
-        sql::body_uses(&sql::tokens(&text, 1), &mut uses, &mut Vec::new(), false);
-        uses.retain(|(u, _)| !matches!(u, Use::Column(_)));
-        (f, last, uses)
-    };
-    for (f, last, uses) in read_dir_sql(cfg, &sys.sql_tests).into_par_iter().map(read).collect::<Vec<_>>() {
+    for (f, last, uses) in tests {
         let id = node(&f, crate::parse::INIT);
         ranges.entry(f.clone()).or_default().push((crate::parse::INIT.to_string(), 1, last));
         link_uses(id, &uses, None, false, &mut out, edge);
