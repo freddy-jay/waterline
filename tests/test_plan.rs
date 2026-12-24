@@ -521,3 +521,44 @@ fn lists_matched_by_position() {
     assert_eq!((&v["plan"][0]["by_position"], &v["plan"][1]["by_position"]), (&json!([]), &json!([])));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The choices of a merge can sit in the helper that gets its callback.
+#[test]
+fn a_helper_that_decides_when_a_callback_runs() {
+    let dir = app("callback");
+    for (f, t) in [
+        ("lib/merge.ts", "export function mergeById(mine, theirs, pick) {\n  const byId = new Map(mine.map((m) => [m.id, m]));\n  return theirs.map((t) => (byId.has(t.id) ? pick(byId.get(t.id), t) : t));\n}\n\nexport const each = (list, run) => list.forEach(run);\n\nexport const keep = (list, by) => (by ? { list, by } : { list });\n"),
+        ("lib/index.ts", "export { mergeById } from './merge';\n"),
+        (
+            "lib/order.ts",
+            "import { mergeById as merge } from './index';\nimport { each, keep } from './merge';\nimport { newest } from './newest';\n\nexport const mergeOrder = (mine, theirs) =>\n  merge(mine, theirs, (m, t) => ({ ...m, count: m.count + t.count }));\n\nexport const mergeNewest = (mine, theirs) => {\n  log(mine);\n  return merge(mine, theirs, newest);\n};\n\nexport const quiet = (list) => { each(list, (l) => put(l)); return keep(list, () => 1); };\n",
+        ),
+        ("lib/newest.ts", "export const newest = (m, t) => (m.at > t.at ? m : t);\n"),
+    ] {
+        std::fs::write(dir.join(f), t).unwrap();
+    }
+    let v = plan(&dir, &["lib/order.ts:mergeOrder"]);
+    let c = &v["plan"][0]["callbacks"];
+    assert_eq!((list(c, "id"), &c[0]["line"]), (vec!["lib/merge.ts:mergeById".to_string()], &json!(6)));
+    assert_eq!(list(&c[0]["paths"], "text"), ["byId.has(t.id)"]);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/order.ts:mergeOrder"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("    no condition of its own\n    :6  mergeById decides when this callback runs (lib/merge.ts)\n         :3  when byId.has(t.id)\n"), "{text}");
+    // A callback by its name counts too. A helper without a condition does not, nor one that only keeps the function.
+    assert_eq!(list(&plan(&dir, &["lib/order.ts:mergeNewest"])["plan"][0]["callbacks"], "id"), ["lib/merge.ts:mergeById"]);
+    assert_eq!(plan(&dir, &["lib/order.ts:quiet"])["plan"][0]["callbacks"], json!([]));
+    // With a diff, only where the call is in the change.
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+        assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    let now = std::fs::read_to_string(dir.join("lib/order.ts")).unwrap().replace("m.count + t.count", "t.count").replace("log(mine)", "log(theirs)");
+    std::fs::write(dir.join("lib/order.ts"), now).unwrap();
+    let v = plan(&dir, &[]);
+    assert_eq!(list(&v["plan"], "id"), ["lib/order.ts:mergeOrder", "lib/order.ts:mergeNewest"]);
+    assert_eq!((v["plan"][0]["callbacks"].as_array().unwrap().len(), &v["plan"][1]["callbacks"]), (1, &json!([])));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

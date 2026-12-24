@@ -13,6 +13,7 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::by_position::{self, ByPosition};
+use super::callbacks::{self, Call};
 
 /// First and last line, 1-based.
 pub type Lines = (u32, u32);
@@ -75,6 +76,7 @@ pub struct Bound {
     pub right: String,
 }
 
+#[derive(Clone)]
 pub struct PathPoint {
     pub kind: Kind,
     /// As written, on one line.
@@ -107,6 +109,10 @@ pub struct Shape {
     pub form: Form,
     pub paths: Vec<PathPoint>,
     pub by_position: Vec<ByPosition>,
+    /// The calls in it that hand a function to another one.
+    pub calls: Vec<Call>,
+    /// When it is a function: which of its parameters it calls.
+    pub runs: Vec<usize>,
 }
 
 /// One declaration, or one part of it, to read.
@@ -182,7 +188,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
     };
     let say = |s: Span| one_line(text, s);
     let mut out: Vec<(Shape, bool, bool, bool)> =
-        wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new(), by_position: Vec::new() }, false, false, false)).collect();
+        wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new(), by_position: Vec::new(), calls: Vec::new(), runs: Vec::new() }, false, false, false)).collect();
     let mut compares: Vec<Vec<(Span, Bound)>> = wants.iter().map(|_| Vec::new()).collect();
     for node in sem.nodes().iter() {
         let kind = node.kind();
@@ -287,17 +293,29 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
         // A line belongs to the last declaration that starts before it, so one want takes it.
         let Some(i) = wants.iter().position(|w| w.ranges.iter().any(|&(a, b)| a <= at && at <= b)) else { continue };
         let (shape, has_jsx, has_hook, has_func) = &mut out[i];
+        if func && !*has_func {
+            shape.runs = callbacks::runs(&sem, node.id());
+        }
         *has_jsx |= jsx;
         *has_hook |= hook;
         *has_func |= func;
         shape.paths.extend(found);
         compares[i].extend(bound.map(|b| (span, b)));
     }
+    let holds = |at: u32| wants.iter().position(|w| w.ranges.iter().any(|&(a, b)| a <= at && at <= b));
+    let changed = |i: usize, s: Span| {
+        let whole = line(s.start)..=line(s.end.saturating_sub(1));
+        wants[i].touched.map(|t| t.is_none_or(|t| t.iter().any(|l| whole.contains(l))))
+    };
+    for c in callbacks::given(&sem) {
+        let at = line(c.span.start);
+        let Some(i) = holds(at) else { continue };
+        out[i].0.calls.push(Call { name: c.name, line: at, places: c.places, changed: changed(i, c.span) });
+    }
     for f in by_position::find(&sem) {
         let at = line(f.list.start);
-        let Some(i) = wants.iter().position(|w| w.ranges.iter().any(|&(a, b)| a <= at && at <= b)) else { continue };
-        let whole = line(f.whole.start)..=line(f.whole.end.saturating_sub(1));
-        let changed = wants[i].touched.map(|t| t.is_none_or(|t| t.iter().any(|l| whole.contains(l))));
+        let Some(i) = holds(at) else { continue };
+        let changed = changed(i, f.whole);
         out[i].0.by_position.push(ByPosition { list: say(f.list), with: say(f.with), line: at, has_id: f.has_id, changed });
     }
     let shapes = out.into_iter().zip(compares).zip(wants).map(|(((mut s, jsx, hook, func), compares), w)| {

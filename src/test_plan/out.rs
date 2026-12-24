@@ -64,7 +64,7 @@ pub(super) fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
 
 impl PathPoint {
     /// `if to < 0 returns`, `loop over items`.
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         let t = &self.text;
         match self.kind {
             Point::If => format!("if {t}{}", self.ends.map_or(String::new(), |e| format!("  → {e}"))),
@@ -78,7 +78,7 @@ impl PathPoint {
         }
     }
 
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         json!({
             "kind": self.kind.word(),
             "text": self.text,
@@ -165,8 +165,9 @@ impl Item {
         if shown.len() < self.paths.len() {
             println!("    {}", rep.d(&format!("+{} in unchanged lines (--all lists them)", self.paths.len() - shown.len())));
         } else if self.paths.is_empty() && self.form != Some(Form::Sql) && self.level().is_some() {
-            println!("    {}", rep.d("no condition: one way through"));
+            println!("    {}", rep.d(if self.helpers.is_empty() { "no condition: one way through" } else { "no condition of its own" }));
         }
+        super::callbacks::text(rep, &self.helpers, all);
         for p in self.by_position.iter().filter(|p| all || p.changed != Some(false)).take(limit(4)) {
             println!("    {}  {}", rep.d(&format!(":{}", p.line)), p.text());
         }
@@ -285,6 +286,7 @@ impl Item {
             "level": self.level().map(Level::word),
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
             "paths_unchanged": self.paths.len() - paths.len(),
+            "callbacks": super::callbacks::json(rep, &self.helpers),
             "by_position": self.by_position.iter().filter(|p| all || p.changed != Some(false)).map(|p| p.json()).collect::<Vec<_>>(),
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),

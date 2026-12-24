@@ -355,6 +355,9 @@ With `--compact` the rows have no `chain`.
     `default`, `left out`, `an item`, `it fails`). `null` when the report does not know the path. A report does not
     tell a default that was given, or a loop over nothing
   - `paths_unchanged`: with a diff, how many paths no changed line is in. They are left out of `paths` without `--all`
+  - `callbacks[]`: the functions it hands a callback to that run it under conditions of their own: `id`, `line` (of the call),
+    `paths[]` (as above; `changed` and `coverage` are `null`). With a diff, those with no changed line in the call are
+    left out without `--all`
   - `by_position[]`: lists that are read with the index of another list, so the two are matched by position: `list` and `with`
     (as written), `line`, `has_id` (the items of `with` are seen to have an id), `changed` (`null` without a diff; without
     `--all`, those with no changed line in the code that runs per item are left out)
