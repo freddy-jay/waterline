@@ -29,6 +29,7 @@ use crate::data_view::same;
 pub use risk::{reads, saves_itself};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use waterline_core::{INIT, TYPE_ONLY, Tier, Timing};
@@ -122,7 +123,7 @@ pub struct Item {
     pub beside: Vec<u32>,
     pub saves: steps::Saves,
     /// For a database function: where it returns without saving.
-    pub returns: std::sync::Arc<[returns::Return]>,
+    pub returns: Arc<[returns::Return]>,
 }
 
 impl Item {
@@ -236,6 +237,12 @@ fn asks(rep: &Report, starts: &[u32], actions: &Actions) -> Vec<Ask> {
 }
 
 /// `touched` and `diff`: the changed lines, and the commit and the text of the diff, when the change comes from one. `all`: look at every test, not the nearest.
+/// What a changed database function returns.
+fn returned(rep: &Report, source: &risk::Source, it: &Item) -> Option<Arc<[returns::Return]>> {
+    let info = rep.built.system.as_ref()?.info.get(&it.node).filter(|_| it.form == Some(Form::Sql) && !it.parts_only)?;
+    (info.kind == sql::Kind::Function).then(|| source.returns(info.key.split('/').next().unwrap_or(&info.key)))
+}
+
 pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&Touched>, diff: Option<(&str, &str)>, guards: crate::guards::Guards, all: bool) -> Plan {
     let g = &rep.built.graph;
     let users = test_reach::users(rep);
@@ -298,21 +305,24 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let confirmed = items.iter().flat_map(|i| &i.tests).filter(|t| t.kind != Kind::Mocked).map(|t| rep.file(t.file).to_string()).collect();
     let playwright = crate::playwright::find(rep, &starts, &confirmed);
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
-    let packages = packages::find(rep, &items, &said);
-    let device = device::find(rep, &items, &said);
-    let old_copies = old_copies::find(rep, &items, &types, touched, diff);
-    let mut source = risk::Source::new(rep);
-    let risk = risk::find(rep, &mut source, &items, &users, touched);
-    let saves = steps::find(rep, &mut source, &items, touched);
-    items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
-    for it in items.iter_mut().filter(|it| it.form == Some(Form::Sql) && !it.parts_only) {
-        let info = rep.built.system.as_ref().and_then(|s| s.info.get(&it.node));
-        if let Some(i) = info.filter(|i| i.kind == sql::Kind::Function) {
-            it.returns = source.returns(i.key.split('/').next().unwrap_or(&i.key));
-        }
-    }
+    // Neither the old copies and packages, nor the risk and the steps, nor the code with the same data needs another.
+    let risks = || {
+        let mut source = risk::Source::new(rep);
+        let risk = risk::find(rep, &mut source, &items, &users, touched);
+        let saves = steps::find(rep, &mut source, &items, touched);
+        let returns: Vec<_> = items.iter().map(|it| returned(rep, &source, it)).collect();
+        (risk, saves, returns)
+    };
     let changes: Vec<same::Change> = items.iter().map(|i| same::Change { node: i.node, action: i.action.as_deref() }).collect();
-    let same_data = same::find(rep, &changes, all);
+    let ((risk, saves, returns), (same_data, (packages, device, old_copies))) = rayon::join(risks, || {
+        rayon::join(
+            || same::find(rep, &changes, all),
+            || (packages::find(rep, &items, &said), device::find(rep, &items, &said), old_copies::find(rep, &items, &types, touched, diff)),
+        )
+    });
+    drop(changes);
+    items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
+    items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     Plan { items, same_data, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
