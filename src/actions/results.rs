@@ -387,6 +387,12 @@ impl<'r> Results<'r> {
         self.uses.extend(new.into_iter().zip(read.into_iter().map(Rc::new)));
     }
 
+    /// Reads the stores that these declarations use, for `stores_written` to answer from.
+    pub fn read_stores_of(&mut self, nodes: impl Iterator<Item = u32>) {
+        let stores = nodes.flat_map(|n| self.fd.uses(n)).filter(|u| self.fd.stores.contains(u)).collect();
+        self.read_uses(&stores);
+    }
+
     /// Reads the stores that `step` and `wide` ask for next, of all these functions.
     fn read_ahead(&mut self, nodes: &[u32]) {
         let of = |n: u32| self.fd.uses(n).into_iter();
