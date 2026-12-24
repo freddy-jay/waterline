@@ -1133,6 +1133,21 @@ the next sync may repair it.
 **Safe to run twice?**, under **Before you rely on the tests**, names the declarations that save over the network, also with a
 single save. Such a save can succeed while its answer is lost, and the app then tries again.
 
+When each of those saves has a key that a second run brings again, the plan says so instead of asking:
+
+```text
+  Safe to run twice: lib/orders.ts:copyOrder (upsert orders by id)
+    the key comes from outside, so a second run with the same input adds nothing
+```
+
+- Read for an upsert of Supabase (on `onConflict`, or an `id` that the row names) and of Prisma, and for an insert of
+  Drizzle with `onConflictDoNothing` or `onConflictDoUpdate`.
+- The key has to come from a parameter, or from something that is made from one without a call that waterline does not
+  know. `id: uuid()` is new each time, so the question stays, also when the caller makes it. It stays too when the update counts up
+  (`{ increment: 1 }`).
+- A late second run can still put back an older value over a newer one.
+- Not read: SQL text with `on conflict`, database functions, and a key that a request sends in a header.
+
 ### A download that starts over
 
 A loop that loads page after page, and keeps nothing until the last one, starts again from the first page when it breaks
