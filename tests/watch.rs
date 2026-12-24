@@ -83,3 +83,20 @@ fn the_migrations_tell_which_functions_only_read() {
     assert_eq!(rows(&v, "again", &["times"]), [("POST /rest/v1/rpc/order_total: ".to_string(), vec![json!(1)])]);
     assert_eq!((&v["requests"]["total"], &v["requests"]["unclear"], &v["notes"]), (&json!(7), &json!(1), &json!([])));
 }
+
+#[test]
+fn strict_mode_is_named() {
+    let script = "const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+        const id = hook.inject({ bundleType: +process.argv[1] });
+        const top = { tag: 3, mode: 1, child: { tag: 8, mode: 25, child: null, alternate: null }, alternate: null };
+        for (let i = 0; i < 2; i++) hook.onCommitFiberRoot(id, { current: top });";
+    let notes = |build: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["watch", "--json", "--repo"]).arg(fixture("watch")).args(["--", "node", "-e", script, build]);
+        let v: Value = serde_json::from_slice(&c.output().unwrap().stdout).unwrap();
+        v["notes"].clone()
+    };
+    assert_eq!(notes("1"), json!(["strict_mode"]));
+    // A release build does nothing twice.
+    assert_eq!(notes("0"), json!(["release"]));
+}

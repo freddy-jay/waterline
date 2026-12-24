@@ -48,7 +48,7 @@ enum Event {
     Note { note: Note },
 }
 
-/// What keeps the report from naming code.
+/// What to know about the run before reading the lists.
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Note {
@@ -56,6 +56,8 @@ enum Note {
     Release,
     /// A page's script has no source map.
     NoMap,
+    /// React ran in its development build with Strict Mode on.
+    StrictMode,
 }
 
 impl Note {
@@ -63,6 +65,7 @@ impl Note {
         match self {
             Note::Release => "React ran in its build for release: only its development build has the names and files of components.",
             Note::NoMap => "A page's script has no source map, so the code behind its requests is not known. Build it with source maps.",
+            Note::StrictMode => "React's Strict Mode was on. In development it runs the effects of each new component twice, which the shipped app does not: a read sent twice can come from that alone.",
         }
     }
 }
