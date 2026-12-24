@@ -591,6 +591,9 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     };
     let adapter = routes::adapter(&cfg)?;
     let t0 = Instant::now();
+    // These answers need the SQL whatever changed, or nearly always: it is read beside the code.
+    let early = hook.is_none() && (cli.review || cli.impact || cli.test_plan || cli.data.is_some() || cli.doctor || cli.html.is_some());
+    let sql = cfg.system.as_ref().filter(|_| early).map(|sys| system::Sql::start(&cfg.root, sys));
     let mut built = graph::build_app(&cfg, adapter.as_ref())?;
     let mut ms = t0.elapsed().as_millis();
     let mut engine = Engine::new(&built.graph);
@@ -658,7 +661,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
 
     // The SQL of `[system]` is read only when the answer depends on it.
     if built.is_unlinked() && needs_links(&cli, hook, &rep, edit_files.as_deref(), &touched, &same) {
-        built.link_system(&cfg);
+        built.link_system(&cfg, sql);
         ms = t0.elapsed().as_millis();
         engine = Engine::new(&built.graph);
         rep = Report { cfg: &cfg, built: &built, engine: &engine, top: &top, ms, commit, color };

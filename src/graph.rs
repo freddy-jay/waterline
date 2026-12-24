@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use waterline_core::{ALL, Graph, LATER, LAZY, Layout, MAYBE_LATER, PLATFORM_BITS, SIDE_EFFECT, Screen, TYPE_ONLY, file_platforms, mask_flag, platform_flag, platform_of};
 
 use crate::config::Config;
+use crate::system::Sql;
 use crate::parse::{self, Decl, INIT, Module, WHOLE, When};
 use crate::resolve::{CODE_EXT, Resolver};
 use crate::routes::Adapter;
@@ -140,7 +141,8 @@ impl Built {
     }
 
     /// Read the SQL of `[system]` and add its nodes and links, once. Nodes made before keep their numbers.
-    pub fn link_system(&mut self, cfg: &Config) {
+    /// `sql`: the SQL when it is read already.
+    pub fn link_system(&mut self, cfg: &Config, sql: Option<std::thread::JoinHandle<Sql>>) {
         let (Some(sys), Some((mut deps, mut code))) = (&cfg.system, self.unlinked.take()) else { return };
         let t0 = std::time::Instant::now();
         let g = &mut self.graph;
@@ -161,8 +163,7 @@ impl Built {
         let mut edge = |from: u32, to: u32, flags: u32| add_edge(&mut deps, from, to, flags);
         let entries = self.system.take().map(|s| s.entries).unwrap_or_default();
         self.system = Some(crate::system::link(
-            cfg,
-            sys,
+            sql.map_or_else(|| Sql::read(&cfg.root, sys), |s| s.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
             entries,
             &code,
             crate::system::Linker { node: &mut node, edge: &mut edge, ranges: &mut self.ranges },
@@ -634,8 +635,9 @@ fn dedup(v: &mut Vec<u32>) {
 
 /// The whole graph: the app and, with `[system]`, the database linked in.
 pub fn build(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
+    let sql = cfg.system.as_ref().map(|sys| Sql::start(&cfg.root, sys));
     let mut built = build_app(cfg, adapter)?;
-    built.link_system(cfg);
+    built.link_system(cfg, sql);
     Ok(built)
 }
 
