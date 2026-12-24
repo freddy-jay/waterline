@@ -21,3 +21,7 @@ examples/shop tests/fixtures/*`, which checks that the reports agree with each o
 
 A new report joins `scripts/agree.py` in the pull request that adds it. When two reports were found to disagree, add the
 shape of code that showed it to `tests/fixtures/awkward`.
+
+The `speed` check counts the work each report does on a made-up app, before and after the pull request, and fails when
+one does over 3% more. Make it cheaper, or say in the pull request why it is worth it: the check does not block a merge.
+On Linux with valgrind, `python3 scripts/speed.py OLD NEW` does the same for two binaries. A new report joins its list.
