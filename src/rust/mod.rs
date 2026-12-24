@@ -6,6 +6,8 @@ mod builds;
 mod callers;
 mod changes;
 mod cfg;
+mod data;
+mod entries;
 mod graph;
 mod names;
 mod outside;

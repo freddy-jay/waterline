@@ -71,6 +71,12 @@ pub struct Decl {
     pub derived: Vec<(String, u32)>,
     /// The derive a `#[proc_macro_derive(Name)]` function makes.
     pub derives: Option<String>,
+    /// Of a clap struct or enum: the field or variant, and what the person types for it (`--dry-run`, `<FILE>`, `sync`).
+    pub typed: Vec<(String, String)>,
+    /// `#[get("/cart")]` on a handler: `GET /cart`.
+    pub route: Option<String>,
+    /// The text a constant holds.
+    pub text: Option<String>,
     /// Its code without comments and layout, when `read` is asked to keep it: two versions with the same text run the same.
     pub code: String,
 }
@@ -93,6 +99,7 @@ pub struct Module {
     /// `#[path = "..."]`.
     pub path: Option<String>,
     pub inline: bool,
+    pub public: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +108,7 @@ pub struct Import {
     pub path: Vec<String>,
     /// None: everything in it (`*`).
     pub name: Option<String>,
+    pub public: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -246,12 +254,16 @@ impl Reader {
                     Meta::List(l) => l.tokens.clone().into_iter().next().map(|t| t.to_string()),
                     _ => None,
                 });
+                d.route = f.attrs.iter().find_map(route);
                 self.add(d, Some(Body::Fn(Box::new(f.sig), Some(f.block))));
             }
             Item::Struct(s) => {
                 let mut d = self.decl(What::Struct, ident(&s.ident), span, &s.attrs, Some(&s.vis));
                 d.generics = params(&s.generics);
                 fields(&mut d, &s.fields, "");
+                if d.derived.iter().any(|(n, _)| matches!(n.as_str(), "Parser" | "Args")) {
+                    d.typed = s.fields.iter().filter_map(|f| f.ident.as_ref().map(|i| (ident(i), typed_field(i, &f.attrs)))).collect();
+                }
                 self.add(d, None);
             }
             Item::Union(u) => {
@@ -263,8 +275,14 @@ impl Reader {
             Item::Enum(e) => {
                 let mut d = self.decl(What::Enum, ident(&e.ident), span, &e.attrs, Some(&e.vis));
                 d.generics = params(&e.generics);
+                let typed = d.derived.iter().any(|(n, _)| matches!(n.as_str(), "Subcommand" | "Parser" | "ValueEnum"));
                 for v in &e.variants {
                     let name = ident(&v.ident);
+                    if typed {
+                        d.typed.push((name.clone(), set(&v.attrs, "name").unwrap_or_else(|| kebab(&name))));
+                        // `Import { #[arg(long)] dry_run: bool }`.
+                        d.typed.extend(v.fields.iter().filter_map(|f| f.ident.as_ref().map(|i| (format!("{name}.{}", ident(i)), typed_field(i, &f.attrs)))));
+                    }
                     fields(&mut d, &v.fields, &format!("{name}."));
                     d.variants.push(name);
                 }
@@ -279,11 +297,13 @@ impl Reader {
             Item::Const(c) => {
                 let mut d = self.decl(What::Const, ident(&c.ident), span, &c.attrs, Some(&c.vis));
                 d.ty = Written::of(&c.ty);
+                d.text = literal(&c.expr);
                 self.add(d, Some(Body::Value(c.expr)));
             }
             Item::Static(s) => {
                 let mut d = self.decl(What::Static, ident(&s.ident), span, &s.attrs, Some(&s.vis));
                 d.ty = Written::of(&s.ty);
+                d.text = literal(&s.expr);
                 self.add(d, Some(Body::Value(s.expr)));
             }
             Item::Trait(t) => self.a_trait(t, span),
@@ -301,7 +321,7 @@ impl Reader {
                     _ => None,
                 });
                 let name = ident(&m.ident);
-                self.out.modules.push(Module { within: self.within.clone(), name: name.clone(), cfg: cfg.clone(), path, inline: m.content.is_some() });
+                self.out.modules.push(Module { within: self.within.clone(), name: name.clone(), cfg: cfg.clone(), path, inline: m.content.is_some(), public: public(&m.vis) });
                 if let Some((_, items)) = m.content {
                     self.within.push(name);
                     self.cfgs.push(cfg);
@@ -314,11 +334,11 @@ impl Reader {
                 let mut found = Vec::new();
                 let at = if u.leading_colon.is_some() { vec![String::new()] } else { Vec::new() };
                 imports(&u.tree, at, &mut found);
-                self.out.imports.extend(found.into_iter().map(|(path, name)| Import { within: self.within.clone(), path, name }));
+                self.out.imports.extend(found.into_iter().map(|(path, name)| Import { within: self.within.clone(), path, name, public: public(&u.vis) }));
             }
             Item::ExternCrate(e) => {
                 if let Some((_, name)) = &e.rename {
-                    self.out.imports.push(Import { within: self.within.clone(), path: vec![String::new(), ident(&e.ident)], name: Some(ident(name)) });
+                    self.out.imports.push(Import { within: self.within.clone(), path: vec![String::new(), ident(&e.ident)], name: Some(ident(name)), public: public(&e.vis) });
                 }
             }
             Item::Macro(m) => match &m.ident {
@@ -419,6 +439,7 @@ impl Reader {
                 ImplItem::Const(c) => {
                     let mut d = self.decl(What::Const, ident(&c.ident), span, &c.attrs, Some(&c.vis));
                     d.ty = Written::of(&c.ty);
+                    d.text = literal(&c.expr);
                     d.code = code;
                     decls.push((d, Body::Value(Box::new(c.expr))));
                 }
@@ -435,6 +456,71 @@ impl Reader {
             self.add(d, Some(body));
         }
     }
+}
+
+fn literal(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Lit(l) => match &l.lit {
+            syn::Lit::Str(s) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `dry_run` and `DryRun` as clap writes them: `dry-run`.
+fn kebab(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c == '_' || (c.is_uppercase() && i > 0) {
+            out.push('-');
+        }
+        if c != '_' {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// The text a clap attribute gives a key: `#[arg(long = "set")]`, `#[command(name = "sync")]`.
+fn set(attrs: &[Attribute], key: &str) -> Option<String> {
+    attrs.iter().filter(|a| ["arg", "clap", "command", "value"].iter().any(|n| a.path().is_ident(n))).find_map(|a| {
+        let Meta::List(l) = &a.meta else { return None };
+        let t: Vec<TokenTree> = l.tokens.clone().into_iter().collect();
+        t.windows(3).find_map(|w| match w {
+            [TokenTree::Ident(k), TokenTree::Punct(e), TokenTree::Literal(v)] if k == key && e.as_char() == '=' => Some(v.to_string().trim_matches('"').to_string()),
+            _ => None,
+        })
+    })
+}
+
+fn typed_field(name: &proc_macro2::Ident, attrs: &[Attribute]) -> String {
+    let named = |k: &str| {
+        attrs.iter().any(|a| match &a.meta {
+            Meta::List(l) => l.tokens.clone().into_iter().any(|t| matches!(t, TokenTree::Ident(i) if i == k)),
+            _ => false,
+        })
+    };
+    let plain = ident(name);
+    match set(attrs, "long") {
+        Some(l) => format!("--{l}"),
+        None if named("long") => format!("--{}", kebab(&plain)),
+        None if named("short") => format!("-{}", plain.chars().next().unwrap_or('?')),
+        // A field that holds the subcommand is not typed itself.
+        None if named("subcommand") || named("flatten") => String::new(),
+        None => format!("<{}>", plain.to_uppercase()),
+    }
+}
+
+/// The HTTP methods, as handler attributes and router functions name them.
+pub const VERBS: [&str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "any"];
+
+fn route(a: &Attribute) -> Option<String> {
+    let verb = ident(&a.path().segments.last()?.ident);
+    let Meta::List(l) = &a.meta else { return None };
+    let Some(TokenTree::Literal(path)) = l.tokens.clone().into_iter().next() else { return None };
+    let path = path.to_string().trim_matches('"').to_string();
+    (VERBS.contains(&verb.as_str()) && path.starts_with('/')).then(|| format!("{} {path}", verb.to_uppercase()))
 }
 
 fn signature(d: &mut Decl, s: &Signature) {

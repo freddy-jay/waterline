@@ -68,6 +68,13 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
 - `no_code_change[]`: changed Rust files in which nothing runs differently: comments, imports, layout, or code moved word
   for word
 - `other_files[]`: changed files that are not Rust code, or did not parse
+- `reaches`: where the change comes out
+  - `commands[]`: `command` (`shop report --dry-run`; the program alone when it needs no command or flag) and its `main`:
+    `id`, `line`, `sure`, `chain`
+  - `endpoints[]`: `endpoint` (`GET /price/{cents}`) and the function that answers it, with the same keys
+  - `public[]`: functions that other crates can name: `name` and the same keys
+  - `files[]` and `tables[]`: `file` or `table`, `sure`, `saved_by[]` and `read_by[]`, each `id` and `line`. In a file,
+    `{name}` is a part known only when it runs.
 - `usual_check`: the command whose gaps `builds_skipped` lists
 - `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and
   `holds`, the code only that build has and that uses the change: `id`, `line`, `chain`

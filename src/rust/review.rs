@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 
 use super::builds::{Skipped, Usual};
 use super::callers::{krate, row};
+use super::body::Sure;
 use super::changes::{self, Changes};
+use super::data::{self, Saved};
+use super::entries::{self, Command, Endpoint};
 use super::graph::{self, Graph, Reach};
 use crate::config::Config;
 use crate::report::{BUILD, SCHEMA, VERSION};
@@ -15,6 +18,10 @@ pub struct Review {
     changes: Changes,
     reach: Reach,
     skipped: Vec<Skipped>,
+    commands: Vec<Command>,
+    endpoints: Vec<Endpoint>,
+    public: Vec<u32>,
+    saved: Vec<Saved>,
     /// The base as given and the commit compared with. None with targets.
     base: Option<(String, String)>,
 }
@@ -36,7 +43,12 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     };
     let reach = g.reach(&changes.nodes);
     let skipped = if changes.nodes.is_empty() { Vec::new() } else { Usual::new(&g, &changes.nodes).skipped(&g, &reach) };
-    Ok(Some(Review { g, changes, reach, skipped, base }))
+    let (commands, endpoints, public, saved) = if changes.nodes.is_empty() {
+        Default::default()
+    } else {
+        (entries::commands(&g, &changes.nodes, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &changes.nodes, &reach))
+    };
+    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, base }))
 }
 
 impl Review {
@@ -80,10 +92,35 @@ impl Review {
             "removed": c.removed.iter().map(|(f, p)| format!("{f}:{p}")).collect::<Vec<_>>(),
             "no_code_change": c.quiet,
             "other_files": c.other,
+            "reaches": self.reaches(compact),
             "usual_check": self.usual(),
             "builds_skipped": self.skipped.iter().map(|s| json!({ "command": s.command, "package": s.package, "note": s.note, "holds": s.nodes.iter().map(used).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "parse_errors": g.errors.iter().map(|(f, e)| json!({ "file": f, "error": e })).collect::<Vec<_>>(),
             "ms": g.ms as u64,
+        })
+    }
+
+    fn reaches(&self, compact: bool) -> Value {
+        let g = &self.g;
+        let at = |nd: u32, sure: Sure| {
+            let mut v = json!({ "id": g.names.id(nd), "line": self.line(nd), "sure": sure.word() });
+            if !compact {
+                v["chain"] = json!(self.chain(nd));
+            }
+            v
+        };
+        let with = |mut v: Value, key: &str, name: &str| {
+            v[key] = json!(name);
+            v
+        };
+        let places = |v: &[(u32, u32)]| v.iter().map(|&(n, line)| json!({ "id": g.names.id(n), "line": line })).collect::<Vec<_>>();
+        let stored = |what: &str| self.saved.iter().filter(|s| s.what == what).map(|s| json!({ what: s.name, "sure": s.sure.word(), "saved_by": places(&s.by), "read_by": places(&s.read) })).collect::<Vec<_>>();
+        json!({
+            "commands": self.commands.iter().map(|c| with(at(c.node, c.sure), "command", &c.name)).collect::<Vec<_>>(),
+            "endpoints": self.endpoints.iter().map(|e| with(at(e.node, e.sure), "endpoint", &e.route)).collect::<Vec<_>>(),
+            "public": self.public.iter().map(|&n| with(at(n, self.reach.sure[&n]), "name", &g.full(n))).collect::<Vec<_>>(),
+            "files": stored("file"),
+            "tables": stored("table"),
         })
     }
 
@@ -121,10 +158,49 @@ impl Review {
             return;
         }
         if n > 0 {
+            self.reaches_text(all);
             self.builds_text(all);
         }
         if !g.errors.is_empty() {
             println!("\nDid not parse, so not seen: {}", g.errors.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
+
+    fn reaches_text(&self, all: bool) {
+        let g = &self.g;
+        if self.commands.is_empty() && self.endpoints.is_empty() && self.public.is_empty() && self.saved.is_empty() {
+            println!("\nNo command, endpoint, public function or saved file uses the change.");
+            return;
+        }
+        println!("\nWhat it reaches");
+        let unsure = |s: Sure| if s == Sure::Inferred { " (inferred)" } else { "" };
+        let list = |what: &str, v: Vec<String>, most: usize| {
+            if v.is_empty() {
+                return;
+            }
+            let most = if all { usize::MAX } else { most };
+            let more = if v.len() > most { format!(", +{} more", v.len() - most) } else { String::new() };
+            println!("  {what:<17} {}{more}", v[..v.len().min(most)].join(", "));
+        };
+        list("commands", self.commands.iter().map(|c| format!("{}{}", c.name, unsure(c.sure))).collect(), 8);
+        list("endpoints", self.endpoints.iter().map(|e| format!("{}{}", e.route, unsure(e.sure))).collect(), 8);
+        list("public functions", self.public.iter().map(|&n| format!("{}{}", g.full(n), unsure(self.reach.sure[&n]))).collect(), 4);
+        for s in self.saved.iter().take(if all { usize::MAX } else { 8 }) {
+            let place = |v: &[(u32, u32)]| {
+                let more = if v.len() > 2 && !all { format!(" +{}", v.len() - 2) } else { String::new() };
+                let shown = v.iter().take(if all { usize::MAX } else { 2 }).map(|&(n, l)| format!("{} ({}:{l})", g.names.decl(n).path, g.names.file(n))).collect::<Vec<_>>().join(", ");
+                shown + &more
+            };
+            println!("  {:<17} {}{}  saved by {}", format!("saves {}", s.what), s.name, unsure(s.sure), place(&s.by));
+            let read = match &s.read[..] {
+                [] if !s.is_named() => "who reads it is not known: its name is only clear when it runs".to_string(),
+                [] => "no code found that reads it".to_string(),
+                v => format!("read by {}", place(v)),
+            };
+            println!("  {:<17} {read}", "");
+        }
+        if self.saved.len() > 8 && !all {
+            println!("  +{} more saved (--all lists them)", self.saved.len() - 8);
         }
     }
 

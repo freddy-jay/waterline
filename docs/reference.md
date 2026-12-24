@@ -211,12 +211,21 @@ the packages there are what tests read.
 
 #### Review a Rust change
 
-In a Rust repository, `waterline --review` starts where the compiler stops. The code compiles, so what does the usual check
-not say?
+In a Rust repository, `waterline --review` starts where the compiler stops. The code compiles, so what now behaves
+differently, and what does the usual check not say?
 
 ```text
 Rust review · 1 declaration changed since origin/main (1a2b3c4)
   pricing::total  pricing/src/lib.rs:24
+
+What it reaches
+  commands          shop import, shop report --monthly
+  endpoints         GET /price/{cents}
+  public functions  pricing::total, orders::cart::Cart::total, orders::invoice
+  saves file        out/sales-{month}.txt  saved by write (orders/src/report.rs:32)
+                    read by load (orders/src/report.rs:43)
+  saves table       orders  saved by add_order (orders/src/db.rs:14)
+                    read by recent (orders/src/db.rs:18)
 
 `cargo test` does not build all the code that uses the change. Run too:
   cargo check -p orders --features export --benches
@@ -225,6 +234,22 @@ Rust review · 1 declaration changed since origin/main (1a2b3c4)
   cargo check --manifest-path importer/Cargo.toml
     importer::main  importer/src/main.rs:3  uses pricing::total
 ```
+
+What it reaches is where the change comes out:
+
+- **Commands**: the program, and the subcommand or flag whose code runs the change. Read from clap's derive
+  (`Subcommand`, `ValueEnum`, fields of a `Parser`) and from a `match` or comparison of `std::env::args()` with a text. A
+  program's name alone means that it runs the change without any of them.
+- **Endpoints**: `.route("/path", get(handler))` of axum, and `#[get("/path")]` above a handler. A prefix from `nest` is not
+  added.
+- **Public functions**: functions of a library that other crates can name, through its public modules and `pub use`.
+- **Saved files and tables**: only those whose content, name or condition comes from the change, not every file the same
+  code writes. The data is followed through variables, open files, calls and what they give back. `{month}` is known only
+  when the program runs. The code that reads the same file or table is listed under it: it can behave differently too,
+  although it calls nothing that changed. Files: `std::fs`, `tokio::fs`, `File`, `OpenOptions`, `include_str!`. Tables: SQL
+  written in the code (`rusqlite`, `sqlx`, `postgres`, ...), not queries that an ORM builds.
+
+Data kept in a struct's field by one method and saved by another is followed only when the same function holds the value.
 
 `cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a
 feature that is off, for another platform, in a benchmark, in a member that is not a default one or in a package outside
