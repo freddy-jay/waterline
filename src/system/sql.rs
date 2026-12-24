@@ -1294,8 +1294,13 @@ fn updates_on_conflict(t: &[Token], k: usize) -> bool {
 
 /// The edge function a URL names: `.../functions/v1/NAME`.
 pub fn endpoint_in(s: &str) -> Option<String> {
-    let i = s.find("/functions/v1/")?;
-    let rest = &s[i + "/functions/v1/".len()..];
+    const PATH: &str = "/functions/v1/";
+    // Most strings of a migration are shorter than that.
+    if s.len() <= PATH.len() {
+        return None;
+    }
+    let i = s.find(PATH)?;
+    let rest = &s[i + PATH.len()..];
     let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     (!name.is_empty()).then_some(name)
 }

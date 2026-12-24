@@ -66,7 +66,7 @@ pub struct Branches<'a> {
     /// Every node with a runtime way to the change, and the change.
     leads: &'a HashSet<u32>,
     goal: &'a HashSet<u32>,
-    seen: Seen,
+    seen: Seen<'a>,
     read: RefCell<HashMap<(u32, u32), Vec<Need>>>,
     /// The edges found conditional so far.
     cut: RefCell<Edges>,

@@ -29,6 +29,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use waterline_core::{INIT, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, mask_of_name};
 
 use crate::report::Report;
+use crate::resolve::Resolver;
 use crate::scenarios::{Flag, Need};
 use crate::stored::KeyPath;
 
@@ -67,21 +68,24 @@ struct Refs {
 }
 
 /// What one review has read: each declaration's references, and each import's files.
-#[derive(Default)]
-pub struct Seen {
-    files: HashSet<String>,
+pub struct Seen<'r> {
+    resolver: Resolver<'r>,
     /// By declaration, and by where the functions it calls return an element (None: not looked at).
     refs: RefCell<HashMap<(u32, Option<KeyPath>), Option<Rc<Refs>>>>,
-    resolved: RefCell<HashMap<(String, String), Vec<String>>>,
     /// (screen node, change, change, platform bit) to whether one state draws both.
     together: RefCell<HashMap<(u32, u32, u32, u8), bool>>,
     /// The build flags a test reads through constants, by its declaration, text and line.
     flags: RefCell<HashMap<(u32, String, u32), Vec<Flag>>>,
 }
 
-impl Seen {
-    pub fn new(rep: &Report) -> Seen {
-        Seen { files: rep.built.graph.files.iter().cloned().collect(), ..Default::default() }
+impl<'r> Seen<'r> {
+    pub fn new(rep: &Report<'r>) -> Seen<'r> {
+        Seen {
+            resolver: Resolver::over(rep.cfg, &rep.built.graph.files),
+            refs: RefCell::default(),
+            together: RefCell::default(),
+            flags: RefCell::default(),
+        }
     }
 }
 
@@ -374,13 +378,7 @@ impl Report<'_> {
             let hit = match refs.imports.get(local) {
                 Some((spec, imported)) => {
                     (imported == name || imported == "default" || imported == "*")
-                        && seen
-                            .resolved
-                            .borrow_mut()
-                            .entry((from.to_string(), spec.clone()))
-                            .or_insert_with(|| crate::resolve::Resolver::new(self.cfg, &seen.files).resolve(from, spec))
-                            .iter()
-                            .any(|f| f == self.file(nf))
+                        && seen.resolver.resolve(from, spec).iter().any(|f| f == self.file(nf))
                 }
                 None => sf == nf && local == name,
             };

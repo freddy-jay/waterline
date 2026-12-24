@@ -250,7 +250,7 @@ impl<'r> Results<'r> {
             .chain([own_file])
             .filter(|f| !crate::config::is_test_file(f))
             .collect();
-        let resolver = crate::resolve::Resolver::new(rep.cfg, &self.fd.files);
+        let resolver = &self.fd.resolver;
         let (store_name, paths_ref) = (self.fd.name(store), &paths);
         let read: Vec<(&str, Touches, Vec<(String, usize)>)> = files
             .into_iter()

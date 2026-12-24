@@ -24,6 +24,7 @@ use waterline_core::{Engine, INIT, TYPE_ONLY, Tier, Timing};
 
 use crate::diff::Touched;
 use crate::report::{Changed, Report};
+use crate::resolve::Resolver;
 use read::{Ask, Def, How, Keys, Source};
 
 /// A screen that calls a changed action.
@@ -145,7 +146,7 @@ struct Finder<'r> {
     users: Vec<Vec<u32>>,
     /// Every node that makes a Zustand store.
     stores: Vec<u32>,
-    files: HashSet<String>,
+    resolver: Resolver<'r>,
     defs: HashMap<u32, Option<Rc<Def>>>,
 }
 
@@ -167,7 +168,7 @@ impl<'r> Finder<'r> {
                 }
             }
         }
-        Finder { rep, users, stores, files: rep.built.graph.files.iter().cloned().collect(), defs: HashMap::new() }
+        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: HashMap::new() }
     }
 
     fn file(&self, n: u32) -> &'r str {
@@ -270,8 +271,7 @@ impl<'r> Finder<'r> {
         for &p in &parts {
             by_file.entry(self.file(p)).or_default();
         }
-        let resolver = crate::resolve::Resolver::new(self.rep.cfg, &self.files);
-        let (rep, this) = (self.rep, &*self);
+        let (rep, this, resolver) = (self.rep, &*self, &self.resolver);
         let read: Vec<(&str, BTreeSet<u32>, Option<read::Found>)> = by_file
             .into_iter()
             .collect::<Vec<_>>()

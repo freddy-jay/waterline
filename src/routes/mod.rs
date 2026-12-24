@@ -106,9 +106,11 @@ pub trait Adapter: Sync {
 
 /// Splits a path into segments, dropping empty ones and `(group)` segments.
 pub fn segments(s: &str) -> Vec<&str> {
-    s.split('/')
-        .filter(|x| !x.is_empty() && !is_group(x))
-        .collect()
+    each_segment(s).collect()
+}
+
+fn each_segment(s: &str) -> impl Iterator<Item = &str> {
+    s.split('/').filter(|x| !x.is_empty() && !is_group(x))
 }
 
 pub fn is_group(seg: &str) -> bool {
@@ -148,20 +150,20 @@ pub fn most_specific<T: Copy, S: AsRef<str>>(link: &str, matched: Vec<T>, url: i
 /// `[[...rest]]` match the rest; a `*` in the link (a template hole) matches any one segment. A link with no segments
 /// (`/`, `/(tabs)`) is the home screen's.
 pub fn bracket_match(link: &str, url: &str) -> bool {
-    let a = segments(link);
-    let b = segments(url);
+    // Every link is held against every route: no list is made of either.
+    let mut a = each_segment(link);
     let catch_all = |s: &str| s.starts_with("[...") || s.starts_with("[[...");
     let dynamic = |s: &str| s.starts_with('[') && s.ends_with(']');
-    for (i, seg) in b.iter().enumerate() {
+    for seg in each_segment(url) {
         if catch_all(seg) {
-            return a.len() > i || seg.starts_with("[[");
+            return a.next().is_some() || seg.starts_with("[[");
         }
-        let Some(l) = a.get(i) else { return false };
+        let Some(l) = a.next() else { return false };
         if !(l == seg || l.contains('*') || dynamic(seg) || dynamic(l)) {
             return false;
         }
     }
-    a.len() == b.len()
+    a.next().is_none()
 }
 
 #[cfg(test)]
