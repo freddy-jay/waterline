@@ -10,7 +10,7 @@ use anyhow::Result;
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use waterline_core::{ALL, Graph, LATER, LAZY, Layout, MAYBE_LATER, PLATFORM_BITS, SIDE_EFFECT, Screen, TYPE_ONLY, file_platforms, mask_flag, platform_flag, platform_of};
 
 use crate::config::Config;
@@ -48,7 +48,7 @@ pub struct Built {
     pub unresolved: Vec<String>,
     /// Files the parser could not read fully.
     pub parse_errors: Vec<(String, String)>,
-    pub file_index: HashMap<String, u32>,
+    pub file_index: FxHashMap<String, u32>,
     /// Files that import a state library (zustand, redux, jotai, ...): hub candidates for `--doctor`.
     pub state_files: Vec<String>,
     /// Nodes that are re-exports (`export { a } from`, or a name met through `export *`), not declarations.
@@ -285,9 +285,9 @@ struct Builder<'a> {
     res_cache: FxHashMap<String, FxHashMap<String, Vec<String>>>,
     exp_cache: FxHashMap<String, std::rc::Rc<HashSet<String>>>,
     files: &'a [String],
-    mods: &'a HashMap<&'a str, &'a Module>,
+    mods: &'a FxHashMap<&'a str, &'a Module>,
     resolver: &'a Resolver<'a>,
-    file_ids: HashMap<String, u32>,
+    file_ids: FxHashMap<String, u32>,
     file_names: Vec<String>,
     /// Per file, its nodes by name.
     node_ids: Vec<FxHashMap<String, u32>>,
@@ -299,7 +299,7 @@ struct Builder<'a> {
     fmask: FxHashMap<String, u8>,
     /// Plain files whose platform twins cover every platform (`x.ts` next to `x.native.tsx` and `x.web.ts`): an
     /// import without a suffix never loads them at runtime; they only give types.
-    shadowed: HashSet<String>,
+    shadowed: FxHashSet<String>,
     /// Edges found while resolving names through `export *`: (from, to, flags).
     extra: Vec<(u32, u32, u32)>,
     /// Names passed on by `export *`: (file, name) to the lines of the statement, for chains.
@@ -366,8 +366,8 @@ impl<'a> Builder<'a> {
             return 0;
         }
         if let Some(p) = platform_of(target) {
-            let tail = CODE_EXT.iter().find_map(|e| tail.strip_suffix(&format!(".{e}"))).unwrap_or(tail);
-            if tail.ends_with(&format!(".{p}")) {
+            let tail = CODE_EXT.iter().find_map(|e| tail.strip_suffix(e)?.strip_suffix('.')).unwrap_or(tail);
+            if tail.strip_suffix(p).is_some_and(|s| s.ends_with('.')) {
                 return ALL;
             }
         }
@@ -588,7 +588,7 @@ impl<'a> Builder<'a> {
 }
 
 /// Plain files whose platform twins together cover web, ios and android.
-fn shadowed(files: &[String]) -> HashSet<String> {
+fn shadowed(files: &[String]) -> FxHashSet<String> {
     let base = |f: &str| f.rsplit_once('.').map_or(f, |(s, _)| s).to_string();
     let mut taken: HashMap<String, u8> = HashMap::new();
     for f in files {
@@ -653,7 +653,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             },
         })
         .collect();
-    let mods: HashMap<&str, &Module> = files
+    let mods: FxHashMap<&str, &Module> = files
         .iter()
         .map(String::as_str)
         .zip(parsed.iter())
@@ -680,7 +680,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         files: &files,
         mods: &mods,
         resolver: &resolver,
-        file_ids: HashMap::new(),
+        file_ids: Default::default(),
         file_names: Vec::new(),
         node_ids: Vec::new(),
         node_file: Vec::new(),
@@ -1196,20 +1196,29 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             m.bindings.values().any(|b| {
                 STATE_LIBS
                     .iter()
-                    .any(|l| b.spec == *l || b.spec.starts_with(&format!("{l}/")))
+                    .any(|l| b.spec.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
             })
         })
         .map(|(f, _)| f.clone())
         .collect();
+    let mut of_file: Vec<Vec<u32>> = vec![Vec::new(); b.file_names.len()];
+    for (n, &f) in b.node_file.iter().enumerate() {
+        of_file[f as usize].push(n as u32);
+    }
     for (t, f, setup) in whole_mocks {
         let mocks = if setup { &mut setup_mocks } else { &mut mocks };
-        let nodes = (0..b.node_file.len() as u32).filter(|&n| b.node_file[n as usize] == f);
-        mocks.entry(t).or_default().extend(nodes);
+        mocks.entry(t).or_default().extend(&of_file[f as usize]);
     }
+    let context = files
+        .iter()
+        .zip(&parsed)
+        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
+        .map(|(f, n)| b.made(f, n))
+        .collect();
     let graph = Graph {
-        files: b.file_names.clone(),
-        node_file: b.node_file.clone(),
-        node_name: b.node_name.clone(),
+        files: b.file_names,
+        node_file: b.node_file,
+        node_name: b.node_name,
         edge_start,
         edges,
         screens,
@@ -1220,12 +1229,6 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         maybe,
         lazy,
     };
-    let context = files
-        .iter()
-        .zip(&parsed)
-        .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
-        .map(|(f, n)| b.made(f, n))
-        .collect();
     let imports = if cfg.entry.is_empty() {
         Vec::new()
     } else {
@@ -1237,9 +1240,9 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         top,
         unresolved,
         parse_errors,
-        file_index: b.file_ids.clone(),
+        file_index: b.file_ids,
         state_files,
-        reexports: b.rex.clone(),
+        reexports: b.rex,
         whole,
         context,
         types,
