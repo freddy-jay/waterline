@@ -57,8 +57,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
-      # Quicker to build, and the same for both.
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      # One folder for both, so that the packages they use are built once.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
