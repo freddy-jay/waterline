@@ -2,8 +2,8 @@
 //! to the caller. `const rows = await loadOrders(); useBag.setState({ orders: rows })` carries `loadOrders` to `orders`;
 //! `await loadOrders(); useBag.setState({ ready: true })` carries it nowhere.
 //!
-//! A value is followed back through local names: what made them, what they are assigned, and the call that hands a
-//! callback its argument (`load().then((rows) => ...)`). A condition carries nothing.
+//! A value is followed back through local names: what made them, what they are assigned, what is put in them as a list
+//! (`pages[i] = rows`, `all.push(...rows)`), and the call that hands a callback its argument (`load().then((rows) => ...)`). A condition carries nothing.
 //!
 //! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
 //! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
@@ -341,7 +341,29 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             if r.is_write() {
                 let set = nodes.ancestor_kinds(r.node_id()).take(6).find_map(|k| if let AstKind::AssignmentExpression(a) = k { Some(a) } else { None });
                 out.extend(set.map(|a| a.right.span()));
+            } else {
+                self.put(r.node_id(), out);
             }
+        }
+    }
+
+    /// What is put in a list, or in an object by id, where `list` is read: `list[i] = rows`, `list.push(...rows)`.
+    fn put(&self, list: NodeId, out: &mut Vec<Span>) {
+        let nodes = self.f.nodes;
+        let at = nodes.kind(list).span();
+        let member = nodes.parent_id(list);
+        match (nodes.kind(member), nodes.parent_kind(member)) {
+            (AstKind::ComputedMemberExpression(m), AstKind::AssignmentExpression(a)) if m.object.span() == at && a.left.span() == m.span => out.push(a.right.span()),
+            (AstKind::StaticMemberExpression(m), AstKind::CallExpression(c)) if c.callee.span() == m.span => {
+                // Of `splice(at, count, ...rows)`, the first two say where.
+                let skip = match m.property.name.as_str() {
+                    "push" | "unshift" => 0,
+                    "splice" => 2,
+                    _ => return,
+                };
+                out.extend(c.arguments.iter().skip(skip).map(|a| a.span()));
+            }
+            _ => {}
         }
     }
 
@@ -456,9 +478,14 @@ mod tests {
             ("load().then((rows) => useBag.setState({ orders: rows }));", "useBag.orders"),
             ("const rows = await load(); useBag.getState().setOrders(rows);", "setOrders()"),
             ("const out = []; for (const r of await load()) useBag.setState({ last: r.id });", "useBag.last"),
+            ("const pages = []; for (const i of given) pages[i] = await load(i); useBag.setState({ orders: pages.flat() });", "useBag.orders"),
+            ("const all = []; const { data } = await load(); all.push(...data); return all;", "back"),
             ("return load(given);", "back"),
             ("const { data } = await load(); return data.map((x) => x.id);", "back"),
             // Nothing of it is kept.
+            ("const all = []; all[(await load()).length] = 1; useBag.setState({ orders: all });", ""),
+            ("const all = [1]; all.splice(await load(), 1); useBag.setState({ orders: all });", ""),
+            ("const all = [], rest = []; all.push(await load()); useBag.setState({ orders: rest });", ""),
             ("await load(); useBag.setState({ ready: true });", ""),
             ("if (await load()) useBag.setState({ ready: true });", ""),
             ("await load(); return true;", ""),

@@ -89,6 +89,11 @@ fn what_is_loaded_is_followed_into_the_function_that_saves_it() {
             ("export async function pullOrders() { const list = await fetchOrders(); keepAt(1, list) }", "export function keepAt(at, list) { useOrders.setState({ orders: list, busy: at }) }", "/orders"),
             ("export async function pullOrders() { const list = await fetchOrders(); keep({ list, at: 1 }) }", "export function keep({ list, at }) { useOrders.setState({ orders: list, busy: at }) }", "/orders"),
             ("export async function pullOrders() { const list = await fetchOrders(); keep({ list, at: 1 }) }", "export function keep(p) { const { list, at } = p; useOrders.setState({ orders: list, busy: p.at + at }) }", "/orders"),
+            // It is put in a list first.
+            ("export async function pullOrders() { const pages = []; for (let i = 0; i < 3; i++) { pages[i] = await fetchOrders(i) } keep(pages.flat()) }", DIRECT, "/orders"),
+            ("export async function pullOrders() { const pages = new Array(3); await Promise.all([0, 1, 2].map(async (i) => { const { data } = await fetchOrders(i); pages[i] = data ?? [] })); const all = pages.flat(); keep(all) }", DIRECT, "/orders"),
+            ("export async function pullOrders() { const all = []; while (true) { const rows = await fetchOrders(all.length); all.push(...rows); if (rows.length < 9) break } keep(all) }", DIRECT, "/orders"),
+            ("export async function pullOrders() { const byId = {}; for (const o of await fetchOrders()) byId[o.id] = o; keep(byId) }", DIRECT, "/orders"),
             // What a function inside gives back.
             ("export async function pullOrders() { const load = async () => { const { data } = await fetchOrders(); return data ?? [] }; const list = await load(); keep(list) }", DIRECT, "/orders"),
             ("export async function pullOrders() { const list = await retry(async () => { const r = await fetchOrders(); return r }); keep(list) }", DIRECT, "/orders"),
@@ -115,6 +120,10 @@ fn what_has_nothing_to_do_with_it_is_not_followed() {
             // A function of the same name that is not the saver.
             ("export async function pullOrders(keep) { const list = await fetchOrders(); keep(list) }", DIRECT, ""),
             ("export async function pullOrders(box) { const list = await fetchOrders(); box.keep(list) }\nexport const x = keep", DIRECT, ""),
+            // Another list, a place in one, and a list of what went wrong.
+            ("export async function pullOrders() { const pages = [], rest = []; pages[0] = await fetchOrders(); keep(rest) }", DIRECT, ""),
+            ("export async function pullOrders() { const seen = []; const list = await fetchOrders(); seen[list.length] = 1; keep(seen) }", DIRECT, ""),
+            ("export async function pullOrders() { const bad = []; const { error } = await fetchOrders(); if (error) bad.push(error); keep(bad) }", DIRECT, ""),
             // What went wrong is no data.
             ("export async function pullOrders() { const { data, error } = await fetchOrders(); if (error) return kept.report(error.message); keep(data) }", "export function report(e) { useErrors.setState({ last: e }) }\nexport function keep(list) { useOrders.setState({ orders: list }) }", "/orders"),
             ("export async function pullOrders() { const r = await fetchOrders(); const why = r.error; kept.report(why) }", "export function report(e) { useErrors.setState({ last: e }) }", ""),
