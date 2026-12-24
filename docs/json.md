@@ -83,8 +83,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     tests start the program, and never with a record.
   - `run[]`: `command`, and its `tests[]`: `id`, `name` (as `cargo test` writes it; `null` when a macro makes several),
     `how` (`calls`, or `program` when it starts a program with a command that reaches the change), `sure`, `ignored`,
-    `ran` (it ran the change when it was recorded; `null` without a record) and `chain` (`null` for `program`). Tests
-    that ran the change come first, in commands of their own.
+    `ran` (it ran the change when it was recorded; `null` without a record) and `chain` (`null` for `program`, and
+    when the test ran the change in a way that the source does not show). Tests that ran the change come first, in
+    commands of their own.
   - `untested[]`: ids of the changed functions that no test found runs
 - `usual_check`: the command whose gaps `builds_skipped` lists
 - `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and

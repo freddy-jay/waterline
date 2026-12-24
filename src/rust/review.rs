@@ -141,7 +141,7 @@ impl Review {
         let test = |t: &proof::Test| {
             let mut v = json!({ "id": g.names.id(t.node), "name": t.name, "how": if t.program { "program" } else { "calls" }, "sure": t.sure.word(), "ignored": t.ignored, "ran": self.known.is_some().then_some(t.ran) });
             if !compact {
-                v["chain"] = if t.program { Value::Null } else { json!(self.chain(t.node)) };
+                v["chain"] = if t.program || !self.reach.steps.contains_key(&t.node) { Value::Null } else { json!(self.chain(t.node)) };
             }
             v
         };
