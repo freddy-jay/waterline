@@ -2,7 +2,7 @@
 //! text under a key, and any other place that reads the same key gets it, with no import between the two.
 //!
 //! Inferred, not proven: two keys are the same when the source says so, or may be when each has a part that is only
-//! known at runtime. A store that a library writes to the device by itself (`persist`) is not in here.
+//! known at runtime. A store that a library writes to the device by itself (`persist`) is in `persisted`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -62,7 +62,7 @@ impl Shelf {
         }
     }
 
-    fn of_package(name: &str) -> Option<Shelf> {
+    pub fn of_package(name: &str) -> Option<Shelf> {
         match name {
             "@react-native-async-storage/async-storage" => Some(Shelf::Async),
             "expo-secure-store" => Some(Shelf::Secure),
@@ -70,7 +70,7 @@ impl Shelf {
         }
     }
 
-    fn of_global(name: &str) -> Option<Shelf> {
+    pub fn of_global(name: &str) -> Option<Shelf> {
         match name {
             "localStorage" => Some(Shelf::Local),
             "sessionStorage" => Some(Shelf::Session),

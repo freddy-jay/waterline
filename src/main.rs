@@ -33,6 +33,7 @@ mod parse;
 mod passed;
 mod plan;
 mod passed_text;
+mod persisted;
 mod playwright;
 mod props;
 mod query_cache;

@@ -18,6 +18,7 @@ use crate::actions::results::{Results, StoreWrite, tables};
 use crate::actions::{Actions, makes_store};
 use crate::contexts::Contexts;
 use crate::device_storage::{self, Does, Shelf};
+use crate::persisted::{self, Kept};
 use crate::query_cache::{Key, Lib, QueryCache, What as Refreshed, Write};
 use crate::report::Report;
 use crate::surfaces::triggers::Trigger;
@@ -106,6 +107,8 @@ pub struct View {
     pub readers: Vec<Reader>,
     /// Queries whose key could not be read: they may read it too.
     pub unread: Vec<u32>,
+    /// For a store that `persist` keeps on the device.
+    pub kept: Option<Kept>,
 }
 
 /// One line of the list of everything: how many declarations save and read it.
@@ -117,6 +120,8 @@ pub struct Row {
     pub readers: usize,
     /// Everything that reads it is in the database.
     pub inside: bool,
+    /// For a store that `persist` keeps on the device.
+    pub kept: Option<Kept>,
 }
 
 pub struct Views<'r> {
@@ -125,6 +130,7 @@ pub struct Views<'r> {
     cache: Option<QueryCache<'r>>,
     contexts: Option<Contexts<'r>>,
     device: Option<Rc<Vec<device_storage::Use>>>,
+    kept: Option<HashMap<u32, Kept>>,
     users: Vec<Vec<u32>>,
     entries: HashMap<u32, usize>,
     screens: HashMap<u32, Screens>,
@@ -148,6 +154,7 @@ impl<'r> Views<'r> {
             cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
             contexts: None,
             device: None,
+            kept: None,
             users: crate::test_reach::users(rep),
             entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
             screens: HashMap::new(),
@@ -182,6 +189,14 @@ impl<'r> Views<'r> {
         (0..self.rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(self.rep, n) && !self.is_test(n)).collect()
     }
 
+    /// How a store is kept on the device, when it is.
+    fn kept(&mut self, store: u32) -> Option<Kept> {
+        if self.kept.is_none() {
+            self.kept = Some(persisted::find(self.rep, &self.stores()));
+        }
+        self.kept.as_ref()?.get(&store).cloned()
+    }
+
     fn contexts_made(&self) -> Vec<u32> {
         let mut out: Vec<u32> = self.rep.built.context.iter().copied().filter(|&n| !self.is_test(n)).collect();
         out.sort_unstable();
@@ -213,7 +228,12 @@ impl<'r> Views<'r> {
         if name.starts_with("db:") {
             return out;
         }
-        out.extend(self.stores().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Store));
+        // A store also by its name on the device.
+        for n in self.stores() {
+            if self.name(n) == name || self.rep.decl_id(n) == name || self.kept(n).is_some_and(|k| k.is(name)) {
+                out.push(Data::Store(n));
+            }
+        }
         out.extend(self.contexts_made().into_iter().filter(|&n| self.name(n) == name || self.rep.decl_id(n) == name).map(Data::Context));
         // `draft`, or as the list prints it: `AsyncStorage 'draft'`.
         let keys: BTreeSet<(Shelf, Text)> = self.device().iter().map(|u| (u.shelf, u.key.clone())).collect();
@@ -437,7 +457,7 @@ impl<'r> Views<'r> {
                 }
             }
             Data::Query(name) => {
-                let Some(mut cache) = self.cache.take() else { return View { data, savers, readers: Vec::new(), unread } };
+                let Some(mut cache) = self.cache.take() else { return View { data, savers, readers: Vec::new(), unread, kept: None } };
                 let mut by: BTreeMap<u32, Vec<Write>> = BTreeMap::new();
                 for w in cache.all_writes() {
                     if matches!(&w.what, Refreshed::Key(k, _) if asks(name, k)) {
@@ -463,7 +483,8 @@ impl<'r> Views<'r> {
             }
         }
         let readers = reads.into_iter().map(|(node, (keys, live))| Reader { node, keys, live, screens: self.screens(node), entries: self.behind(node) }).collect();
-        View { data, savers, readers, unread }
+        let kept = if let Data::Store(s) = data { self.kept(s) } else { None };
+        View { data, savers, readers, unread, kept }
     }
 
     /// Everything the app keeps, with how many declarations save and read it.
@@ -473,23 +494,23 @@ impl<'r> Views<'r> {
         for (n, name) in self.tables() {
             let readers = self.table_readers(n);
             let inside = readers.first().is_some_and(|&r| self.is_sql(r));
-            out.push(Row { kind: kind(self, n), name: name.to_string(), node: Some(n), savers: self.table_savers(n).len(), readers: readers.len(), inside });
+            out.push(Row { kind: kind(self, n), name: name.to_string(), node: Some(n), savers: self.table_savers(n).len(), readers: readers.len(), inside, kept: None });
         }
         for s in self.stores() {
             let used = self.results.of_store(s);
             let of = |l: Vec<u32>| l.into_iter().filter(|&n| !self.is_test(n)).collect::<BTreeSet<_>>().len();
             let savers = of(used.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect());
             let readers = of(used.reads.iter().map(|r| r.node).collect());
-            out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers, inside: false });
+            out.push(Row { kind: "store", name: self.name(s).to_string(), node: Some(s), savers, readers, inside: false, kept: self.kept(s) });
         }
         for c in self.contexts_made() {
             let (givers, takers) = self.around(c);
-            out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len(), inside: false });
+            out.push(Row { kind: "context", name: self.name(c).to_string(), node: Some(c), savers: givers.len(), readers: takers.len(), inside: false, kept: None });
         }
         let keys: BTreeSet<(Shelf, Text)> = self.device().iter().map(|u| (u.shelf, u.key.clone())).collect();
         for (s, k) in keys {
             let mut of = |saves| self.device_uses(s, &k, saves).iter().map(|u| u.node).collect::<BTreeSet<_>>().len();
-            out.push(Row { kind: "device", name: format!("{} {k}", s.name()), node: None, savers: of(true), readers: of(false), inside: false });
+            out.push(Row { kind: "device", name: format!("{} {k}", s.name()), node: None, savers: of(true), readers: of(false), inside: false, kept: None });
         }
         let keys = self.query_keys();
         if let Some(c) = &mut self.cache {
@@ -503,7 +524,7 @@ impl<'r> Views<'r> {
                 };
                 let savers = writes.iter().filter(refreshes).map(|w| w.node).collect::<BTreeSet<_>>().len();
                 let readers = reads.iter().filter(|r| r.2.as_ref().is_some_and(|q| q == &k || k.reaches(q, false).is_some())).map(|r| r.0).collect::<BTreeSet<_>>().len();
-                out.push(Row { kind: "query", name: k.to_string(), node: None, savers, readers, inside: false });
+                out.push(Row { kind: "query", name: k.to_string(), node: None, savers, readers, inside: false, kept: None });
             }
         }
         out

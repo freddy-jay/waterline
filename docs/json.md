@@ -375,6 +375,8 @@ With `--compact` the rows have no `chain`.
 - `device_checks[]`: what of the change only a phone or tablet shows: `feature` (`gestures`, `camera`, `iOS only`),
   `package` (`null` for code of one platform) and `used_by` (the changed declarations that use it, themselves or through a
   function that wraps it)
+- `old_copies[]`: changed stores that `persist` keeps on the device, where a copy of an older version stays: `id` and
+  `on_device` (as in [`--data`](#data-waterline---data-name))
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan
@@ -545,7 +547,11 @@ not in the locale file), `declaration`, `file`, `line`
 ## Data: `waterline --data [NAME]`
 
 Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `store`, `context`, `query` or
-`device`), `name`, `id` (null for a query key and a key on the device), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it).
+`device`), `name`, `id` (null for a query key and a key on the device), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it), `on_device`.
+
+`on_device` is `null`, or for a store that `persist` keeps on the device: `names[]` (as the list prints them, `'cart'`; empty when
+not known), `storages[]` (`AsyncStorage`, or what the code calls a storage of its own), `version` (`0` when none is
+written, `null` when not known) and `migrate` (whether there is one, `null` when not known).
 
 With a name: `data[]`, one for each kind that has it:
 
@@ -558,6 +564,7 @@ With a name: `data[]`, one for each kind that has it:
   (`job nightly`), `screens[]` (URLs that draw it), `layouts` (how many shared layouts draw it)
 - `read_by[]`: `id`, `line`, `keys[]`, `live` (it draws again when the data changes), `screens[]` (URLs), `later[]` (those
   of `screens` that use it only on an event), `layouts`, `entries[]` (entry points that run it)
+- `on_device`: as in the list
 - `unread[]`: declarations with a query whose key could not be read, which may read it too
 
 ## Journeys: `waterline --journeys [FILE]`
