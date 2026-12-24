@@ -25,6 +25,7 @@ use oxc_ast::ast::*;
 use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
+use rustc_hash::{FxHashMap, FxHashSet};
 use waterline_core::{INIT, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, mask_of_name};
 
 use crate::report::Report;
@@ -45,6 +46,9 @@ pub struct Split {
     /// Items drawn when it does not.
     pub no: Vec<(usize, u32)>,
 }
+
+/// For each declaration a screen draws, the ones that lead to it.
+type Users = FxHashMap<u32, Vec<u32>>;
 
 /// A branch a reference sits in: (test text, the side, the test's line).
 type Arm = (String, bool, u32);
@@ -75,6 +79,10 @@ pub struct Seen<'r> {
     together: Mutex<HashMap<(u32, u32, u32, u8), bool>>,
     /// The build flags a test reads through constants, by its declaration, text and line.
     flags: Mutex<HashMap<(u32, String, u32), Vec<Flag>>>,
+    /// By declaration and the one it uses, what `named_once` found.
+    named: Mutex<HashMap<(u32, u32), Option<Vec<Use>>>>,
+    /// By screen and platform (its bit), what `drawn_from` found.
+    drawn: Mutex<HashMap<(u32, u8), Arc<Users>>>,
 }
 
 impl<'r> Seen<'r> {
@@ -84,6 +92,8 @@ impl<'r> Seen<'r> {
             refs: Mutex::default(),
             together: Mutex::default(),
             flags: Mutex::default(),
+            named: Mutex::default(),
+            drawn: Mutex::default(),
         }
     }
 }
@@ -269,11 +279,15 @@ impl Report<'_> {
         found
     }
 
-    fn find_together(&self, seen: &Seen, root: u32, a: u32, b: u32, platform: u8) -> bool {
-        // The declarations the screen draws, as in the draws tier: not through a store, a side-effect import, a type,
-        // or an event handler. Kept backwards, to find what leads to each change.
-        let mut users: HashMap<u32, Vec<u32>> = HashMap::new();
-        let mut reached = HashSet::from([root]);
+    /// What the screen at `root` draws on a platform, as in the draws tier: not through a store, a side-effect import, a
+    /// type, or an event handler. Kept backwards, to find what leads to each change. Every pair of changes on a screen
+    /// asks for it.
+    fn drawn_from(&self, seen: &Seen, root: u32, platform: u8) -> Arc<Users> {
+        if let Some(known) = seen.drawn.lock().unwrap().get(&(root, platform)) {
+            return known.clone();
+        }
+        let mut users = Users::default();
+        let mut reached = FxHashSet::from_iter([root]);
         let mut queue = VecDeque::from([root]);
         while let Some(n) = queue.pop_front() {
             if n != root && self.engine.is_hub(n) {
@@ -290,8 +304,15 @@ impl Report<'_> {
                 }
             }
         }
+        let users = Arc::new(users);
+        seen.drawn.lock().unwrap().insert((root, platform), users.clone());
+        users
+    }
+
+    fn find_together(&self, seen: &Seen, root: u32, a: u32, b: u32, platform: u8) -> bool {
+        let users = self.drawn_from(seen, root, platform);
         let leads_to = |target: u32| {
-            let mut set = HashSet::from([target]);
+            let mut set = FxHashSet::from_iter([target]);
             let mut stack = vec![target];
             while let Some(n) = stack.pop() {
                 for &u in users.get(&n).into_iter().flatten() {
@@ -306,7 +327,7 @@ impl Report<'_> {
         if !to_a.contains(&root) || !to_b.contains(&root) {
             return false;
         }
-        let next = |n: u32, set: &HashSet<u32>| -> BTreeSet<u32> {
+        let next = |n: u32, set: &FxHashSet<u32>| -> BTreeSet<u32> {
             self.engine.deps(n).map(|(to, _)| to).filter(|to| set.contains(to) && users[to].contains(&n)).collect()
         };
         // Down from the screen, through the declarations that lead to both.
@@ -317,7 +338,7 @@ impl Report<'_> {
                 return true;
             }
             let (na, nb) = (next(n, &to_a), next(n, &to_b));
-            let arms = |to: u32, set: &HashSet<u32>, target: u32| {
+            let arms = |to: u32, set: &FxHashSet<u32>, target: u32| {
                 let on = |m: u32| if m == target { Vec::new() } else { next(m, set).into_iter().collect() };
                 self.arms_of(seen, n, to, &on).unwrap_or_else(|| vec![Vec::new()])
             };
@@ -344,7 +365,7 @@ impl Report<'_> {
     /// The uses in `site` of `next`. When `next` is a function called there that only returns the elements on the way
     /// to the change, these are the uses of those elements.
     fn uses_of(&self, seen: &Seen, site: u32, next: u32, on: &dyn Fn(u32) -> Vec<u32>, calls: u32) -> Option<Vec<Use>> {
-        let uses = self.named(seen, self.refs_of(seen, site, None).get()?.as_ref()?, site, next)?;
+        let uses = self.named_once(seen, site, next)?;
         if calls == 0 || !uses.iter().any(|u| u.called) {
             return Some(uses);
         }
@@ -367,6 +388,16 @@ impl Report<'_> {
             out.extend(self.named(seen, self.refs_of(seen, site, Some(p)).get()?.as_ref()?, site, next)?);
         }
         Some(out)
+    }
+
+    /// `named`, looked up once: every pair of changes on a screen asks for the same declarations.
+    fn named_once(&self, seen: &Seen, site: u32, next: u32) -> Option<Vec<Use>> {
+        if let Some(known) = seen.named.lock().unwrap().get(&(site, next)) {
+            return known.clone();
+        }
+        let found = self.refs_of(seen, site, None).get()?.as_ref().and_then(|refs| self.named(seen, refs, site, next));
+        seen.named.lock().unwrap().insert((site, next), found.clone());
+        found
     }
 
     /// The uses in `refs` (of `site`) of the names that stand for `next`.

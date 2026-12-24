@@ -6,6 +6,7 @@ mod reach;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
 use waterline_core::{INIT, Impact, LayoutHit, Tier, Timing, WHOLE, label_has};
 use serde_json::{Value, json};
 
@@ -290,7 +291,7 @@ impl Report<'_> {
     /// calls each action is picked instead, first of all.
     fn to_verify(&self, seen: &crate::states::Seen, items: &[Item], actions: &Actions, copy: &Copy, props: &Props) -> Vec<(&'static str, Vec<Pick>)> {
         ["ios", "android", "web"]
-            .into_iter()
+            .into_par_iter()
             .map(|plat| {
                 let goals = self.goals(copy, items, actions, props, plat);
                 let broad: Vec<bool> = goals.iter().map(|g| g.broad).collect();
@@ -598,6 +599,8 @@ impl Report<'_> {
         }
         let mut items: Vec<Item> = groups
             .into_iter()
+            .collect::<Vec<_>>()
+            .into_par_iter()
             .map(|((_, one), nodes)| Item { node: nodes[0], whole_file: one.is_none(), impact: self.engine.impact(&nodes), members: nodes.clone(), draws: Vec::new() })
             .collect();
         // Widest first.
