@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use anyhow::{Result, bail};
+use rayon::prelude::*;
 use waterline_core::{INIT, Timing};
 
 use crate::actions::results::{Results, StoreWrite, tables};
@@ -255,7 +256,21 @@ impl<'r> Views<'r> {
         if let Some(s) = self.screens.get(&n) {
             return s.clone();
         }
-        let hit = self.rep.engine.impact(&[n]);
+        let s = Self::find_screens(self.rep, n);
+        self.screens.insert(n, s.clone());
+        s
+    }
+
+    /// Finds the screens of many declarations at the same time, for `screens` to answer from.
+    fn find_all_screens(&mut self, nodes: impl Iterator<Item = u32>) {
+        let rep = self.rep;
+        let new: BTreeSet<u32> = nodes.filter(|n| !self.screens.contains_key(n)).collect();
+        let found: Vec<_> = new.into_par_iter().map(|n| (n, Self::find_screens(rep, n))).collect();
+        self.screens.extend(found);
+    }
+
+    fn find_screens(rep: &Report, n: u32) -> Screens {
+        let hit = rep.engine.drawn_by(&[n]);
         // A screen that uses it both ways shows it at once.
         let mut by: BTreeMap<u32, bool> = BTreeMap::new();
         for h in &hit.draws {
@@ -263,9 +278,7 @@ impl<'r> Views<'r> {
             by.entry(h.screen).and_modify(|l| *l &= later).or_insert(later);
         }
         let layouts = hit.layouts.iter().filter(|l| l.tier == waterline_core::Tier::Draws).map(|l| l.layout).collect::<BTreeSet<_>>().len();
-        let s = Screens { list: by.keys().copied().collect(), later: by.iter().filter(|b| *b.1).map(|b| *b.0).collect(), layouts };
-        self.screens.insert(n, s.clone());
-        s
+        Screens { list: by.keys().copied().collect(), later: by.iter().filter(|b| *b.1).map(|b| *b.0).collect(), layouts }
     }
 
     /// The entry points that run a declaration.
@@ -482,6 +495,7 @@ impl<'r> Views<'r> {
                 }
             }
         }
+        self.find_all_screens(reads.keys().copied());
         let readers = reads.into_iter().map(|(node, (keys, live))| Reader { node, keys, live, screens: self.screens(node), entries: self.behind(node) }).collect();
         let kept = if let Data::Store(s) = data { self.kept(s) } else { None };
         View { data, savers, readers, unread, kept }
