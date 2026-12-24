@@ -45,7 +45,10 @@ module.exports = ({ say, fetch }) => {
   const mapOf = (url) => {
     if (!maps.has(url)) {
       const entry = { map: undefined };
-      entry.ready = load(url).catch(() => null).then((map) => (entry.map = map));
+      entry.ready = load(url).catch(() => null).then((map) => {
+        entry.map = map;
+        if (!map) say({ kind: 'note', note: 'no_map' });
+      });
       maps.set(url, entry);
     }
     return maps.get(url);

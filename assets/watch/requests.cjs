@@ -24,6 +24,8 @@ module.exports = ({ say, now, hash, test }) => {
       origin: url.origin,
       path: url.pathname,
       query: [...new Set(url.searchParams.keys())],
+      // The tables that PostgREST joins: `select=*,lines(*)`.
+      embeds: [...(url.searchParams.get('select') ?? '').matchAll(/(?:^|[,(:.])\s*(\w+)(?:!\w+)*\(/g)].map((m) => m[1]),
       // Without a key it is never taken for the same as another.
       key: known ? hash(JSON.stringify([method, url.href, String(body ?? ''), HEADERS.map((h) => header(h) ?? '')])) : undefined,
       graphql: typeof body === 'string' && /^\s*\{/.test(body) && /"query"\s*:\s*"\s*(query\b|\{)/.test(body) ? true : undefined,

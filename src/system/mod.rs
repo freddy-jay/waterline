@@ -296,6 +296,11 @@ impl Sql {
     }
 }
 
+/// The database alone, as the migrations leave it.
+pub fn schema(root: &Path, sys: &System) -> Schema {
+    Schema::read(&read_dir_sql(root, &sys.migrations))
+}
+
 /// The entry name of a file: its directory for `index.*`, else its name without extensions.
 pub fn entry_name(file: &str) -> String {
     let mut parts = file.rsplit('/');

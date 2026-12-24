@@ -776,7 +776,8 @@ With sets picked:
 ## Watch: `waterline watch`
 
 - `command[]`, `exit` (its exit code), `ms`, and `processes`: how many sent a request or drew
-- `requests`: `total`, `by_tests` (sent by the tests themselves, not judged), and two lists. Each entry has `method`, `path`
+- `requests`: `total`, `by_tests` (sent by the tests themselves, not judged), `unclear` (sent as POST, taken for
+  saves because nothing tells that they only read), and two lists. Each entry has `method`, `path`
   (`:id` for an id), `query[]` (names only) and `code[]` (`name`, `file`, `line`, the nearest first; empty when no file of
   the repo is known).
   - `again[]`: the same read with nothing saved in between: `times` (not needed), `most` (in one test or process), `together`
@@ -788,6 +789,8 @@ With sets picked:
   `times`, `drew` and `idle` (all times together), `most` (components in one update), `ms`, `why` (`what`: `state` or
   `context`, `fields[]` that changed, `equal`: another object that holds the same), and in `much_for_little` often `along`: the
   component that costs most, with `code`, `times`, `idle` and `new_props[]` (empty: `memo` skips it)
+- `notes[]`: what keeps the report from naming code: `release` (React ran in its build for release) and `no_map` (a page's
+  script has no source map)
 
 ## Errors
 

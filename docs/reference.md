@@ -1741,7 +1741,10 @@ One request for each item of a list
 How many requests and redraws there are hardly differs between machines. The times are those of this run: they say something
 only with a real server behind it.
 
-Some servers read with POST. Name those paths, or they count as saves:
+Some servers read with POST. For the database functions of a Supabase project (`/rpc/NAME`) the
+[migrations](#reading-the-database) tell which ones only read, and which tables a save changes: a read is needed again only
+after a save to a table it reads, triggers and policies included. Name other paths that only read, or they count as saves,
+which can hide repeats. The report says how many it could not tell.
 
 ```toml
 [watch]
@@ -1795,7 +1798,7 @@ Every page the tests open is watched too, also in a script that uses Playwright 
 
 Files and lines come from the source map that the server has beside the bundle: build with source maps (`--sourcemap` in
 esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
-components need React's development build. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
+components need React's development build. The report says so when either is missing. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
 
 ## Compare two builds
 

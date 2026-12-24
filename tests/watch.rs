@@ -71,3 +71,13 @@ fn needless_redraws_are_listed_with_their_cause() {
     }));
     assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
 }
+
+#[test]
+fn the_migrations_tell_which_functions_only_read() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+    c.args(["watch", "--json", "--repo"]).arg(fixture("watch")).args(["--", "node", "database.js"]).current_dir(fixture("watch"));
+    let out = c.output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(rows(&v, "again", &["times"]), [("POST /rest/v1/rpc/order_total: call < ".to_string(), vec![json!(1)])]);
+    assert_eq!((&v["requests"]["total"], &v["requests"]["unclear"], &v["notes"]), (&json!(7), &json!(1), &json!([])));
+}
