@@ -45,7 +45,10 @@ pub const DEPTH: u32 = 3;
 const WIDE: usize = 3;
 const FIRST: usize = 3;
 /// A result that more screens draw than this, with none named in the config, points at no single one to open first.
-const FEW: usize = 3;
+const FEW: usize = 5;
+/// How many calls away the write may be for its screen to come first with none named in the config. What lies further is
+/// mostly a log or a message that all code writes, or a helper such as one for dates.
+const CLOSE: u32 = 1;
 const FIRST_COMPACT: usize = 10;
 
 /// Where a change writes to. Its keys: of the store's state, of the cached queries, or the names of the tables.
@@ -111,18 +114,19 @@ pub struct Shown {
 
 impl Found {
     /// The screen to open first to see the result, when it is clear which, and the place it shows: a main screen from the
-    /// config, or the best one when few screens draw what is written. None when a picked screen shows it as well.
-    pub fn lead(&self) -> Option<(u32, &Shown)> {
+    /// config, or the best one when few screens draw what is written close by. None when a picked screen shows it as well.
+    pub fn lead(&self, rep: &Report) -> Option<(u32, &Shown)> {
         if let Some(s) = self.list.first().filter(|s| s.main) {
             return self.near_pick.is_none_or(|(calls, main)| !main && s.calls <= calls).then(|| (s.screens[0].0, s));
         }
         // Many screens read a table, for many reasons.
         let near = || self.list.iter().filter(|s| s.nearest && s.place != Place::Tables);
-        let drawn: BTreeSet<u32> = near().flat_map(|s| s.screens.iter().take(s.drawing)).map(|x| x.0).collect();
+        // One URL in several tabs is one screen to look at.
+        let drawn: BTreeSet<&str> = near().flat_map(|s| s.screens.iter().take(s.drawing)).map(|x| rep.built.graph.screens[x.0 as usize].url.as_str()).collect();
         if self.on_pick || drawn.len() > FEW {
             return None;
         }
-        near().find(|s| s.drawing > 0).map(|s| (s.screens[0].0, s))
+        near().find(|s| s.drawing > 0 && s.calls <= CLOSE).map(|s| (s.screens[0].0, s))
     }
 }
 
