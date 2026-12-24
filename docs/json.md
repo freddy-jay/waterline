@@ -372,6 +372,8 @@ With `--compact` the rows have no `chain`.
     - `together[]`: lines of the steps that run at the same time
     - `after_failure`: it runs only when another step failed; `undone_by[]`: lines of such steps that save to the same place
       as one in `stays[]`
+  - `downloads[]`: loops that load page after page and keep nothing until the last one: `function` (the one inside the
+    declaration that it is in, else `null`), `line` (of the loop), `kept_at` (the line that first uses the pages)
   - `tests[]`: `file`, `reach` (`direct`, `integration`, `mocked`: the test replaces the declaration), `via` (for
     `integration`: the first declaration the test itself uses), `mock` (for `mocked`: what it replaces), `needs[]` (as
     in [`--tests`](#tests---tests)) and `needs_more`, `cases[]` (`title`, `line`, `skipped`) and `cases_more`. `cases`

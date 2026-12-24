@@ -963,6 +963,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
   With a diff, paths that no changed line is in are only counted.
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
+- **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
   as `with`, or as `changed only` when the table itself did not change. Its SQL tests are under **tested by**.
@@ -1090,6 +1091,26 @@ the next sync may repair it.
 
 **Safe to run twice?**, under **Before you rely on the tests**, names the declarations that save over the network, also with a
 single save. Such a save can succeed while its answer is lost, and the app then tries again.
+
+### A download that starts over
+
+A loop that loads page after page, and keeps nothing until the last one, starts again from the first page when it breaks
+off:
+
+```text
+  Loads page by page
+    :9  nothing is kept until :17, so a failure on a later page starts again from the first
+```
+
+The one to test is a failure on the second page or a later one, and then another try. On a slow connection, a long
+download may never reach its end. Waterline does not know how many pages there are: for two short ones it does not matter.
+
+- It is said when the place (`from`, `page`, `cursor`) starts from a constant, the loop moves it on, and the pages go into
+  a list, `Map` or object of the same function. `:17` is the first line that uses them.
+- Nothing is said when something in the loop gets a page or the place and may keep it (`setOrders(all)`,
+  `await savePage(rows)`, `AsyncStorage.setItem('from', ...)`), or when the function it loads with saves. Nor when a failure ends the
+  loop as the last page does (`if (error || !data.length) break`), or when a `catch` or `finally` uses the pages.
+- Not seen: a function that calls itself for the next page.
 
 ### A database function that saves nothing
 

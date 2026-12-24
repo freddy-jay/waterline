@@ -367,6 +367,26 @@ export async function note(text) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Pages that are kept only when all of them are there. One that keeps each page, itself or through a function, is fine.
+#[test]
+fn a_download_that_starts_over() {
+    let dir = app("pages");
+    let load = |name: &str, first: &str, each: &str| format!("export async function {name}() {{\n  const all = [];\n  let from = 0;\n  while (true) {{\n    const {{ data, error }} = await {first}.range(from, from + 999);\n    if (error) throw error;\n    all.push(...data);{each}\n    if (data.length < 1000) break;\n    from += 1000;\n  }}\n  useOrders.setState({{ all }});\n}}\n");
+    let query = "db.from('orders').select('*')";
+    std::fs::write(dir.join("lib/keep.ts"), "import { db } from './db';\nexport const nextOrders = async (from) => {\n  const { data } = await db.from('orders').select('*').range(from, from + 9);\n  await db.from('copies').insert(data);\n  return data;\n};\n").unwrap();
+    let through = "export async function throughHelper() {\n  const all = [];\n  let from = 0;\n  while (from < 100) {\n    const rows = await nextOrders(from);\n    all.push(...rows);\n    from += 10;\n  }\n  return all;\n}\n";
+    std::fs::write(dir.join("lib/load.ts"), format!("import {{ db }} from './db';\nimport {{ nextOrders }} from './keep';\n{}{}{through}", load("loadOrders", query, ""), load("keepOrders", query, " await keep(from);"))).unwrap();
+    let t = text(&dir, "lib/load.ts:loadOrders");
+    assert!(t.contains("  Loads page by page\n    :6  nothing is kept until :13, so a failure on a later page starts again from the first\n"), "{t}");
+    let v = plan(&dir, &["lib/load.ts"]);
+    let of = |i: usize| (v["plan"][i]["id"].as_str().unwrap(), v["plan"][i]["downloads"].clone());
+    assert_eq!(of(0), ("lib/load.ts:loadOrders", json!([{ "function": null, "line": 6, "kept_at": 13 }])));
+    assert_eq!((of(1), of(2)), (("lib/load.ts:keepOrders", json!([])), ("lib/load.ts:throughHelper", json!([]))));
+    let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/json.md")).unwrap();
+    assert!(doc.contains("`downloads[]`") && doc.contains("`kept_at`"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Each handler is a function of its own, and with a diff only the changed one counts.
 #[test]
 fn handlers_of_a_screen() {

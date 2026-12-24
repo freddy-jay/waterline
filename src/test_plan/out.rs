@@ -283,6 +283,7 @@ impl Item {
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
             "paths_unchanged": self.paths.len() - paths.len(),
             "saves": self.saves.json(rep),
+            "downloads": self.saves.downloads_json(),
             "returns_unsaved": super::returns::json(rep, &self.returns),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),

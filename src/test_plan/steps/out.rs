@@ -160,12 +160,24 @@ impl Sequence {
 impl Saves {
     pub fn text(&self, rep: &Report, own: u32, all: bool) {
         let limit = |n: usize| if all { usize::MAX } else { n };
+        for d in self.downloads.iter().take(limit(3)) {
+            let name = d.function.as_ref().map_or(String::new(), |f| format!("  {f}"));
+            println!("  {}{}", rep.b("Loads page by page"), rep.d(&name));
+            println!("    {}  {}", rep.d(&format!(":{}", d.line)), rep.d(&format!("nothing is kept until :{}, so a failure on a later page starts again from the first", d.kept)));
+        }
+        if self.downloads.len() > limit(3) {
+            println!("    {}", rep.d(&format!("+{} more downloads (--all lists them)", self.downloads.len() - 3)));
+        }
         for s in self.sequences.iter().take(limit(3)) {
             s.text(rep, own, limit(8));
         }
         if self.sequences.len() > limit(3) {
             println!("    {}", rep.d(&format!("+{} more functions that save in steps (--all lists them)", self.sequences.len() - 3)));
         }
+    }
+
+    pub fn downloads_json(&self) -> Value {
+        json!(self.downloads.iter().map(|d| json!({ "function": d.function, "line": d.line, "kept_at": d.kept })).collect::<Vec<_>>())
     }
 
     pub fn json(&self, rep: &Report) -> Value {
