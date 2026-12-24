@@ -497,14 +497,21 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         if only || cli.targets.is_empty() {
             let base = if cli.targets.is_empty() {
                 let base = base::or_resolved(&root, cli.diff.as_deref().unwrap_or_default(), cli.config.as_deref(), Ask::Always)?;
-                let since = diff::merge_base(&root, &base);
-                Some((base, since))
+                diff::start(&root, &base).map(|since| Some((base, since)))
             } else {
-                None
+                Ok(None)
             };
-            // An app's repo without a changed `.rs` file pays only for asking git.
-            if only || rust::is_touched(&root, base.as_ref().map_or("HEAD", |b| &b.1))? {
-                rust_part = rust::review(&cfg, &cli.targets, base)?;
+            match base {
+                // An app's repo without a changed `.rs` file pays only for asking git.
+                Ok(base) => {
+                    if only || rust::is_touched(&root, base.as_ref().map_or("HEAD", |b| &b.1))? {
+                        rust_part = rust::review(&cfg, &cli.targets, base)?;
+                    }
+                }
+                Err(e) if only => return Err(e),
+                // The app's review still answers.
+                Err(e) if diff::git(&root, &["ls-files", "--", "*.rs"]).is_ok_and(|t| !t.is_empty()) => eprintln!("waterline: Rust code not reviewed. {e}"),
+                Err(_) => {}
             }
         }
         if let (true, Some(r)) = (only, &rust_part) {
