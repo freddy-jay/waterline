@@ -8,6 +8,7 @@ use globset::GlobSet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::database::{self, Database, Touches};
 use super::stack::{self, Frame};
 use super::{Event, Process, count};
 
@@ -17,6 +18,8 @@ const AGAIN: f64 = 5_000.0;
 const LOOP: usize = 5;
 /// A loop goes on when the next one starts this soon after the last one ended.
 const PAUSE: f64 = 1_000.0;
+/// No save takes longer than this.
+const LONG: f64 = 60_000.0;
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -24,6 +27,8 @@ pub struct Request {
     origin: String,
     path: String,
     query: Vec<String>,
+    #[serde(default)]
+    embeds: Vec<String>,
     key: Option<String>,
     #[serde(default)]
     graphql: bool,
@@ -66,6 +71,8 @@ pub struct Found {
     pub total: usize,
     /// Sent by the tests themselves: these are not judged.
     by_tests: usize,
+    /// Sent as POST and not known to only read, so they count as saves.
+    unclear: usize,
     again: Vec<(Kind, Again)>,
     loops: Vec<(Kind, Loop)>,
 }
@@ -75,10 +82,17 @@ struct Seen<'a> {
     r: &'a Request,
     kind: Kind,
     read: bool,
+    /// None: not known.
+    touches: Option<Touches>,
 }
 
-pub fn find(root: &Path, processes: &[Process], reads: &GlobSet) -> Found {
-    let (mut total, mut by_tests) = (0, 0);
+/// Whether any request asks a database whose functions the migrations tell.
+pub fn asks_database(processes: &[Process]) -> bool {
+    processes.iter().flat_map(|p| &p.events).any(|e| matches!(e, Event::Request(r) if database::is_asked(&r.path)))
+}
+
+pub fn find(root: &Path, processes: &[Process], reads: &GlobSet, mut database: Option<Database>) -> Found {
+    let (mut total, mut by_tests, mut unclear) = (0, 0, 0);
     let (mut again, mut loops) = (BTreeMap::new(), BTreeMap::new());
     for p in processes {
         // Each test starts anew: what an earlier one asked for says nothing.
@@ -90,9 +104,14 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet) -> Found {
                 by_tests += 1;
                 continue;
             };
-            let read = matches!(r.method.as_str(), "GET" | "HEAD" | "OPTIONS") || r.graphql || reads.is_match(&r.path);
+            let touches = database.as_mut().and_then(|d| d.touches(&r.method, &r.path, &r.embeds));
+            let read = matches!(r.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+                || r.graphql
+                || reads.is_match(&r.path)
+                || touches.as_ref().is_some_and(|t| t.saves.is_empty());
+            unclear += usize::from(!read && r.method == "POST" && touches.is_none());
             let kind = Kind { method: r.method.clone(), path: shape(&r.path), query: r.query.clone(), code };
-            scopes.entry(r.test.as_deref()).or_default().push(Seen { r, kind, read });
+            scopes.entry(r.test.as_deref()).or_default().push(Seen { r, kind, read, touches });
         }
         for mut seen in scopes.into_values() {
             seen.sort_by(|a, b| a.r.start.total_cmp(&b.r.start));
@@ -103,24 +122,23 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet) -> Found {
     let (mut again, mut loops): (Vec<_>, Vec<_>) = (again.into_iter().collect(), loops.into_iter().collect());
     again.sort_by_key(|(_, a): &(Kind, Again)| std::cmp::Reverse(a.times));
     loops.sort_by_key(|(_, l): &(Kind, Loop)| std::cmp::Reverse(l.most));
-    Found { total, by_tests, again, loops }
+    Found { total, by_tests, unclear, again, loops }
 }
 
 fn find_again(seen: &[Seen], out: &mut BTreeMap<Kind, Again>) {
     let mut last: HashMap<&str, &Request> = HashMap::new();
     let mut here: HashMap<&Kind, usize> = HashMap::new();
-    // By origin: when the last save that has started was done.
-    let mut saved: HashMap<&str, f64> = HashMap::new();
+    let mut saves: Vec<&Seen> = Vec::new();
     for s in seen {
         if !s.read {
-            let end = saved.entry(&s.r.origin).or_default();
-            *end = end.max(s.r.end);
+            saves.push(s);
             continue;
         }
         let Some(before) = s.r.key.as_deref().and_then(|k| last.insert(k, s.r)) else { continue };
         // A request that failed is sent again for a reason.
         let failed = before.status.is_none_or(|s| s >= 400);
-        if failed || s.r.start - before.end > AGAIN || saved.get(s.r.origin.as_str()).is_some_and(|&end| end > before.start) {
+        let mut since = saves.iter().rev().take_while(|w| w.r.start > before.start - LONG).filter(|w| w.r.end > before.start);
+        if failed || s.r.start - before.end > AGAIN || since.any(|w| explains(w, s)) {
             continue;
         }
         let a = out.entry(s.kind.clone()).or_default();
@@ -131,6 +149,15 @@ fn find_again(seen: &[Seen], out: &mut BTreeMap<Kind, Again>) {
         *n += 1;
         a.most = a.most.max(*n);
     }
+}
+
+/// Whether a read can have another answer after this save: always, unless both are known and share no table.
+fn explains(save: &Seen, read: &Seen) -> bool {
+    save.r.origin == read.r.origin
+        && match (&save.touches, &read.touches) {
+            (Some(s), Some(r)) => !s.saves.is_disjoint(&r.reads),
+            _ => true,
+        }
 }
 
 fn find_loops(seen: &[Seen], out: &mut BTreeMap<Kind, Loop>) {
@@ -207,6 +234,7 @@ impl Found {
         json!({
             "total": self.total,
             "by_tests": self.by_tests,
+            "unclear": self.unclear,
             "again": self.again.iter().map(|(k, a)| with(k, json!({ "times": a.times, "most": a.most, "together": a.together, "ms": a.ms.round() }))).collect::<Vec<_>>(),
             "loops": self.loops.iter().map(|(k, l)| with(k, json!({ "runs": l.runs, "most": l.most, "one_by_one": l.one_by_one, "ms": l.ms.round() }))).collect::<Vec<_>>(),
         })
@@ -244,6 +272,9 @@ impl Found {
         if self.again.is_empty() && self.loops.is_empty() && self.total > 0 {
             println!("No read was repeated without need, and none ran in a loop.");
         }
+        if self.unclear > 0 {
+            println!("\n{} sent as POST and taken for saves, which can hide repeats. If they only read, name their paths in `reads` of [watch].", count(self.unclear, "request"));
+        }
         if self.by_tests > 0 {
             println!("\n{} sent by the tests themselves: not judged.", count(self.by_tests, "request"));
         }
@@ -256,13 +287,13 @@ mod tests {
 
     fn request(method: &str, key: &str, start: f64, status: u16) -> Event {
         Event::Request(Request {
-            method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], key: Some(key.into()),
+            method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], embeds: vec![], key: Some(key.into()),
             graphql: false, test: None, stack: vec![], start, end: start + 10.0, status: Some(status),
         })
     }
 
     fn found(events: Vec<Event>) -> Found {
-        find(Path::new("/"), &[Process { events }], &GlobSet::empty())
+        find(Path::new("/"), &[Process { events }], &GlobSet::empty(), None)
     }
 
     #[test]

@@ -100,7 +100,8 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
                     None => continue,
                 },
             };
-            if t.name.is_empty() && place.is_none() {
+            // A bundle for release has no names worth telling: `t`, `Re`.
+            if t.name.len() <= 2 && place.is_none() {
                 continue;
             }
             let d = by[usize::from(t.changed)].entry((t.name.clone(), place)).or_default();

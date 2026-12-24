@@ -157,6 +157,11 @@ module.exports = ({ say, now, test }, target = globalThis) => {
     onCommitFiberUnmount: nothing,
     onPostCommitFiberRoot: nothing,
   });
+  const { inject } = hook;
+  hook.inject = function (renderer) {
+    if (renderer?.bundleType === 0) say({ kind: 'note', note: 'release' });
+    return inject.call(this, renderer);
+  };
   const before = hook.onCommitFiberRoot;
   hook.onCommitFiberRoot = function (id, root, ...rest) {
     try {
