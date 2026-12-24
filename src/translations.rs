@@ -663,7 +663,7 @@ fn dictionaries(rep: &Report, rules: &Rules, touched: &Touched) -> Vec<(String, 
 
 fn read_flat(rep: &Report, files: BTreeSet<&str>) -> Vec<(String, Value)> {
     files
-        .into_iter()
+        .into_par_iter()
         .filter_map(|f| {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(rep.cfg.root.join(f)).ok()?).ok()?;
             let flat = leaves(&v).into_iter().map(|(k, v)| (k, v.clone())).collect::<serde_json::Map<_, _>>();

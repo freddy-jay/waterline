@@ -5,6 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use rayon::prelude::*;
+
 use crate::config::Config;
 use crate::diff::Touched;
 use crate::parse::{Module, parse};
@@ -23,6 +25,8 @@ pub struct Files<'r> {
     /// The deleted files and their text.
     pub deleted: HashMap<String, String>,
     hunks: HashMap<String, Vec<Hunk>>,
+    /// The files read that are the same on both sides.
+    same: RefCell<HashMap<String, Option<Rc<Module>>>>,
 }
 
 impl<'r> Files<'r> {
@@ -32,7 +36,7 @@ impl<'r> Files<'r> {
         let was_there = |f: &&String| !renamed.contains_key(*f) && !matches!(touched.get(*f), Some(None));
         let was = now.iter().filter(was_there).chain(renamed.values()).chain(deleted.keys()).cloned().collect();
         let now_at = renamed.iter().map(|(new, old)| (old.clone(), new.clone())).collect();
-        Files { cfg: rep.cfg, now, was, renamed, now_at, deleted, hunks: crate::props::hunks(diff) }
+        Files { cfg: rep.cfg, now, was, renamed, now_at, deleted, hunks: crate::props::hunks(diff), same: RefCell::default() }
     }
 
     fn disk(&self, file: &str) -> Option<String> {
@@ -40,11 +44,11 @@ impl<'r> Files<'r> {
     }
 
     pub fn now(&self) -> Tree<'_> {
-        Tree::new(self.cfg, &self.now, |f| self.disk(f))
+        Tree::new(self, &self.now, |f| self.disk(f))
     }
 
     pub fn was(&self) -> Tree<'_> {
-        Tree::new(self.cfg, &self.was, |f| {
+        Tree::new(self, &self.was, |f| {
             if let Some(t) = self.deleted.get(f) {
                 return Some(t.clone());
             }
@@ -52,6 +56,11 @@ impl<'r> Files<'r> {
             let text = self.disk(new)?;
             self.hunks.get(new).map_or(Some(text.clone()), |h| crate::props::undo(&text, h))
         })
+    }
+
+    /// The diff leaves this file as it was.
+    fn is_same(&self, file: &str) -> bool {
+        !self.hunks.contains_key(file) && !self.renamed.contains_key(file) && !self.now_at.contains_key(file) && !self.deleted.contains_key(file)
     }
 
     /// The path a file of the current version had before.
@@ -72,6 +81,7 @@ type Text<'t> = Box<dyn Fn(&str) -> Option<String> + 't>;
 
 /// A version of the code: which files it has, and their text.
 pub struct Tree<'t> {
+    of: &'t Files<'t>,
     pub files: &'t HashSet<String>,
     pub resolver: Resolver<'t>,
     text: Text<'t>,
@@ -88,21 +98,42 @@ struct Stars {
     open: Vec<String>,
 }
 
+/// None when the file does not parse.
+fn module_of(file: &str, text: &str) -> Option<Module> {
+    Some(parse(Path::new(file), text, false)).filter(|m| m.parse_error.is_none())
+}
+
 impl<'t> Tree<'t> {
-    fn new(cfg: &'t Config, files: &'t HashSet<String>, text: impl Fn(&str) -> Option<String> + 't) -> Self {
-        Tree { files, resolver: Resolver::new(cfg, files), text: Box::new(text), read: RefCell::default(), starred: RefCell::default() }
+    fn new(of: &'t Files<'t>, files: &'t HashSet<String>, text: impl Fn(&str) -> Option<String> + 't) -> Self {
+        Tree { of, files, resolver: Resolver::new(of.cfg, files), text: Box::new(text), read: RefCell::default(), starred: RefCell::default() }
     }
 
     pub fn text(&self, file: &str) -> Option<String> {
         (self.text)(file)
     }
 
+    /// Reads these files at the same time, for `module` to answer from.
+    pub fn read_ahead<'f>(&self, files: impl Iterator<Item = &'f str>) {
+        let known = |f: &str| self.of.same.borrow().contains_key(f) || self.read.borrow().contains_key(f);
+        let texts: Vec<(&str, Option<String>)> = files.filter(|f| !known(f)).map(|f| (f, self.text(f))).collect();
+        let read: Vec<(&str, Option<Module>)> = texts.into_par_iter().map(|(f, t)| (f, t.and_then(|t| module_of(f, &t)))).collect();
+        for (f, m) in read {
+            self.kept(f).borrow_mut().insert(f.to_string(), m.map(Rc::new));
+        }
+    }
+
+    /// Where the module of a file is kept: both versions share the files that are the same.
+    fn kept(&self, file: &str) -> &RefCell<HashMap<String, Option<Rc<Module>>>> {
+        if self.of.is_same(file) { &self.of.same } else { &self.read }
+    }
+
     pub fn module(&self, file: &str) -> Option<Rc<Module>> {
-        if let Some(m) = self.read.borrow().get(file) {
+        let known = self.kept(file);
+        if let Some(m) = known.borrow().get(file) {
             return m.clone();
         }
-        let m = (self.text)(file).map(|t| parse(Path::new(file), &t, false)).filter(|m| m.parse_error.is_none()).map(Rc::new);
-        self.read.borrow_mut().insert(file.to_string(), m.clone());
+        let m = self.text(file).and_then(|t| module_of(file, &t)).map(Rc::new);
+        known.borrow_mut().insert(file.to_string(), m.clone());
         m
     }
 

@@ -14,6 +14,8 @@ pub use edit::{Hunk, declared, parse as hunks, undo};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use rayon::prelude::*;
+
 use waterline_core::{Timing, label_has};
 
 use crate::report::Report;
@@ -245,12 +247,12 @@ pub fn find(rep: &Report, starts: &[u32], base: &str) -> Props {
         return Props::default();
     }
     let Ok(hunks) = edit::hunks(&rep.cfg.root, base, files.keys().copied()) else { return Props::default() };
-    let mut edits: Vec<(u32, Vec<Edit>)> = Vec::new();
-    for (file, nodes) in &files {
-        let (Some(hunks), Ok(text)) = (hunks.get(*file), std::fs::read_to_string(rep.cfg.root.join(file))) else { continue };
+    let read = |(file, nodes): (&&str, &Vec<u32>)| -> Vec<(u32, Vec<Edit>)> {
+        let (Some(hunks), Ok(text)) = (hunks.get(*file), std::fs::read_to_string(rep.cfg.root.join(file))) else { return Vec::new() };
         let names: Vec<&str> = nodes.iter().map(|&n| g.node_name[n as usize].as_str()).collect();
-        edits.extend(nodes.iter().copied().zip(edit::read(file, &text, hunks, &names)));
-    }
+        nodes.iter().copied().zip(edit::read(file, &text, hunks, &names)).collect()
+    };
+    let mut edits: Vec<(u32, Vec<Edit>)> = files.par_iter().flat_map_iter(read).collect();
     edits.retain(|(_, e)| e.iter().any(|e| !e.must.is_empty() || !e.more.is_empty()));
     if edits.is_empty() {
         return Props::default();
