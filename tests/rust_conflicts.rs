@@ -52,7 +52,7 @@ impl Drop for Trees {
 
 fn plan(fx: &str, a: &str, b: &str) -> Value {
     let (a, b) = (format!("a={a}"), format!("b={b}"));
-    run(fx, &["--conflicts", "--set", &a, "--set", &b])
+    run(fx, &["--conflicts", "--diff", "HEAD", "--set", &a, "--set", &b])
 }
 
 /// `set > on: declaration [note]` per finding.
