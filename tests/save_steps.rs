@@ -97,7 +97,7 @@ fn what_stays_when_a_later_step_fails() {
 ";
     assert!(t.contains(want), "{t}");
     let t = text(&dir, "lib/stock.ts:takeStock");
-    assert!(t.contains("  Saves once per item\n    :6  update stock   if this fails, what was saved for earlier items stays\n"), "{t}");
+    assert!(t.contains("  Saves once per item\n    :6  update stock   if this fails, what was saved for earlier items stays, and the later items are still sent, as nothing checks its result\n"), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -113,15 +113,30 @@ fn one_save_or_one_of_two_leaves_nothing_behind() {
         of("payOrder"),
         json!([{ "function": "payOrder", "line": 3, "steps": [
             { "line": 4, "through": null, "saves": [{ "what": "update orders", "target": "orders", "file": "lib/orders.ts", "line": 4, "sure": true }],
-              "stays": [], "looped": false, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
+              "stays": [], "looped": false, "goes_on": null, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
             { "line": 6, "through": null, "saves": [{ "what": "update order_lines", "target": "order_lines", "file": "lib/orders.ts", "line": 6, "sure": true }],
-              "stays": [{ "line": 4, "sure": true }], "looped": false, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
+              "stays": [{ "line": 4, "sure": true }], "looped": false, "goes_on": null, "together": [], "transaction": false, "after_failure": false, "undone_by": [] },
         ] }])
     );
     let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/json.md")).unwrap();
-    for key in ["run_twice", "function", "steps", "through", "stays", "looped", "together", "transaction", "after_failure", "undone_by", "target"] {
+    for key in ["run_twice", "function", "steps", "through", "stays", "looped", "goes_on", "together", "transaction", "after_failure", "undone_by", "target"] {
         assert!(doc.contains(&format!("`{key}`")) || doc.contains(&format!("`{key}[]`")), "{key} is not in docs/json.md");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A loop that goes on after a failure sends the later items without the first one. One that throws does not.
+#[test]
+fn a_loop_that_goes_on_after_a_failure() {
+    let dir = app("goes-on");
+    let send = |name: &str, on: &str| format!("export async function {name}(moves) {{\n  for (const m of moves) {{\n    const {{ error }} = await db.rpc('move_stock', m);\n    if (error) {on};\n    done(m);\n  }}\n}}\n");
+    std::fs::write(dir.join("lib/moves.ts"), format!("import {{ db }} from './db';\n{}{}", send("sendMoves", "continue"), send("sendMovesInOrder", "throw error"))).unwrap();
+    let t = text(&dir, "lib/moves.ts");
+    assert!(t.contains("    :4  call move_stock, which may save   if this fails, what was saved for earlier items stays, and the later items are still sent (:5)\n"), "{t}");
+    assert!(t.contains("    :11  call move_stock, which may save   if this fails, what was saved for earlier items stays\n"), "{t}");
+    let v = plan(&dir, &["lib/moves.ts"]);
+    let of = |i: usize| v["plan"][i]["saves"][0]["steps"][0]["goes_on"].clone();
+    assert_eq!((of(0), of(1)), (json!({ "line": 5, "unchecked": false }), Value::Null));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
