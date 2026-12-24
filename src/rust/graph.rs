@@ -1,12 +1,12 @@
 //! The declarations of every Rust file and what each uses. Each file is parsed once: one thread keeps its syntax while
 //! all share the declarations, which the walk of the bodies needs from every other file.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, mpsc};
 
 use anyhow::{Result, anyhow, bail};
 
-use super::body::{self, Out, Sure, Unsure, Use};
+use super::body::{self, Arm, Given, Io, Out, Sure, Text, Unsure, Use};
 use super::cfg::Cfg;
 use super::names::Names;
 use super::read::{self, What};
@@ -21,6 +21,13 @@ pub struct Graph {
     /// By declaration: the uses of it, as indexes.
     users: Vec<Vec<u32>>,
     pub unsure: Vec<Unsure>,
+    /// The files and tables that code saves and reads, and what each call gives, for `data`.
+    pub io: Vec<Io>,
+    pub given: Vec<Given>,
+    /// The uses of each function that runs one command or another.
+    pub arms: Vec<Arm>,
+    /// The text that a function gives back.
+    pub texts: HashMap<u32, Text>,
     /// Files that did not parse: (file, why).
     pub errors: Vec<(String, String)>,
     pub ms: u128,
@@ -123,7 +130,12 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     })?;
     let mut uses = Vec::new();
     let mut unsure = Vec::new();
+    let (mut io, mut given, mut arms, mut texts) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new());
     for o in outs {
+        io.extend(o.io);
+        given.extend(o.given);
+        arms.extend(o.arms);
+        texts.extend(o.texts);
         uses.extend(o.uses);
         unsure.extend(o.unsure);
     }
@@ -145,7 +157,7 @@ pub fn build(cfg: &Config) -> Result<Option<Graph>> {
     for (i, u) in uses.iter().enumerate() {
         users[u.to as usize].push(i as u32);
     }
-    Ok(Some(Graph { ws, names, uses, users, unsure, errors, ms: t0.elapsed().as_millis() }))
+    Ok(Some(Graph { ws, names, uses, users, unsure, io, given, arms, texts, errors, ms: t0.elapsed().as_millis() }))
 }
 
 impl Graph {

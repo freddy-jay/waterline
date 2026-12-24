@@ -1,6 +1,10 @@
 //! Walks what a declaration runs and notes what it uses, with the types of its values as far as the source tells them.
 
-use std::collections::HashMap;
+mod flow;
+mod gates;
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
@@ -12,6 +16,9 @@ use super::names::{Found, Miss, Names, Params, Ty};
 use super::outside;
 use super::read::{Body, What, member, paths_in};
 use super::types::{Written, ident, line, names, params};
+pub use flow::{Given, Io, Piece, Text, Thing, param};
+use flow::{Val, at};
+pub use gates::Arm;
 
 /// How sure a use is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,6 +60,11 @@ pub struct Unsure {
 pub struct Out {
     pub uses: Vec<Use>,
     pub unsure: Vec<Unsure>,
+    pub io: Vec<Io>,
+    pub given: Vec<Given>,
+    pub arms: Vec<Arm>,
+    /// What the last line of a function gives back, when it is a text the source tells something of.
+    pub texts: Vec<(u32, Text)>,
 }
 
 pub struct Walker<'n> {
@@ -62,16 +74,31 @@ pub struct Walker<'n> {
     /// The module the code is read in, and its package.
     m: usize,
     params: Params,
-    locals: Vec<HashMap<String, Ty>>,
+    locals: Vec<HashMap<String, (Ty, Val)>>,
     cfg: Cfg,
     /// What the function gives back, for `?`.
     gives: Ty,
+    /// Everything used since the statement began, with what the variables it reads were made from.
+    seen: Vec<u32>,
+    /// What decides whether this part runs.
+    around: Vec<u32>,
+    /// What the next names bound hold.
+    giving: Val,
+    /// Variables that can change.
+    changing: HashSet<String>,
+    /// In a function inside a function, whose parameters are not those of the declaration.
+    nested: bool,
+    /// The commands or routes this part runs under, and every use with them.
+    under_gate: Rc<Vec<String>>,
+    touched: Vec<(u32, Rc<Vec<String>>)>,
+    /// It reads the words of the command line itself, so a text compared with one is a command.
+    words: bool,
 }
 
 /// Walks one declaration in one module.
 pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
     let d = n.decl(nd);
-    let mut w = Walker { n, out, nd, m, params: n.scope(nd, m), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown };
+    let mut w = Walker { n, out, nd, m, params: n.scope(nd, m), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false };
     for (p, at) in &d.mentions {
         w.path(p, *at);
     }
@@ -102,11 +129,14 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
         Some(Body::Tokens(t)) => w.tokens(t.clone(), d.what == Some(What::Macro)),
         None => {}
     }
+    w.arms();
 }
 
 impl Walker<'_> {
     fn add(&mut self, to: u32, line: u32, sure: Sure) {
         if to != self.nd {
+            self.seen.push(to);
+            self.touched.push((to, self.under_gate.clone()));
             self.out.uses.push(Use { from: self.nd, to, line, sure, cfg: self.cfg.clone() });
         }
     }
@@ -186,11 +216,19 @@ impl Walker<'_> {
     }
 
     fn bind(&mut self, name: String, t: Ty) {
-        self.locals.last_mut().unwrap().insert(name, t);
+        let v = self.giving.clone();
+        self.locals.last_mut().unwrap().insert(name, (t, v));
+    }
+
+    /// Binds the names of a pattern to the parts of a value that holds `v`.
+    fn give(&mut self, p: &Pat, t: Ty, v: Val) {
+        let had = std::mem::replace(&mut self.giving, v);
+        self.pat(p, t);
+        self.giving = had;
     }
 
     fn local(&self, name: &str) -> Option<&Ty> {
-        self.locals.iter().rev().find_map(|s| s.get(name))
+        self.locals.iter().rev().find_map(|s| s.get(name)).map(|(t, _)| t)
     }
 
     fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -213,16 +251,33 @@ impl Walker<'_> {
     }
 
     fn function(&mut self, sig: &Signature, block: Option<&Block>) {
-        for a in &sig.inputs {
+        for (i, a) in sig.inputs.iter().enumerate() {
+            let v = self.a_param(i, &match a {
+                FnArg::Typed(p) => match &*p.pat {
+                    Pat::Ident(i) => ident(&i.ident),
+                    _ => "value".into(),
+                },
+                FnArg::Receiver(_) => "self".into(),
+            });
             match a {
                 FnArg::Receiver(r) => {
                     let t = self.params.get("Self").cloned().unwrap_or_default();
+                    self.giving = v;
                     self.bind("self".into(), t);
-                    let _ = r;
+                    self.giving = Val::default();
+                    if r.mutability.is_some() {
+                        self.changing.insert("self".into());
+                    }
                 }
                 FnArg::Typed(p) => {
                     let t = self.ty(&Written::of(&p.ty), line(p.span()));
-                    self.pat(&p.pat, t);
+                    if let Pat::Ident(i) = &*p.pat {
+                        self.words |= matches!(ident(&i.ident).as_str(), "args" | "argv");
+                        if matches!(&*p.ty, syn::Type::Reference(r) if r.mutability.is_some()) {
+                            self.changing.insert(ident(&i.ident));
+                        }
+                    }
+                    self.give(&p.pat, t, v);
                 }
             }
         }
@@ -247,13 +302,16 @@ impl Walker<'_> {
                 }
             }
             let mut last = Ty::Tuple(Vec::new());
-            for s in &b.stmts {
+            for (i, s) in b.stmts.iter().enumerate() {
+                let start = w.seen.len();
                 last = match s {
                     Stmt::Local(l) => {
                         w.under(&l.attrs, |w| {
+                            let mut v = Val::default();
                             let t = match &l.init {
                                 Some(i) => {
                                     let t = w.expr(&i.expr);
+                                    v = Val { made: w.kept(start), text: Some(w.text(&i.expr)), flag: w.flags(&i.expr) };
                                     if let Some((_, e)) = &i.diverge {
                                         w.expr(e);
                                     }
@@ -261,12 +319,16 @@ impl Walker<'_> {
                                 }
                                 None => Ty::Unknown,
                             };
-                            w.pat(&l.pat, t);
+                            w.give(&l.pat, t, v);
                         });
                         Ty::Tuple(Vec::new())
                     }
                     Stmt::Expr(e, semi) => {
                         let t = w.expr(e);
+                        // The body of the function itself, not a block inside it.
+                        if semi.is_none() && i + 1 == b.stmts.len() && w.locals.len() == 2 && !w.nested {
+                            w.tail(e);
+                        }
                         if semi.is_some() { Ty::Tuple(Vec::new()) } else { t }
                     }
                     Stmt::Macro(m) => w.under(&m.attrs, |w| w.mac(&m.mac)),
@@ -275,6 +337,9 @@ impl Walker<'_> {
                         Ty::Tuple(Vec::new())
                     }
                 };
+                if i + 1 < b.stmts.len() || matches!(s, Stmt::Expr(_, Some(_))) {
+                    w.seen.truncate(start);
+                }
             }
             last
         })
@@ -377,7 +442,9 @@ impl Walker<'_> {
         let w = Written::returned(&sig.output);
         let gives = self.ty(&w, line(sig.span()));
         let gives = std::mem::replace(&mut self.gives, gives);
+        let nested = std::mem::replace(&mut self.nested, true);
         self.function(sig, block);
+        self.nested = nested;
         self.gives = gives;
         self.params = around;
     }
@@ -391,6 +458,9 @@ impl Walker<'_> {
                 if i.subpat.is_none() && name.starts_with(char::is_uppercase) {
                     self.path(&[name], line(i.span()));
                     return;
+                }
+                if i.mutability.is_some() {
+                    self.changing.insert(name.clone());
                 }
                 if let Some((_, p)) = &i.subpat {
                     self.pat(p, t.clone());
@@ -409,6 +479,7 @@ impl Walker<'_> {
             }
             Pat::Or(o) => o.cases.iter().for_each(|c| self.pat(c, t.clone())),
             Pat::Tuple(v) => {
+                (self.giving.text, self.giving.flag) = (None, Vec::new());
                 let parts = if let Ty::Tuple(v) = t { v } else { Vec::new() };
                 // `(first, .., last)`: what comes after `..` counts from the end.
                 let rest = v.elems.iter().position(|e| matches!(e, Pat::Rest(_)));
@@ -422,6 +493,7 @@ impl Walker<'_> {
                 }
             }
             Pat::Slice(v) => {
+                (self.giving.text, self.giving.flag) = (None, Vec::new());
                 let one = outside::item(&t);
                 for e in &v.elems {
                     match e {
@@ -447,7 +519,13 @@ impl Walker<'_> {
             }
             Pat::Struct(s) => {
                 let of = self.shape(&s.path, &t);
+                self.giving.text = None;
                 for f in &s.fields {
+                    // `Cli { json, .. }`, `Cmd::Import { dry_run }`.
+                    if let Shape::Repo(Ty::Decl(n, _), prefix) = &of {
+                        let name = format!("{prefix}{}", member(&f.member));
+                        self.giving.flag = self.n.decl(*n).typed.iter().filter(|(f, t)| *f == name && !t.is_empty()).map(|(_, t)| t.clone()).collect();
+                    }
                     let t = match &of {
                         Shape::Repo(t, prefix) => self.n.field(t, &format!("{prefix}{}", member(&f.member))).map(|(_, t)| t).unwrap_or_default(),
                         _ => Ty::Unknown,
@@ -516,9 +594,11 @@ impl Walker<'_> {
             return self.gives_of(found.first(), &on);
         }
         if let [one] = &path[..]
-            && let Some(t) = self.local(one)
+            && let Some((t, v)) = self.locals.iter().rev().find_map(|s| s.get(one))
         {
-            return t.clone();
+            let (t, v) = (t.clone(), v.made.clone());
+            self.seen.extend(v.iter());
+            return t;
         }
         if let Written::Path(_, args) = Written::path(&p.path) {
             args.iter().for_each(|a| self.written(a, at));
@@ -536,10 +616,11 @@ impl Walker<'_> {
             },
             _ => Ty::Unknown,
         };
-        match found.first() {
+        // A module can share its name with a function, and is no value.
+        match found.iter().find(|f| !matches!(f, Found::Module(_))) {
             None if path.len() == 1 && self.params.contains_key(&path[0]) => self.params[&path[0]].clone(),
-            // `#[derive(Default)]` writes it.
-            None if path.len() > 1 && path.last().is_some_and(|n| n == "default") => Ty::Function(Box::new(on)),
+            // `#[derive(Default)]` and clap's `#[derive(Parser)]` write them.
+            None if path.len() > 1 && path.last().is_some_and(|n| matches!(n.as_str(), "default" | "parse" | "parse_from")) => Ty::Function(Box::new(on)),
             f => self.gives_of(f, &on),
         }
     }
@@ -568,10 +649,10 @@ impl Walker<'_> {
     }
 
     /// A closure's result, with its parameters bound to `takes`.
-    fn closure(&mut self, c: &syn::ExprClosure, takes: &[Ty]) -> Ty {
+    fn closure(&mut self, c: &syn::ExprClosure, takes: &[Ty], made: &Rc<Vec<u32>>) -> Ty {
         self.scoped(|w| {
             for (i, p) in c.inputs.iter().enumerate() {
-                w.pat(p, takes.get(i).cloned().unwrap_or_default());
+                w.give(p, takes.get(i).cloned().unwrap_or_default(), Val { made: made.clone(), ..Val::default() });
             }
             let written = match &c.output {
                 syn::ReturnType::Default => None,
@@ -583,6 +664,8 @@ impl Walker<'_> {
     }
 
     fn method(&mut self, c: &syn::ExprMethodCall) -> Ty {
+        let start = self.seen.len();
+        let mut parts: Vec<(usize, &Expr)> = vec![(start, &*c.receiver)];
         let on = self.expr(&c.receiver);
         let (name, at) = (ident(&c.method), line(c.method.span()));
         if let Some(t) = &c.turbofish {
@@ -595,10 +678,13 @@ impl Walker<'_> {
         let known = self.n.method(&on, &name);
         let takes = if known.is_ok() { Vec::new() } else { outside::closure_takes(&on, &name) };
         let (mut made, mut arg) = (None, None);
-        for (i, a) in c.args.iter().enumerate() {
+        let from = if c.args.iter().any(|a| matches!(a, Expr::Closure(_))) { self.kept(start) } else { Rc::default() };
+        let routed = self.route(c);
+        for (i, a) in c.args.iter().enumerate().filter(|_| !routed) {
+            parts.push((self.seen.len(), a));
             let t = match a {
                 Expr::Closure(c) => {
-                    let t = self.closure(c, &takes);
+                    let t = self.closure(c, &takes, &from);
                     made.get_or_insert(t.clone());
                     t
                 }
@@ -615,6 +701,14 @@ impl Walker<'_> {
                 arg = Some(t);
             }
         }
+        match (name.as_str(), &known) {
+            (_, Ok(_)) => {}
+            ("open", _) => self.open_call(c, start, at),
+            (n, _) if Self::is_ask(n) => self.query(&c.args.iter().collect::<Vec<_>>(), at),
+            _ => {}
+        }
+        let to: Vec<u32> = known.iter().flatten().map(|&(n, _)| n).collect();
+        self.called(&to, start, &parts, true);
         match known {
             Ok(v) => {
                 for &(n, sure) in &v {
@@ -697,11 +791,31 @@ impl Walker<'_> {
 
     fn call(&mut self, c: &syn::ExprCall) -> Ty {
         // The function first: it tells what a closure given to it takes only for the standard ones, which are methods.
+        let start = self.seen.len();
         let f = self.expr(&c.func);
-        let args: Vec<Ty> = c.args.iter().map(|a| match a {
-            Expr::Closure(c) => Ty::Function(Box::new(self.closure(c, &[]))),
-            a => self.expr(a),
+        // The last thing the path names is what runs.
+        let named = matches!(&*c.func, Expr::Path(p) if p.path.get_ident().is_none_or(|i| self.local(&ident(i)).is_none()));
+        let to: Vec<u32> = if named && matches!(f, Ty::Function(_)) { self.seen[start..].last().copied().into_iter().filter(|&n| param(n).is_none() && (n as usize) < self.n.node_file.len()).collect() } else { Vec::new() };
+        let mut parts: Vec<(usize, &Expr)> = Vec::new();
+        let args: Vec<Ty> = c.args.iter().map(|a| {
+            parts.push((self.seen.len(), a));
+            match a {
+                Expr::Closure(c) => Ty::Function(Box::new(self.closure(c, &[], &Rc::default()))),
+                a => self.expr(a),
+            }
         }).collect();
+        if to.is_empty()
+            && let Expr::Path(p) = &*c.func
+            && let Some(Found::Outside(o)) = self.n.path(self.m, &names(&p.path)).first()
+        {
+            let given: Vec<&Expr> = c.args.iter().collect();
+            self.words |= matches!(&o[..], [.., a, b] if a == "env" && (b == "args" || b == "args_os"));
+            self.file_call(o, start, &given, at(c));
+            if o.last().is_some_and(|n| Self::is_ask(n)) {
+                self.query(&given, at(c));
+            }
+        }
+        self.called(&to, start, &parts, false);
         match f {
             Ty::Function(t) => *t,
             _ => {
@@ -745,7 +859,10 @@ impl Walker<'_> {
             Expr::Paren(p) => self.expr(&p.expr),
             Expr::Group(p) => self.expr(&p.expr),
             Expr::Lit(l) => match &l.lit {
-                Lit::Str(_) => Ty::Outside("str".into(), Vec::new()),
+                Lit::Str(s) => {
+                    self.literal(&s.value(), at(l));
+                    Ty::Outside("str".into(), Vec::new())
+                }
                 _ => Ty::Other,
             },
             Expr::Struct(s) => {
@@ -776,24 +893,37 @@ impl Walker<'_> {
                 t => t,
             },
             Expr::If(i) => self.scoped(|w| {
+                let start = w.seen.len();
+                // Before the condition binds its names.
+                let (yes, no) = (w.flags(&i.cond), w.otherwise(&i.cond));
                 w.expr(&i.cond);
-                let t = w.block(&i.then_branch);
-                let other = i.else_branch.as_ref().map(|(_, e)| w.expr(e));
+                let on = w.made(start);
+                let t = w.when(&on, |w| w.gate(yes, |w| w.block(&i.then_branch)));
+                let other = i.else_branch.as_ref().map(|(_, e)| w.when(&on, |w| w.gate(no, |w| w.expr(e))));
                 if known(&t) { t } else { other.unwrap_or_default() }
             }),
             Expr::Let(l) => {
+                let start = self.seen.len();
                 let t = self.expr(&l.expr);
-                self.pat(&l.pat, t);
+                let v = Val { made: self.kept(start), text: Some(self.text(&l.expr)), flag: self.flags(&l.expr) };
+                self.give(&l.pat, t, v);
                 Ty::Other
             }
             Expr::Match(m) => {
+                let start = self.seen.len();
                 let on = self.expr(&m.expr);
+                let v = Val { made: self.kept(start), text: Some(self.text(&m.expr)), flag: self.flags(&m.expr) };
+                let made = self.made(start);
                 let mut out = Ty::Unknown;
                 for a in &m.arms {
+                    let mut command = self.arm(&a.pat);
+                    if !command.is_empty() || gates::sets(&a.pat) {
+                        command = gates::join(&v.flag, command);
+                    }
                     let t = self.under(&a.attrs, |w| {
                         w.scoped(|w| {
-                            w.pat(&a.pat, on.clone());
-                            w.expr(&a.body)
+                            w.give(&a.pat, on.clone(), v.clone());
+                            w.when(&made, |w| w.gate(command, |w| w.expr(&a.body)))
                         })
                     });
                     if !known(&out) {
@@ -803,14 +933,19 @@ impl Walker<'_> {
                 out
             }
             Expr::ForLoop(f) => self.scoped(|w| {
+                let start = w.seen.len();
                 let on = w.expr(&f.expr);
-                w.pat(&f.pat, outside::item(&on));
-                w.block(&f.body);
+                let made = w.kept(start);
+                w.give(&f.pat, outside::item(&on), Val { made, ..Val::default() });
+                let on = w.made(start);
+                w.when(&on, |w| w.block(&f.body));
                 none()
             }),
             Expr::While(l) => self.scoped(|w| {
+                let start = w.seen.len();
                 w.expr(&l.cond);
-                w.block(&l.body);
+                let on = w.made(start);
+                w.when(&on, |w| w.block(&l.body));
                 none()
             }),
             Expr::Loop(l) => {
@@ -818,7 +953,7 @@ impl Walker<'_> {
                 Ty::Unknown
             }
             Expr::Closure(c) => {
-                let t = self.closure(c, &[]);
+                let t = self.closure(c, &[], &Rc::default());
                 Ty::Function(Box::new(t))
             }
             Expr::Try(t) => {
@@ -895,8 +1030,11 @@ impl Walker<'_> {
             }
             Expr::Assign(a) => {
                 self.under(&a.attrs, |w| {
+                    let start = w.seen.len();
                     let t = w.expr(&a.right);
+                    let v = Val { made: w.kept(start), text: Some(w.text(&a.right)), flag: Vec::new() };
                     let had = w.expr(&a.left);
+                    w.assigned(&a.left, &v);
                     // `let x; x = Cart::new();`
                     if let (Expr::Path(p), false) = (&*a.left, known(&had))
                         && let Some(i) = p.path.get_ident()
@@ -908,15 +1046,21 @@ impl Walker<'_> {
                 none()
             }
             Expr::Return(r) => {
+                let start = self.seen.len();
                 if let Some(e) = &r.expr {
                     self.expr(e);
                 }
+                // Nothing that comes after is made from it.
+                self.seen.truncate(start);
                 Ty::Unknown
             }
             Expr::Break(b) => {
+                let start = self.seen.len();
                 if let Some(e) = &b.expr {
                     self.expr(e);
                 }
+                // Nothing that comes after is made from it.
+                self.seen.truncate(start);
                 Ty::Unknown
             }
             Expr::Yield(y) => {
@@ -942,7 +1086,19 @@ impl Walker<'_> {
         let name = path.last().cloned().unwrap_or_default();
         self.path(&path, at);
         if let Ok(args) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+            let start = self.seen.len();
             let v = self.all(&args);
+            for a in args.iter().take(3) {
+                if let Expr::Lit(syn::ExprLit { lit: Lit::Str(s), .. }) = a {
+                    self.format_names(&s.value(), at);
+                }
+            }
+            if matches!(name.as_str(), "include_str" | "include_bytes") {
+                self.include(&args, m.path.span());
+            } else if Self::is_ask(&name) {
+                self.query(&args.iter().collect::<Vec<_>>(), at);
+            }
+            self.called(&[], start, &args.iter().map(|a| (start, a)).collect::<Vec<_>>(), false);
             return match name.as_str() {
                 "vec" => Ty::Outside("Vec".into(), vec![v.into_iter().find(known).unwrap_or_default()]),
                 "format" | "concat" | "stringify" | "include_str" | "env" => Ty::Outside("String".into(), Vec::new()),

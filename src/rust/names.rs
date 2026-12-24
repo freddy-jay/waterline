@@ -17,11 +17,14 @@ pub struct Module {
     pub krate: usize,
     pub within: Vec<String>,
     pub cfg: Cfg,
-    decls: HashMap<String, Vec<u32>>,
+    pub decls: HashMap<String, Vec<u32>>,
     children: HashMap<String, usize>,
     /// Name to path, for `use a::b as name`.
     named: HashMap<String, Vec<Vec<String>>>,
     globs: Vec<Vec<String>>,
+    public: bool,
+    /// `pub use`: the path, and the name it gives (None: everything in it).
+    open: Vec<(Vec<String>, Option<String>)>,
 }
 
 pub struct Crate {
@@ -208,8 +211,9 @@ impl Names {
                 None => globs.push(i.path.clone()),
             }
         }
+        let open_uses = src.imports.iter().filter(|i| i.within == within && i.public).map(|i| (i.path.clone(), i.name.clone())).collect();
         let mods: Vec<_> = src.modules.iter().filter(|m| m.within == within).cloned().collect();
-        self.modules.push(Module { parent, krate, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::new(), named, globs });
+        self.modules.push(Module { parent, krate, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::new(), named, globs, public: false, open: open_uses });
         self.of_file[file].push(me);
         // A file that loads itself would never end.
         if within.is_empty() && !open.insert(file) {
@@ -240,6 +244,7 @@ impl Names {
                 tries.iter().find_map(|(p, owns)| Some((*index.get(&clean(p))?, *owns))).map(|(f, owns)| self.module(index, Some(me), krate, f, Vec::new(), cfg, owns, open))
             };
             if let Some(c) = child {
+                self.modules[c].public = m.public;
                 self.modules[me].children.insert(m.name, c);
             }
         }
@@ -412,12 +417,13 @@ impl Names {
         if let Some(v) = kept {
             return v;
         }
-        if !seen.insert(key.clone()) {
-            return Vec::new();
-        }
         let md = &self.modules[m];
         let mut out: Vec<Found> = md.decls.get(name).into_iter().flatten().map(|&n| Found::Decl(n)).collect();
         out.extend(md.children.get(name).map(|&c| Found::Module(c)));
+        // `pub use review::review`: the first name is the module, not the import that is being read.
+        if !seen.insert(key.clone()) {
+            return out;
+        }
         for p in md.named.get(name).into_iter().flatten() {
             // `use serde::Serialize` inside a module that has its own `serde` child still means the crate when nothing
             // else is found, which `path_seen` handles; a path that starts with its own name must not find itself.
@@ -459,6 +465,43 @@ impl Names {
     /// `macro_rules! name` anywhere in a crate: they are in scope by the order of the text, not by a path.
     pub fn macros(&self, krate: usize, name: &str) -> Option<u32> {
         self.macros.get(name)?.iter().find(|(k, _)| *k == krate).map(|&(_, n)| n)
+    }
+
+    /// What code outside a crate can name: its public declarations in public modules, and what it re-exports.
+    pub fn exported_by(&self, krate: usize) -> FxHashSet<u32> {
+        let (mut out, mut seen) = (FxHashSet::default(), FxHashSet::default());
+        let mut todo = vec![self.crates[krate].root];
+        while let Some(m) = todo.pop() {
+            if !seen.insert(m) {
+                continue;
+            }
+            let md = &self.modules[m];
+            out.extend(md.decls.values().flatten().filter(|&&n| self.decl(n).public));
+            todo.extend(md.children.values().filter(|&&c| self.modules[c].public));
+            for (path, _) in &md.open {
+                for f in self.path(m, path) {
+                    match f {
+                        Found::Decl(n) => {
+                            out.insert(n);
+                        }
+                        Found::Module(m) => todo.push(m),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // The public functions of a type that can be named.
+        for ((t, _), v) in &self.own {
+            if out.contains(t) {
+                out.extend(v.iter().filter(|&&n| self.decl(n).public));
+            }
+        }
+        for (t, v) in &self.members {
+            if out.contains(t) {
+                out.extend(v);
+            }
+        }
+        out
     }
 
     /// The type parameters of a declaration, over those around it.
