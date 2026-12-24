@@ -454,7 +454,7 @@ impl Walker<'_> {
                 {
                     return v.text.unwrap_or_else(|| Text::hole(one));
                 }
-                match self.n.path(self.m, &path).first() {
+                match self.lookup(&path).first() {
                     Some(Found::Decl(n)) if self.n.decl(*n).text.is_some() => Text::lit(self.n.decl(*n).text.clone().unwrap()),
                     _ => Text::hole(name),
                 }
@@ -511,7 +511,7 @@ impl Walker<'_> {
                         _ => Text::hole("var"),
                     },
                     (_, name, _) => {
-                        let f = self.n.path(self.m, &path).iter().find_map(|f| match f {
+                        let f = self.lookup(&path).iter().find_map(|f| match f {
                             Found::Decl(n) => Some(*n),
                             _ => None,
                         });

@@ -67,3 +67,26 @@ fn code_after_an_early_return_is_not_run_by_what_returned() {
     assert!(["a_text", "a_text_then_a_table_without_the_helper"].iter().all(|t| all.iter().any(|n| n == t)), "{all:?}");
     assert!(!all.iter().any(|t| t == "joined_tables"), "{all:?}");
 }
+
+#[test]
+fn a_function_is_found_on_less_plain_ways() {
+    let names = |target: &str| {
+        let v = tests("rust-ways", target);
+        v["run"].as_array().unwrap().iter().flat_map(|r| r["tests"].as_array().unwrap()).map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    // `use crate::prices;` inside a function, and a `use` that starts from it.
+    assert_eq!(names("src/prices.rs:tax::with"), ["tests::local_import"]);
+    assert_eq!(names("src/prices.rs:tax::rounded"), ["tests::local_import"]);
+    // The type is that of what `fold` starts from, or of the branch that names one.
+    assert_eq!(names("src/lib.rs:Bag::add"), ["tests::all_bags"]);
+    assert_eq!(names("src/lib.rs:Bag::label"), ["tests::one_branch"]);
+    // `#[serde(with = "dates")]`.
+    assert_eq!(names("src/dates.rs:serialize"), ["tests::a_day_as_text"]);
+}
+
+#[test]
+fn reading_the_source_alone_does_not_say_that_no_test_runs_it() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(fixture("rust-server")).args(["--review", "src/db.rs:visits"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("No test found in the source that runs it, among 5. One may in a way the source does not show: `waterline record`"), "{text}");
+}

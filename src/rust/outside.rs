@@ -151,6 +151,8 @@ pub fn method(on: &Ty, name: &str, closure: Option<&Ty>, arg: Option<&Ty>) -> Ty
                 "zip" => of("Iterator", pair(x, arg.map(item).unwrap_or_default())),
                 "windows" | "chunks" | "chunks_exact" => of("Iterator", of("Vec", x)),
                 "recv" | "try_recv" => of("Result", x),
+                "fold" => arg.cloned().unwrap_or_default(),
+                "try_fold" => made(),
                 "partition" | "split_at" => pair(of("Vec", x.clone()), of("Vec", x)),
                 "len" | "is_empty" | "contains" | "contains_key" | "count" | "any" | "all" | "position" | "starts_with" => Ty::Other,
                 _ => Ty::Unknown,
@@ -169,7 +171,7 @@ pub fn function(path: &[String], written: Vec<Ty>, arg: Option<&Ty>) -> Ty {
         "take" | "replace" | "swap" | "black_box" if before.last().is_some_and(|b| b == "mem" || b == "hint") => return arg.cloned().unwrap_or_default(),
         _ => {}
     }
-    let Some(t) = before.last().filter(|t| t.starts_with(char::is_uppercase)) else { return Ty::Unknown };
+    let Some(t) = before.last().filter(|t| t.starts_with(char::is_uppercase) && *t != "Default") else { return Ty::Unknown };
     let args = match (written.is_empty(), last.as_str(), arg) {
         // `Arc::new(cart)`, `Arc::clone(&cart)`.
         (true, "new" | "from" | "pin", Some(a)) if !matches!(t.as_str(), "Vec" | "HashMap" | "BTreeMap") => vec![a.clone()],

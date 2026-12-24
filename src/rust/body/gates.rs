@@ -160,7 +160,7 @@ impl Walker<'_> {
                 Ty::Decl(n, _) => Some(*n),
                 _ => None,
             },
-            _ => self.n.path(self.m, path).iter().find_map(|f| match f {
+            _ => self.lookup(path).iter().find_map(|f| match f {
                 Found::Variant(n, _) => Some(*n),
                 _ => None,
             }),
