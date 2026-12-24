@@ -13,6 +13,7 @@
 //! of its paths: the graph says what a test loads, not which arguments it passes. A coverage report does (`coverage`).
 
 mod by_position;
+mod callbacks;
 mod cases;
 mod coverage;
 mod database;
@@ -117,6 +118,8 @@ pub struct Item {
     pub paths: Vec<PathPoint>,
     /// Lists it reads with the index of another list.
     pub by_position: Vec<by_position::ByPosition>,
+    /// Helpers it hands a callback to, with the conditions they run it under.
+    pub helpers: Vec<callbacks::Helper>,
     /// By kind, nearest first: every direct one, the nearest that reach it through other code, and those that mock it.
     pub tests: Vec<Test>,
     /// Other test files with some way to it.
@@ -271,17 +274,24 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
             list.into_iter().zip(read.into_iter().flatten()).collect::<Vec<_>>()
         })
         .collect();
+    let mut calls: Vec<Vec<callbacks::Call>> = Vec::with_capacity(asks.len());
     let mut items: Vec<Item> = asks
         .into_iter()
         .enumerate()
         .map(|(i, a)| {
-            let (form, paths, by_position) = shapes.remove(&i).map_or((None, Vec::new(), Vec::new()), |s| (Some(s.form), s.paths, s.by_position));
+            let mut shape = shapes.remove(&i);
+            let its = shape.as_mut().map_or(Vec::new(), |s| std::mem::take(&mut s.calls));
+            // With a diff, only the calls a changed line is in.
+            calls.push(its.into_iter().filter(|c| all || c.changed != Some(false)).collect());
+            let (form, paths, by_position) = shape.map_or((None, Vec::new(), Vec::new()), |s| (Some(s.form), s.paths, s.by_position));
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), returns: Default::default() }
         })
         .collect();
+    let helpers = callbacks::find(rep, &items, &calls);
+    items.iter_mut().zip(helpers).for_each(|(it, h)| it.helpers = h);
     // The graph knows what a store uses, not which action does: an action uses what its lines name.
     let said: Vec<Option<HashSet<String>>> =
         items.iter().map(|it| it.action.is_some().then(|| words(rep, rep.file(g.node_file[it.node as usize]), &it.ranges))).collect();

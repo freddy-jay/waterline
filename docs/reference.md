@@ -962,6 +962,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
   With a diff, paths that no changed line is in are only counted.
+- **decides when this callback runs** names a helper with its own conditions, as [below](#a-callback-handed-to-a-helper).
 - **matched by position** is a list read with the index of another one, as [below](#two-lists-matched-by-position).
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
@@ -1049,6 +1050,27 @@ flow can show.
 
 Waterline does not write cases or say what the result should be. The source shows that `to < 0` returns early, not that
 it should: take expected results from the requirement. A symbol that does not exist yet is not seen.
+
+### A callback handed to a helper
+
+A merge may hold no condition itself, because a helper decides when its callback runs:
+
+```ts
+export const mergeOrder = (mine, theirs) =>
+  mergeById(mine, theirs, (m, t) => ({ ...m, count: m.count + t.count }));
+```
+
+The plan of `mergeOrder` then names the helper, with its conditions:
+
+```text
+    no condition of its own
+    :2  mergeById decides when this callback runs (lib/merge.ts)
+         :7  when byId.has(t.id)
+```
+
+So two tests are worth a look: an item that both sides have, and one that only one side has. It counts for a function of
+the app that is called by its name with a function as an argument, and that calls this argument or hands it on. Hooks and packages are left out, and so
+is a callback inside an object of options. The conditions of a helper that this one calls in turn are not followed.
 
 ### Two lists matched by position
 
