@@ -37,10 +37,12 @@ module.exports = ({ say, fetch }) => {
   const maps = new Map();
   const load = async (url) => {
     const code = await (await fetch(url)).text();
-    const name = code.match(/\/\/[#@] sourceMappingURL=(\S+)\s*$/)?.[1];
+    // Expo writes another comment after it.
+    const name = [...code.matchAll(/^\s*\/\/[#@] sourceMappingURL=(\S+)\s*$/gm)].at(-1)?.[1];
     if (!name) return null;
-    const map = await (await fetch(new URL(name, url))).json();
-    return new Module.SourceMap(map);
+    const read = async (address) => new Module.SourceMap(await (await fetch(address)).json());
+    // The address can be that of a dev server that does not run: then the map is beside the script.
+    return read(new URL(name, url)).catch(() => read(`${url.replace(/[?#].*$/, '')}.map`));
   };
   const mapOf = (url) => {
     if (!maps.has(url)) {

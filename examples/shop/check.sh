@@ -9,6 +9,9 @@ rm -rf e2e
 npm run -s typecheck
 npm run -s build
 npm run -s build:watch
+# As Expo ends a development export: the map at a dev server that does not run, and a comment after it.
+node -e "const fs = require('fs'), f = 'dist/orders.js'
+fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/sourceMappingURL=.*/, 'sourceMappingURL=http://localhost:9/orders.map?dev=true') + '//# debugId=1\\n')"
 npx playwright test
 "$waterline" watch --repo . --json -- npx playwright test watch | node watch/check.mjs
 

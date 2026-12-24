@@ -31,13 +31,14 @@ fn needless_requests_are_listed_with_their_code() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("the command prints this"));
     assert_eq!((&v["exit"], &v["requests"]["total"], &v["requests"]["by_tests"]), (&json!(3), &json!(17), &json!(2)));
+    // Not `get`, which all of them ask through.
     // Not `/name`, which is read again after a save, nor `/setup`, which a test asks for.
     assert_eq!(rows(&v, "again", &["times", "together"]), [
         ("GET /plain:  < plain < ".to_string(), vec![json!(1), json!(0)]),
-        ("GET /user: get < loadUser < openPage < ".to_string(), vec![json!(1), json!(1)]),
+        ("GET /user: loadUser < openPage < ".to_string(), vec![json!(1), json!(1)]),
         ("POST /rpc/get_total: total < ".to_string(), vec![json!(1), json!(0)]),
     ]);
-    assert_eq!(rows(&v, "loops", &["most", "runs", "one_by_one"]), [("GET /orders/:id: get < loadOrder < loadAll < ".to_string(), vec![json!(6), json!(1), json!(true)])]);
+    assert_eq!(rows(&v, "loops", &["most", "runs", "one_by_one"]), [("GET /orders/:id: loadOrder < loadAll < ".to_string(), vec![json!(6), json!(1), json!(true)])]);
 }
 
 #[test]
@@ -78,6 +79,6 @@ fn the_migrations_tell_which_functions_only_read() {
     c.args(["watch", "--json", "--repo"]).arg(fixture("watch")).args(["--", "node", "database.js"]).current_dir(fixture("watch"));
     let out = c.output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(rows(&v, "again", &["times"]), [("POST /rest/v1/rpc/order_total: call < ".to_string(), vec![json!(1)])]);
+    assert_eq!(rows(&v, "again", &["times"]), [("POST /rest/v1/rpc/order_total: ".to_string(), vec![json!(1)])]);
     assert_eq!((&v["requests"]["total"], &v["requests"]["unclear"], &v["notes"]), (&json!(7), &json!(1), &json!([])));
 }
