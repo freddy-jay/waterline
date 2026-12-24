@@ -150,3 +150,69 @@ fn only_the_main_screen_shows_the_result() {
     let t = app.run(&["--review", "send.ts:sendOrder"]);
     assert!(t.contains(later) && t.contains("shows the result (inferred): /orders,"), "{t}");
 }
+
+/// `sendWaiting` calls `sendOrder`, which writes the orders and `more` other stores.
+fn sends_waiting(tag: &str, more: usize) -> App {
+    let names: Vec<String> = (0..more).map(|i| format!("useS{i}")).collect();
+    let store = names.iter().map(|n| format!("export const {n} = create(() => ({{ last: null }}))\n")).collect::<String>();
+    let set = names.iter().map(|n| format!("{n}.setState({{ last: o }}); ")).collect::<String>();
+    let send = format!("import {{ {} }} from './store/rest'\n{}", names.join(", "), SEND.replace("{ useOrders.setState", &format!("{{ {set}useOrders.setState")));
+    let waiting = "import { sendOrder } from './send'\nexport async function sendWaiting(list) { for (const o of list) await sendOrder(o) }\n";
+    let files = [
+        ("send.ts", send.as_str()),
+        ("store/rest.ts", &format!("import {{ create }} from 'zustand'\n{store}")),
+        ("waiting.ts", waiting),
+        ("app/cart.tsx", &CART.replace("sendOrder", "sendWaiting").replace("../send", "../waiting")),
+        ("app/rest.tsx", "import { useS0 } from '../store/rest'\nexport default function R() { return <Text>{useS0((s) => s.last)}</Text> }\n"),
+    ];
+    App::new(tag, &[("orders", LIST), ("other", LIST)], &files)
+}
+
+#[test]
+fn a_called_function_that_writes_many_stores() {
+    let review = ["--review", "waiting.ts:sendWaiting"];
+    let shown = |app: &App| std::fs::write(app.0.join("waterline.toml"), "[verify.shown_on]\n\"store/orders.ts:useOrders\" = [\"/orders\"]\n").unwrap();
+    const LEFT: &str = "sendOrder writes 4 stores, not followed: review it by name";
+
+    // Three stores are followed.
+    let app = sends_waiting("three", 2);
+    let t = app.run(&review);
+    assert!(t.contains("/orders") && !t.contains("not followed"), "{t}");
+
+    // Four are not, and the review says so.
+    let app = sends_waiting("four", 3);
+    let t = app.run(&review);
+    assert!(t.contains(LEFT) && !t.contains("shows the result"), "{t}");
+    let v: Value = run_in(&app.0, &review).0;
+    assert_eq!(v["verify"]["web"][0]["not_followed"], serde_json::json!([{ "id": "send.ts:sendOrder", "stores": 4 }]));
+    // By its name, or together with what calls it, it is.
+    for args in [&["--review", "send.ts:sendOrder"][..], &["--review", "send.ts:sendOrder", "waiting.ts:sendWaiting"]] {
+        let t = app.run(args);
+        assert!(t.contains("/orders") && !t.contains("not followed"), "{t}");
+    }
+
+    // The store that the config names a screen for is, and the others are not.
+    shown(&app);
+    let t = app.run(&review);
+    assert!(t.contains("shows the result (inferred): /orders, /other, which read orders of useOrders, written by sendWaiting") && !t.contains("/rest") && !t.contains("not followed"), "{t}");
+    let v: Value = run_in(&app.0, &review).0;
+    assert_eq!((&v["verify"]["web"][0]["shows_result"][0]["calls"], &v["verify"]["web"][0]["not_followed"]), (&serde_json::json!(1), &Value::Null));
+}
+
+#[test]
+fn a_nearer_write_says_enough() {
+    // The changed function writes a store of its own, which a screen shows: the other is told with `--all`.
+    let app = sends_waiting("nearer", 3);
+    let waiting = "import { sendOrder } from './send'\nimport { useLog } from './store/log'\nexport async function sendWaiting(list) { useLog.setState({ last: 1 }); for (const o of list) await sendOrder(o) }\n";
+    std::fs::write(app.0.join("waiting.ts"), waiting).unwrap();
+    std::fs::write(app.0.join("store/log.ts"), "import { create } from 'zustand'\nexport const useLog = create(() => ({ last: null }))\n").unwrap();
+    std::fs::write(app.0.join("app/log.tsx"), "import { useLog } from '../store/log'\nexport default function L() { return <Text>{useLog((s) => s.last)}</Text> }\n").unwrap();
+    let t = app.run(&["--review", "waiting.ts:sendWaiting"]);
+    assert!(t.contains("shows the result (inferred): /log,") && !t.contains("not followed"), "{t}");
+    assert!(app.run(&["--review", "--all", "waiting.ts:sendWaiting"]).contains("sendOrder writes 4 stores, not followed"));
+    // The main screen comes first and does not hide it.
+    std::fs::write(app.0.join("waterline.toml"), "[verify.shown_on]\n\"store/orders.ts:useOrders\" = [\"/orders\"]\n").unwrap();
+    let t = app.run(&["--review", "waiting.ts:sendWaiting"]);
+    let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{s}: {t}"));
+    assert!(at("shows the result (inferred): /orders,") < at("shows the result (inferred): /log,"), "{t}");
+}

@@ -802,6 +802,9 @@ impl Report<'_> {
                     if !p.results.list.is_empty() {
                         v["shows_result"] = results::json(self, &p.results.list, true);
                     }
+                    if !p.results.wide.is_empty() {
+                        v["not_followed"] = results::wide_json(self, &p.results.wide);
+                    }
                     if p.later && p.results.none {
                         v["no_result"] = json!(true);
                     }
@@ -896,6 +899,9 @@ impl Report<'_> {
                             }
                             if !p.results.list.is_empty() {
                                 v["shows_result"] = results::json(self, &p.results.list, false);
+                            }
+                            if !p.results.wide.is_empty() {
+                                v["not_followed"] = results::wide_json(self, &p.results.wide);
                             }
                             if p.later && p.results.none {
                                 v["no_result"] = json!(true);
@@ -1004,6 +1010,11 @@ impl Report<'_> {
                     }
                     for line in results::text(self, &p.results.list, all) {
                         println!("      {line}");
+                    }
+                    if p.later || all {
+                        for line in results::wide_text(self, &p.results.wide, all) {
+                            println!("      {line}");
+                        }
                     }
                     for sp in &p.splits {
                         println!("      2 states: {}", self.split_text(&labels, sp));
