@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 
 use anyhow::Result;
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use ignore::overrides::OverrideBuilder;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -251,37 +251,49 @@ pub fn source_files(cfg: &Config) -> Result<Vec<String>> {
         ob.add(&format!("!{g}"))?;
     }
     let overrides = ob.build()?;
-    let mut out = HashSet::new();
-    for src in &cfg.sources {
-        let dir = cfg.root.join(src);
-        if !dir.exists() {
-            continue;
-        }
-        let walker = WalkBuilder::new(&dir)
-            .overrides(overrides.clone())
-            .filter_entry(|e| e.file_name() != "node_modules")
-            .require_git(false)
-            .build();
-        for e in walker.flatten() {
-            if !e.file_type().is_some_and(|t| t.is_file()) {
-                continue;
-            }
-            let name = e.file_name().to_string_lossy();
-            if name.ends_with(".d.ts") || !CODE_EXT.iter().any(|x| name.ends_with(&format!(".{x}")))
-            {
-                continue;
-            }
-            if let Ok(rel) = e.path().strip_prefix(&cfg.root) {
-                out.insert(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
+    let mut dirs = cfg.sources.iter().map(|src| cfg.root.join(src)).filter(|dir| dir.exists());
+    let Some(first) = dirs.next() else { return Ok(Vec::new()) };
+    let mut walk = WalkBuilder::new(first);
+    for dir in dirs {
+        walk.add(dir);
     }
-    let mut v: Vec<String> = out.into_iter().collect();
+    walk.overrides(overrides).filter_entry(|e| e.file_name() != "node_modules").require_git(false);
+    let (send, found) = std::sync::mpsc::channel();
+    walk.build_parallel().run(|| {
+        let send = send.clone();
+        Box::new(move |e| {
+            if let Some(file) = e.ok().and_then(|e| source_file(cfg, &e)) {
+                let _ = send.send(file);
+            }
+            WalkState::Continue
+        })
+    });
+    drop(send);
+    let mut v: Vec<String> = found.into_iter().collect();
     v.sort();
+    v.dedup();
     Ok(v)
 }
 
+/// The path from the root of an entry that is a file of code.
+fn source_file(cfg: &Config, e: &DirEntry) -> Option<String> {
+    if !e.file_type().is_some_and(|t| t.is_file()) {
+        return None;
+    }
+    let name = e.file_name().to_string_lossy();
+    let (_, ext) = name.rsplit_once('.')?;
+    if name.ends_with(".d.ts") || !CODE_EXT.contains(&ext) {
+        return None;
+    }
+    Some(e.path().strip_prefix(&cfg.root).ok()?.to_string_lossy().replace('\\', "/"))
+}
+
+/// A file that an `export * from` passes on: how it is written, the file, and the names that file exports when known.
+type Star = (String, String, Option<std::rc::Rc<HashSet<String>>>);
+
 struct Builder<'a> {
+    /// Per file, what its `export *` statements pass on.
+    stars: FxHashMap<String, std::rc::Rc<Vec<Star>>>,
     /// Per file, what each specifier in it resolves to.
     res_cache: FxHashMap<String, FxHashMap<String, Vec<String>>>,
     exp_cache: FxHashMap<String, std::rc::Rc<HashSet<String>>>,
@@ -384,6 +396,21 @@ impl<'a> Builder<'a> {
     /// The declarations an exported name of `file` stands for. A re-export is a node of its own in the re-exporting
     /// file (`export { a } from`), and so is a name found through `export *` (made here, with an edge to what it
     /// stands for), so the importer depends on the public entry point.
+    fn stars(&mut self, file: &str, m: &Module) -> std::rc::Rc<Vec<Star>> {
+        if let Some(v) = self.stars.get(file) {
+            return v.clone();
+        }
+        let mut out = Vec::new();
+        for spec in &m.export_all {
+            for t in self.resolve(file, spec) {
+                let names = self.mods.contains_key(t.as_str()).then(|| self.exports(&t));
+                out.push((spec.clone(), t, names));
+            }
+        }
+        let out = std::rc::Rc::new(out);
+        self.stars.insert(file.to_string(), out.clone());
+        out
+    }
     fn definers(
         &mut self,
         file: &str,
@@ -405,25 +432,23 @@ impl<'a> Builder<'a> {
                 } else if m.reexports.iter().any(|r| r.exported == name) {
                     out.push(self.rex_node(file, name));
                 } else if name != "default" {
-                    for spec in &m.export_all {
-                        for t in self.resolve(file, spec) {
-                            if self.mods.contains_key(t.as_str()) && !self.exports(&t).contains(name) {
-                                continue;
-                            }
-                            let inner = self.definers(&t, name, seen);
-                            if inner.is_empty() {
-                                continue;
-                            }
-                            let id = self.rex_node(file, name);
-                            if let Some(&l) = m.export_all_lines.get(spec) {
-                                self.star_lines.entry((file.to_string(), name.to_string())).or_insert(l);
-                            }
-                            let flag = with_platform(0, self.res_mask(spec, &t));
-                            for n in inner {
-                                self.extra.push((id, n, flag));
-                            }
-                            out.push(id);
+                    for (spec, t, names) in self.stars(file, m).iter() {
+                        if names.as_ref().is_some_and(|names| !names.contains(name)) {
+                            continue;
                         }
+                        let inner = self.definers(t, name, seen);
+                        if inner.is_empty() {
+                            continue;
+                        }
+                        let id = self.rex_node(file, name);
+                        if let Some(&l) = m.export_all_lines.get(spec) {
+                            self.star_lines.entry((file.to_string(), name.to_string())).or_insert(l);
+                        }
+                        let flag = with_platform(0, self.res_mask(spec, t));
+                        for n in inner {
+                            self.extra.push((id, n, flag));
+                        }
+                        out.push(id);
                     }
                 }
             }
@@ -693,6 +718,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
 
     let mut b = Builder {
         res_cache,
+        stars: Default::default(),
         exp_cache: Default::default(),
         files: &files,
         mods: &mods,
