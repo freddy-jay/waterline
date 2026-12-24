@@ -17,7 +17,7 @@ use crate::parse::{LATER_CALLS, is_handler_name};
 use crate::surfaces::triggers::{LABELS, Label, Trigger, element_name, label_of, label_of_expr};
 
 /// How the code names a save.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Words {
     /// Functions and hooks: `sendOrder`.
     pub names: BTreeSet<String>,

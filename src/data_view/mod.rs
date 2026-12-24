@@ -135,6 +135,8 @@ pub struct Views<'r> {
     users: Vec<Vec<u32>>,
     entries: HashMap<u32, usize>,
     screens: HashMap<u32, Screens>,
+    /// What `read_ahead` found, for `controls` to take.
+    ahead: HashMap<(u32, Words), control::Found>,
 }
 
 fn def(s: &SystemBuilt, n: u32) -> Option<Kind> {
@@ -145,6 +147,17 @@ fn def(s: &SystemBuilt, n: u32) -> Option<Kind> {
 fn asks(name: &str, k: &Key) -> bool {
     let first = k.parts.first().is_some_and(|p| p.whole && p.head == name);
     first || name.starts_with('[') && k.to_string().trim_end_matches(']').starts_with(name.trim_end_matches(']'))
+}
+
+/// How many files to read at the same time where the first may already hold the answer.
+fn at_once() -> usize {
+    rayon::current_num_threads().clamp(1, 16)
+}
+
+fn find_controls(rep: &Report, n: u32, words: Words) -> control::Found {
+    let file = rep.file(rep.built.graph.node_file[n as usize]);
+    let Some(&(_, a, b)) = rep.built.ranges.get(file).and_then(|r| r.iter().find(|r| r.0 == rep.built.graph.node_name[n as usize])) else { return Default::default() };
+    std::fs::read_to_string(rep.cfg.root.join(file)).map(|t| control::find(file, &t, (a, b), words)).unwrap_or_default()
 }
 
 impl<'r> Views<'r> {
@@ -159,6 +172,7 @@ impl<'r> Views<'r> {
             users: crate::test_reach::users(rep),
             entries: rep.built.system.iter().flat_map(|s| s.entries.iter().enumerate()).map(|(i, e)| (e.node, i)).collect(),
             screens: HashMap::new(),
+            ahead: HashMap::new(),
         }
     }
 
@@ -206,8 +220,14 @@ impl<'r> Views<'r> {
 
     /// The keys on the device, and who reads and saves each.
     fn device(&mut self) -> Rc<Vec<device_storage::Use>> {
-        let rep = self.rep;
-        self.device.get_or_insert_with(|| Rc::new(device_storage::uses(rep).into_iter().filter(|u| u.is_known()).collect())).clone()
+        if self.device.is_none() {
+            self.keep_device(device_storage::uses(self.rep));
+        }
+        self.device.clone().unwrap_or_default()
+    }
+
+    fn keep_device(&mut self, uses: Vec<device_storage::Use>) {
+        self.device = Some(Rc::new(uses.into_iter().filter(|u| u.is_known()).collect()));
     }
 
     /// The uses of a key, and of the ones that may be the same: `draft:*` and `draft:7`.
@@ -328,10 +348,17 @@ impl<'r> Views<'r> {
         let mut seen = HashSet::from([saver]);
         // The last: an effect on the way starts it already, so a component without a control says nothing more.
         let mut todo: VecDeque<(u32, Words, u32, bool)> = VecDeque::from([(saver, first, 0, false)]);
+        let mut read = 0;
         while let Some((n, words, depth, mut started)) = todo.pop_front() {
             if alone && out.iter().any(|s| s.cause.is_alone()) {
                 break;
             }
+            if read == 0 {
+                let next: Vec<(u32, Words)> = todo.iter().take(at_once() - 1).map(|t| (t.0, t.1.clone())).chain([(n, words.clone())]).collect();
+                read = next.len();
+                self.read_ahead(next);
+            }
+            read -= 1;
             let mut add = |me: &mut Self, cause: Cause, line: Option<u32>| {
                 let screens = if alone || matches!(cause, Cause::Entry(_)) { Screens::default() } else { me.screens(n) };
                 out.push(Start { cause, node: n, line, screens });
@@ -383,16 +410,32 @@ impl<'r> Views<'r> {
         out
     }
 
-    /// What starts a write to a store. Several actions in one place, each with its own keys, count as one save.
-    fn store_starts(&mut self, store: u32, w: &StoreWrite, alone: bool) -> Vec<Start> {
-        let words = if w.actions.is_empty() { Words::name(self.name(store)) } else { Words { fields: w.actions.clone(), ..Default::default() } };
-        self.starts_until(w.node, words, alone)
+    /// How the code that writes to a store names the write.
+    fn words_of(&self, store: u32, w: &StoreWrite) -> Words {
+        if w.actions.is_empty() { Words::name(self.name(store)) } else { Words { fields: w.actions.clone(), ..Default::default() } }
     }
 
-    fn controls(&self, n: u32, words: Words) -> control::Found {
-        let file = self.file(n);
-        let Some(&(_, a, b)) = self.rep.built.ranges.get(file).and_then(|r| r.iter().find(|r| r.0 == self.name(n))) else { return Default::default() };
-        std::fs::read_to_string(self.rep.cfg.root.join(file)).map(|t| control::find(file, &t, (a, b), words)).unwrap_or_default()
+    /// What starts a write to a store. Several actions in one place, each with its own keys, count as one save.
+    fn store_starts(&mut self, store: u32, w: &StoreWrite, alone: bool) -> Vec<Start> {
+        self.starts_until(w.node, self.words_of(store, w), alone)
+    }
+
+    /// Reads the controls of several declarations at the same time, for `controls` to answer from.
+    fn read_ahead(&mut self, mut of: Vec<(u32, Words)>) {
+        // Only what `starts_until` asks `controls` for.
+        let asks = |n: u32| !self.entries.contains_key(&n) && self.name(n) != INIT && !self.is_sql(n) && !self.rep.built.reexports.contains(&n) && !self.results.is_store(n);
+        of.retain(|k| asks(k.0) && !self.ahead.contains_key(k));
+        // One alone is read when it is asked for.
+        if of.len() > 1 {
+            let rep = self.rep;
+            let found: Vec<_> = of.into_par_iter().map(|(n, words)| ((n, words.clone()), find_controls(rep, n, words))).collect();
+            self.ahead.extend(found);
+        }
+    }
+
+    fn controls(&mut self, n: u32, words: Words) -> control::Found {
+        let key = (n, words);
+        self.ahead.remove(&key).unwrap_or_else(|| find_controls(self.rep, n, key.1))
     }
 
     /// The declarations that save to a table themselves, with what they do to it.
