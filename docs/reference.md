@@ -1847,6 +1847,23 @@ app. Both must be installed, also when they only come with Expo or Next. No file
 config count; those in a bundler's config are not read. The compiler takes most of the time, about 70 ms a file, on up to eight
 cores.
 
+To hear of it when a change makes a component drop out, turn it on for `--review`:
+
+```toml
+[compiler]
+review = true
+```
+
+```text
+React Compiler: 1 function is no longer compiled
+  OrderCard  src/components/OrderCard.tsx:24  12 screens
+      line 31: Cannot access refs during render
+```
+
+The review then asks the compiler about the changed files alone, as they are and as they were. A new component that is
+skipped is named too; one that was skipped before is not. It is off by default because starting Node takes the review about a
+second, and more for many files.
+
 A skip is not a fault by itself: it costs something only where a component draws often. [`waterline watch`](#watch-a-command)
 says which ones do. `--all` lists more than twenty, and `--json` prints [the same as data](json.md#skipped-waterline-compiler).
 
@@ -2473,6 +2490,8 @@ platforms = ["web", "ios", "android", "native"]
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
   [Refresh after release](#refresh-after-release).
 - `[watch]` names the paths that only read although they are sent as POST. See [Watch a command](#watch-a-command).
+- `[compiler]` makes `--review` say when a change stops React Compiler from compiling a component. See
+  [What React Compiler skips](#what-react-compiler-skips).
 - `[[guard]]` ties a text on a changed line to the tests that must run. See [Required tests](#required-tests).
 
 ## Architecture

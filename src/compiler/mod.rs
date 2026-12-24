@@ -3,6 +3,7 @@
 
 mod ask;
 pub mod config;
+pub mod review;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,8 +14,9 @@ use serde_json::{Value, json};
 use crate::compare::plural;
 use crate::config::Config;
 use crate::report::{BUILD, SCHEMA, VERSION};
+use crate::graph::Built;
 use crate::{graph, routes};
-use ask::{Skipped, Why};
+use ask::{Asked, Skipped, Why};
 use waterline_core::Engine;
 
 /// Without --all.
@@ -30,17 +32,14 @@ struct Row {
 pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Result<()> {
     let t0 = Instant::now();
     let cfg = Config::load(root, explicit)?;
-    let files = graph::source_files(&cfg)?;
+    let files: Vec<Asked> = graph::source_files(&cfg)?.into_iter().map(|file| Asked { file, before: None }).collect();
     let from = packages(&cfg);
     let adapter = routes::adapter(&cfg)?;
     let (answers, built) = rayon::join(|| ask::ask(root, &from, &files), || graph::build_app(&cfg, adapter.as_ref()));
     let (answers, built) = (answers?, built?);
     let g = &built.graph;
-    let counts = Engine::new(g).node_counts();
-    let mut nodes = rustc_hash::FxHashMap::default();
-    for (i, (f, name)) in g.node_file.iter().zip(&g.node_name).enumerate() {
-        nodes.insert((g.files[*f as usize].as_str(), name.as_str()), i);
-    }
+    let engine = Engine::new(g);
+    let users = Users::new(&built, &engine);
 
     let (mut rows, mut unread, mut compiled) = (Vec::new(), Vec::new(), 0);
     for (file, a) in answers.files {
@@ -49,9 +48,7 @@ pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Re
             unread.push((file.clone(), e));
         }
         for skipped in a.skipped {
-            let name = built.ranges.get(&file).and_then(|r| r.iter().filter(|(_, from, to)| (*from..=*to).contains(&skipped.line)).min_by_key(|(_, from, to)| to - from)).map(|r| r.0.clone());
-            let screens = name.as_ref().and_then(|n| nodes.get(&(file.as_str(), n.as_str()))).map_or(0, |i| counts[*i]);
-            rows.push(Row { file: file.clone(), name, skipped, screens });
+            rows.push(users.row(&file, skipped));
         }
     }
     rows.sort_by(|a, b| a.skipped.told.cmp(&b.skipped.told).then(b.screens.cmp(&a.screens)).then_with(|| (&a.file, a.skipped.line).cmp(&(&b.file, b.skipped.line))));
@@ -84,6 +81,29 @@ pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Re
         println!("\nNot read: {f}: {e}");
     }
     Ok(())
+}
+
+/// How many screens use each declaration.
+struct Users<'a> {
+    built: &'a Built,
+    counts: Vec<u32>,
+    nodes: rustc_hash::FxHashMap<(&'a str, &'a str), usize>,
+}
+
+impl<'a> Users<'a> {
+    fn new(built: &'a Built, engine: &Engine) -> Self {
+        let g = &built.graph;
+        let nodes = g.node_file.iter().zip(&g.node_name).enumerate().map(|(i, (f, name))| ((g.files[*f as usize].as_str(), name.as_str()), i)).collect();
+        Users { built, counts: engine.node_counts(), nodes }
+    }
+
+    fn row(&self, file: &str, skipped: Skipped) -> Row {
+        // The declaration around it: that of the graph, which also names a default export.
+        let around = self.built.ranges.get(file).and_then(|r| r.iter().filter(|(_, from, to)| (*from..=*to).contains(&skipped.line)).min_by_key(|(_, from, to)| to - from));
+        let name = around.map(|r| r.0.clone()).or_else(|| skipped.name.clone());
+        let screens = name.as_ref().and_then(|n| self.nodes.get(&(file, n.as_str()))).map_or(0, |i| self.counts[*i]);
+        Row { file: file.to_string(), name, skipped, screens }
+    }
 }
 
 /// The directory of the app's package.json: the nearest above its first source directory.

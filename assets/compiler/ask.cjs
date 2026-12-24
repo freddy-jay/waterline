@@ -1,5 +1,6 @@
-// Asks the project's own React Compiler what it makes of each file. Gets `{ from, files: [{ file, text? }] }` on stdin and
-// writes a line of JSON for each file that has a component or a hook. No file changes: the compiled code is thrown away.
+// Asks the project's own React Compiler what it makes of each file. Gets `{ from, files: [{ file, before? }] }` on stdin and
+// writes a line of JSON for each file that has a component or a hook. With `before`, the text of the file at an earlier commit, a line also names what was compiled and
+// skipped there, when something is skipped now. No file changes: the compiled code is thrown away.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,11 +59,28 @@ say({ version });
 /** The first line of a message: the rest are links and advice. */
 const short = (text) => String(text ?? '').split('\n')[0].trim();
 
-const ask = ({ file, text }) => {
-  const code = text ?? fs.readFileSync(file, 'utf8');
+/** Notes the name of each function at the top of a file by its line: the compiler does not name what it skips. */
+const names = (found) => () => ({
+  visitor: {
+    Program(program) {
+      program.traverse({
+        Function(fn) {
+          let outer = fn.parentPath;
+          while (outer.isCallExpression()) outer = outer.parentPath;
+          const name = fn.node.id?.name ?? (outer.isVariableDeclarator() ? outer.node.id.name : outer.isExportDefaultDeclaration() ? 'default' : undefined);
+          if (name && fn.node.loc && !found.has(fn.node.loc.start.line)) found.set(fn.node.loc.start.line, name);
+          fn.skip();
+        },
+      });
+    },
+  },
+});
+
+const ask = (file, code) => {
   // Nothing in it that the compiler looks at: neither a hook nor an element.
   if (!/\buse[A-Z(]|<[A-Za-z_>]|\bcreateElement\b/.test(code)) return;
   const compiled = new Set();
+  const named = new Map();
   const skipped = new Map();
   const logger = {
     logEvent(_, e) {
@@ -82,7 +100,7 @@ const ask = ({ file, text }) => {
   const options = {
     filename: file, cwd: from, babelrc: false, configFile: false, ast: false, code: false,
     parserOpts: { plugins: [...types, ...(/\.[cm]?ts$/.test(file) ? [] : ['jsx']), 'decorators-legacy'] },
-    plugins: [[plugin.module, { ...own, panicThreshold: 'none', noEmit: true, logger }]],
+    plugins: [names(named), [plugin.module, { ...own, panicThreshold: 'none', noEmit: true, logger }]],
   };
   let error;
   try {
@@ -91,9 +109,12 @@ const ask = ({ file, text }) => {
     error = short(e.message);
   }
   // The compiler can try a function again after an error, and then make it.
-  return { file, compiled: compiled.size, skipped: [...skipped.values()].filter((s) => !compiled.has(s.line)), error };
+  const left = [...skipped.values()].filter((s) => !compiled.has(s.line)).map((s) => ({ ...s, name: named.get(s.line) }));
+  return { file, compiled: [...compiled].map((l) => named.get(l)), skipped: left, error };
 };
 for (const f of files) {
-  const answer = ask(f);
-  if (answer) say(answer);
+  const answer = ask(f.file, fs.readFileSync(f.file, 'utf8'));
+  if (!answer) continue;
+  const old = f.before != null && answer.skipped.length ? ask(f.file, f.before) : undefined;
+  say({ ...answer, compiled: answer.compiled.length, before: old && { compiled: old.compiled.filter(Boolean), skipped: old.skipped.map((s) => s.name).filter(Boolean) } });
 }

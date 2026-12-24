@@ -53,6 +53,8 @@ pub struct FileConfig {
     pub verify: Option<crate::scenarios::config::Verify>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
     pub translations: Option<crate::translations::RulesFile>,
+    /// Whether `--review` asks React Compiler about the change (see `compiler::review`).
+    pub compiler: Option<crate::compiler::review::CompilerFile>,
     /// For `waterline watch`, which reads it with `watch`.
     #[allow(dead_code)]
     pub watch: Option<crate::watch::WatchFile>,
@@ -131,6 +133,8 @@ pub struct Config {
     pub verify: crate::scenarios::config::Verify,
     /// `[translations]`. None when the file has none.
     pub translations: Option<crate::translations::Rules>,
+    /// `[compiler]`, or its defaults.
+    pub compiler: crate::compiler::review::CompilerFile,
 }
 
 type Lists = Vec<(String, Vec<String>)>;
@@ -328,6 +332,7 @@ impl Config {
             end_to_end,
             verify,
             translations,
+            compiler: fc.compiler.unwrap_or_default(),
         })
     }
 

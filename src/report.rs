@@ -70,6 +70,8 @@ pub struct Extras {
     pub stacked: Option<crate::stacked::Stacked>,
     /// The review of the Rust code beside the app; None when none of it changed.
     pub rust: Option<crate::rust::Review>,
+    /// What React Compiler no longer compiles; None when that is nothing, or when it is not asked.
+    pub compiler: Option<crate::compiler::review::Dropped>,
 }
 
 impl Extras {
@@ -96,6 +98,9 @@ impl Extras {
         if let Some(s) = &self.stacked {
             v["stacked"] = s.json();
         }
+        if let Some(c) = &self.compiler {
+            v["compiler"] = c.json();
+        }
         if let Some(r) = &self.rust {
             v["rust"] = r.json(compact);
         }
@@ -112,6 +117,9 @@ impl Extras {
         }
         if let Some(r) = &self.refresh {
             r.text(rep, all);
+        }
+        if let Some(c) = &self.compiler {
+            c.text(all);
         }
         if let Some(r) = &self.rust {
             println!();

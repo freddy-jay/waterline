@@ -654,6 +654,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
     let stacked = || stacked_on(&root, diff_arg.as_deref()?, base_from?);
     // The commit the change is read against.
     let since = diff_arg.as_ref().map(|base| diff::merge_base(&root, base));
+    // A second of Node, beside the rest.
+    let compiler = since.as_ref().filter(|_| review && cfg.compiler.review).map(|mb| compiler::review::start(&cfg, mb));
     let diff::Diffed { mut touched, top: changed_top, mut left, added, text: diff_text } = match &since {
         Some(mb) => diff::read(&root, mb, &diff_dirs, &built)?,
         None => Default::default(),
@@ -1054,6 +1056,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         same,
         stacked: if cli.review || cli.compact { stacked() } else { None },
         rust: rust_part,
+        compiler: compiler.and_then(|c| compiler::review::finish(&rep, c)),
     };
     if cli.review || cli.compact {
         let base = match &diff_arg {
