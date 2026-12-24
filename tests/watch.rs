@@ -48,3 +48,26 @@ fn the_text_names_no_value() {
     assert!(text.contains("GET /user?token\n") && text.contains("from loadAll  src/orders.js:10"), "{text}");
     assert!(!text.contains("secret"), "{text}");
 }
+
+#[test]
+fn needless_redraws_are_listed_with_their_cause() {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+    c.args(["watch", "--json", "--repo"]).arg(fixture("watch")).args(["--", "node", "redraws.js"]).current_dir(fixture("watch"));
+    let out = c.output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let list = json!({ "name": "List", "file": "src/List.js", "line": 2 });
+    let row = json!({ "name": "Row", "code": { "name": "Row", "file": "src/List.js", "line": 3 }, "times": 29, "idle": 29, "new_props": ["style"] });
+    assert_eq!(v["redraws"], json!({
+        "drew": 63,
+        "idle": 60,
+        "nothing_changed": [{
+            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 31, "most": 31, "ms": 0.0,
+            "why": { "what": "state", "fields": [], "equal": true },
+        }],
+        "much_for_little": [{
+            "name": "List", "code": list, "times": 1, "drew": 31, "idle": 29, "most": 31, "ms": 0.0,
+            "why": { "what": "state", "fields": ["picked"], "equal": false }, "along": row,
+        }],
+    }));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+}

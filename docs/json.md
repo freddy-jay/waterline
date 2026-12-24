@@ -772,7 +772,7 @@ With sets picked:
 
 ## Watch: `waterline watch`
 
-- `command[]`, `exit` (its exit code), `ms`, and `processes`: how many sent a request
+- `command[]`, `exit` (its exit code), `ms`, and `processes`: how many sent a request or drew
 - `requests`: `total`, `by_tests` (sent by the tests themselves, not judged), and two lists. Each entry has `method`, `path`
   (`:id` for an id), `query[]` (names only) and `code[]` (`name`, `file`, `line`, the nearest first; empty when no file of
   the repo is known).
@@ -780,6 +780,11 @@ With sets picked:
     (of `times`, sent before the first had its answer), `ms`
   - `loops[]`: one request for each item: `runs`, `most` (requests in one run), `one_by_one` (each waits for the one
     before), `ms`
+- `redraws`: `drew` (component redraws), `idle` (of these, how many drew the same), and two lists of components that drew by
+  themselves, `nothing_changed[]` and `much_for_little[]`. Each entry has `name`, `code` (`name`, `file`, `line`, or null),
+  `times`, `drew` and `idle` (all times together), `most` (components in one update), `ms`, `why` (`what`: `state` or
+  `context`, `fields[]` that changed, `equal`: another object that holds the same), and in `much_for_little` often `along`: the
+  component that costs most, with `code`, `times`, `idle` and `new_props[]` (empty: `memo` skips it)
 
 ## Errors
 

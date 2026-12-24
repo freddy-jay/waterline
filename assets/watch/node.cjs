@@ -19,18 +19,36 @@ function say(event) {
 
 const hash = (text) => createHash('sha1').update(text).digest('base64').slice(0, 12);
 
+/** Where the app's globals are: Jest runs each test file in a context of its own. */
+let scope = globalThis;
+
 /** The test that runs now, in Vitest and Jest. */
 function test() {
   try {
     const vitest = globalThis.__vitest_worker__;
     if (vitest) return `${vitest.filepath ?? ''}|${vitest.current?.id ?? ''}`;
-    const jest = globalThis[Symbol.for('$$jest-matchers-object')]?.state;
+    const jest = scope[Symbol.for('$$jest-matchers-object')]?.state;
     if (jest) return `${jest.testPath}|${jest.currentTestName}`;
   } catch {}
 }
 
-for (const part of ['requests.cjs']) {
+const tools = { say, now, hash, test };
+
+/** Nothing that goes wrong here may reach the app. */
+function load(part, ...more) {
   try {
-    require(path.join(__dirname, part))({ say, now, hash, test });
+    require(path.join(__dirname, part))(tools, ...more);
   } catch {}
 }
+
+load('requests.cjs');
+load('redraws.cjs');
+
+const vm = require('node:vm');
+const { createContext } = vm;
+vm.createContext = function (...args) {
+  const context = Reflect.apply(createContext, this, args);
+  scope = context;
+  load('redraws.cjs', context);
+  return context;
+};

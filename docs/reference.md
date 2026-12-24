@@ -1682,8 +1682,8 @@ anything.
 waterline watch -- npm test
 ```
 
-The other reports read the source. This one runs a command and lists the requests it did not need, with the code that sends
-them. The command can be anything that starts Node: tests, a dev server (stop it with Ctrl-C and the report follows), a
+The other reports read the source. This one runs a command and lists the work it did for nothing, with the code behind it:
+requests it did not need, and components that React drew again although they show the same. The command can be anything that starts Node: tests, a dev server (stop it with Ctrl-C and the report follows), a
 script. It exits as the command does.
 
 ```text
@@ -1708,8 +1708,8 @@ One request for each item of a list
   not counted.
 - Requests that a test sends itself are counted and not judged.
 
-How many there are is the same on every machine. The times are those of this run: they say something only with a real server
-behind it.
+How many requests and redraws there are hardly differs between machines. The times are those of this run: they say something
+only with a real server behind it.
 
 Some servers read with POST. Name those paths, or they count as saves:
 
@@ -1722,8 +1722,37 @@ reads = ["/rpc/get_*"]
 command prints on stderr. No file of the repository changes. The report names paths and the names of query values, never
 the values.
 
-Limits: it sees `fetch` and `http` in Node. It does not see a browser page, a phone, Deno or Bun, nor a test that replaces
-`fetch` or the module around it. Code that was bundled without source maps has no file and line.
+Limits: it sees `fetch`, `http` and React in Node. It does not see a browser page, a phone, Deno or Bun, nor a test that
+replaces `fetch` or the module around it. Code that was bundled without source maps has no file and line.
+
+### Redraws
+
+```text
+Drawn again although nothing on screen changed
+  OrderPage  src/screens/Order.tsx:41
+    12 times, up to 310 components, 96 ms
+    its state became another object that holds the same
+
+Drew much more than what changed
+  OrderList  src/components/OrderList.tsx:22
+    27 times, 90 components each, 69 of them for nothing, 259 ms
+    most of it: OrderRow  src/components/OrderRow.tsx:14
+      30 a time, with the same props: `memo` skips it
+```
+
+Each entry is a component that drew by itself, because its state or a context changed, with all those below that drew along.
+A component drew for nothing when no element below it got another text or attribute and none came or went. New functions are
+not a change. The line is that of an element the component makes.
+
+- **Nothing on screen changed**: updates that could have been skipped as a whole.
+- **Much more than what changed**: at least 20 components each time, and most of the update, drew the same. `most of it` names
+  the component of the app that costs most. With the same props, `memo` skips it. Otherwise the props that are new each
+  time are named: keep those the same first.
+
+It works in tests that render with React, such as Testing Library in Vitest or Jest. A draw by the test itself (`rerender`) is
+not listed. Names, lines and times need React's development build, and its times are longer than those of a release.
+An effect that changes something outside React, such as a map or a canvas, is not seen: look at the component before you
+skip its update. A library that a test replaces with an empty stand-in draws less than the real one.
 
 ## Compare two builds
 

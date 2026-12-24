@@ -2,6 +2,7 @@
 //! rest of waterline reads the source; this sees what runs. A small script is loaded into every Node process the command
 //! starts (`assets/watch`), so tests, a server and a one-off script are watched alike, and no file of the repo changes.
 
+mod redraws;
 mod requests;
 mod run;
 mod stack;
@@ -40,6 +41,7 @@ impl WatchFile {
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Event {
     Request(requests::Request),
+    Commit(redraws::Commit),
 }
 
 /// One thing that ran by itself: the events of two of them are never compared.
@@ -51,15 +53,17 @@ pub fn watch(root: &Path, config: Option<&Path>, command: &[String], as_json: bo
     let reads = crate::config::watch(root, config)?.reads()?;
     let ran = run::run(command, as_json)?;
     let requests = requests::find(root, &ran.processes, &reads);
+    let redraws = redraws::find(root, &ran.processes);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&json!({
             "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
             "command": command, "exit": ran.code, "ms": ran.ms, "processes": ran.processes.len(),
-            "requests": requests.json(),
+            "requests": requests.json(), "redraws": redraws.json(),
         }))?);
     } else {
-        println!("\nWatched for {:.1} s: {}", ran.ms as f64 / 1000.0, count(requests.total, "request"));
+        println!("\nWatched for {:.1} s: {}, {}", ran.ms as f64 / 1000.0, count(requests.total, "request"), count(redraws.drew, "component redraw"));
         requests.text(all);
+        redraws.text(all);
     }
     Ok(ExitCode::from(ran.code))
 }

@@ -9,7 +9,11 @@ use anyhow::{Context, Result, bail};
 
 use super::{Event, Process};
 
-const SCRIPTS: [(&str, &str); 2] = [("node.cjs", include_str!("../../assets/watch/node.cjs")), ("requests.cjs", include_str!("../../assets/watch/requests.cjs"))];
+const SCRIPTS: [(&str, &str); 3] = [
+    ("node.cjs", include_str!("../../assets/watch/node.cjs")),
+    ("requests.cjs", include_str!("../../assets/watch/requests.cjs")),
+    ("redraws.cjs", include_str!("../../assets/watch/redraws.cjs")),
+];
 
 const SIGINT: i32 = 2;
 const SIG_IGN: usize = 1;
