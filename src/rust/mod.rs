@@ -15,10 +15,12 @@ mod proof;
 mod read;
 mod review;
 mod types;
+mod work;
 mod workspace;
 
 pub use callers::run as callers;
 pub use changes::is_touched;
+pub use work::{INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
 
 /// Whether every target is Rust code: a `.rs` file, `file.rs:name`, or a path as code writes it (`shop::cart::total`).

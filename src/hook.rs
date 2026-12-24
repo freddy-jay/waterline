@@ -201,12 +201,20 @@ pub fn others_text(root: &Path, config: Option<&Path>, input: &Value, files: &[S
     Ok(out)
 }
 
+/// The name in an id, `file:name`: `Cart::total` holds colons of its own.
+fn name_in(id: &str) -> &str {
+    match id.split_once(".rs:") {
+        Some((_, name)) => name,
+        None => id.rsplit(':').next().unwrap_or(id),
+    }
+}
+
 /// What the other worktrees in `others` do to `rel`, not yet said in this session. `named`: say which file, when
 /// one edit changes several.
 fn others_on(others: &[crate::conflicts::Other], said: &Path, rel: &str, named: bool) -> Result<Option<String>> {
     let prefix = format!("{rel}:");
     let short = |ids: Vec<&String>| {
-        let names: Vec<&str> = ids.iter().map(|i| i.rsplit(':').next().unwrap_or(i)).collect();
+        let names: Vec<&str> = ids.iter().map(|i| name_in(i)).collect();
         if names.len() > 3 { format!("{} and {} more", names[..3].join(", "), names.len() - 3) } else { names.join(", ") }
     };
     let mut lines = Vec::new();

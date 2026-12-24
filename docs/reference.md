@@ -1940,6 +1940,27 @@ See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) 
 Only checked-out branches participate, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
 A rename Git misses appears as a removal and new code.
 
+### Conflicts in Rust code
+
+Rust code is compared in the same run, also beside an app. Two changes meet when they touch the same function, type or
+trait, or when one uses, directly or through other code, what the other changes:
+
+```sh
+waterline --conflicts --set 'line=pricing/src/lib.rs:Line' --set 'cart=orders/src/cart.rs:Cart::total'
+```
+
+- **Shared types.** Code that names a type builds on a change to it. For what that type holds in turn, the finding
+  is marked `[types only]` and sets no order.
+- **Shared traits.** An `impl` builds on its trait. When one branch adds a function that the trait requires, or removes
+  one, the trait counts as changed, so a branch that gives the trait to another type is told to land after it.
+- **`[inferred]`.** The path goes through a call whose exact target the source does not name, such as a call through a
+  trait. It is reported and sets no order.
+- **`[through a saved file or table]`.** One change reads a file or table that the other saves, and neither calls the other.
+  It sets no order. Only the functions that read and save are compared, not the code they call.
+- Comments, layout and code moved word for word are no change. The files of test fixtures are left out.
+
+Rust code has no screens, so only these findings apply to it.
+
 ### Open pull requests
 
 `waterline --conflicts --prs` compares the open pull requests of the GitHub repository this clone came from, drafts

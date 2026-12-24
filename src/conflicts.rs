@@ -14,7 +14,7 @@ use crate::default_branch::{self, Ask};
 use crate::graph::{self, Built};
 use crate::shared::{Files, Place, Side};
 use crate::unchanged::Unchanged;
-use crate::{diff, report, routes};
+use crate::{diff, report, routes, rust};
 
 mod focus;
 mod merge;
@@ -96,7 +96,7 @@ struct Use {
 type Note = Option<&'static str>;
 
 /// The notes a use can carry, kept in the cache by their text.
-const NOTES: [&str; 5] = ["via a hub", "types only", "later", "side-effect import", "timing unknown"];
+const NOTES: [&str; 7] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED];
 
 mod note {
     pub fn serialize<S: serde::Serializer>(n: &Option<&'static str>, s: S) -> Result<S::Ok, S::Error> {
@@ -309,6 +309,25 @@ fn summarize(built: &Built, ms: u128, engine: &Engine, starts: &[u32], removed: 
     }
 }
 
+impl Part {
+    /// Adds what the same change does in Rust code. No screen draws it.
+    fn with_rust(mut self, w: rust::Work, size: [usize; 4]) -> Part {
+        self.outside = None;
+        self.changed.extend(w.changed);
+        self.removed.extend(w.removed);
+        self.same.extend(w.same);
+        self.files.extend(w.files);
+        self.lines.extend(w.lines);
+        self.uses.extend(w.uses.into_iter().map(|(id, chain, note)| (id, Use { chain, note })));
+        self.direct.extend(w.direct);
+        self.dependents.extend(w.dependents);
+        for (to, n) in [0, 1, 3, 4].into_iter().zip(size) {
+            self.graph[to] += n;
+        }
+        self
+    }
+}
+
 fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached: bool) -> Set {
     Set {
         name: o.name,
@@ -432,35 +451,35 @@ impl<'a> Repo<'a> {
             };
             // First without a graph: the parts whose changed files cannot be in it.
             let missing: Vec<usize> = (0..froms.len()).filter(|&i| got[i].is_none()).collect();
-            let pre: Vec<Option<usize>> =
-                missing.par_iter().map(|&i| outside_only(wroot, &froms[i], &cfg, &untracked)).collect::<Result<_>>()?;
-            let mut need = Vec::new();
-            for (i, outside) in missing.into_iter().zip(pre) {
-                match outside {
-                    Some(n) => put(&mut got, i, Part { outside: Some(n), ..Part::default() })?,
-                    None => need.push(i),
+            let pre: Vec<Touched> = missing.par_iter().map(|&i| touched(wroot, &froms[i], &cfg, &untracked)).collect::<Result<_>>()?;
+            let (mut need, mut app, mut crates) = (Vec::new(), false, false);
+            for (i, t) in missing.into_iter().zip(pre) {
+                match t {
+                    Touched::Outside(n) => put(&mut got, i, Part { outside: Some(n), ..Part::default() })?,
+                    Touched::Code { app: a, crates: c } => {
+                        need.push(i);
+                        app |= a;
+                        crates |= c;
+                    }
                 }
             }
             // When the first part has nothing in the graph, the rest are not needed.
             if !need.is_empty() && got[0].as_ref().is_none_or(|p| p.outside.is_none()) {
                 let _slot = BuildSlot::take();
-                let (built, ms) = build(&cfg)?;
-                let engine = Engine::new(&built.graph);
+                // Each language's graph only when code in it changed.
+                let crates = if crates { rust::Reader::new(&cfg)? } else { None };
+                let app = if app && !rust::is_all(&cfg) { Some(build(&cfg)?) } else { None };
+                let engine = app.as_ref().map(|(built, _)| Engine::new(&built.graph));
                 let made: Vec<Part> = need
                     .par_iter()
                     .map(|&i| -> Result<Part> {
-                        // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
-                        // changed is read against it as it is.
-                        let (diffed, gone) = rayon::join(|| diff::read(wroot, &froms[i], &cfg.sources, &built.ranges), || removed(wroot, &froms[i], &cfg, &built));
-                        let (diffed, gone) = (diffed?, gone?);
-                        let starts = |u: &Unchanged| crate::from_diff(&diffed.touched, &built, &engine, u).0;
-                        let rep = report::Report { cfg: &cfg, built: &built, engine: &engine, ms, commit: String::new(), color: false };
-                        let found = crate::unchanged::find(&rep, &diffed.text, &diffed.touched, &starts(&Default::default()));
-                        let (starts, same) = (starts(&found), found.ids(&built));
-                        Ok(if starts.is_empty() && gone.is_empty() && same.is_empty() {
-                            Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() }
-                        } else {
-                            summarize(&built, ms, &engine, &starts, gone, same, diffed.touched.into_keys().collect())
+                        let part = match (&app, &engine) {
+                            (Some((built, ms)), Some(engine)) => app_part(wroot, &froms[i], &cfg, built, *ms, engine)?,
+                            _ => Part { outside: Some(changed_files(wroot, &froms[i])), ..Part::default() },
+                        };
+                        Ok(match crates.as_ref().map(|c| Ok::<_, anyhow::Error>((c.since(&froms[i])?, c.size()))).transpose()? {
+                            Some((Some(w), size)) => part.with_rust(w, size),
+                            _ => part,
                         })
                     })
                     .collect::<Result<_>>()?;
@@ -480,6 +499,23 @@ impl<'a> Repo<'a> {
         }
         Ok((out, clean))
     }
+}
+
+/// What the app's own code does in this change.
+fn app_part(wroot: &Path, from: &str, cfg: &Config, built: &Built, ms: u128, engine: &Engine) -> Result<Part> {
+    // Every `from` is a commit HEAD holds (its merge base with the base, or a fork point): what
+    // changed is read against it as it is.
+    let (diffed, gone) = rayon::join(|| diff::read(wroot, from, &cfg.sources, &built.ranges), || removed(wroot, from, cfg, built));
+    let (diffed, gone) = (diffed?, gone?);
+    let starts = |u: &Unchanged| crate::from_diff(&diffed.touched, built, engine, u).0;
+    let rep = report::Report { cfg, built, engine, ms, commit: String::new(), color: false };
+    let found = crate::unchanged::find(&rep, &diffed.text, &diffed.touched, &starts(&Default::default()));
+    let (starts, same) = (starts(&found), found.ids(built));
+    Ok(if starts.is_empty() && gone.is_empty() && same.is_empty() {
+        Part { outside: Some(changed_files(wroot, from)), ..Part::default() }
+    } else {
+        summarize(built, ms, engine, &starts, gone, same, diffed.touched.into_keys().collect())
+    })
 }
 
 /// Files larger than this are known by their size and time, not read.
@@ -510,7 +546,7 @@ fn state(wroot: &Path) -> Result<(String, bool, Vec<String>)> {
         // notes and reports can be thousands, and the graph reads none of them).
         let f = wroot.join(path);
         let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
-        let read = xy != "??" || crate::resolve::CODE_EXT.contains(&ext);
+        let read = xy != "??" || ext == "rs" || crate::resolve::CODE_EXT.contains(&ext);
         match std::fs::metadata(&f) {
             Ok(m) if read && m.is_file() && m.len() <= BIG => d.update(&std::fs::read(&f).unwrap_or_default()),
             Ok(m) => d.update(format!("{} {:?}", m.len(), m.modified().ok()).as_bytes()),
@@ -536,10 +572,16 @@ fn in_sources(cfg: &Config) -> Result<impl Fn(&str) -> bool + '_> {
     })
 }
 
-/// Before a graph is built: when none of the files changed since `from` can be in it, the number of changed files
-/// git sees (0: none). `None` when one can be (code the graph reads, or any asset an import may load): the graph
-/// decides then.
-fn outside_only(wroot: &Path, from: &str, cfg: &Config, untracked: &[String]) -> Result<Option<usize>> {
+/// What the changed files can be in, before any graph is built.
+enum Touched {
+    /// In no graph: the number of changed files git sees (0: none).
+    Outside(usize),
+    /// In the app's graph (code it reads, or any asset an import may load), in the one of Rust code, or in both: the
+    /// graph decides.
+    Code { app: bool, crates: bool },
+}
+
+fn touched(wroot: &Path, from: &str, cfg: &Config, untracked: &[String]) -> Result<Touched> {
     // Without rename detection, a renamed file shows its old path too.
     let names = diff::git(wroot, &["--no-optional-locks", "diff", "--no-renames", "--name-only", from])?;
     let code = in_sources(cfg)?;
@@ -547,10 +589,13 @@ fn outside_only(wroot: &Path, from: &str, cfg: &Config, untracked: &[String]) ->
         let ext = Path::new(f).extension().and_then(|e| e.to_str()).unwrap_or("");
         code(f) || crate::resolve::ASSET_EXT.contains(&ext)
     };
-    if names.lines().chain(untracked.iter().map(String::as_str)).any(could) {
-        return Ok(None);
-    }
-    Ok(Some(if names.is_empty() { 0 } else { changed_files(wroot, from) }))
+    let mut files = names.lines().chain(untracked.iter().map(String::as_str));
+    let (app, crates) = (files.clone().any(could), files.any(rust::is_target));
+    Ok(if app || crates {
+        Touched::Code { app, crates }
+    } else {
+        Touched::Outside(if names.is_empty() { 0 } else { changed_files(wroot, from) })
+    })
 }
 
 /// Changes git sees that the graph does not hold (design files, docs, other packages), counted as `git diff
@@ -1096,17 +1141,28 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     }
     if !planned.is_empty() {
         let cfg = Config::load(root, config)?;
-        let (built, ms) = build(&cfg)?;
-        let engine = Engine::new(&built.graph);
+        let is_app = |t: &&String| !rust::is_target(t);
+        let app = if planned.iter().any(|(_, t)| t.iter().any(|t| is_app(&t))) { Some(build(&cfg)?) } else { None };
+        let engine = app.as_ref().map(|(built, _)| Engine::new(&built.graph));
+        let crates = if planned.iter().any(|(_, t)| t.iter().any(|t| !is_app(&t))) { rust::Reader::new(&cfg)? } else { None };
         for (name, targets) in &planned {
-            let (starts, _) = crate::from_targets(root, targets, &built, &engine)?;
+            let (code, rust): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|t| is_app(&t));
+            let mut part = Part::default();
+            if let (Some((built, ms)), Some(engine), false) = (&app, &engine, code.is_empty()) {
+                let (starts, _) = crate::from_targets(root, &code, built, engine)?;
+                part = summarize(built, *ms, engine, &starts, BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+            }
+            if !rust.is_empty() {
+                let Some(c) = &crates else { bail!("--set {name}={}: no Cargo package found under {}", rust[0], root.display()) };
+                part = part.with_rust(c.plan(&rust)?, c.size());
+            }
             let focused = pick.focus == Some(name.as_str());
             if focused {
                 focus = Some(sets.len());
             }
             let head = start.clone().filter(|_| focused);
             let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head, pr: None };
-            sets.push(to_set(o, summarize(&built, ms, &engine, &starts, BTreeSet::new(), BTreeSet::new(), BTreeSet::new()), HashMap::new(), false, false));
+            sets.push(to_set(o, part, HashMap::new(), false, false));
         }
     }
     // Names must tell the sets apart. The focused set keeps the name it was asked by.
@@ -1496,7 +1552,9 @@ impl Run {
         }
         let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
         let same = if s.same.is_empty() { String::new() } else { format!(", {} only moved or re-exported", s.same.difference(&s.removed).count()) };
-        println!("  {:w$}  {from}  {} declarations{gone}{same}, draws on {} screens", s.name, s.changed.len(), s.screens.len());
+        // Rust code is drawn by no screen.
+        let screens = if s.screens.is_empty() && s.changed.iter().chain(&s.removed).all(|i| rust::is_target(i)) { String::new() } else { format!(", draws on {} screens", s.screens.len()) };
+        println!("  {:w$}  {from}  {} declarations{gone}{same}{screens}", s.name, s.changed.len());
     }
 
     /// The pull requests listed and left out, and the sets with no changes.
@@ -1877,7 +1935,7 @@ pub fn others(root: &Path, config: Option<&Path>, since: u64, each: impl Fn(&[&O
 /// that names it there is not one that `on` changed, as it changes every import it has itself.
 fn breaks(on: &Set, id: &str, u: &Use) -> bool {
     let user = u.chain.len().checked_sub(2).map(|i| u.chain[i].as_str());
-    on.removed.contains(id) && user.is_none_or(|x| !on.files.contains(x) && !x.rsplit_once(':').is_some_and(|(f, _)| on.files.contains(f)))
+    on.removed.contains(id) && user.is_none_or(|x| !on.files.contains(x) && !x.match_indices(':').any(|(i, _)| on.files.contains(&x[..i])))
 }
 
 /// Over strong edges (values, not types, side effects, handlers or callbacks of unknown timing): the ids the
