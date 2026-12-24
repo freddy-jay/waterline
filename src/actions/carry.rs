@@ -3,7 +3,7 @@
 //! `await loadOrders(); useBag.setState({ ready: true })` carries it nowhere.
 //!
 //! A value is followed back through local names: what made them, what they are assigned, what is put in them as a list
-//! (`pages[i] = rows`, `all.push(...rows)`), and the call that hands a callback its argument (`load().then((rows) => ...)`). A condition carries nothing.
+//! (`pages[i] = rows`, `all.push(...rows)`), and the call that hands a callback its argument (`load().then((rows) => ...)`). The condition of an `if` carries nothing.
 //!
 //! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
 //! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
@@ -256,8 +256,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         self.made(span, false)
     }
 
-    /// Whether what is written at `span` is made from the word. `all`: also when it is only the error of it, or when a
-    /// function that is written there uses it.
+    /// Whether what is written at `span` is made from the word. `all`: also when it is only the error of it, when it
+    /// only chooses (`same(a, b) ? a : b`), or when a function that is written there uses it.
     fn made(&self, span: Span, all: bool) -> bool {
         let (mut seen, mut todo) = (FxHashSet::default(), vec![span]);
         while let Some(s) = todo.pop() {
@@ -483,6 +483,9 @@ mod tests {
             ("const all = []; const { data } = await load(); all.push(...data); return all;", "back"),
             ("return load(given);", "back"),
             ("const { data } = await load(); return data.map((x) => x.id);", "back"),
+            // It chooses what is kept, itself or through a list.
+            ("const best = load(given, 1) ? given : 1; useBag.setState({ orders: best });", "useBag.orders"),
+            ("const out = {}; for (const k of given) { const best = load(k, 1) ? k : 1; out[k] = best; } useBag.setState({ orders: out });", "useBag.orders"),
             // Nothing of it is kept.
             ("const all = []; all[(await load()).length] = 1; useBag.setState({ orders: all });", ""),
             ("const all = [1]; all.splice(await load(), 1); useBag.setState({ orders: all });", ""),
