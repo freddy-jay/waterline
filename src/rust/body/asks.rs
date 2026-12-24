@@ -129,7 +129,7 @@ impl Walker<'_> {
         if path.len() == 1 && self.local(&path[0]).is_some() {
             return None;
         }
-        match self.n.path(self.m, &path)[..] {
+        match self.lookup(&path)[..] {
             [Found::Decl(f)] if self.n.decl(f).what == Some(What::Fn) => Some(Ask::Call(f)),
             _ => None,
         }
@@ -172,7 +172,7 @@ impl Walker<'_> {
     /// Asks about a text with this name. Conditions on it hold nothing of the locals around it with the same name.
     fn question_of(&self, it: String, e: &Expr) -> Ask {
         let mut inner = super::Out::default();
-        let w = Walker { it: Some(it), locals: self.locals.clone(), params: self.params.clone(), changing: self.changing.clone(), set_here: self.set_here.clone(), ..Walker::new(self.n, &mut inner, self.nd, self.m) };
+        let w = Walker { it: Some(it), locals: self.locals.clone(), params: self.params.clone(), uses: self.uses.clone(), changing: self.changing.clone(), set_here: self.set_here.clone(), ..Walker::new(self.n, &mut inner, self.nd, self.m) };
         w.question(e)
     }
 }

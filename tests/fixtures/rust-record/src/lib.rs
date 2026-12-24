@@ -15,6 +15,10 @@ fn short(word: &str) -> String {
     word.to_uppercase()
 }
 
+pub fn unused() -> u32 {
+    twice(3)
+}
+
 pub const fn twice(n: u32) -> u32 {
     n * 2
 }
@@ -28,9 +32,13 @@ impl Tally {
     }
 }
 
-/// The source does not say of which type `t` is, and types of the standard library have an `and` too.
-pub fn letters(words: &[&str]) -> Option<u32> {
-    words.iter().map(|w| u32::try_from(w.len()).ok()).try_fold(Tally::default(), |t, n| Some(t.and(n?))).map(|t| t.0)
+fn each<T>(start: T, words: &[&str], step: impl Fn(T, u32) -> T) -> T {
+    words.iter().fold(start, |t, w| step(t, w.len() as u32))
+}
+
+/// The type of `t` comes from another argument, and types of the standard library have an `and` too.
+pub fn letters(words: &[&str]) -> u32 {
+    each(Tally::default(), words, |t, n| t.and(n)).0
 }
 
 #[cfg(test)]
@@ -55,6 +63,6 @@ mod tests {
 
     #[test]
     fn counts_letters() {
-        assert_eq!(letters(&["tea", "rum"]), Some(6));
+        assert_eq!(letters(&["tea", "rum"]), 6);
     }
 }

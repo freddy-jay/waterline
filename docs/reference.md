@@ -270,7 +270,7 @@ The tests that can run it are of two kinds:
 When many tests only start the program, "start here" names those whose file or name shares a word with the change, from
 six test files at most. That is a guess at where to begin; the commands under it have them all. Changed functions that no test was found for are listed last.
 Code that nearly every command runs is listed with nearly every such test, as the words cannot tell them apart:
-[record the tests](#record-what-each-rust-test-runs) for a short list. Not seen: tests in doc comments, and tests that
+[record the tests](#record-what-each-rust-test-runs) for a short list, and to be sure when the review finds no test. Not seen: tests in doc comments, and tests that
 find the program's file in another way.
 
 `cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a

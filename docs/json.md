@@ -86,7 +86,8 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     `ran` (it ran the change when it was recorded; `null` without a record) and `chain` (`null` for `program`, and
     when the test ran the change in a way that the source does not show). Tests that ran the change come first, in
     commands of their own.
-  - `untested[]`: ids of the changed functions that no test found runs
+  - `untested[]`: ids of the changed functions that no test was found for. Without a record that is what the source shows:
+    a test can still run one in another way.
 - `usual_check`: the command whose gaps `builds_skipped` lists
 - `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and
   `holds`, the code only that build has and that uses the change: `id`, `line`, `chain`

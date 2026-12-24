@@ -239,7 +239,11 @@ impl Review {
         let (g, p) = (&self.g, &self.proof);
         let n: usize = p.runs.iter().map(|r| r.tests.len()).sum();
         if n == 0 {
-            println!("\nNo test found that runs it, among {}{}.", p.total, self.recorded());
+            if self.is_idle() {
+                println!("\nNo recorded test ran it, of {}{}.", p.total, self.recorded());
+            } else {
+                println!("\nNo test found in the source that runs it, among {}{}. One may in a way the source does not show{}.", p.total, self.recorded(), if self.known.is_none() { ": `waterline record` runs them to find out" } else { "" });
+            }
             return;
         }
         match &self.known {
@@ -274,8 +278,13 @@ impl Review {
         if !p.untested.is_empty() {
             let shown = if all { usize::MAX } else { 5 };
             let more = if p.untested.len() > shown { format!(", +{} more", p.untested.len() - shown) } else { String::new() };
-            println!("  no test found for: {}{more}", p.untested.iter().take(shown).map(|&n| g.full(n)).collect::<Vec<_>>().join(", "));
+            println!("  {}: {}{more}", if self.is_idle() { "no recorded test ran" } else { "no test found in the source for" }, p.untested.iter().take(shown).map(|&n| g.full(n)).collect::<Vec<_>>().join(", "));
         }
+    }
+
+    /// Whether a record says of each untested function that no test ran it. Without one, only the source was read.
+    fn is_idle(&self) -> bool {
+        self.known.as_ref().is_some_and(|k| !self.proof.untested.is_empty() && self.proof.untested.iter().all(|n| k.idle.contains(n) && !k.open.contains(n)))
     }
 
     /// How old the record is.

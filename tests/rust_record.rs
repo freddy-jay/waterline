@@ -50,6 +50,10 @@ fn a_record_names_the_tests_that_ran_a_change() {
     let not_recorded = || vec!["needs_a_file_git_does_not_have".to_string()];
     assert_eq!(listed(&dir, &["src/lib.rs:long"]), (vec!["a_long_word".into()], not_recorded()));
     assert_eq!(listed(&dir, &["src/lib.rs:short"]), (vec!["a_short_word".into(), "tests::short_words".into()], [not_recorded(), vec!["tests::slow_words".into()]].concat()));
+    // It is known that no test ran this one.
+    let text = Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--review", "src/lib.rs:unused"]).current_dir(&dir).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(text.contains("No recorded test ran it, of 9 (recorded at "), "{text}");
     // A constant is what the functions that use it do.
     assert_eq!(listed(&dir, &["src/lib.rs:MARK"]).0, ["a_long_word"]);
     // So is a `const fn`, which can run while the code is built.

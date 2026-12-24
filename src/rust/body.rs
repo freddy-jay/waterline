@@ -83,6 +83,8 @@ pub struct Walker<'n> {
     /// The module the code is read in, and its package.
     m: usize,
     params: Params,
+    /// Names that a `use` inside the function gives, with the path each stands for.
+    uses: HashMap<String, Vec<String>>,
     locals: Vec<HashMap<String, (Ty, Val)>>,
     cfg: Cfg,
     /// What the function gives back, for `?`.
@@ -116,7 +118,14 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
     let d = n.decl(nd);
     let mut w = Walker { params: n.scope(nd, m), ..Walker::new(n, out, nd, m) };
     for (p, at) in &d.mentions {
-        w.path(p, *at);
+        for f in w.path(p, *at) {
+            // `#[serde(with = "dates")]` runs two functions of the module.
+            if let Found::Module(m) = f {
+                for n in ["serialize", "deserialize"].iter().filter_map(|f| n.modules[m].decls.get(*f)).flatten() {
+                    w.add(*n, *at, Sure::Confirmed);
+                }
+            }
+        }
     }
     for (name, at) in &d.derived {
         if let Some(&f) = n.derives.get(name) {
@@ -151,7 +160,7 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
 
 impl<'n> Walker<'n> {
     fn new(n: &'n Names, out: &'n mut Out, nd: u32, m: usize) -> Walker<'n> {
-        Walker { n, out, nd, m, params: Params::new(), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::new(), gives_bool: false }
+        Walker { n, out, nd, m, params: Params::new(), uses: HashMap::new(), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::new(), gives_bool: false }
     }
 }
 
@@ -175,6 +184,18 @@ impl Walker<'_> {
     }
 
     /// Notes what a path names, and gives it back.
+    /// A path without the short names that a `use` inside the function gives.
+    fn whole(&self, p: &[String]) -> Vec<String> {
+        match p.first().and_then(|f| self.uses.get(f)) {
+            Some(of) => of.iter().chain(&p[1..]).cloned().collect(),
+            None => p.to_vec(),
+        }
+    }
+
+    fn lookup(&self, p: &[String]) -> Vec<Found> {
+        if self.uses.is_empty() { self.n.path(self.m, p) } else { self.n.path(self.m, &self.whole(p)) }
+    }
+
     fn path(&mut self, p: &[String], at: u32) -> Vec<Found> {
         let [first, rest @ ..] = p else { return Vec::new() };
         if let Some(t) = self.params.get(first).cloned() {
@@ -187,7 +208,7 @@ impl Walker<'_> {
                 _ => Vec::new(),
             };
         }
-        let mut found = self.n.path(self.m, p);
+        let mut found = self.lookup(p);
         // A macro is in scope by the order of the text.
         if rest.is_empty()
             && !found.iter().any(|f| !matches!(f, Found::Outside(_)))
@@ -323,7 +344,8 @@ impl Walker<'_> {
     }
 
     fn block(&mut self, b: &Block) -> Ty {
-        self.scoped(|w| {
+        let uses = self.uses.clone();
+        let t = self.scoped(|w| {
             // Functions and types declared inside are found by name anywhere in the block.
             for s in &b.stmts {
                 if let Stmt::Item(i) = s {
@@ -392,7 +414,9 @@ impl Walker<'_> {
             }
             w.under_ask = had;
             last
-        })
+        });
+        self.uses = uses;
+        t
     }
 
     /// `use crate::kinds::Kind;` inside a function: the name stands for the path until the block ends.
@@ -414,7 +438,7 @@ impl Walker<'_> {
                 self.alias(ident(&r.rename), &at);
             }
             Glob(_) => {
-                if let Some(Found::Decl(e)) = self.n.path(self.m, &at).first() {
+                if let Some(Found::Decl(e)) = self.lookup(&at).first() {
                     for v in &self.n.decl(*e).variants {
                         self.params.insert(v.clone(), Ty::Decl(*e, Vec::new()));
                     }
@@ -425,6 +449,9 @@ impl Walker<'_> {
     }
 
     fn alias(&mut self, name: String, path: &[String]) {
+        // `use crate::a; use a::b;`
+        let path = &self.whole(path);
+        self.uses.insert(name.clone(), path.to_vec());
         match self.n.path(self.m, path).first() {
             Some(Found::Decl(n)) if matches!(self.n.decl(*n).what, Some(What::Struct | What::Enum)) => {
                 self.params.insert(name, Ty::Decl(*n, Vec::new()));
@@ -657,7 +684,7 @@ impl Walker<'_> {
         // `Cart::new`: what comes before the name is the type it is called on.
         let on = match &path[..] {
             [t, _] if self.params.contains_key(t) => self.params[t].clone(),
-            [of @ .., _] if !of.is_empty() => match self.n.path(self.m, of).first() {
+            [of @ .., _] if !of.is_empty() => match self.lookup(of).first() {
                 Some(Found::Decl(n)) if matches!(self.n.decl(*n).what, Some(What::Struct | What::Enum)) => {
                     let args = if let Written::Path(_, a) = Written::path(&p.path) { a.iter().map(|a| self.n.ty(self.m, a, &self.params)).collect() } else { Vec::new() };
                     Ty::Decl(*n, args)
@@ -731,7 +758,7 @@ impl Walker<'_> {
             self.set_here.insert(member(&f.member));
         }
         let known = self.n.method(&on, &name);
-        let takes = if known.is_ok() { Vec::new() } else { outside::closure_takes(&on, &name) };
+        let mut takes = if known.is_ok() { Vec::new() } else { outside::closure_takes(&on, &name) };
         let (mut made, mut arg) = (None, None);
         let from = if c.args.iter().any(|a| matches!(a, Expr::Closure(_))) { self.kept(start) } else { Rc::default() };
         let routed = self.route(c);
@@ -753,6 +780,10 @@ impl Walker<'_> {
                 }
             };
             if i == 0 {
+                // `fold(Need::default(), |all, one| ..)`: the first value of the closure is what it starts from.
+                if let ("fold" | "try_fold" | "scan", Some(all)) = (name.as_str(), takes.first_mut()) {
+                    all.clone_from(&t);
+                }
                 arg = Some(t);
             }
         }
@@ -863,7 +894,7 @@ impl Walker<'_> {
         }).collect();
         if to.is_empty()
             && let Expr::Path(p) = &*c.func
-            && let Some(Found::Outside(o)) = self.n.path(self.m, &names(&p.path)).first()
+            && let Some(Found::Outside(o)) = self.lookup(&names(&p.path)).first()
         {
             let given: Vec<&Expr> = c.args.iter().collect();
             self.words |= matches!(&o[..], [.., a, b] if a == "env" && (b == "args" || b == "args_os"));
@@ -882,7 +913,7 @@ impl Walker<'_> {
                 if self.local(&path[0]).is_some() && path.len() == 1 {
                     return Ty::Unknown;
                 }
-                match self.n.path(self.m, &path).first() {
+                match self.lookup(&path).first() {
                     Some(Found::Outside(o)) => {
                         let written = if let Written::Path(_, a) = Written::path(&p.path) { a.iter().map(|a| self.n.ty(self.m, a, &self.params)).collect() } else { Vec::new() };
                         outside::function(o, written, args.first())
