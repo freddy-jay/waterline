@@ -434,7 +434,8 @@ the review leads with the screen that starts it and names the others below it.
   the change also touches something the screen draws, or sits in the file of a component on it (what its button does),
   the screen itself comes first.
 - It is clear which screen shows the result: one named in [`[verify.shown_on]`](#the-screen-that-shows-the-main-data),
-  or the best of three at most that draw what the nearest writes wrote. Screens that only read a table do not count.
+  or the best of five at most that draw what the change writes itself or one call away. Screens that only read a table
+  do not count. What is written further away is often a log or a message, so its screens are only named below.
 - The suggested screen does not show the result itself. One named in `[verify.shown_on]` still comes first, unless the
   suggested screen shows a nearer write.
 

@@ -487,7 +487,7 @@ impl Report<'_> {
     /// that the picked screen only starts, on an event or effect or as half of the app does. Not when the change also
     /// touches what the picked screen draws, or the file of a component on it (what its button does).
     fn result_first(&self, items: &[Item], p: &Pick, actions: &Actions, plat: &str) -> Option<u32> {
-        let (screen, shown) = p.results.lead()?;
+        let (screen, shown) = p.results.lead(self)?;
         let g = &self.built.graph;
         let component = |n: u32| {
             let name = &g.node_name[n as usize];

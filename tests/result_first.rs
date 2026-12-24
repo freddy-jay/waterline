@@ -150,12 +150,33 @@ fn a_nearer_result_on_the_starting_screen_comes_before_a_distant_main_screen() {
 #[test]
 fn a_store_that_many_screens_read_leads_only_with_the_config() {
     let app = App::new("many", &[("use-sync.ts", "export const useSync = 1\n")]);
-    app.screens(2, "return <List data={useOrders((s) => s.orders)} />");
+    app.screens(4, "return <List data={useOrders((s) => s.orders)} />");
     assert_eq!(app.order(&["send.ts:sendOrder"]), "/m0, /cart");
-    for n in [3, 9] {
+    // The same address in two tabs is one screen.
+    let list = "import { useOrders } from '../../stores'\nexport default function L() { return <List data={useOrders((s) => s.orders)} /> }\n";
+    app.write("app/(one)/list.tsx", list);
+    std::fs::remove_file(app.0.join("app/m3.tsx")).unwrap();
+    app.write("app/(two)/list.tsx", list);
+    assert_eq!(app.order(&["send.ts:sendOrder"]), "/m0, /cart");
+    for n in [5, 9] {
         app.screens(n, "return <List data={useOrders((s) => s.orders)} />");
         assert_eq!(app.order(&["send.ts:sendOrder"]), "/cart", "{n}");
     }
+    app.write("waterline.toml", MAIN);
+    assert_eq!(app.order(&["send.ts:sendOrder"]), "/orders, /cart");
+}
+
+#[test]
+fn a_write_two_calls_away_does_not_lead() {
+    // As with a log: what the change calls writes it, not the change.
+    let far = |calls: &str| format!("import {{ useOrders }} from './stores'\nfunction write(o) {{ useOrders.setState({{ orders: [o] }}) }}\nfunction note(o) {{ write(o) }}\nexport async function sendOrder(o) {{ {calls}(o) }}\n");
+    let app = App::new("far", &[("send.ts", &far("note"))]);
+    let t = app.text(&["send.ts:sendOrder"]);
+    assert!(t.contains("  all platforms: /cart\n") && t.contains("(inferred): /orders,"), "{t}");
+    // One call away it does, and with the config at any distance.
+    app.write("send.ts", &far("write"));
+    assert_eq!(app.order(&["send.ts:sendOrder"]), "/orders, /cart");
+    app.write("send.ts", &far("note"));
     app.write("waterline.toml", MAIN);
     assert_eq!(app.order(&["send.ts:sendOrder"]), "/orders, /cart");
 }
