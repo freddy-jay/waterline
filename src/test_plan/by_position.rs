@@ -100,14 +100,14 @@ struct Names<'r, 's, 'a> {
 
 impl<'a> Names<'_, '_, 'a> {
     fn list(&mut self, e: &Expression<'a>) {
-        self.lists.extend(self.reader.path(e));
+        self.lists.extend(self.reader.list(e));
     }
 }
 
 impl<'a> Visit<'a> for Names<'_, '_, 'a> {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         match self.reader.path(e) {
-            Some(p) => self.all.push(p),
+            Some(p) => self.all.push(self.reader.settle(p)),
             None => walk::walk_expression(self, e),
         }
     }
@@ -180,8 +180,50 @@ impl<'s, 'a> Reader<'s, 'a> {
                 ChainElement::StaticMemberExpression(m) => self.member(m),
                 _ => None,
             },
+            // order?.lines ?? []
+            Expression::LogicalExpression(l) if l.operator != LogicalOperator::And => match bare(&l.right) {
+                Expression::ArrayExpression(a) if a.elements.is_empty() => self.path(&l.left),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// `saved.lines` for `lines`, after `const lines = saved.lines` or `const { lines } = saved`.
+    fn settle(&self, mut p: Path) -> Path {
+        for _ in 0..8 {
+            let Some(of) = p.root.and_then(|s| self.stands_for(s)) else { break };
+            let rest = p.text.find('.').map_or("", |at| &p.text[at..]);
+            p = Path { root: of.root, text: format!("{}{rest}", of.text) };
+        }
+        p
+    }
+
+    fn stands_for(&self, s: SymbolId) -> Option<Path> {
+        let AstKind::VariableDeclarator(d) = self.declared(s) else { return None };
+        if !self.is_const(s) {
+            return None;
+        }
+        let of = self.path(d.init.as_ref()?)?;
+        let is = |p: &BindingPattern| p.get_binding_identifier().is_some_and(|b| b.symbol_id.get() == Some(s));
+        match &d.id {
+            BindingPattern::ObjectPattern(o) => {
+                let property = o.properties.iter().find(|p| match &p.value {
+                    BindingPattern::AssignmentPattern(a) => is(&a.left),
+                    v => is(v),
+                })?;
+                Some(Path { root: of.root, text: format!("{}.{}", of.text, property.key.static_name()?.as_str()?) })
+            }
+            id => is(id).then_some(of),
+        }
+    }
+
+    fn is_const(&self, s: SymbolId) -> bool {
+        matches!(self.sem.nodes().parent_kind(self.sem.scoping().symbol_declaration(s)), AstKind::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const)
+    }
+
+    fn list(&self, e: &Expression<'a>) -> Option<Path> {
+        self.path(e).map(|p| self.settle(p))
     }
 
     fn member(&self, m: &StaticMemberExpression<'a>) -> Option<Path> {
@@ -337,7 +379,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
         match kind {
             AstKind::VariableDeclarator(d) => {
-                let constant = scoping.symbol_scope_id(root) == scoping.root_scope_id() && matches!(self.sem.nodes().parent_kind(scoping.symbol_declaration(root)), AstKind::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const);
+                let constant = scoping.symbol_scope_id(root) == scoping.root_scope_id() && self.is_const(root);
                 let built = list.is_name()
                     && match d.init.as_ref().map(|e| bare(e)) {
                         Some(Expression::ArrayExpression(a)) => !a.elements.iter().any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_))),
@@ -349,7 +391,12 @@ impl<'s, 'a> Reader<'s, 'a> {
                         },
                         _ => false,
                     };
-                constant || built
+                // const [refs] = useState(() => [...]): with no way to set it, it stays as it was made.
+                let kept = matches!(&d.id, BindingPattern::ArrayPattern(p) if p.elements.len() == 1 && p.rest.is_none())
+                    && matches!(d.init.as_ref().map(|e| bare(e)), Some(Expression::CallExpression(c)) if is_state(&c.callee));
+                // const refs = useRef([]).current
+                let held = matches!(d.init.as_ref().map(|e| bare(e)), Some(Expression::StaticMemberExpression(m)) if m.property.name == "current");
+                constant || built || (list.is_name() && (kept || held))
             }
             // The row of a table, read by its columns, or what `reduce` builds.
             AstKind::FormalParameter(_) => {
@@ -376,14 +423,14 @@ impl<'s, 'a> Reader<'s, 'a> {
         let Some(mut run) = self.run(index) else { return };
         // notes[i], by list, in the order they are written.
         let mut reads: Vec<(Path, Span, bool)> = Vec::new();
-        let with = self.path(run.list);
+        let with = self.list(run.list);
         for id in self.references(index) {
             let (member, AstKind::ComputedMemberExpression(m)) = self.around(id) else { continue };
             if !matches!(bare(&m.expression), Expression::Identifier(i) if self.symbol(i) == Some(index)) {
                 continue;
             }
             let Some(list) = self.path(&m.object) else { continue };
-            if Some(&list) == with.as_ref() {
+            if Some(self.settle(list.clone())) == with {
                 self.look(member, &mut run);
                 continue;
             }
@@ -406,19 +453,30 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
         let mut names = self.names();
         names.visit_expression(run.list);
-        names.lists.extend(with);
+        names.lists.extend(with.clone());
         let (from, lists) = self.sources(names);
         for (list, span, _) in reads {
+            let list = self.settle(list);
             let mut names = self.names();
             names.all.push(list.clone());
             names.lists.push(list.clone());
             let (its, its_lists) = self.sources(names);
-            let own: Vec<&Path> = its.iter().filter(|p| **p != list).collect();
-            let made = own.iter().any(|p| self.path(run.list).is_some_and(|w| w.meets(p))) || from.contains(&list) || !lists.is_disjoint(&its_lists);
+            // `sums` made from `lines`, or from the order they are in; and the other way round.
+            let made = its.iter().any(|p| *p != list && with.as_ref().is_some_and(|w| w.meets(p)))
+                || from.iter().any(|p| Some(p) != with.as_ref() && list.meets(p))
+                || !lists.is_disjoint(&its_lists);
             if !made {
                 out.push(Found { list: span, with: run.list.span(), whole: run.whole, has_id: run.has_id });
             }
         }
+    }
+}
+
+fn is_state(callee: &Expression) -> bool {
+    match bare(callee) {
+        Expression::Identifier(i) => i.name == "useState",
+        Expression::StaticMemberExpression(m) => m.property.name == "useState",
+        _ => false,
     }
 }
 
@@ -474,6 +532,7 @@ mod tests {
             // Both taken out of one object, or loaded side by side: neither is made from the other.
             ("const join = (saved) => { const { lines, notes } = saved; return lines.map((l, i) => put(l.id, notes[i])); };", "notes / lines"),
             ("async function join(id) { const lines = await loadLines(id); const notes = await loadNotes(id); return lines.map((l, i) => put(l.id, notes[i])); }", "notes / lines"),
+            ("const join = (saved) => { const lines = saved.lines ?? []; return lines.map((l, i) => put(l.id, saved.notes[i])); };", "saved.notes / lines"),
             ("const List = ({ lines }) => { const [open, setOpen] = useState([]); return lines.map((l, i) => <Row key={l.id} open={open[i]} />); };", "open / lines"),
         ] {
             assert_eq!(found(code), [want], "{code}");
@@ -489,6 +548,9 @@ mod tests {
             "const f = (orders) => { const ids = orders.map((o) => o.id); const rows = orders.map(toRow); return rows.map((r, i) => ({ ...r, id: ids[i] })); };",
             "const f = (lines) => { const sums = []; for (const l of lines) sums.push(sum(l)); return lines.map((l, i) => ({ ...l, sum: sums[i] })); };",
             "const f = (byId) => { const rows = Object.values(byId); const ids = Object.keys(byId); return rows.map((r, i) => ({ ...r, id: ids[i] })); };",
+            "const f = (order) => { const sums = sumsOf(order?.lines ?? []); (order?.lines ?? []).forEach((l, i) => put(l.id, sums[i])); };",
+            "const f = (order) => { const { lines = [] } = order; const sums = sumsOf(order.lines); return lines.map((l, i) => put(l.id, sums[i])); };",
+            "const f = (order) => { const row = toRow(order); return row.lines.map((l, i) => ({ ...l, id: order.lines[i].id })); };",
             // By id, by itself, and a value that is no thing of its own.
             "const f = (lines, notes) => lines.map((l, i) => ({ ...l, note: notes[l.id], at: i }));",
             "const f = (lines) => lines.map((l, i) => ({ ...l, last: lines[i] === l }));",
@@ -497,6 +559,8 @@ mod tests {
             "const COLORS = ['red']; const f = (lines) => lines.map((l, i) => ({ ...l, color: COLORS[i] }));",
             "import { colors } from './theme'; const f = (lines) => lines.map((l, i) => ({ ...l, color: colors[i] }));",
             "const f = (lines, refs) => lines.map((l, i) => ({ ...l, at: refs.current[i] }));",
+            "const List = ({ lines }) => { const [refs] = useState(() => [{ current: null }]); return lines.map((l, i) => <Row key={l.id} at={refs[i]} />); };",
+            "const List = ({ lines }) => { const refs = useRef([]).current; return lines.map((l, i) => <Row key={l.id} at={refs[i]} />); };",
             "const f = (rows, columns) => rows.map((row) => columns.map((c, i) => put(c.id, row[i])));",
             "const f = (all, lines) => all.reduce((sum, row) => { lines.forEach((l, i) => put(l.id, sum[i])); return sum; }, start());",
             "const f = (byId, other) => { for (const [k, v] of Object.entries(byId)) put(v.id, other[k]); };",

@@ -1086,7 +1086,7 @@ the two lists comes in another order, or misses an item, the notes land on the w
 - The items of the first list have to be seen as things of their own: their `id`, `_id` or `uuid` is read, or they are
   copied into a new object. In the second case it says `if the items have an id`.
 - Left out: a list made from the other one in the same file, or both from the same list, a constant, a list the code
-  fills itself, a ref, and code that compares the two at the index.
+  fills itself, refs, a state without a setter, and code that compares the two at the index.
 - A list from a call at the read (`getNotes()[i]`) is not seen. The order may well be sure to be the same: waterline does
   not know.
 
