@@ -160,14 +160,35 @@ pub fn def(path: &str, text: &str, name: &str) -> Option<Def> {
 
 /// Where a file uses the actions of `ask`.
 pub fn uses(path: &str, text: &str, ask: &Ask) -> Option<Found> {
-    with_file(path, text, |f| {
-        let mut out = Found::default();
-        for (i, keys) in ask.paths.iter().enumerate() {
-            let mut w = Follow { f, path: i, keys, out: &mut out, done: HashSet::new() };
-            w.file(ask);
-        }
-        out
-    })
+    with_file(path, text, |f| uses_in(f, ask))
+}
+
+/// `uses`, in a file that is read already.
+pub(super) fn uses_in(f: &File, ask: &Ask) -> Found {
+    let mut out = Found::default();
+    let named = f.named(ask);
+    for (i, keys) in ask.paths.iter().enumerate() {
+        let mut w = Follow { f, path: i, keys, out: &mut out, done: HashSet::new() };
+        w.file(ask, &named);
+    }
+    out
+}
+
+/// A name of a file that stands for the source, or for a module that exports it: then the names it goes by there.
+struct Named {
+    sym: SymbolId,
+    module: Option<Vec<String>>,
+}
+
+/// Which of `names` (file, exported name) an import stands for: `imported` from what `resolve` finds, `*` for any of
+/// them. A file imports many names and few of them are asked for, so only those are resolved.
+pub(super) fn imported_as(names: &HashSet<(String, String)>, imported: &str, resolve: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    let mut of = names.iter().filter(|(_, n)| imported == "*" || n == imported).peekable();
+    if of.peek().is_none() {
+        return Vec::new();
+    }
+    let to = resolve();
+    of.filter(|(f, _)| to.contains(f)).map(|(_, n)| n.clone()).collect()
 }
 
 enum Top<'a, 'b> {
@@ -211,6 +232,37 @@ pub(super) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
 impl<'a, 'b> File<'a, 'b> {
     fn line(&self, pos: u32) -> u32 {
         self.line_starts.partition_point(|&s| s <= pos) as u32
+    }
+
+    /// The names of this file that stand for the source of `ask`.
+    fn named(&self, ask: &Ask) -> Vec<Named> {
+        let mut imports: HashMap<&str, (String, String)> = HashMap::new();
+        for st in &self.program.body {
+            let Statement::ImportDeclaration(d) = st else { continue };
+            for s in d.specifiers.iter().flatten() {
+                let (local, imported) = match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.name.as_str(), s.imported.name().to_string()),
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.name.as_str(), "default".to_string()),
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => (s.local.name.as_str(), "*".to_string()),
+                };
+                imports.insert(local, (js_text(d.source.value), imported));
+            }
+        }
+        let mut out = Vec::new();
+        for sym in self.scoping.iter_bindings_in(self.scoping.root_scope_id()) {
+            let name = self.scoping.symbol_name(sym);
+            match imports.get(name) {
+                Some((spec, imported)) => {
+                    let names = (ask.import)(spec, imported);
+                    if !names.is_empty() {
+                        out.push(Named { sym, module: (imported == "*").then_some(names) });
+                    }
+                }
+                None if ask.own == Some(name) => out.push(Named { sym, module: None }),
+                None => {}
+            }
+        }
+        out
     }
 
     /// A top-level declaration by its name in the graph.
@@ -481,35 +533,14 @@ impl<'a, 'b> Follow<'a, 'b, '_> {
         self.f.refs(sym)
     }
 
-    fn file(&mut self, ask: &Ask) {
-        let mut imports: HashMap<&str, (String, String)> = HashMap::new();
-        for st in &self.f.program.body {
-            let Statement::ImportDeclaration(d) = st else { continue };
-            for s in d.specifiers.iter().flatten() {
-                let (local, imported) = match s {
-                    ImportDeclarationSpecifier::ImportSpecifier(s) => (s.local.name.as_str(), s.imported.name().to_string()),
-                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (s.local.name.as_str(), "default".to_string()),
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => (s.local.name.as_str(), "*".to_string()),
-                };
-                imports.insert(local, (js_text(d.source.value), imported));
-            }
-        }
-        for sym in self.f.scoping.iter_bindings_in(self.f.scoping.root_scope_id()) {
-            let name = self.f.scoping.symbol_name(sym);
-            let (is, names) = match imports.get(name) {
-                Some((spec, imported)) if imported == "*" => (false, (ask.import)(spec, "*")),
-                Some((spec, imported)) => (!(ask.import)(spec, imported).is_empty(), Vec::new()),
-                None => (ask.own == Some(name), Vec::new()),
-            };
-            if !is && names.is_empty() {
-                continue;
-            }
-            for r in self.refs(sym) {
+    fn file(&mut self, ask: &Ask, named: &[Named]) {
+        for n in named {
+            for r in self.refs(n.sym) {
                 self.out.seen.insert(self.f.decl_of(r));
-                if is {
+                let Some(names) = &n.module else {
                     self.source(r, &ask.source);
                     continue;
-                }
+                };
                 // `import * as bag`: `bag.useBag`.
                 match self.f.nodes.parent_kind(r) {
                     AstKind::StaticMemberExpression(m) => {

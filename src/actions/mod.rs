@@ -278,8 +278,7 @@ impl<'r> Finder<'r> {
             .into_par_iter()
             .map(|(file, users)| {
                 let import = |spec: &str, imported: &str| -> Vec<String> {
-                    let to = resolver.resolve(file, spec);
-                    names.iter().filter(|(f, n)| (imported == "*" || n == imported) && to.contains(f)).map(|(_, n)| n.clone()).collect()
+                    read::imported_as(&names, imported, || resolver.resolve(file, spec))
                 };
                 let here: Vec<String> = parts
                     .iter()
