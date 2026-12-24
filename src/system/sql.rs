@@ -25,6 +25,8 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub line: u32,
+    /// Where it starts in the text, in bytes.
+    pub at: usize,
 }
 
 /// Splits SQL text into tokens. `first_line` is the line the text starts on.
@@ -54,7 +56,7 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
             i = (i + 2).min(b.len());
             line += count(&b[start..i]);
         } else if c == b'\'' || ((c == b'e' || c == b'E') && b.get(i + 1) == Some(&b'\'')) {
-            let start_line = line;
+            let (start_line, at) = (line, i);
             if c != b'\'' {
                 i += 1;
             }
@@ -76,10 +78,10 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
                 s.push(b[i]);
                 i += 1;
             }
-            out.push(Token { tok: Tok::Str(String::from_utf8_lossy(&s).into_owned()), line: start_line });
+            out.push(Token { tok: Tok::Str(String::from_utf8_lossy(&s).into_owned()), line: start_line, at });
         } else if c == b'$' && let Some(tag_end) = dollar_tag(b, i) {
             let tag = &b[i..=tag_end];
-            let start_line = line;
+            let (start_line, at) = (line, i);
             let body_start = tag_end + 1;
             let mut j = body_start;
             let end = loop {
@@ -95,7 +97,7 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
             let body = String::from_utf8_lossy(&b[body_start..body_end]).into_owned();
             line += count(&b[i..body_end]);
             i = end.map_or(b.len(), |e| e + tag.len());
-            out.push(Token { tok: Tok::Dollar(body), line: start_line });
+            out.push(Token { tok: Tok::Dollar(body), line: start_line, at });
         } else if c == b'"' {
             let start = i + 1;
             i += 1;
@@ -104,24 +106,25 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
             }
             let name = String::from_utf8_lossy(&b[start..i.min(b.len())]).into_owned();
             i = (i + 1).min(b.len());
-            push_name(&mut out, name, line);
+            push_name(&mut out, name, line, start - 1);
         } else if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
                 i += 1;
             }
-            push_name(&mut out, String::from_utf8_lossy(&b[start..i]).to_ascii_lowercase(), line);
+            push_name(&mut out, String::from_utf8_lossy(&b[start..i]).to_ascii_lowercase(), line, start);
         } else if c.is_ascii_digit() {
+            let at = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.') {
                 i += 1;
             }
-            out.push(Token { tok: Tok::Other, line });
+            out.push(Token { tok: Tok::Other, line, at });
         } else if c == b'.' {
             // `a.b`: joined when the parts touch the dot (`push_name` does the join).
-            out.push(Token { tok: Tok::Punct('.'), line });
+            out.push(Token { tok: Tok::Punct('.'), line, at: i });
             i += 1;
         } else {
-            out.push(Token { tok: Tok::Punct(c as char), line });
+            out.push(Token { tok: Tok::Punct(c as char), line, at: i });
             i += 1;
         }
     }
@@ -129,18 +132,19 @@ pub fn tokens(text: &str, first_line: u32) -> Vec<Token> {
 }
 
 /// A name after a `.` that follows a name joins it: `public` `.` `x` is `public.x`.
-fn push_name(out: &mut Vec<Token>, name: String, line: u32) {
+fn push_name(out: &mut Vec<Token>, name: String, line: u32, at: usize) {
     let n = out.len();
     if n >= 2
         && out[n - 1].tok == Tok::Punct('.')
         && let Tok::Ident(prev) = &out[n - 2].tok
     {
         let joined = format!("{prev}.{name}");
+        let at = out[n - 2].at;
         out.truncate(n - 2);
-        out.push(Token { tok: Tok::Ident(joined), line });
+        out.push(Token { tok: Tok::Ident(joined), line, at });
         return;
     }
-    out.push(Token { tok: Tok::Ident(name), line });
+    out.push(Token { tok: Tok::Ident(name), line, at });
 }
 
 /// The end of a dollar-quote tag starting at `i` (`$$`, `$tag$`), or None for `$1` and the like.
@@ -520,21 +524,7 @@ impl Schema {
         let params = t.iter().skip(at).position(|x| x.tok == Tok::Punct('(')).map(|k| params_at(t, at + k)).unwrap_or_default();
         let mut uses = Vec::new();
         let mut unknown = Vec::new();
-        // The body: the dollar-quoted (or quoted) string after `as`, else the rest (`begin atomic ... end`, `return`).
-        let mut body: Option<(String, u32)> = None;
-        for (k, x) in t.iter().enumerate().skip(at) {
-            if x.tok == Tok::Ident("as".into())
-                && let Some(b) = t.get(k + 1)
-            {
-                match &b.tok {
-                    Tok::Dollar(s) | Tok::Str(s) => {
-                        body = Some((s.clone(), b.line));
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let body = quoted_body(&t[at..]);
         match body {
             Some((text, line)) => {
                 let toks = tokens(&text, line);
@@ -1082,11 +1072,20 @@ pub fn takes(params: &[Param], keys: &[String]) -> Option<bool> {
 }
 
 /// The word at token `i`, or nothing.
-fn word(t: &[Token], i: usize) -> &str {
+pub fn word(t: &[Token], i: usize) -> &str {
     match t.get(i).map(|x| &x.tok) {
         Some(Tok::Ident(s)) => s,
         _ => "",
     }
+}
+
+/// The body of a function and the line it starts on: the dollar-quoted (or quoted) string after `as`. None for one
+/// written as `begin atomic ... end` or `return`.
+pub fn quoted_body(t: &[Token]) -> Option<(String, u32)> {
+    t.windows(2).find_map(|w| match (&w[0].tok, &w[1].tok) {
+        (Tok::Ident(a), Tok::Dollar(s) | Tok::Str(s)) if a == "as" => Some((s.clone(), w[1].line)),
+        _ => None,
+    })
 }
 
 /// The `op` that the word at token `i` names.
@@ -1102,7 +1101,7 @@ fn ops_at(t: &[Token], i: usize) -> u8 {
 
 /// What the words before the table name at token `k` do with it (`insert into`, `delete from`). None: they do not
 /// save, or no table stands here.
-fn save_at(t: &[Token], k: usize) -> Option<u8> {
+pub fn save_at(t: &[Token], k: usize) -> Option<u8> {
     let back = |n: usize| if k >= n { word(t, k - n) } else { "" };
     if back(1) == "only" && k > 0 {
         return save_at(t, k - 1);
@@ -1279,7 +1278,7 @@ pub fn endpoint_in(s: &str) -> Option<String> {
 }
 
 /// SQL words and common built-ins that are never a user's function, table or column.
-fn is_keyword(n: &str) -> bool {
+pub fn is_keyword(n: &str) -> bool {
     const WORDS: &[&str] = &[
         "select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "on", "join", "left", "right", "inner",
         "outer", "full", "cross", "lateral", "using", "group", "by", "order", "having", "limit", "offset", "union", "all",

@@ -7,11 +7,13 @@ mod read;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use waterline_core::{INIT, TYPE_ONLY};
 
 use super::Item;
 use super::paths::{Form, Lines};
+use super::returns::Return;
 use super::risk::{self, Source};
 use super::saves::How;
 use crate::diff::Touched;
@@ -31,6 +33,8 @@ pub struct Save {
     line: u32,
     /// False when the source does not say whether the call saves.
     sure: bool,
+    /// Where the database function it calls returns without saving.
+    returns: Arc<[Return]>,
 }
 
 pub struct Step {
@@ -107,7 +111,11 @@ impl Finder<'_, '_> {
             How::Invoke(_) => false,
             _ => true,
         };
-        Some(Save { write: w.clone(), file, line, sure })
+        let returns = match &w.how {
+            How::Rpc(name) if sure => self.src.returns(&sql::norm(name)),
+            _ => Arc::default(),
+        };
+        Some(Save { write: w.clone(), file, line, sure, returns })
     }
 
     /// The function `name` that code of `node` calls: one inside the declaration, or another declaration.
@@ -223,6 +231,13 @@ impl Step {
 }
 
 impl Sequence {
+    /// Whether it calls a database function that may save nothing and still answer. A call in another function of the
+    /// same declaration (`file`, `ranges`) is listed there.
+    fn may_save_nothing(&self, file: u32, ranges: &[Lines]) -> bool {
+        let there = |s: &Save| s.file == file && within((s.line, s.line), ranges);
+        self.steps.iter().any(|t| t.saves.iter().any(|s| !s.returns.is_empty() && (t.through.is_none() || !there(s))))
+    }
+
     /// Whether it can stop with a part saved. Storage on the device alone hardly ever does.
     fn can_stop_halfway(&self) -> bool {
         self.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.how != How::Device) && self.steps.iter().any(|s| s.looped || (!s.after_failure && (!s.stays.is_empty() || !s.together.is_empty())))
@@ -252,7 +267,7 @@ pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touch
             for f in functions.iter().filter(|f| within(f.lines, &it.ranges) && f.steps.iter().any(|s| lines.contains(&s.line))) {
                 let s = finder.sequence(it.node, file, &it.ranges, f);
                 out.network |= s.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.network);
-                if s.can_stop_halfway() {
+                if s.can_stop_halfway() || s.may_save_nothing(file, &it.ranges) {
                     out.sequences.push(s);
                 }
             }

@@ -877,7 +877,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
   With a diff, paths that no changed line is in are only counted.
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
-  none are listed. The changed columns, policies, triggers, grants and later changes of a table are named with the table,
+  none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
   as `with`, or as `changed only` when the table itself did not change. Its SQL tests are under **tested by**.
 - **Data** is a JSON file. It has no paths: test what reads it.
 - **tested by** names the cases (`it`, `test`) that use the declaration, also through a helper or a `beforeEach` in the
@@ -994,6 +994,24 @@ the next sync may repair it.
 
 **Safe to run twice?**, under **Before you rely on the tests**, names the declarations that save over the network, also with a
 single save. Such a save can succeed while its answer is lost, and the app then tries again.
+
+### A database function that saves nothing
+
+A database function that returns before its first save looks like success to the code that calls it. For a `plpgsql`
+function that saves, the plan lists those returns, on the function and on each call of it (`.rpc('pay_order')`):
+
+```text
+  Saves
+    :4  call pay_order   returns without saving when v.closed_at is not null (supabase/migrations/2_pay.sql:7)
+```
+
+It may be right: the order was paid already. The one to test is a call with something new to save in that state.
+
+- A return counts under a condition (`if`, `case`, or an `exception` handler, which takes back what its block saved), when
+  nothing was saved on the way to it. A `raise` does not count: the caller sees an error.
+- When the function hands over to another one (`return pay_order_locked(...)`), the returns of that one count too, at most
+  two calls away.
+- Not listed: overloaded and trigger functions, functions in plain `sql`, and what comes after an `execute`.
 
 ### The risk level
 

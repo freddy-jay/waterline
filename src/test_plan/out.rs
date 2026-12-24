@@ -160,6 +160,13 @@ impl Item {
         } else if self.paths.is_empty() && self.form != Some(Form::Sql) && self.level().is_some() {
             println!("    {}", rep.d("no condition: one way through"));
         }
+        let own = g.node_file[self.node as usize];
+        for r in self.returns.iter().take(limit(8)) {
+            println!("    {}", r.text(rep, own));
+        }
+        if self.returns.len() > limit(8) {
+            println!("    {}", rep.d(&format!("+{} more returns without saving (--all lists them)", self.returns.len() - 8)));
+        }
         self.tests_text(rep, Kind::Direct, "tested by", limit(4), limit(8));
         if self.of(Kind::Direct).next().is_none() {
             let at = match self.beside.as_slice() {
@@ -269,6 +276,7 @@ impl Item {
             "paths": paths.iter().map(|p| p.json()).collect::<Vec<_>>(),
             "paths_unchanged": self.paths.len() - paths.len(),
             "saves": self.saves.json(rep),
+            "returns_unsaved": super::returns::json(rep, &self.returns),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),
                 "reach": match t.kind { Kind::Direct => "direct", Kind::Integration => "integration", Kind::Mocked => "mocked" },

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::{Save, Saves, Sequence, Step};
 use crate::report::Report;
 use crate::test_plan::out::some;
+use crate::test_plan::returns;
 use crate::test_plan::saves::How;
 
 impl Save {
@@ -111,9 +112,35 @@ impl Sequence {
             (Some(n), _) => format!("  {n} :{}", self.line),
             (None, _) => format!("  the function at :{}", self.line),
         };
-        println!("  {}{}", rep.b(&if n == 1 { "Saves once per item".to_string() } else { format!("Saves in {n} steps") }), rep.d(&name));
+        let head = match n {
+            1 if self.steps.iter().any(|s| s.looped) => "Saves once per item".to_string(),
+            1 => "Saves".into(),
+            _ => format!("Saves in {n} steps"),
+        };
+        println!("  {}{}", rep.b(&head), rep.d(&name));
         for s in self.steps.iter().take(limit) {
-            println!("    {}  {}{}", rep.d(&format!(":{}", s.line)), s.what(rep, own), s.left(&self.steps).map_or(String::new(), |l| format!("   {}", rep.d(&l))));
+            let left = s.left(&self.steps);
+            let mut returns: Vec<String> = Vec::new();
+            // Of several calls in one step, which one.
+            let of = |c: &Save| c.write.target.as_ref().filter(|_| s.saves.len() > 1).map_or(String::new(), |t| format!("{t} "));
+            for r in s.saves.iter().flat_map(|c| c.returns.iter().map(move |r| of(c) + &r.text(rep, own))) {
+                if !returns.contains(&r) {
+                    returns.push(r);
+                }
+            }
+            // A single remark stands on the line of the step.
+            let beside = match (&left, returns.as_slice()) {
+                (None, [_]) => returns.pop(),
+                _ => left,
+            };
+            println!("    {}  {}{}", rep.d(&format!(":{}", s.line)), s.what(rep, own), beside.map_or(String::new(), |l| format!("   {}", rep.d(&l))));
+            let few = limit.min(3);
+            for r in returns.iter().take(few) {
+                println!("         {}", rep.d(r));
+            }
+            if returns.len() > few {
+                println!("         {}", rep.d(&format!("+{} more returns without saving (--all lists them)", returns.len() - few)));
+            }
         }
         if self.steps.len() > limit {
             println!("    {}", rep.d(&format!("+{} more (--all lists them)", self.steps.len() - limit)));
@@ -142,6 +169,7 @@ impl Saves {
                         "through": t.through,
                         "saves": t.saves.iter().map(|s| json!({
                             "what": s.text(), "target": s.write.target, "file": rep.file(s.file), "line": s.line, "sure": s.sure,
+                            "returns_unsaved": returns::json(rep, &s.returns),
                         })).collect::<Vec<_>>(),
                         "stays": t.stays.iter().map(|&(i, sure)| json!({ "line": s.steps[i].line, "sure": sure })).collect::<Vec<_>>(),
                         "looped": t.looped,
