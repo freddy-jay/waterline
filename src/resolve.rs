@@ -3,9 +3,10 @@
 //! Not `oxc_resolver`: waterline needs every platform variant of an import (`Foo.tsx`, `Foo.web.tsx`, `Foo.ios.tsx`), not
 //! the one a bundler would pick, and it must work on a bare checkout with no `node_modules`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::config::Config;
 
@@ -17,8 +18,11 @@ pub const ASSET_EXT: [&str; 11] = [
 pub struct Resolver<'c> {
     cfg: &'c Config,
     /// Repo-relative paths of every parsed file.
-    files: &'c HashSet<String>,
+    files: Cow<'c, HashSet<String>>,
     cache: Mutex<HashMap<(String, String), Vec<String>>>,
+    /// The files each path stands for without its extension, and without its platform: `Foo` is `Foo.tsx` and
+    /// `Foo.web.tsx`. In the order `probe` gives them.
+    stems: OnceLock<HashMap<String, Vec<String>>>,
 }
 
 fn dir_of(file: &str) -> &str {
@@ -42,10 +46,20 @@ pub fn join(dir: &str, rel: &str) -> String {
 
 impl<'c> Resolver<'c> {
     pub fn new(cfg: &'c Config, files: &'c HashSet<String>) -> Self {
+        Self::with(cfg, Cow::Borrowed(files))
+    }
+
+    /// One that keeps the list of files itself, for what resolves imports now and then over a whole run.
+    pub fn over(cfg: &'c Config, files: &[String]) -> Self {
+        Self::with(cfg, Cow::Owned(files.iter().cloned().collect()))
+    }
+
+    fn with(cfg: &'c Config, files: Cow<'c, HashSet<String>>) -> Self {
         Resolver {
             cfg,
             files,
             cache: Mutex::new(HashMap::new()),
+            stems: OnceLock::new(),
         }
     }
 
@@ -155,20 +169,27 @@ impl<'c> Resolver<'c> {
 
     /// Every parsed file `base.<ext>` or `base.<platform>.<ext>`.
     fn probe(&self, base: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for e in CODE_EXT {
-            let f = format!("{base}.{e}");
-            if self.files.contains(&f) {
-                out.push(f);
-            }
-            for p in &self.cfg.platforms {
-                let f = format!("{base}.{p}.{e}");
-                if self.files.contains(&f) {
-                    out.push(f);
+        self.stems.get_or_init(|| self.by_stem()).get(base).cloned().unwrap_or_default()
+    }
+
+    fn by_stem(&self) -> HashMap<String, Vec<String>> {
+        // (extension, platform) by their place in the lists: the order of the answer.
+        let mut found: HashMap<&str, Vec<((usize, usize), &str)>> = HashMap::with_capacity(self.files.len());
+        for f in self.files.iter() {
+            let Some((stem, ext)) = f.rsplit_once('.') else { continue };
+            let Some(e) = CODE_EXT.iter().position(|x| *x == ext) else { continue };
+            found.entry(stem).or_default().push(((e, 0), f));
+            for (p, name) in self.cfg.platforms.iter().enumerate() {
+                if let Some(plain) = stem.strip_suffix(name.as_str()).and_then(|s| s.strip_suffix('.')) {
+                    found.entry(plain).or_default().push(((e, p + 1), f));
                 }
             }
         }
-        out
+        let sorted = |mut l: Vec<((usize, usize), &str)>| {
+            l.sort_unstable();
+            l.into_iter().map(|(_, f)| f.to_string()).collect()
+        };
+        found.into_iter().map(|(stem, l)| (stem.to_string(), sorted(l))).collect()
     }
 }
 

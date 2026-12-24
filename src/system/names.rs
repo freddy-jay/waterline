@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rustc_hash::FxHashMap;
 use waterline_core::{Graph, TYPE_ONLY};
 
 use super::Crossing;
@@ -42,7 +43,7 @@ pub fn follow(cfg: &Config, g: &Graph, ranges: &Ranges, reexports: &HashSet<u32>
     let values = Values::new(cfg, &files);
     let file = |n: u32| g.files[g.node_file[n as usize] as usize].as_str();
     let direct = |names: &HashSet<u32>| {
-        let uses = |d: &HashMap<u32, u32>| names.iter().any(|n| d.get(n).is_some_and(|f| f & TYPE_ONLY == 0));
+        let uses = |d: &FxHashMap<u32, u32>| names.iter().any(|n| d.get(n).is_some_and(|f| f & TYPE_ONLY == 0));
         (0..deps.len() as u32).filter(|&n| uses(&deps[n as usize])).collect()
     };
     let mut callers = PassedText::new(cfg, g, ranges, |n| passed_text::users(n, reexports, direct));

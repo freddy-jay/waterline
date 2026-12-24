@@ -10,6 +10,7 @@ use anyhow::Result;
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use waterline_core::{ALL, Graph, LATER, LAZY, Layout, MAYBE_LATER, PLATFORM_BITS, SIDE_EFFECT, Screen, TYPE_ONLY, file_platforms, mask_flag, platform_flag, platform_of};
 
 use crate::config::Config;
@@ -173,7 +174,7 @@ impl Built {
 }
 
 /// Per node, the nodes it uses and the flags of each edge.
-pub type Deps = Vec<HashMap<u32, u32>>;
+pub type Deps = Vec<FxHashMap<u32, u32>>;
 
 /// Flags: TYPE_ONLY, SIDE_EFFECT, LAZY. Two edges between the same nodes keep only the flags both have.
 /// Returns whether the edge is new.
@@ -182,7 +183,7 @@ fn add_edge(deps: &mut Deps, from: u32, to: u32, flags: u32) -> bool {
         return false;
     }
     if deps.len() <= from as usize {
-        deps.resize_with(from as usize + 1, HashMap::new);
+        deps.resize_with(from as usize + 1, Default::default);
     }
     let new = !deps[from as usize].contains_key(&to);
     let e = deps[from as usize].entry(to).or_insert(flags);
@@ -210,7 +211,7 @@ struct Edges {
 
 impl Edges {
     fn new(deps: &mut Deps, nodes: usize) -> Edges {
-        deps.resize_with(nodes, HashMap::new);
+        deps.resize_with(nodes, Default::default);
         let mut out = Edges { start: Vec::with_capacity(nodes + 1), edges: Vec::new(), maybe: Vec::new(), lazy: Vec::new() };
         for (from, d) in deps.iter().enumerate() {
             out.start.push(out.edges.len() as u32);
@@ -278,20 +279,22 @@ pub fn source_files(cfg: &Config) -> Result<Vec<String>> {
 }
 
 struct Builder<'a> {
-    res_cache: HashMap<(String, String), Vec<String>>,
-    exp_cache: HashMap<String, std::rc::Rc<HashSet<String>>>,
+    /// Per file, what each specifier in it resolves to.
+    res_cache: FxHashMap<String, FxHashMap<String, Vec<String>>>,
+    exp_cache: FxHashMap<String, std::rc::Rc<HashSet<String>>>,
     files: &'a [String],
     mods: &'a HashMap<&'a str, &'a Module>,
     resolver: &'a Resolver<'a>,
     file_ids: HashMap<String, u32>,
     file_names: Vec<String>,
-    node_ids: HashMap<(u32, String), u32>,
+    /// Per file, its nodes by name.
+    node_ids: Vec<FxHashMap<String, u32>>,
     node_file: Vec<u32>,
     node_name: Vec<String>,
-    def_cache: HashMap<(String, String), Vec<u32>>,
-    mod_cache: HashMap<String, Vec<(u32, u8)>>,
+    def_cache: FxHashMap<String, FxHashMap<String, Vec<u32>>>,
+    mod_cache: FxHashMap<String, Vec<(u32, u8)>>,
     /// The platforms each file runs on (see `file_platforms`).
-    fmask: HashMap<String, u8>,
+    fmask: FxHashMap<String, u8>,
     /// Plain files whose platform twins cover every platform (`x.ts` next to `x.native.tsx` and `x.web.ts`): an
     /// import without a suffix never loads them at runtime; they only give types.
     shadowed: HashSet<String>,
@@ -316,23 +319,35 @@ impl<'a> Builder<'a> {
 
     fn node(&mut self, file: &str, name: &str) -> u32 {
         let f = self.file(file);
-        if let Some(&id) = self.node_ids.get(&(f, name.to_string())) {
+        if let Some(id) = self.id(f, name) {
             return id;
         }
         let id = self.node_file.len() as u32;
         self.node_file.push(f);
         self.node_name.push(name.to_string());
-        self.node_ids.insert((f, name.to_string()), id);
+        if self.node_ids.len() <= f as usize {
+            self.node_ids.resize_with(f as usize + 1, Default::default);
+        }
+        self.node_ids[f as usize].insert(name.to_string(), id);
         id
     }
 
+    /// The node of a name in a file, when there is one.
+    fn id(&self, file: u32, name: &str) -> Option<u32> {
+        self.node_ids.get(file as usize)?.get(name).copied()
+    }
+
+    /// The node of a declaration, or of a route file's top-level code: made before the edges are.
+    fn made(&self, file: &str, name: &str) -> u32 {
+        self.id(self.file_ids[file], name).expect("every declaration has a node")
+    }
+
     fn resolve(&mut self, from: &str, spec: &str) -> Vec<String> {
-        let key = (from.to_string(), spec.to_string());
-        if let Some(v) = self.res_cache.get(&key) {
+        if let Some(v) = self.res_cache.get(from).and_then(|m| m.get(spec)) {
             return v.clone();
         }
         let v = self.resolver.resolve(from, spec);
-        self.res_cache.insert(key, v.clone());
+        self.res_cache.entry(from.to_string()).or_default().insert(spec.to_string(), v.clone());
         v
     }
 
@@ -372,11 +387,10 @@ impl<'a> Builder<'a> {
         name: &str,
         seen: &mut HashSet<(String, String)>,
     ) -> Vec<u32> {
-        let key = (file.to_string(), name.to_string());
-        if let Some(v) = self.def_cache.get(&key) {
+        if let Some(v) = self.def_cache.get(file).and_then(|m| m.get(name)) {
             return v.clone();
         }
-        if !seen.insert(key.clone()) {
+        if !seen.insert((file.to_string(), name.to_string())) {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -412,7 +426,7 @@ impl<'a> Builder<'a> {
             }
         }
         dedup(&mut out);
-        self.def_cache.insert(key, out.clone());
+        self.def_cache.entry(file.to_string()).or_default().insert(name.to_string(), out.clone());
         out
     }
 
@@ -659,18 +673,18 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .collect();
 
     let mut b = Builder {
-        res_cache: HashMap::new(),
-        exp_cache: HashMap::new(),
+        res_cache: Default::default(),
+        exp_cache: Default::default(),
         files: &files,
         mods: &mods,
         resolver: &resolver,
         file_ids: HashMap::new(),
         file_names: Vec::new(),
-        node_ids: HashMap::new(),
+        node_ids: Vec::new(),
         node_file: Vec::new(),
         node_name: Vec::new(),
-        def_cache: HashMap::new(),
-        mod_cache: HashMap::new(),
+        def_cache: Default::default(),
+        mod_cache: Default::default(),
         fmask: files.iter().cloned().zip(file_platforms(&files)).collect(),
         shadowed: shadowed(&files),
         extra: Vec::new(),
@@ -983,7 +997,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         let decls = |b: &Builder, node: u32| -> Vec<u32> {
             let f = b.node_file[node as usize];
             let m = b.mods[b.file_names[f as usize].as_str()];
-            m.decls.iter().filter(|d| !d.ty).map(|d| b.node_ids[&(f, d.name.clone())]).collect()
+            m.decls.iter().filter(|d| !d.ty).map(|d| b.made(&b.file_names[f as usize], &d.name)).collect()
         };
         // The entry runs its file: every top-level declaration of it.
         for e in &entries {
@@ -992,7 +1006,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             }
         }
         let each = || files.iter().zip(&parsed).flat_map(|(f, m)| m.decls.iter().map(move |d| (f, d)));
-        let id = |f: &String, d: &Decl| b.node_ids[&(b.file_ids[f], d.name.clone())];
+        let id = |f: &String, d: &Decl| b.made(f, &d.name);
         unlinked = Some(crate::system::Unlinked {
             crossings: each()
                 .filter(|(_, d)| !d.boundary.is_empty())
@@ -1009,7 +1023,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .iter()
         .zip(&parsed)
         .flat_map(|(f, m)| m.decls.iter().filter(|d| d.ty).map(move |d| (f, &d.name)))
-        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
+        .map(|(f, n)| b.made(f, n))
         .collect();
     let inits: HashSet<u32> = (0..b.node_name.len() as u32).filter(|&n| b.node_name[n as usize] == INIT).collect();
     crate::erased::mark(&mut deps, &b.rex, &inits, &b.node_file, &mut types);
@@ -1027,7 +1041,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
             nodes: s
                 .files
                 .iter()
-                .map(|f| b.node_ids[&(b.file_ids[f], INIT.to_string())])
+                .map(|f| b.made(f, INIT))
                 .collect(),
         })
         .collect();
@@ -1036,14 +1050,21 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .iter()
         .map(|l| Layout {
             file: b.file_ids[&l.file],
-            node: b.node_ids[&(b.file_ids[&l.file], INIT.to_string())],
+            node: b.made(&l.file, INIT),
             wraps: routes.wraps(l).into_iter().map(|i| i as u32).collect(),
         })
         .collect();
     // The screens a link opens: the router's pick among the routes it matches (see `routes::most_specific`).
+    // The same few links are written all over an app.
+    let known: std::cell::RefCell<HashMap<String, Vec<u32>>> = Default::default();
     let opened = |l: &str| -> Vec<u32> {
+        if let Some(found) = known.borrow().get(l) {
+            return found.clone();
+        }
         let all: Vec<u32> = (0..screens.len()).filter(|&si| adapter.opens(l, &screens[si].url)).map(|si| si as u32).collect();
-        crate::routes::most_specific(l, all, |si| screens[si as usize].url.as_str())
+        let found = crate::routes::most_specific(l, all, |si| screens[si as usize].url.as_str());
+        known.borrow_mut().insert(l.to_string(), found.clone());
+        found
     };
     // The screens a target opens, when `nd` names it.
     let screens_of = |nd: u32, to: &Target| -> Vec<u32> {
@@ -1200,12 +1221,12 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         .iter()
         .zip(&parsed)
         .flat_map(|(f, m)| m.decls.iter().filter(|d| d.context).map(move |d| (f, &d.name)))
-        .map(|(f, n)| b.node_ids[&(b.file_ids[f], n.clone())])
+        .map(|(f, n)| b.made(f, n))
         .collect();
     let imports = if cfg.entry.is_empty() {
         Vec::new()
     } else {
-        b.res_cache.iter().filter(|(_, to)| !to.is_empty()).map(|((from, _), to)| (from.clone(), to.clone())).collect()
+        b.res_cache.iter().flat_map(|(from, m)| m.values().map(move |to| (from, to))).filter(|(_, to)| !to.is_empty()).map(|(from, to)| (from.clone(), to.clone())).collect()
     };
     Ok(Built {
         graph,
