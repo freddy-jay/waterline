@@ -177,7 +177,7 @@ pub fn platform_of(path: &str) -> Option<&'static str> {
     let stem = path.rsplit_once('.')?.0;
     ["web", "ios", "android", "native"]
         .into_iter()
-        .find(|p| stem.ends_with(&format!(".{p}")))
+        .find(|p| stem.strip_suffix(p).is_some_and(|s| s.ends_with('.')))
 }
 
 /// The platforms as bits: web 1, ios 2, android 4. `native` is ios and android.
@@ -329,8 +329,8 @@ impl<'g> Engine<'g> {
     /// the tier's own walk reached it), and its own file allows (`settings.web.tsx`).
     fn route_mask(&self, nd: u32, walks: Option<&[Walk; 3]>, tier: &Walk) -> u8 {
         let reached = if let Some(walks) = walks {
-            [1u8, 2, 4].iter().zip(walks).filter(|(_, w)| w.parent.contains_key(&nd)).fold(0, |m, (p, _)| m | p)
-        } else if tier.parent.contains_key(&nd) {
+            [1u8, 2, 4].iter().zip(walks).filter(|(_, w)| w.has(nd)).fold(0, |m, (p, _)| m | p)
+        } else if tier.has(nd) {
             ALL
         } else {
             0
@@ -367,7 +367,7 @@ impl<'g> Engine<'g> {
         [1u8, 2, 4].iter().zip(walks).filter(|(p, _)| mask & **p != 0).find_map(|(p, w)| {
             nodes
                 .iter()
-                .find(|n| w.parent.contains_key(n) && self.file_platform[self.g.node_file[**n as usize] as usize] & p != 0)
+                .find(|n| w.has(**n) && self.file_platform[self.g.node_file[**n as usize] as usize] & p != 0)
                 .map(|&n| w.chain(n))
         })
     }
@@ -380,12 +380,12 @@ impl<'g> Engine<'g> {
     fn witness(&self, nodes: &[u32], mask: u8, (d, s, w): (&Walk, &Walk, &Walk), per: Option<[(&Walk, &Walk, &Walk); 3]>) -> Option<(Timing, Vec<u32>)> {
         let pick = |nodes: &mut dyn Iterator<Item = u32>, d: &Walk, s: &Walk, w: &Walk| {
             let nodes: Vec<u32> = nodes.collect();
-            if let Some(&n) = nodes.iter().find(|n| s.parent.contains_key(n)) {
+            if let Some(&n) = nodes.iter().find(|n| s.has(**n)) {
                 Some((Timing::Render, s.chain(n)))
-            } else if let Some(&n) = nodes.iter().find(|n| d.parent.contains_key(n)) {
+            } else if let Some(&n) = nodes.iter().find(|n| d.has(**n)) {
                 Some((Timing::Unknown, d.chain(n)))
             } else {
-                nodes.iter().find(|n| w.parent.contains_key(n)).map(|&n| (Timing::Later, w.chain(n)))
+                nodes.iter().find(|n| w.has(**n)).map(|&n| (Timing::Later, w.chain(n)))
             }
         };
         let Some(per) = per else {
@@ -433,8 +433,7 @@ impl<'g> Engine<'g> {
         self.rev[a..b].iter().map(|&e| (e >> SHIFT, e & FLAGS))
     }
 
-    /// Reverse breadth-first walk from `starts`: what depends on them. Returns parent pointers in visit order
-    /// (`u32::MAX` for a start), so the first chain found to a node is a shortest one.
+    /// Reverse breadth-first walk from `starts`: what depends on them. Returns parent pointers and the visit order, so the first chain found to a node is a shortest one.
     /// `near`: do not pass through a hub file (unless the walk started there) or a side-effect import: what is reached
     /// is drawn, not only run.
     fn reach(&self, starts: &[u32], with_types: bool, near: bool) -> Walk {
@@ -449,9 +448,10 @@ impl<'g> Engine<'g> {
 
     /// As `reach_by`; `no_maybe`: also leave out the edges in `Graph::maybe`.
     fn reach_with(&self, starts: &[u32], with_types: bool, near: bool, skip: u32, plat: u8, no_maybe: bool) -> Walk {
-        let mut w = Walk::default();
+        let mut w = Walk { parent: vec![0; self.g.node_file.len()], order: Vec::new(), limited: false };
         for &s in starts {
-            if w.parent.insert(s, u32::MAX).is_none() {
+            if !w.has(s) {
+                w.parent[s as usize] = START;
                 w.order.push(s);
             }
         }
@@ -459,7 +459,7 @@ impl<'g> Engine<'g> {
         while i < w.order.len() {
             let cur = w.order[i];
             i += 1;
-            if near && w.parent[&cur] != u32::MAX && self.is_hub(cur) {
+            if near && w.parent[cur as usize] != START && self.is_hub(cur) {
                 continue;
             }
             if skip & PAGES != 0 && self.page.get(self.g.node_file[cur as usize] as usize) == Some(&true) {
@@ -480,10 +480,10 @@ impl<'g> Engine<'g> {
                     }
                     w.limited = true;
                 }
-                if w.parent.contains_key(&from) {
+                if w.has(from) {
                     continue;
                 }
-                w.parent.insert(from, cur);
+                w.parent[from as usize] = cur + 1;
                 w.order.push(from);
             }
         }
@@ -491,21 +491,33 @@ impl<'g> Engine<'g> {
     }
 
     pub fn impact(&self, starts: &[u32]) -> Impact {
+        self.impact_of(starts, false)
+    }
+
+    /// As `impact`, but only what draws the change: `draws`, and the layouts of that tier. Several times cheaper.
+    pub fn drawn_by(&self, starts: &[u32]) -> Impact {
+        self.impact_of(starts, true)
+    }
+
+    fn impact_of(&self, starts: &[u32], draws_only: bool) -> Impact {
         let near = self.reach(starts, false, true);
         let drawn = self.reach_by(starts, false, true, LATER, 0);
         let sure = self.reach_with(starts, false, true, LATER, 0, true);
         let timing = |nodes: &[u32]| {
-            if !nodes.iter().any(|n| drawn.parent.contains_key(n)) {
+            if !nodes.iter().any(|n| drawn.has(*n)) {
                 Timing::Later
-            } else if !nodes.iter().any(|n| sure.parent.contains_key(n)) {
+            } else if !nodes.iter().any(|n| sure.has(*n)) {
                 Timing::Unknown
             } else {
                 Timing::Render
             }
         };
 
-        let value = self.reach(starts, false, false);
-        let all = self.reach(starts, true, false);
+        let (value, all) = if draws_only {
+            (self.reach(&[], false, false), self.reach(&[], true, false))
+        } else {
+            (self.reach(starts, false, false), self.reach(starts, true, false))
+        };
         let mut out = Impact::default();
         let mut seen = HashSet::new();
         // The same walks once per platform, over the edges that run on it.
@@ -572,8 +584,8 @@ impl<'g> Engine<'g> {
         // Layouts that import their screens are walked for on their own, stopping at the screens.
         if !self.g.layouts_mount {
             out.layouts = self.layout_hits(starts, 0, walks);
-        } else if walks.value.order.iter().any(|n| self.layout_of_node.contains_key(n)) {
-            out.layouts = self.layout_hits(starts, PAGES, self.layout_walks(starts, PAGES));
+        } else if [&walks.near, &walks.value].iter().any(|w| w.order.iter().any(|n| self.layout_of_node.contains_key(n))) {
+            out.layouts = self.layout_hits(starts, PAGES, self.layout_walks(starts, PAGES, draws_only));
         }
         out.layouts.sort_by_key(|l| {
             (
@@ -582,6 +594,9 @@ impl<'g> Engine<'g> {
                 l.layout,
             )
         });
+        if draws_only {
+            return out;
+        }
 
         let mut changed: Vec<u32> = starts
             .iter()
@@ -613,9 +628,9 @@ impl<'g> Engine<'g> {
     }
 
     /// The walks `layout_hits` reads, with `skip` added to each.
-    fn layout_walks(&self, starts: &[u32], skip: u32) -> LayoutWalks {
+    fn layout_walks(&self, starts: &[u32], skip: u32, draws_only: bool) -> LayoutWalks {
         let near = self.reach_by(starts, false, true, skip, 0);
-        let value = self.reach_by(starts, false, false, skip, 0);
+        let value = self.reach_by(if draws_only { &[] } else { starts }, false, false, skip, 0);
         let near_plats = self.per_platform(starts, false, true, skip, &near);
         LayoutWalks {
             drawn: self.reach_by(starts, false, true, LATER | skip, 0),
@@ -756,9 +771,14 @@ impl<'g> Engine<'g> {
     }
 }
 
-#[derive(Default, Debug)]
+/// In `Walk::parent`, a node the walk started at.
+const START: u32 = u32::MAX;
+
+#[derive(Debug)]
 struct Walk {
-    parent: FxHashMap<u32, u32>,
+    /// Per node, the one it was met from, plus 1; 0 when it was not met. A report makes many walks and node ids are
+    /// dense, so a list beats a map.
+    parent: Vec<u32>,
     order: Vec<u32>,
     /// It followed or met an edge that runs on some platforms only.
     limited: bool,
@@ -783,17 +803,20 @@ fn per<'a>(walks: Option<&'a [Walk; 3]>, timed: Option<&'a [(Walk, Walk); 3]>) -
 }
 
 impl Walk {
+    fn has(&self, nd: u32) -> bool {
+        self.parent[nd as usize] != 0
+    }
+
     fn chain(&self, nd: u32) -> Vec<u32> {
         let mut out = vec![nd];
         let mut x = nd;
-        while let Some(&p) = self.parent.get(&x) {
-            if p == u32::MAX {
-                break;
+        loop {
+            match self.parent[x as usize] {
+                0 | START => return out,
+                p => x = p - 1,
             }
-            out.push(p);
-            x = p;
+            out.push(x);
         }
-        out
     }
 }
 

@@ -172,6 +172,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
         if savers.is_empty() && readers.is_empty() {
             continue;
         }
+        views.find_all_screens(savers.iter().map(|s| s.0).chain(readers.iter().copied()));
         let savers = savers
             .into_iter()
             .enumerate()
