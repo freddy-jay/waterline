@@ -2,7 +2,8 @@
 //! declared list of files and declarations, or an open pull request (`--prs`). Each set is walked in its own graph; sets meet on declaration ids
 //! (`file:name`), which hold no line number, so they match across branches.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -180,7 +181,7 @@ fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> HashMap<String, Use> 
             }
         }
     }
-    let mut out: HashMap<String, Use> = HashMap::new();
+    let mut out: HashMap<String, Use> = HashMap::default();
     for nd in 0..n as u32 {
         if !seen[nd as usize] || is_start.contains(&nd) {
             continue;
@@ -268,7 +269,7 @@ fn summarize(rep: &report::Report, starts: &[u32], removed: BTreeSet<String>, sa
     let uses = uses(built, engine, starts);
     let wanted: HashSet<&str> =
         changed.iter().chain(&same).map(String::as_str).chain(uses.values().flat_map(|u| u.chain.iter().map(String::as_str))).collect();
-    let mut lines = HashMap::new();
+    let mut lines = HashMap::default();
     for nd in 0..g.node_name.len() as u32 {
         let key = id(built, nd);
         if !wanted.contains(key.as_str()) || lines.contains_key(&key) {
@@ -1052,14 +1053,14 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     heads.dedup();
     let lists = pool(&heads, |_, h| repo.past(h), |_| {});
     let past: HashMap<String, Vec<String>> = heads.iter().map(|h| (*h).clone()).zip(lists).collect();
-    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::default();
     for (i, w) in chosen.iter().enumerate() {
         for c in w.head.as_ref().and_then(|h| past.get(h)).into_iter().flatten() {
             holders.entry(c.as_str()).or_default().push(i);
         }
     }
     let mut forks: Vec<BTreeSet<String>> = vec![BTreeSet::new(); chosen.len()];
-    let mut fork_of: HashMap<(String, String), String> = HashMap::new();
+    let mut fork_of: HashMap<(String, String), String> = HashMap::default();
     if let Some(hs) = &start {
         // A worktree that shares commits with the plan's start: what the plan already has is no conflict.
         let held: HashSet<&String> = past.get(hs).into_iter().flatten().collect();
@@ -1077,7 +1078,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             break;
         }
         let Some(hi) = &w.head else { continue };
-        let mut met = HashSet::new();
+        let mut met = HashSet::default();
         for c in past.get(hi).into_iter().flatten() {
             for &j in &holders[c.as_str()] {
                 // Two worktrees can share a head, so pairs are counted by worktree, not by head. With `--mine`, only
@@ -1110,8 +1111,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             Some(files) => return Ok(Some(Left::Outside(files))),
             None => {}
         }
-        let mut lines = HashMap::new();
-        let mut since = HashMap::new();
+        let mut lines = HashMap::default();
+        let mut since = HashMap::default();
         for (mb, (p, hit)) in froms[1..].iter().zip(parts) {
             cached &= hit;
             lines.extend(p.lines);
@@ -1164,7 +1165,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             }
             let head = start.clone().filter(|_| focused);
             let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head, pr: None };
-            sets.push(to_set(o, part, HashMap::new(), false, false));
+            sets.push(to_set(o, part, HashMap::default(), false, false));
         }
     }
     // Names must tell the sets apart. The focused set keeps the name it was asked by.

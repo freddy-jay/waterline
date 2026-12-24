@@ -5,7 +5,8 @@
 //! Inferred, not proven: what is passed is read from the source of the change and of the functions it calls, and what is
 //! read from the code the screen draws. A name that is only known at runtime counts as any.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -322,7 +323,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Passed {
     }
     let Ok(adapter) = crate::routes::adapter(rep.cfg) else { return out };
     let mut by: BTreeMap<u32, Given> = BTreeMap::new();
-    let mut opened: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut opened: HashMap<String, Vec<u32>> = HashMap::default();
     for (n, calls, p) in passes {
         let screens = opened.entry(p.path.clone()).or_insert_with(|| {
             let all = (0..g.screens.len() as u32).filter(|&s| adapter.opens(&p.path, &g.screens[s as usize].url)).collect();

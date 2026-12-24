@@ -1,7 +1,8 @@
 //! What a caller must pass for an edit inside a component to show: the props in the tests around the edited code
 //! (`{warning && ...}`, `size === 'lg' ? ... : ...`, `if (!onClose) return ...`) and the props the edited code reads.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -30,7 +31,7 @@ pub fn hunks<'f>(root: &Path, base: &'f str, files: impl Iterator<Item = &'f str
 
 /// The hunks of a diff, by the current path of each file.
 pub fn parse(text: &str) -> HashMap<String, Vec<Hunk>> {
-    let mut out: HashMap<String, Vec<Hunk>> = HashMap::new();
+    let mut out: HashMap<String, Vec<Hunk>> = HashMap::default();
     let mut cur: Option<String> = None;
     // Old and new lines still to come in the hunk: a removed line can itself start with `-- ` or `++ `.
     let (mut old_left, mut new_left) = (0, 0);
@@ -332,7 +333,7 @@ fn required(program: &Program, ty: &TSType, depth: u8, out: &mut HashSet<String>
 
 impl<'p, 'a> Reader<'p, 'a> {
     fn new(program: &'p Program<'a>, nodes: &'p AstNodes<'a>, scoping: &'p Scoping, component: Component<'p, 'a>) -> Self {
-        let mut r = Reader { program, nodes, scoping, component, locals: HashMap::new(), defaults: Vec::new(), required: HashSet::new() };
+        let mut r = Reader { program, nodes, scoping, component, locals: HashMap::default(), defaults: Vec::new(), required: HashSet::default() };
         if let Some(p) = component.params.items.first() {
             r.pattern(&p.pattern);
             if let Some(t) = &p.type_annotation {

@@ -5,7 +5,7 @@
 //! For a function that the loop calls, it reads what the caller sees when a save in it fails (`Fails`): an error that is
 //! thrown stops the loop, and a function that returns lets it go on.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::ast::*;
 use oxc_ast_visit::Visit;

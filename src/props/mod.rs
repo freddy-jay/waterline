@@ -12,7 +12,8 @@ mod edit;
 
 pub use edit::{Hunk, declared, parse as hunks, undo};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rayon::prelude::*;
 
@@ -259,7 +260,7 @@ pub fn find(rep: &Report, starts: &[u32], base: &str) -> Props {
     }
     let nodes: Vec<u32> = edits.iter().map(|e| e.0).collect();
     let mut calls = calls::find(rep, &nodes);
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (node, edits) in edits {
         let calls = calls.remove(&node).unwrap_or_default();
         let part = |wants: &[Want]| -> Option<Part> {
@@ -268,7 +269,7 @@ pub fn find(rep: &Report, starts: &[u32], base: &str) -> Props {
             if asked.is_empty() {
                 return None;
             }
-            let mut best: HashMap<u32, (Sure, &calls::Call)> = HashMap::new();
+            let mut best: HashMap<u32, (Sure, &calls::Call)> = HashMap::default();
             for c in &calls {
                 let s = sure(c);
                 let b = best.entry(c.node).or_insert((s, c));
@@ -304,7 +305,7 @@ pub fn find(rep: &Report, starts: &[u32], base: &str) -> Props {
                 }
             }
         }
-        let mut read: HashSet<&str> = HashSet::new();
+        let mut read: HashSet<&str> = HashSet::default();
         for w in edits.iter().flat_map(|e| &e.more).filter(|w| read.insert(&w.prop)) {
             p.more.extend(part(std::slice::from_ref(w)));
         }

@@ -4,7 +4,8 @@
 //! Only a package the change uses counts, itself or through the repo's own code near it: an app's tests mock its router
 //! and its storage nearly everywhere, which says nothing about most changes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 use waterline_core::{INIT, TYPE_ONLY};
@@ -83,7 +84,7 @@ pub fn mocked_in<'r>(rep: &'r Report, node: u32, test: u32) -> BTreeSet<&'r str>
 pub fn near(rep: &Report, node: u32, said: Option<&HashSet<String>>, blocked: &HashSet<u32>, depth: u32) -> Vec<(u32, PackageUse)> {
     let g = &rep.built.graph;
     let says = |from: u32, name: &str| from != node || said.is_none_or(|w| w.contains(name));
-    let (mut seen, mut queue, mut out) = (HashSet::from([node]), VecDeque::from([(node, 0)]), Vec::new());
+    let (mut seen, mut queue, mut out) = (HashSet::from_iter([node]), VecDeque::from([(node, 0)]), Vec::new());
     while let Some((n, far)) = queue.pop_front() {
         let uses = rep.built.package_uses.get(&n).into_iter().flatten();
         out.extend(uses.filter(|u| says(n, &u.local)).map(|u| (n, u.clone())));
@@ -112,7 +113,7 @@ pub fn find(rep: &Report, items: &[Item], said: &[Option<HashSet<String>>]) -> V
             continue;
         }
         // Tests that mock the same modules run the same code.
-        let mut read: HashMap<Vec<u32>, Vec<(u32, PackageUse)>> = HashMap::new();
+        let mut read: HashMap<Vec<u32>, Vec<(u32, PackageUse)>> = HashMap::default();
         for t in tests {
             let mut blocked: Vec<u32> = rep.built.replaced_in(t).into_iter().collect();
             blocked.sort_unstable();

@@ -2,7 +2,7 @@
 //! file's declarations, then read by all threads.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -107,7 +107,7 @@ pub struct Names {
 
 thread_local! {
     /// What a name means in a module, for the `Names` with this id: each thread keeps its own.
-    static CACHE: RefCell<(usize, HashMap<(usize, String), Vec<Found>>)> = RefCell::new((0, HashMap::new()));
+    static CACHE: RefCell<(usize, HashMap<(usize, String), Vec<Found>>)> = RefCell::new((0, HashMap::default()));
 }
 
 static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
@@ -170,7 +170,7 @@ impl Names {
                 if t.kind == Kind::Lib {
                     self.lib_of[pi] = Some(krate);
                 }
-                self.module(&index, None, krate, file, Vec::new(), cfg, true, &mut HashSet::new());
+                self.module(&index, None, krate, file, Vec::new(), cfg, true, &mut HashSet::default());
             }
             let mut names: HashMap<String, usize> = p.deps.iter().map(|d| (self.dep_name(ws, d), d.package)).collect();
             if let Some(t) = p.targets.iter().find(|t| t.kind == Kind::Lib) {
@@ -179,7 +179,7 @@ impl Names {
             self.outside.push(names);
         }
         self.sees = (0..ws.packages.len()).map(|p| {
-            let mut seen = HashSet::from([p]);
+            let mut seen = HashSet::from_iter([p]);
             let mut todo = vec![p];
             while let Some(p) = todo.pop() {
                 todo.extend(ws.packages[p].deps.iter().map(|d| d.package).filter(|&d| seen.insert(d)));
@@ -201,11 +201,11 @@ impl Names {
         let me = self.modules.len();
         let src = &self.sources[file];
         let cfg = if within.is_empty() { cfg.and(src.cfg.clone()) } else { cfg };
-        let mut decls: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut decls: HashMap<String, Vec<u32>> = HashMap::default();
         for (i, d) in src.decls.iter().enumerate().filter(|(_, d)| d.within == within && d.in_impl.is_none() && d.in_trait.is_none()) {
             decls.entry(d.name.clone()).or_default().push(self.start[file] + i as u32);
         }
-        let (mut named, mut globs) = (HashMap::<String, Vec<Vec<String>>>::new(), Vec::new());
+        let (mut named, mut globs) = (HashMap::<String, Vec<Vec<String>>>::default(), Vec::new());
         for i in src.imports.iter().filter(|i| i.within == within) {
             match &i.name {
                 Some(n) => named.entry(n.clone()).or_default().push(i.path.clone()),
@@ -214,7 +214,7 @@ impl Names {
         }
         let open_uses = src.imports.iter().filter(|i| i.within == within && i.public).map(|i| (i.path.clone(), i.name.clone())).collect();
         let mods: Vec<_> = src.modules.iter().filter(|m| m.within == within).cloned().collect();
-        self.modules.push(Module { parent, krate, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::new(), named, globs, public: false, open: open_uses });
+        self.modules.push(Module { parent, krate, within: within.clone(), cfg: cfg.clone(), decls, children: HashMap::default(), named, globs, public: false, open: open_uses });
         self.of_file[file].push(me);
         // A file that loads itself would never end.
         if within.is_empty() && !open.insert(file) {
@@ -272,7 +272,7 @@ impl Names {
             for i in 0..self.sources[f].impls.len() {
                 let im = self.sources[f].impls[i].clone();
                 let m = self.inner(first, &im.within);
-                let params = self.params(m, &im.generics, &Params::new());
+                let params = self.params(m, &im.generics, &Params::default());
                 let ty = self.ty(m, &im.of, &params);
                 let traits: Vec<Found> = im.for_trait.as_ref().map(|t| self.path(m, t)).unwrap_or_default();
                 let of_repo = traits.iter().find_map(|t| match t {
@@ -418,7 +418,7 @@ impl Names {
         let kept = CACHE.with(|c| {
             let mut c = c.borrow_mut();
             if c.0 != self.id {
-                *c = (self.id, HashMap::new());
+                *c = (self.id, HashMap::default());
             }
             c.1.get(&key).cloned()
         });
@@ -609,7 +609,7 @@ impl Names {
     /// The type parameters in scope in a declaration: its own, those of its `impl` or trait, and `Self`.
     pub fn scope(&self, nd: u32, m: usize) -> Params {
         let d = self.decl(nd);
-        let mut p = Params::new();
+        let mut p = Params::default();
         if let Some((f, i, im)) = self.an_impl(nd) {
             p = self.params(m, &im.generics, &p);
             p.insert("Self".into(), self.self_of.get(&(f, i)).cloned().unwrap_or_default());
@@ -637,7 +637,7 @@ impl Names {
 
     fn derefed(&self, n: u32) -> Option<Ty> {
         let (m, w) = self.deref.get(&n)?;
-        Some(self.ty(*m, w, &Params::new()))
+        Some(self.ty(*m, w, &Params::default()))
     }
 
     /// `ty.name(...)` or `Type::name`: what it runs, each with whether that is certain. `Err`: the type is not known, or

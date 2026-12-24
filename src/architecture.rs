@@ -5,7 +5,8 @@
 
 mod within;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Context, Result, bail};
 use waterline_core::TYPE_ONLY;
@@ -119,7 +120,7 @@ fn module(f: &str) -> &str {
 /// leave out of the graph (stories are not tests).
 fn test_words(rep: &Report) -> (HashMap<String, HashSet<String>>, usize) {
     let cfg = rep.cfg;
-    let none = || (HashMap::new(), 0);
+    let none = || (HashMap::default(), 0);
     let mut ob = ignore::overrides::OverrideBuilder::new(&cfg.root);
     for g in cfg.ignore.iter().filter(|g| g.contains("test") || g.contains("spec")) {
         if ob.add(g).is_err() {
@@ -127,7 +128,7 @@ fn test_words(rep: &Report) -> (HashMap<String, HashSet<String>>, usize) {
         }
     }
     let Ok(tests) = ob.build() else { return none() };
-    let (mut by_module, mut n): (HashMap<String, HashSet<String>>, usize) = (HashMap::new(), 0);
+    let (mut by_module, mut n): (HashMap<String, HashSet<String>>, usize) = (HashMap::default(), 0);
     for src in &cfg.sources {
         let walker = ignore::WalkBuilder::new(cfg.root.join(src))
             .filter_entry(|e| e.file_name() != "node_modules")
@@ -364,7 +365,7 @@ pub fn run(rep: &Report, strict: bool, within: Option<&str>) -> Result<Arch> {
     // and fan counts, and in the feature pairs.
     let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
     let request = |e: &(u32, u32)| rep.built.system.as_ref().is_some_and(|s| s.requests.contains(e));
-    let (mut runtime_pairs, mut eager_pairs) = (HashSet::new(), HashSet::new());
+    let (mut runtime_pairs, mut eager_pairs) = (HashSet::default(), HashSet::default());
     for nd in 0..g.node_name.len() as u32 {
         let ff = g.node_file[nd as usize];
         if sql(&g.files[ff as usize]) {
@@ -383,8 +384,8 @@ pub fn run(rep: &Report, strict: bool, within: Option<&str>) -> Result<Arch> {
     }
     let mut limit = within.map(Limit::new);
     let mut pairs: BTreeMap<(usize, usize), Vec<Edge>> = BTreeMap::new();
-    let mut runtime: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut eager: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut runtime: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut eager: HashMap<u32, Vec<u32>> = HashMap::default();
     for ((ff, tf), e) in file_edges {
         if let Some(l) = &mut limit
             && !l.keeps(&g.files, ff, tf)
@@ -552,7 +553,7 @@ fn cycles(n: usize, out: &HashMap<u32, Vec<u32>>) -> Vec<(Vec<u32>, Vec<u32>)> {
             let inside: BTreeSet<u32> = scc.iter().copied().collect();
             let start = *inside.iter().next().unwrap();
             // Shortest path from start back to start, inside the set.
-            let mut parent: HashMap<u32, u32> = HashMap::new();
+            let mut parent: HashMap<u32, u32> = HashMap::default();
             let mut q = VecDeque::from([start]);
             let mut back = None;
             'bfs: while let Some(v) = q.pop_front() {
@@ -967,7 +968,7 @@ mod tests {
     #[test]
     fn cycles_are_found_with_a_shortest_path() {
         // 0 > 1 > 2 > 0 and 2 > 3 > 2; 4 > 0 is outside any cycle.
-        let out: HashMap<u32, Vec<u32>> = HashMap::from([(0, vec![1]), (1, vec![2]), (2, vec![0, 3]), (3, vec![2]), (4, vec![0])]);
+        let out: HashMap<u32, Vec<u32>> = HashMap::from_iter([(0, vec![1]), (1, vec![2]), (2, vec![0, 3]), (3, vec![2]), (4, vec![0])]);
         let c = cycles(5, &out);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0.len(), 4);

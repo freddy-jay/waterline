@@ -3,7 +3,7 @@
 //! surface its declaration is part of (a sheet's button moves from the sheet). A navigation in an imported function also
 //! belongs to each declaration whose handler calls it.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 
@@ -43,7 +43,7 @@ pub fn resolve<'b>(rep: &'b Report, surfaces: &Surfaces) -> Edges<'b> {
     // A named popup's own declarations, and components that are only a popup (not the callers of an alert or the
     // object of a notice). A component that draws one popup or another (`if (wide) return <Dialog />; return <Sheet />`)
     // is all of them.
-    let mut of_node: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut of_node: HashMap<u32, Vec<usize>> = HashMap::default();
     for (i, s) in surfaces.list.iter().enumerate().filter(|(_, s)| s.is_named()) {
         for &n in &s.nodes {
             of_node.entry(n).or_default().push(i);
@@ -167,7 +167,7 @@ impl<'b> Edges<'b> {
         cache
             .entry(owner)
             .or_insert_with(|| {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 let mut out: Vec<String> = rep
                     .engine
                     .impact(&[owner])
@@ -203,7 +203,7 @@ impl<'b> Edges<'b> {
     }
 
     pub fn all_json(&self, rep: &Report, s: &Surfaces) -> Value {
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         self.list.iter().map(|e| self.json(rep, s, e, &mut cache)).collect()
     }
 

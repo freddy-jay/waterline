@@ -2,7 +2,7 @@
 //! match `screens` globs in `waterline.toml`, named by the address `[addresses]` gives them, else by their path. Links can
 //! only be matched to an address. `[[layout]]` names the files that wrap them.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -108,7 +108,7 @@ impl Adapter for Globs {
     fn routes(&self, files: &[String]) -> RouteTable {
         let is_layout = |f: &str| self.layouts.iter().any(|l| l.file == f);
         let mut screens: Vec<RouteScreen> = Vec::new();
-        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut at: HashMap<String, usize> = HashMap::default();
         for f in files.iter().filter(|f| self.set.is_match(f.as_str()) && !is_layout(f)) {
             let mut urls = addresses::of(&self.addresses, f);
             if urls.is_empty() {

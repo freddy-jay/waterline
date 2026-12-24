@@ -7,7 +7,7 @@
 //! path is an argument of the reader call on the same line the read is certain; when the reader and the path are on
 //! different lines (a list of paths read in a loop) it is a possible guard.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use crate::report::Report;
@@ -152,7 +152,7 @@ pub fn find(rep: &Report, changed: &HashSet<String>) -> Vec<Read> {
         }
         let lines: Vec<&str> = src.lines().collect();
         let pkg = package_dir(&rep.cfg.root, test);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (line, col, path) in literals(&src) {
             let Some(target) = names(&path, test, &pkg, changed) else { continue };
             let text = lines.get(line as usize - 1).copied().unwrap_or("");
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn paths_match_exactly_never_by_name() {
-        let changed: HashSet<String> = ["apps/app/src/ui/Field.tsx".to_string()].into();
+        let changed: HashSet<String> = ["apps/app/src/ui/Field.tsx".to_string()].into_iter().collect();
         let hit = |p: &str, test: &str| names(p, test, "apps/app", &changed).is_some();
         assert!(hit("apps/app/src/ui/Field.tsx", "apps/app/test/key.test.ts"));
         assert!(hit("src/ui/Field.tsx", "apps/app/test/key.test.ts"));

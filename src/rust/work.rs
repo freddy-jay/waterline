@@ -1,7 +1,8 @@
 //! What one change set does in Rust code, for `--conflicts`: the declarations it changes, and what they use, each with the
 //! chain there. Sets meet on ids (`file:Cart::total`), which hold no line number.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::Result;
 
@@ -93,7 +94,7 @@ impl Reader<'_> {
                 asked.extend(g.names.member_of(t, &g.names.decl(s).name).map(|m| (m, s)));
             }
         }
-        let mut weak: HashMap<u32, &'static str> = HashMap::new();
+        let mut weak: HashMap<u32, &'static str> = HashMap::default();
         let mut order: Vec<u32> = Vec::new();
         let mut now: VecDeque<u32> = starts.iter().copied().collect();
         // Code that names a type is not known to touch what the type holds, or what the types in it hold.
@@ -130,7 +131,7 @@ impl Reader<'_> {
             }
         }
         let mut w = Work { changed: starts.iter().map(|&n| id(n)).collect(), ..Work::default() };
-        let mut best: HashMap<String, (Vec<String>, Option<&'static str>)> = HashMap::new();
+        let mut best: HashMap<String, (Vec<String>, Option<&'static str>)> = HashMap::default();
         for (&n, _) in from.iter().filter(|(n, _)| !own.contains(n)) {
             let mut chain = vec![id(n)];
             let mut at = n;

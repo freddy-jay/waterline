@@ -16,7 +16,8 @@ mod run;
 mod site;
 mod skips;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -155,7 +156,7 @@ pub struct Suggestions {
 pub fn affected(rep: &Report, starts: &[u32], platforms: &[&str]) -> HashMap<u32, usize> {
     let hit = rep.engine.impact(starts);
     let on = |label: Option<&str>| platforms.iter().any(|p| label_has(label, p));
-    let mut out: HashMap<u32, usize> = HashMap::new();
+    let mut out: HashMap<u32, usize> = HashMap::default();
     let mut add = |s: u32, hops: usize| {
         out.entry(s).and_modify(|d| *d = hops.min(*d)).or_insert(hops);
     };
@@ -216,7 +217,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
     let screens = affected(rep, starts, &["web"]);
     let mut found: BTreeMap<String, Suggestion> = BTreeMap::new();
     let mut unresolved = Vec::new();
-    let mut reached: HashSet<u32> = HashSet::new();
+    let mut reached: HashSet<u32> = HashSet::default();
     let mut unclear = Vec::new();
     let blank = |file: &str, coverage| Suggestion { file: file.to_string(), coverage, visits: vec![], routes: vec![], journeys: vec![], skips: vec![], distance: usize::MAX };
 
@@ -283,7 +284,7 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             })
             .collect();
         let dir = |f: &str| Path::new(f).parent().unwrap_or(Path::new("")).to_path_buf();
-        let mut apps: HashMap<PathBuf, Option<site::App>> = HashMap::new();
+        let mut apps: HashMap<PathBuf, Option<site::App>> = HashMap::default();
         for (f, _) in &texts {
             apps.entry(dir(f)).or_insert_with_key(|d| read::app_of(&rep.cfg.root, d));
         }
@@ -295,13 +296,13 @@ pub fn find(rep: &Report, starts: &[u32], confirmed: &HashSet<String>) -> Sugges
             })
             .collect();
         let all: Vec<Vec<&str>> = g.screens.iter().map(|s| routes::segments(&s.url)).collect();
-        let mut known: HashMap<Address, Vec<u32>> = HashMap::new();
+        let mut known: HashMap<Address, Vec<u32>> = HashMap::default();
         let mut specs = read::Specs::new(rep.cfg);
         for (file, spec) in visits {
             let mut gotos = spec.gotos;
             // Of several visits to one path, the first that runs.
             gotos.sort_by_key(|g| skipped(&g.skips));
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             let mut visits: Vec<Visit> = gotos
                 .into_iter()
                 .filter_map(|read::Goto { line, url, opens, skips }| {

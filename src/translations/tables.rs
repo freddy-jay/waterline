@@ -3,7 +3,8 @@
 //! field (`TABS[id].labelKey`) are followed to a screen. When none is found, as when a whole entry is passed on, every
 //! user of the table is.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashSet as HashSet;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -56,7 +57,7 @@ fn users(rep: &Report, tables: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<u32>> {
     let mut out: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     // What stands for a table: itself, then the re-exports of it.
     let mut stands: BTreeMap<u32, BTreeSet<u32>> = tables.iter().map(|&t| (t, BTreeSet::from([t]))).collect();
-    let mut passed: HashSet<(u32, u32)> = HashSet::new();
+    let mut passed: HashSet<(u32, u32)> = HashSet::default();
     loop {
         let mut next: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         for n in 0..rep.built.graph.node_file.len() as u32 {

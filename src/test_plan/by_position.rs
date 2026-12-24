@@ -5,7 +5,7 @@
 //! copied into a new object. Left out: a second list made from the first one, or both from the same list, constants,
 //! lists that the code fills itself, refs, and code that compares the two at the index.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -338,8 +338,8 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// What a list is made from: what it names, and what the variables in it were made from. And of these, the lists.
     fn sources(&self, start: Names<'_, 's, 'a>) -> (HashSet<Path>, HashSet<Path>) {
-        let (mut all, mut lists) = (HashSet::new(), HashSet::new());
-        let mut seen: HashSet<SymbolId> = HashSet::new();
+        let (mut all, mut lists) = (HashSet::default(), HashSet::default());
+        let mut seen: HashSet<SymbolId> = HashSet::default();
         let mut todo: Vec<SymbolId> = start.all.iter().filter_map(|p| p.root).collect();
         all.extend(start.all);
         lists.extend(start.lists);
@@ -487,7 +487,7 @@ fn names_id(o: &ObjectPattern) -> bool {
 /// Every list of a file that is read with the index of another one.
 pub fn find(sem: &Semantic) -> Vec<Found> {
     let reader = Reader { sem };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut out = Vec::new();
     for node in sem.nodes().iter() {
         if let AstKind::ComputedMemberExpression(m) = node.kind()

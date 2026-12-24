@@ -18,7 +18,8 @@ pub mod need;
 pub mod run;
 pub mod sql;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -400,8 +401,8 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     let mut out = SystemBuilt { entries, ..Default::default() };
     let Sql { files, schema, tests } = sql;
     out.sql_files = files.len();
-    let mut seen_names: HashSet<String> = HashSet::new();
-    let mut multi: HashSet<String> = HashSet::new();
+    let mut seen_names: HashSet<String> = HashSet::default();
+    let mut multi: HashSet<String> = HashSet::default();
     for (k, key) in schema.defs.keys() {
         if *k == Kind::Function {
             let n = key.rsplit_once('/').map_or(key.as_str(), |(n, _)| n).to_string();
@@ -413,7 +414,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     let label = |k: Kind, key: &str| label(k, key, &multi);
 
     // Nodes: one per live definition, one per replaced definition, one per change. Names are unique per file.
-    let mut taken: HashSet<(String, String)> = HashSet::new();
+    let mut taken: HashSet<(String, String)> = HashSet::default();
     let mut unique = |file: &str, name: String| -> String {
         let mut n = name.clone();
         let mut i = 2;
@@ -485,7 +486,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
         }
     };
     // Per table and kind of save: its node. Only for the saves that run something.
-    let mut save_nodes: HashMap<(u32, u8), u32> = HashMap::new();
+    let mut save_nodes: HashMap<(u32, u8), u32> = HashMap::default();
     for d in schema.defs.values().filter(|d| matches!(d.kind, Kind::Policy | Kind::Trigger) && d.ops & op::READ == 0) {
         let Some((key, td)) = d.table.as_ref().map(|t| (Kind::Table, t.clone())).and_then(|k| Some((k.clone(), schema.defs.get(&k)?))) else { continue };
         let Some(table) = names.get(key.0, &key.1) else { continue };
@@ -500,7 +501,7 @@ pub fn link(sql: Sql, entries: Vec<Entry>, code: &Unlinked, l: Linker) -> System
     let save_nodes = save_nodes;
     // Per table that foreign keys point at: the node of what goes with a deleted row. Its triggers run there, but not
     // its policies: the database itself makes these changes. The table may be one no migration makes (`auth.users`).
-    let mut cascades: HashMap<&str, u32> = HashMap::new();
+    let mut cascades: HashMap<&str, u32> = HashMap::default();
     for c in schema.cascades.iter() {
         if let Some(d) = schema.defs.get(&(Kind::Table, c.from.clone())) {
             cascades.entry(&c.to).or_insert_with(|| node(&d.file, &unique(&d.file, format!("foreign key effects of a delete on {}", c.to))));

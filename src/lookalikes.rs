@@ -7,7 +7,8 @@
 //! A platform version of the component (`Picker.ios.tsx` next to `Picker.tsx`, same export) is not a lookalike: it is
 //! the same component on another platform. Those are listed apart, to check for parity, and left out of the count.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use serde_json::{Value, json};
 use waterline_core::{INIT, TYPE_ONLY};
@@ -86,7 +87,7 @@ fn parts(rep: &Report, n: u32) -> BTreeSet<String> {
     let g = &rep.built.graph;
     let mut out = BTreeSet::new();
     let mut stack: Vec<u32> = rep.engine.deps(n).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(t, _)| t).collect();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(t) = stack.pop() {
         if !seen.insert(t) {
             continue;
@@ -112,7 +113,7 @@ pub fn find(rep: &Report, starts: &[u32]) -> Lookalikes {
     }
     let file_of = |n: u32| rep.file(g.node_file[n as usize]);
     let mut groups = Vec::new();
-    let mut done = HashSet::new();
+    let mut done = HashSet::default();
     for &s in starts {
         let name = &g.node_name[s as usize];
         if !is_component(name) || rep.built.reexports.contains(&s) || !component_file(file_of(s)) {

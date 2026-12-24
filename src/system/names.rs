@@ -4,7 +4,7 @@
 //! and `call` itself reaches nothing. A select kept in a constant is followed too. A name that is still
 //! not known stays None, and `link` lists it.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rustc_hash::FxHashMap;
 use rayon::prelude::*;
@@ -24,7 +24,7 @@ pub fn crosses(node: u32, deps: &Deps, code: &[Crossing]) -> bool {
         return true;
     }
     let takes: HashSet<u32> = code.iter().filter(|c| c.calls.iter().any(|c| c.name.is_none())).map(|c| c.node).collect();
-    let mut seen = HashSet::from([node]);
+    let mut seen = HashSet::from_iter([node]);
     let mut todo = vec![node];
     for _ in 0..DEPTH {
         if takes.is_empty() {

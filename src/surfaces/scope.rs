@@ -1,7 +1,7 @@
 //! Which `const` a name means, without the full scoping of `oxc_semantic`: one of the same top-level statement (a local
 //! of the component), else a top-level one of the file. So two components that both have a local `items` keep their own.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;

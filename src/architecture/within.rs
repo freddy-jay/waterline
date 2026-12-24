@@ -1,7 +1,7 @@
 //! `--architecture --within <DIR>`: keeps the report to the files below one directory. What crosses the limit is
 //! counted, not listed.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use anyhow::{Result, bail};

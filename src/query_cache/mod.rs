@@ -10,7 +10,8 @@
 mod key;
 mod read;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rayon::prelude::*;
 use serde_json::{Value as Json, json};
@@ -70,7 +71,7 @@ pub fn used(rep: &Report) -> bool {
 
 impl<'r> QueryCache<'r> {
     pub fn new(rep: &'r Report<'r>, files: &'r HashSet<String>) -> QueryCache<'r> {
-        QueryCache { rep, values: Values::new(rep.cfg, files), writes: HashMap::new(), done: HashSet::new(), readers: None }
+        QueryCache { rep, values: Values::new(rep.cfg, files), writes: HashMap::default(), done: HashSet::default(), readers: None }
     }
 
     /// The uses in some files, with the declarations they are in and their keys (None: not read).

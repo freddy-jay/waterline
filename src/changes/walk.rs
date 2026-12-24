@@ -2,7 +2,7 @@
 //! there and the shortest chain to it. The same rules as `Engine::impact`, which walks the other way: shared state (a
 //! hub) and side-effect imports only hand data on, and an edge runs on the platforms it is limited to.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use waterline_core::{ALL, LATER, PLATFORM_BITS, SIDE_EFFECT, TYPE_ONLY, file_platforms};
 
@@ -56,10 +56,10 @@ impl<'r> Walker<'r> {
 
     /// Everything `starts` reach. `skip`: declarations not to walk into.
     pub fn from(&self, starts: &[u32], skip: &dyn Fn(u32) -> bool) -> HashMap<u32, Found> {
-        let mut out: HashMap<u32, Found> = HashMap::new();
+        let mut out: HashMap<u32, Found> = HashMap::default();
         let each: &[u8] = if self.limited { &[1, 2, 4] } else { &[ALL] };
         for &plat in each {
-            let mut seen: HashSet<u32> = HashSet::new();
+            let mut seen: HashSet<u32> = HashSet::default();
             for runs in LEVELS {
                 let (order, parent) = self.level(starts, skip, runs, plat);
                 for n in order {
@@ -96,7 +96,7 @@ impl<'r> Walker<'r> {
         // In the order they are met, and what each was met from (`u32::MAX` for a start).
         let g = &self.rep.built.graph;
         let without = TYPE_ONLY | if runs == Runs::Behind { 0 } else { SIDE_EFFECT } | if runs < Runs::Later { LATER } else { 0 };
-        let mut parent: HashMap<u32, u32> = HashMap::new();
+        let mut parent: HashMap<u32, u32> = HashMap::default();
         let mut order: Vec<u32> = Vec::new();
         for &s in starts {
             if self.platforms[g.node_file[s as usize] as usize] & plat != 0 && parent.insert(s, u32::MAX).is_none() {

@@ -8,7 +8,8 @@
 //! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
 //! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -79,13 +80,13 @@ pub struct Ask<'q> {
 /// The answer to each of `asks` about one file, which is parsed once. None when it cannot be read.
 pub fn read(path: &str, text: &str, asks: &[Ask]) -> Option<Vec<Carried>> {
     with_file(path, text, |f| {
-        let mut own: HashMap<&str, String> = HashMap::new();
+        let mut own: HashMap<&str, String> = HashMap::default();
         for s in f.program.body.iter().filter_map(|s| if let Statement::ImportDeclaration(d) = s { Some(d) } else { None }).flat_map(|d| d.specifiers.iter().flatten()) {
             if let ImportDeclarationSpecifier::ImportSpecifier(s) = s {
                 own.insert(s.local.name.as_str(), s.imported.name().to_string());
             }
         }
-        let mut words: HashMap<&Word, Carry> = HashMap::new();
+        let mut words: HashMap<&Word, Carry> = HashMap::default();
         asks.iter().map(|a| words.entry(a.word).or_insert_with(|| Carry::new(f, a.word, &own)).read(a, &own)).collect()
     })
 }

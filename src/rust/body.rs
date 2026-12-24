@@ -4,7 +4,7 @@ mod asks;
 mod flow;
 mod gates;
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -160,7 +160,7 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
 
 impl<'n> Walker<'n> {
     fn new(n: &'n Names, out: &'n mut Out, nd: u32, m: usize) -> Walker<'n> {
-        Walker { n, out, nd, m, params: Params::new(), uses: HashMap::new(), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::new(), gives_bool: false }
+        Walker { n, out, nd, m, params: Params::default(), uses: HashMap::default(), locals: vec![HashMap::default()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::default(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::default(), gives_bool: false }
     }
 }
 
@@ -241,7 +241,7 @@ impl Walker<'_> {
         }
         let ty = match d.what {
             Some(What::Trait) => Ty::Traits(vec![n]),
-            Some(What::Alias) => self.n.ty(self.n.home(n), &d.ty, &Params::new()),
+            Some(What::Alias) => self.n.ty(self.n.home(n), &d.ty, &Params::default()),
             _ => Ty::Decl(n, Vec::new()),
         };
         self.on_type(&ty, name, at)
@@ -277,7 +277,7 @@ impl Walker<'_> {
     }
 
     fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        self.locals.push(HashMap::new());
+        self.locals.push(HashMap::default());
         let t = f(self);
         self.locals.pop();
         t
@@ -464,7 +464,7 @@ impl Walker<'_> {
             }
             Some(Found::Decl(n)) => {
                 let (n, l) = (*n, self.n.decl(*n));
-                let t = if l.what == Some(What::Fn) { Ty::Function(Box::new(self.n.returns(n, &Ty::Unknown))) } else { self.n.ty(self.n.home(n), &l.ty, &Params::new()) };
+                let t = if l.what == Some(What::Fn) { Ty::Function(Box::new(self.n.returns(n, &Ty::Unknown))) } else { self.n.ty(self.n.home(n), &l.ty, &Params::default()) };
                 self.add(n, self.n.decl(self.nd).first, Sure::Confirmed);
                 self.bind(name, t);
             }

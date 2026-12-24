@@ -1,7 +1,7 @@
 //! The lines of a diff that hold only comments or nothing. Beside a real edit in the same declaration, they are no
 //! change of their own. A line of code that became a comment still is one.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use oxc_ast::ast::{Program, TemplateLiteral};
 use oxc_ast_visit::{Visit, walk};
@@ -11,7 +11,7 @@ use crate::props::Hunk;
 /// The touched lines of the current version that only comments or blank lines account for.
 pub fn of(was: (&str, &Program), now: (&str, &Program), hunks: &[Hunk]) -> HashSet<u32> {
     let (before, after) = (quiet(was.0, was.1), quiet(now.0, now.1));
-    let (mut out, mut code) = (HashSet::new(), HashSet::new());
+    let (mut out, mut code) = (HashSet::default(), HashSet::default());
     // Lines the hunks so far added and removed.
     let (mut added, mut removed) = (0, 0);
     for h in hunks {

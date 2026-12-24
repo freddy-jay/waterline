@@ -1,7 +1,7 @@
 //! The commits that changed a declaration since the base, read with `git log -L`, which also finds one that only
 //! removed lines.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use crate::diff::git;

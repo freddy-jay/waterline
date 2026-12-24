@@ -10,7 +10,8 @@
 pub mod scan;
 mod uses;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -78,14 +79,14 @@ type Told = HashMap<(Group, bool), Vec<Text>>;
 
 impl<'r> Reader<'r> {
     pub fn new(rep: &'r Report<'r>, surfaces: &'r Surfaces) -> Reader<'r> {
-        let mut popup_of = HashMap::new();
+        let mut popup_of = HashMap::default();
         for (i, s) in surfaces.list.iter().enumerate() {
             for &n in s.nodes.iter().filter(|_| s.is_named()).chain(&s.inside) {
                 popup_of.entry(n).or_insert(i);
             }
         }
         let by_id = surfaces.list.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
-        Reader { rep, surfaces, words: Texts::load(rep), popup_of, by_id, files: HashSet::new(), texts: HashMap::new(), inside: HashMap::new(), only_run: HashSet::new(), made: HashSet::new() }
+        Reader { rep, surfaces, words: Texts::load(rep), popup_of, by_id, files: HashSet::default(), texts: HashMap::default(), inside: HashMap::default(), only_run: HashSet::default(), made: HashSet::default() }
     }
 
     fn deps(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
@@ -117,7 +118,7 @@ impl<'r> Reader<'r> {
             .filter_map(|f| Some((f, scan::scan(rep.file(f), &std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).ok()?, functions, &rep.cfg.surfaces))))
             .collect();
         for (f, file) in scanned {
-            let mut outside: HashSet<(u32, String)> = HashSet::new();
+            let mut outside: HashSet<(u32, String)> = HashSet::default();
             for d in file.drawn {
                 for n in nodes_at(rep, rep.file(f), d.line) {
                     let key = (n, d.name.clone());
@@ -130,7 +131,7 @@ impl<'r> Reader<'r> {
             for key in outside {
                 self.inside.remove(&key);
             }
-            let mut given: HashSet<(u32, String)> = HashSet::new();
+            let mut given: HashSet<(u32, String)> = HashSet::default();
             for u in file.uses {
                 for n in nodes_at(rep, rep.file(f), u.line) {
                     let of = if u.counts { &mut given } else { &mut self.only_run };
@@ -187,9 +188,9 @@ impl<'r> Reader<'r> {
         let starts = starts.into_iter().map(|(group, n)| (group, self.is_state(n), n));
         let mut queue: VecDeque<(Group, bool, u32)> = starts.collect();
         let mut seen: HashSet<(Group, bool, u32)> = queue.iter().copied().collect();
-        let mut out = Told::new();
+        let mut out = Told::default();
         // The same words at one place count once per group.
-        let mut told: HashSet<(Group, bool, u32, u32, Words, Option<String>)> = HashSet::new();
+        let mut told: HashSet<(Group, bool, u32, u32, Words, Option<String>)> = HashSet::default();
         while let Some((group, aside, n)) = queue.pop_front() {
             // The keys a translator treats apart, in its own body or in what it calls, are not on every screen that calls it.
             if self.is_translator(n) {

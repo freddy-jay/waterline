@@ -8,7 +8,8 @@
 
 mod read;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::Bound;
 
 use oxc_semantic::SymbolId;
@@ -69,7 +70,7 @@ type Handed = HashMap<(usize, usize, usize), Vec<(usize, SymbolId)>>;
 impl<'r> Repo<'r> {
     /// Reads the files that can hold a merge that takes one of `fields`, by name or with a spread.
     fn new(rep: &'r Report<'r>, users: &'r [Vec<u32>], fields: &BTreeSet<&str>) -> Self {
-        let mut out = Repo { rep, users, files: Vec::new(), named: HashMap::new(), functions: HashSet::new(), same: HashMap::new(), lists: HashMap::new(), items: HashMap::new() };
+        let mut out = Repo { rep, users, files: Vec::new(), named: HashMap::default(), functions: HashSet::default(), same: HashMap::default(), lists: HashMap::default(), items: HashMap::default() };
         out.read((0..rep.built.graph.files.len() as u32).collect(), &|t| t.contains("...") || t.contains("+=") || fields.iter().any(|f| t.contains(f)));
         out
     }
@@ -153,8 +154,8 @@ impl<'r> Repo<'r> {
             for i in 0..self.files.len() {
                 self.inside(i);
             }
-            let mut handed: Handed = HashMap::new();
-            let mut pairs: HashMap<(usize, usize, usize), Vec<(usize, usize, String)>> = HashMap::new();
+            let mut handed: Handed = HashMap::default();
+            let mut pairs: HashMap<(usize, usize, usize), Vec<(usize, usize, String)>> = HashMap::default();
             for &(i, c, v) in &through {
                 let Some(&(f, n)) = param.get(&(i, v)) else { continue };
                 handed.entry((i, f, n)).or_default().extend(self.files[i].1.calls[c].args.iter().enumerate().filter_map(|(a, x)| if let Arg::Var(v) = x { Some((a, *v)) } else { None }));
@@ -290,7 +291,7 @@ pub(super) fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Op
     let g = &rep.built.graph;
     let mut out: Vec<Vec<Mixed>> = items.iter().map(|_| Vec::new()).collect();
     let mut found: Vec<(usize, u32, BTreeSet<u32>)> = Vec::new();
-    let mut known: HashMap<u32, Option<Facts>> = HashMap::new();
+    let mut known: HashMap<u32, Option<Facts>> = HashMap::default();
     for (i, it) in items.iter().enumerate().filter(|(_, it)| matches!(it.form, Some(Form::Component | Form::Hook | Form::Code))) {
         let f = g.node_file[it.node as usize];
         let path = rep.file(f);
@@ -353,7 +354,7 @@ impl Repo<'_> {
     /// A declaration and the code that calls it, so many calls up. A component further up starts many things that have
     /// nothing to do with each other.
     fn callers(&self, node: u32, steps: usize) -> HashSet<u32> {
-        let (mut out, mut at) = (HashSet::from([node]), vec![node]);
+        let (mut out, mut at) = (HashSet::from_iter([node]), vec![node]);
         for step in 1..=steps {
             let draws = |n: u32| {
                 let name = &self.rep.built.graph.node_name[n as usize];

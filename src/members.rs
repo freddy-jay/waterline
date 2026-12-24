@@ -5,7 +5,8 @@
 //! Anything not read here (a spread, the object passed on whole, a computed key, a use that was not found) counts as
 //! reading them all.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -285,7 +286,7 @@ fn readers(rep: &Report, nodes: &[(u32, Added)]) -> Vec<Option<HashSet<u32>>> {
     let mut users: BTreeMap<u32, Vec<(u32, u32)>> = nodes.iter().map(|n| (g.node_file[n.0 as usize], Vec::new())).collect();
     let mut now: HashSet<u32> = stands.keys().copied().collect();
     while !now.is_empty() {
-        let mut fresh = HashSet::new();
+        let mut fresh = HashSet::default();
         for n in 0..g.node_file.len() as u32 {
             for (to, flags) in rep.engine.deps(n) {
                 if flags & TYPE_ONLY != 0 || !now.contains(&to) {
@@ -305,7 +306,7 @@ fn readers(rep: &Report, nodes: &[(u32, Added)]) -> Vec<Option<HashSet<u32>>> {
     let resolver = Resolver::new(rep.cfg, &files);
     let users: Vec<(u32, Vec<(u32, u32)>)> = users.into_iter().collect();
     let found: Vec<Vec<(usize, Option<u32>)>> = users.par_iter().map(|(f, uses)| in_file(rep, &resolver, *f, uses, &stands, nodes)).collect();
-    let mut out: Vec<Option<HashSet<u32>>> = nodes.iter().map(|_| Some(HashSet::new())).collect();
+    let mut out: Vec<Option<HashSet<u32>>> = nodes.iter().map(|_| Some(HashSet::default())).collect();
     for (i, by) in found.into_iter().flatten() {
         match (by, &mut out[i]) {
             (Some(by), Some(set)) => {
@@ -336,7 +337,7 @@ fn in_file(rep: &Report, resolver: &Resolver, file: u32, uses: &[(u32, u32)], st
     let (nodes_of, scoping) = (sem.nodes(), sem.scoping());
     let decls = declared(&ret.program);
     let mut out = Vec::new();
-    let mut seen: HashSet<(String, u32)> = HashSet::new();
+    let mut seen: HashSet<(String, u32)> = HashSet::default();
     for &t in &targets {
         let object = &nodes[stands[&t]].1;
         for (local, inside) in locals(rep, resolver, &ret.program, file, t) {

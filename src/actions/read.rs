@@ -2,7 +2,7 @@
 //! them. A value is followed from the store through selectors, destructuring, locals and object literals, up to the
 //! place that calls it. What cannot be followed is reported, never guessed.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
@@ -168,7 +168,7 @@ pub(super) fn uses_in(f: &File, ask: &Ask) -> Found {
     let mut out = Found::default();
     let named = f.named(ask);
     for (i, keys) in ask.paths.iter().enumerate() {
-        let mut w = Follow { f, path: i, keys, out: &mut out, done: HashSet::new() };
+        let mut w = Follow { f, path: i, keys, out: &mut out, done: HashSet::default() };
         w.file(ask, &named);
     }
     out
@@ -236,7 +236,7 @@ impl<'a, 'b> File<'a, 'b> {
 
     /// The names of this file that stand for the source of `ask`.
     fn named(&self, ask: &Ask) -> Vec<Named> {
-        let mut imports: HashMap<&str, (String, String)> = HashMap::new();
+        let mut imports: HashMap<&str, (String, String)> = HashMap::default();
         for st in &self.program.body {
             let Statement::ImportDeclaration(d) = st else { continue };
             for s in d.specifiers.iter().flatten() {

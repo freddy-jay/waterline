@@ -2,7 +2,7 @@
 //! Whoever calls the function runs all of it, so `--impact` follows such a use through the hub. A store's value, or a
 //! function that hands out an object of actions, has parts a user may not touch: a use inside one part is not whole.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -18,12 +18,12 @@ pub struct Whole<'d, 'a, 'b> {
 impl Whole<'_, '_, '_> {
     /// A reference that every call of its top-level function uses, not one it hands out as part of an object or array.
     pub fn reference(&self, r: NodeId) -> bool {
-        self.value(r, &mut HashSet::new())
+        self.value(r, &mut HashSet::default())
     }
 
     /// A call or a string that every call of its top-level function meets.
     pub fn runs(&self, n: NodeId) -> bool {
-        self.enclosed(n, &mut HashSet::new())
+        self.enclosed(n, &mut HashSet::default())
     }
 
     fn value(&self, r: NodeId, seen: &mut HashSet<NodeId>) -> bool {

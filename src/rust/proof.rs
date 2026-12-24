@@ -1,7 +1,8 @@
 //! Which tests run a change: those that call it, and those that start a program whose command reaches it. Then the
 //! shortest commands that run them, and what in the change no test runs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rustc_hash::FxHashSet;
 
@@ -94,7 +95,7 @@ pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual, known: Option<
         idle = untested(g, &k.idle.iter().copied().collect::<Vec<_>>(), &rest, |n| starts.of(&[n]).iter().any(|t| rest.contains_key(t))).into_iter().collect();
     }
     let untested: Vec<u32> = untested(g, changed, &tests, |n| !starts.of(&[n]).is_empty()).into_iter().filter(|n| known.is_none_or(|k| k.open.contains(n) || k.idle.contains(n))).chain(idle).collect::<BTreeSet<_>>().into_iter().collect();
-    let mut size: HashMap<Place, usize> = HashMap::new();
+    let mut size: HashMap<Place, usize> = HashMap::default();
     for &n in &all {
         if let Some(p) = place(g, n, usual) {
             *size.entry(p).or_default() += 1;
@@ -198,7 +199,7 @@ fn closest(g: &Graph, changed: &[u32], usual: &Usual, by: &BTreeMap<Place, Vec<T
     if targets.len() > TARGETS {
         // The files named after the change, then those with the most tests that are.
         let of = |t: &Test| place(g, t.node, usual).map(|p| p.target);
-        let mut size: HashMap<String, usize> = HashMap::new();
+        let mut size: HashMap<String, usize> = HashMap::default();
         tests.iter().filter_map(of).for_each(|t| *size.entry(t).or_default() += 1);
         targets.sort_by_key(|t| (words(t).is_disjoint(&about), std::cmp::Reverse(size.get(*t).copied().unwrap_or(0))));
         targets.truncate(TARGETS);
@@ -287,11 +288,11 @@ impl Starts {
         if from.is_empty() {
             return out;
         }
-        let mut words: HashMap<u32, Vec<&str>> = HashMap::new();
+        let mut words: HashMap<u32, Vec<&str>> = HashMap::default();
         for (n, w) in &g.words {
             words.entry(*n).or_default().push(w);
         }
-        let mut calls: HashMap<u32, Vec<&'g Given>> = HashMap::new();
+        let mut calls: HashMap<u32, Vec<&'g Given>> = HashMap::default();
         for c in &g.given {
             calls.entry(c.from).or_default().push(c);
         }
@@ -305,7 +306,7 @@ impl Starts {
             let gives_value = |c: &Given| ask::holds_value(&c.list, &switches, &subcommands);
             // What the helpers on the way write.
             let on_the_way = |t: u32| {
-                let (mut seen, mut todo, mut said) = (HashSet::from([t]), vec![t], FxHashSet::default());
+                let (mut seen, mut todo, mut said) = (HashSet::from_iter([t]), vec![t], FxHashSet::default());
                 while let Some(n) = todo.pop() {
                     if n != t {
                         said.extend(words.get(&n).into_iter().flatten().copied());
@@ -316,7 +317,7 @@ impl Starts {
             };
             // A helper that makes one call on the way always gives the words of that call.
             let always = |s: &mut Start<'g>, plain: bool, mut at: u32| {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 while seen.insert(at) && !nodes.contains(&at) {
                     // A file that several test crates load is read once for each.
                     let mut on = calls.get(&at).into_iter().flatten().filter(|c| above.contains_key(&c.to));
@@ -413,12 +414,12 @@ fn fulfil<'c>(g: &Graph, starts: &[Start], w: &Within, known: &'c mut HashMap<*c
 /// can fulfil.
 fn run_by(g: &Graph, starts: &[Start], of: &[(u32, std::ops::Range<usize>)]) -> Vec<Vec<u64>> {
     let size = starts.len().div_ceil(64);
-    let mut asked: HashMap<u32, Vec<&Asked>> = HashMap::new();
+    let mut asked: HashMap<u32, Vec<&Asked>> = HashMap::default();
     for a in &g.asked {
         asked.entry(a.from).or_default().push(a);
     }
     // The uses of one part share one condition.
-    let mut can: HashMap<*const Within, Fulfil> = HashMap::new();
+    let mut can: HashMap<*const Within, Fulfil> = HashMap::default();
     let mut by: Vec<Vec<u64>> = vec![Vec::new(); g.names.node_file.len()];
     for (main, range) in of {
         let mut all = vec![0u64; size];

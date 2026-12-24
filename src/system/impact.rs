@@ -7,7 +7,8 @@
 pub mod compact;
 mod layouts;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
@@ -187,7 +188,7 @@ impl<'a> Graph<'a> {
                 rev[to as usize].push((from, flags));
             }
         }
-        Graph { rep, rev, inferred, cut: HashSet::new() }
+        Graph { rep, rev, inferred, cut: HashSet::default() }
     }
 
     /// Back from `starts` to what depends on them. `types`: also over type-only edges. `strict`: not over inferred edges.
@@ -205,10 +206,10 @@ impl<'a> Graph<'a> {
     /// through shared state (see `open`). Nodes for which `stop` holds are reached and not walked on from.
     #[allow(clippy::too_many_arguments)]
     fn walk_until(&self, starts: &[u32], back: bool, types: bool, strict: bool, on: u8, hubs: bool, stop: &dyn Fn(u32) -> bool) -> Walk {
-        let mut w = Walk { parent: HashMap::new(), order: Vec::new(), limited: false };
+        let mut w = Walk { parent: HashMap::default(), order: Vec::new(), limited: false };
         let mut q: VecDeque<u32> = VecDeque::new();
         // Walking back: the nodes reached only over an edge that is not `open`, so not walked on from.
-        let mut closed: HashSet<u32> = HashSet::new();
+        let mut closed: HashSet<u32> = HashSet::default();
         for &s in starts {
             if w.parent.insert(s, u32::MAX).is_none() {
                 w.order.push(s);
@@ -341,7 +342,7 @@ pub fn find(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::
 
 /// What the graph tells: the entry points, the tests, and what the change depends on.
 fn walked(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::guards::Guards) -> Impact {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let mut g = Graph::new(rep, inferred);
     let strict = g.reach(starts, false, true);
@@ -434,7 +435,7 @@ fn walked(rep: &Report, starts: &[u32], changed_tests: &[u32], guards: crate::gu
             return None;
         }
         let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
-        let none = HashSet::new();
+        let none = HashSet::default();
         let tiers = [(Sure::Confirmed, &blocked, true, true), (Sure::Inferred, &blocked, false, true), (Sure::Shared, &blocked, false, false)];
         let found = tiers.into_iter().find_map(|(sure, blocked, strict, hubs)| branches.way(|cut| g.forward(own, &goal, &useful, blocked, strict.then_some(&lazy), hubs, cut)).map(|w| (sure, w)));
         match found {
@@ -650,7 +651,7 @@ fn to_run<'a>(rep: &Report, imp: &Impact, tests: impl Iterator<Item = &'a TestHi
 }
 
 pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate::actions::Actions, &[u32])) {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
     let limit = if all { usize::MAX } else { 12 };
@@ -894,7 +895,7 @@ pub fn text(rep: &Report, label: &str, imp: &Impact, all: bool, actions: (&crate
 }
 
 pub fn json(rep: &Report, imp: &Impact) -> Value {
-    let none = HashSet::new();
+    let none = HashSet::default();
     let inferred = rep.built.system.as_ref().map_or(&none, |s| &s.inferred);
     let g = Graph::new(rep, inferred);
     let hit = |h: &Hit| {

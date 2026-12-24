@@ -3,7 +3,7 @@
 //! A declaration's references come from `oxc_semantic`: only references that resolve to a top-level binding
 //! (an import or another top-level declaration) count, so a local variable that shadows an import is not an edge.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -759,7 +759,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
         .map(|n| n.span().start)
         .collect();
     jsx.sort_unstable();
-    let mut dfr = Deferral { nodes, scoping, jsx: &jsx, memo: HashMap::new(), maybe_memo: HashMap::new() };
+    let mut dfr = Deferral { nodes, scoping, jsx: &jsx, memo: HashMap::default(), maybe_memo: HashMap::default() };
     let aliases = platform_aliases(nodes, scoping.symbol_names());
     let mut refs: Vec<Vec<(&str, bool, When, Option<&'static str>, bool)>> = vec![Vec::new(); b.m.decls.len()];
     for sym in scoping.iter_bindings_in(scoping.root_scope_id()) {
@@ -869,7 +869,7 @@ pub fn parse(path: &Path, text: &str, hub: bool) -> Module {
     let mut sys = crate::system::calls::Calls::new(crate::values::Lower { nodes, scoping });
     sys.visit_program(program);
     // Where a call or a string that every call of its function meets starts.
-    let mut whole: HashSet<u32> = HashSet::new();
+    let mut whole: HashSet<u32> = HashSet::default();
     if hub && !sys.calls.is_empty() {
         whole.extend(
             nodes
@@ -1385,18 +1385,18 @@ fn platform_test(e: &Expression, aliases: &HashMap<String, PlatformTest>) -> Pla
 /// Names bound to a platform test: `const WEB = Platform.OS === 'web'`. Only a `const` whose name no other binding in
 /// the file has, so a parameter or local of the same name is never read as the test.
 fn platform_aliases<'n>(nodes: &AstNodes, names: impl Iterator<Item = &'n str>) -> HashMap<String, PlatformTest> {
-    let mut count: HashMap<&str, usize> = HashMap::new();
+    let mut count: HashMap<&str, usize> = HashMap::default();
     for n in names {
         *count.entry(n).or_default() += 1;
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for n in nodes.iter() {
         if let AstKind::VariableDeclarator(d) = n.kind()
             && matches!(nodes.parent_kind(n.id()), AstKind::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const)
             && let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
             && count.get(id.name.as_str()) == Some(&1)
         {
-            let t = platform_test(init, &HashMap::new());
+            let t = platform_test(init, &HashMap::default());
             if t.holds & t.fails != ALL {
                 out.insert(id.name.to_string(), t);
             }

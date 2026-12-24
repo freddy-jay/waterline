@@ -6,7 +6,8 @@
 //! { "lifter": [ { "name": "Finish a workout", "steps": ["screen:/", "screen:/workout", "alert:Workout/Finish?"] } ] }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -70,7 +71,7 @@ pub(super) fn node(rep: &Report, s: &Surfaces, id: &str) -> Result<String, Strin
 }
 
 pub fn check<'e, 'b>(rep: &Report, s: &Surfaces, edges: &'e Edges<'b>, file: &File) -> Vec<Checked<'e, 'b>> {
-    let mut from_cache = HashMap::new();
+    let mut from_cache = HashMap::default();
     let mut out = Vec::new();
     for (persona, list) in file {
         for j in list {
@@ -129,7 +130,7 @@ pub fn text(rep: &Report, edges: &Edges, checked: &[Checked]) {
 }
 
 pub fn json(rep: &Report, s: &Surfaces, edges: &Edges, checked: &[Checked]) -> Value {
-    let mut cache = HashMap::new();
+    let mut cache = HashMap::default();
     json!({
         "schema": crate::report::SCHEMA,
         "waterline": crate::report::VERSION,

@@ -6,7 +6,7 @@
 //! one code declaration to another always goes through an entry point, and ends in code an entry point reaches: the code
 //! "behind" the entries. A question about anything else has the same answer with and without the links.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::report::Report;
 

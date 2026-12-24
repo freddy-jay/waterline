@@ -1,6 +1,7 @@
 //! Output: text grouped by section, stable JSON, `--top`, `--screen`, `--doctor` and the HTML map.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 
 use anyhow::Result;
@@ -604,7 +605,7 @@ impl Report<'_> {
 
     pub fn top(&self, n: usize, by_declaration: bool, as_json: bool) {
         let g = &self.built.graph;
-        let screen_files: std::collections::HashSet<u32> = g
+        let screen_files: rustc_hash::FxHashSet<u32> = g
             .screens
             .iter()
             .flat_map(|s| s.files.iter().copied())
@@ -727,7 +728,7 @@ impl Report<'_> {
                 own.extend(deps.iter().map(|&d| g.node_file[d as usize]));
             }
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut uses = Vec::new();
         let mut stack: Vec<u32> = s.nodes.clone();
         stack.extend(
@@ -794,7 +795,7 @@ impl Report<'_> {
         if !self.built.reexports.contains(&nd) {
             return vec![nd];
         }
-        let (mut out, mut seen, mut stack) = (Vec::new(), HashSet::from([nd]), vec![nd]);
+        let (mut out, mut seen, mut stack) = (Vec::new(), HashSet::from_iter([nd]), vec![nd]);
         while let Some(x) = stack.pop() {
             let before = out.len();
             for (to, _) in self.engine.deps(x).filter(|d| d.1 & waterline_core::TYPE_ONLY == 0) {

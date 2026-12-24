@@ -2,7 +2,7 @@
 //! written in place or held in a `const` of the same file. The scan that makes the ids and the triggers that make
 //! the edges both read titles here, so an edge finds the id.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;

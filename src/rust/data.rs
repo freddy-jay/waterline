@@ -1,7 +1,8 @@
 //! Which files and tables a change reaches: the saves whose data comes from the change, followed through the functions
 //! that carry it, and who reads the same file or table.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::body::{Given, Io, Piece, Sure, Text, Thing, param};
 use super::cfg::Build;
@@ -51,7 +52,7 @@ pub fn only_tests(g: &Graph, nd: u32) -> bool {
 /// Every save and read outside the tests, with what its callers give.
 fn every(g: &Graph) -> Vec<Full> {
     let mut calls: BTreeMap<u32, Vec<&Given>> = BTreeMap::new();
-    let mut tests: HashMap<u32, bool> = HashMap::new();
+    let mut tests: HashMap<u32, bool> = HashMap::default();
     let mut runs = |nd: u32| !*tests.entry(nd).or_insert_with(|| only_tests(g, nd));
     for c in g.given.iter().filter(|c| runs(c.from)) {
         calls.entry(c.to).or_default().push(c);
@@ -115,7 +116,7 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
 /// A save or read once per way its callers fill it in.
 fn full(io: &Io, calls: &BTreeMap<u32, Vec<&Given>>) -> Vec<Full> {
     let mut out = Vec::new();
-    let mut seen: HashSet<(Thing, Vec<u32>, u32)> = HashSet::new();
+    let mut seen: HashSet<(Thing, Vec<u32>, u32)> = HashSet::default();
     let mut now = vec![(io.from, Full { io: io.clone(), through: vec![io.from] })];
     for deep in 0..=DEEP {
         let mut next = Vec::new();

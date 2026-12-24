@@ -10,7 +10,8 @@
 pub mod places;
 mod tables;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Result, bail};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -530,7 +531,7 @@ pub fn find(rep: &Report, touched: &Touched, changed: &[Changed], old: Option<&s
     let mut out = BTreeMap::new();
     // The files whose keys are matched: (file, its values now, the changed keys).
     let mut found: Vec<(&str, Value, Vec<String>)> = Vec::new();
-    let mut reach: HashMap<u32, Impact> = HashMap::new();
+    let mut reach: HashMap<u32, Impact> = HashMap::default();
     for c in changed.iter().filter(|c| c.names.is_none() && c.file.ends_with(".json")) {
         let rules = rep.cfg.translations.as_ref().filter(|r| r.is_dictionary(&c.file));
         if rules.is_none() && language(&c.file).is_none() {
@@ -611,11 +612,11 @@ fn shows(rep: &Report, by: &BTreeMap<Sure, Vec<(&Call, Option<&'static str>)>>, 
     let mut drawn = Drawn::default();
     let mut places = Places::default();
     // A surer call of a declaration already says all that another one there could.
-    let mut done = HashSet::new();
+    let mut done = HashSet::default();
     for (&sure, calls) in by {
         let enough = ["ios", "android", "web"].iter().all(|p| out.iter().any(|s| label_has(s.platform.as_deref(), p)));
         // One place per screen, platform and timing is enough, for its own calls and for those of the layouts around it.
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         // One declaration at a time: a hit's platform and timing are then those of this call.
         for &(call, why) in calls {
             let guess = why == Some(UNDER_PREFIX);

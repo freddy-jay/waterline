@@ -5,7 +5,7 @@
 //! (decorators may read them), the order of statements, and a function that becomes an arrow function (it is no longer
 //! there before its line, and has its own `this`).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -15,12 +15,12 @@ use oxc_semantic::ScopeFlags;
 
 pub fn write<'a>(alloc: &'a Allocator, program: &mut Program<'a>) {
     let scoping = SemanticBuilder::new().build(program).semantic.into_scoping();
-    let mut locals = Locals { scoping: &scoping, at: HashMap::new() };
+    let mut locals = Locals { scoping: &scoping, at: HashMap::default() };
     // `eval` can read a local by its name.
     if !scoping.root_unresolved_references().keys().any(|n| n.as_str() == "eval") {
         locals.visit_program(program);
     }
-    Plain { alloc, locals: locals.at, seen: HashMap::new(), in_class: false }.visit_program(program);
+    Plain { alloc, locals: locals.at, seen: HashMap::default(), in_class: false }.visit_program(program);
 }
 
 /// Where the file names a variable that is not at its top level, by position.

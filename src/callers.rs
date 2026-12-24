@@ -5,7 +5,8 @@
 //! Only functions, hooks and other lowercase names: a changed component looks the same whoever draws it, up to its
 //! props (see `props`). A store is left out too: its readers are not callers.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde_json::{Value, json};
 use waterline_core::{Hit, PLATFORM_BITS, TYPE_ONLY, label_has, mask_of_name};
@@ -36,7 +37,7 @@ pub struct Callers<'r> {
 
 impl<'r> Callers<'r> {
     pub fn new(rep: &'r Report<'r>) -> Callers<'r> {
-        Callers { rep, users: Vec::new(), draws: HashMap::new() }
+        Callers { rep, users: Vec::new(), draws: HashMap::default() }
     }
 
     fn asks(&self, n: u32) -> bool {
@@ -59,7 +60,7 @@ impl<'r> Callers<'r> {
             let on = ((flags & PLATFORM_BITS) >> 3) as u8;
             on == 0 || on & mask_of_name(plat) != 0
         };
-        let (mut out, mut seen, mut todo) = (BTreeSet::new(), HashSet::from([n]), vec![n]);
+        let (mut out, mut seen, mut todo) = (BTreeSet::new(), HashSet::from_iter([n]), vec![n]);
         while let Some(x) = todo.pop() {
             for &(from, _) in self.users[x as usize].iter().filter(|(_, f)| runs(*f)) {
                 if !seen.insert(from) {

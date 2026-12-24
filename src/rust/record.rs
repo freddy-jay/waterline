@@ -4,7 +4,8 @@
 mod mark;
 mod run;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -82,7 +83,7 @@ impl Known {
     }
 
     fn of(g: &Graph, changed: &[u32], since: &[u32], rec: Record, behind: Option<usize>) -> Known {
-        let mut index: HashMap<&str, Vec<u32>> = HashMap::new();
+        let mut index: HashMap<&str, Vec<u32>> = HashMap::default();
         for (i, f) in rec.functions.iter().enumerate() {
             index.entry(f).or_default().push(i as u32);
         }
@@ -109,7 +110,7 @@ impl Known {
         open.sort_unstable();
         open.dedup();
         // `cases::case_1`, which a macro makes, is a test of `cases`.
-        let mut tests: HashMap<&str, Vec<&Vec<u32>>> = HashMap::new();
+        let mut tests: HashMap<&str, Vec<&Vec<u32>>> = HashMap::default();
         let mut any = vec![false; rec.functions.len()];
         for (k, v) in &rec.tests {
             tests.entry(k).or_default().push(v);
@@ -118,7 +119,7 @@ impl Known {
             }
             v.iter().for_each(|&i| any[i as usize] = true);
         }
-        let (mut ran, mut unsure) = (HashMap::new(), BTreeSet::new());
+        let (mut ran, mut unsure) = (HashMap::default(), BTreeSet::new());
         for n in (0..g.names.node_file.len() as u32).filter(|&n| super::proof::is_test(g, n)) {
             let Some(v) = test_key(g, n).and_then(|k| tests.get(k.as_str())) else { continue };
             let all = || v.iter().flat_map(|v| v.iter()).map(|&i| size[i as usize]);

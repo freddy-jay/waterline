@@ -15,7 +15,8 @@
 //! known: the review does not say which state a platform shows. Literal platform checks (`Platform.OS`) already split
 //! the verify lists by platform.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::path::Path;
 
@@ -189,7 +190,7 @@ impl Report<'_> {
         let free = |n: u32, t: u32, on: &dyn Fn(u32) -> Vec<u32>| {
             self.arms_of(seen, n, t, on).is_some_and(|uses| uses.iter().any(|u| u.iter().all(|a| a.0.is_empty())))
         };
-        let mut before = HashMap::from([(from, from)]);
+        let mut before = HashMap::from_iter([(from, from)]);
         let mut queue = VecDeque::from([from]);
         let mut read = 0;
         while let Some(n) = queue.pop_front() {
@@ -241,7 +242,7 @@ impl Report<'_> {
 
     /// True when `from` still draws `to` with the edge `cut` taken away.
     fn reaches_without(&self, from: u32, to: u32, cut: (u32, u32)) -> bool {
-        let mut seen = HashSet::from([from]);
+        let mut seen = HashSet::from_iter([from]);
         let mut stack = vec![from];
         while let Some(n) = stack.pop() {
             if n == to {
@@ -331,7 +332,7 @@ impl Report<'_> {
             self.engine.deps(n).map(|(to, _)| to).filter(|to| set.contains(to) && users[to].contains(&n)).collect()
         };
         // Down from the screen, through the declarations that lead to both.
-        let mut visited = HashSet::from([root]);
+        let mut visited = HashSet::from_iter([root]);
         let mut queue = VecDeque::from([root]);
         while let Some(n) = queue.pop_front() {
             if n == a || n == b {
@@ -442,7 +443,7 @@ impl Report<'_> {
         let line = |pos: u32| line_starts.partition_point(|&s| s <= pos) as u32;
         let sem = SemanticBuilder::new().with_build_nodes(true).build(&ret.program).semantic;
         let (scoping, nodes) = (sem.scoping(), sem.nodes());
-        let mut imports = HashMap::new();
+        let mut imports = HashMap::default();
         for st in &ret.program.body {
             if let Statement::ImportDeclaration(d) = st {
                 for s in d.specifiers.iter().flatten() {
@@ -463,7 +464,7 @@ impl Report<'_> {
                 seen.flags.lock().unwrap().insert((site, arm.0.clone(), arm.2), read.into_iter().collect());
             }
         };
-        let mut by_name: HashMap<String, Vec<Use>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<Use>> = HashMap::default();
         for sym in scoping.iter_bindings_in(scoping.root_scope_id()) {
             for &rid in scoping.get_resolved_reference_ids(sym) {
                 let at = scoping.get_reference(rid).node_id();

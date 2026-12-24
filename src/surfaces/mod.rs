@@ -31,7 +31,8 @@ pub mod triggers;
 pub mod unfollowed;
 pub mod wrappers;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -297,7 +298,7 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
                 && !crate::config::is_test_file(f)
         })
         .collect();
-    let mut kind_of: HashMap<u32, (&str, String)> = HashMap::new();
+    let mut kind_of: HashMap<u32, (&str, String)> = HashMap::default();
     loop {
         let mut added = false;
         for &n in &candidates {
@@ -360,7 +361,7 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
     }
     // The id is `kind:Name`, with the directory when two surfaces share it.
     let mut list: Vec<Surface> = Vec::new();
-    let mut count: HashMap<String, usize> = HashMap::new();
+    let mut count: HashMap<String, usize> = HashMap::default();
     for s in by_key.values() {
         *count.entry(format!("{}:{}", s.kind, s.name)).or_default() += 1;
     }
@@ -449,7 +450,7 @@ pub fn find<'r>(rep: &'r Report) -> Surfaces {
 
     // Notices: the keys of each configured object of cards, each with the components its value draws.
     let mut problems = Vec::new();
-    let mut from_spec: HashMap<String, &str> = HashMap::new();
+    let mut from_spec: HashMap<String, &str> = HashMap::default();
     for spec in &rules.notices {
         let (owner, name, keys) = match notice(rep, spec) {
             Ok(found) => found,
@@ -577,7 +578,7 @@ impl Surfaces {
 
     fn place(&self, rep: &Report, s: &Surface) -> Placed {
         let impact = rep.engine.impact(&s.nodes);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let screens = impact
             .draws
             .iter()
@@ -692,7 +693,7 @@ impl Surfaces {
         let by = edges.reaching(To::Surface(self.index(s)));
         if !by.is_empty() {
             println!("\n{}", rep.b(&format!("Opened by {}", by.len())));
-            let mut cache = HashMap::new();
+            let mut cache = HashMap::default();
             for e in by {
                 let to = Edges::to_id(rep, self, e.to);
                 let from: Vec<String> = Edges::from_ids(rep, self, e.owner, &mut cache).into_iter().filter(|f| *f != to).collect();
@@ -707,7 +708,7 @@ impl Surfaces {
 
     pub fn one_json(&self, rep: &Report, s: &Surface, edges: &Edges) -> Value {
         let mut v = self.entry(rep, s, true);
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         v["opened_by"] = edges.reaching(To::Surface(self.index(s))).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
         json!({ "schema": crate::report::SCHEMA, "waterline": crate::report::VERSION, "surface": v })
     }
@@ -733,7 +734,7 @@ impl Surfaces {
         let opens = edges.made_on(rep, si);
         if !opens.is_empty() {
             out += &format!("\n{}\n", rep.b(&format!("Opens: {}", opens.len())));
-            let mut cache = HashMap::new();
+            let mut cache = HashMap::default();
             for e in opens {
                 let to = Edges::to_id(rep, self, e.to);
                 let inside = Edges::from_ids(rep, self, e.owner, &mut cache)
@@ -753,7 +754,7 @@ impl Surfaces {
         let into = edges.reaching(To::Screen(si));
         if !into.is_empty() {
             out += &format!("\n{}\n", rep.b(&format!("Reached from: {}", into.len())));
-            let mut cache = HashMap::new();
+            let mut cache = HashMap::default();
             for e in into {
                 let from = Edges::from_ids(rep, self, e.owner, &mut cache);
                 out += &format!(
@@ -779,7 +780,7 @@ impl Surfaces {
         let opened = |s: &Surface| here.iter().any(|e| e.to == To::Surface(self.index(s)));
         let popups =
             self.on_screen(rep, si).iter().map(|s| json!({ "id": s.id, "kind": s.kind, "name": s.name, "opener_found": opened(s) })).collect();
-        let mut cache = HashMap::new();
+        let mut cache = HashMap::default();
         let opens = edges.made_on(rep, si).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
         let into = edges.reaching(To::Screen(si)).into_iter().map(|e| edges.json(rep, self, e, &mut cache)).collect();
         (popups, opens, into)

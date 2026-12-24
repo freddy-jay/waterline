@@ -7,7 +7,7 @@
 //! A move with no handler around it (a redirect in an effect) keeps no trigger. Positions only: `parse` gives each
 //! edge to the declaration that holds it, and `graph` resolves its target.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 use oxc_ast::ast::*;
@@ -588,7 +588,7 @@ impl Triggers {
     /// The targets of an href used at `pos`: a function or a `const` of this file gives its paths.
     fn arrive(&self, pos: u32, to: Target) -> Vec<Target> {
         let mut out = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::default();
         let mut next = vec![to];
         while let Some(to) = next.pop() {
             let Target::Returned(name) = &to else {
@@ -641,7 +641,7 @@ impl Triggers {
     pub fn navigates(&self, name: &str) -> Vec<(&'static str, Target)> {
         let mut flat = Vec::new();
         if let Some(acts) = self.named.get(name) {
-            self.flatten(acts, &Value::On, &mut HashSet::from([name.to_string()]), &mut flat);
+            self.flatten(acts, &Value::On, &mut HashSet::from_iter([name.to_string()]), &mut flat);
         }
         let mut out: Vec<(&'static str, Target)> = Vec::new();
         for (at, a) in flat {
@@ -708,7 +708,7 @@ impl Triggers {
         let mut out = Vec::new();
         let mut add = |field: &str, acts: &[(u32, Act)]| {
             let mut flat = Vec::new();
-            self.flatten(acts, &Value::Arg, &mut HashSet::from([name.to_string()]), &mut flat);
+            self.flatten(acts, &Value::Arg, &mut HashSet::from_iter([name.to_string()]), &mut flat);
             for (at, a) in flat {
                 let to = self.elsewhere(at, &a).or_else(|| match a {
                     Act::Set(s, v) | Act::Fn(s, v) if self.is_state(&s) => Some(Target::Set(String::new(), s, v)),
@@ -839,7 +839,7 @@ impl Triggers {
         let mut out = Vec::new();
         for (at, inside, held) in &self.passed {
             let Some((element, _)) = inside.last() else { continue };
-            let mut seen: HashSet<&str> = HashSet::new();
+            let mut seen: HashSet<&str> = HashSet::default();
             let mut next: Vec<&Held> = held.iter().collect();
             while let Some(h) = next.pop() {
                 match h {
@@ -865,10 +865,10 @@ impl Triggers {
     /// handler makes it.
     pub fn moves(&self) -> Vec<(u32, Move)> {
         let mut out = Vec::new();
-        let mut used: HashSet<u32> = HashSet::new();
+        let mut used: HashSet<u32> = HashSet::default();
         for Handler { pos, trigger, acts, inside } in self.handlers.iter().chain(&self.item_handlers()) {
             let mut flat = Vec::new();
-            self.flatten(acts, &Value::On, &mut HashSet::new(), &mut flat);
+            self.flatten(acts, &Value::On, &mut HashSet::default(), &mut flat);
             for (at, a) in flat {
                 if let Some(to) = self.elsewhere(at, &a) {
                     out.push((*pos, Move { via: "opens", to, trigger: Some(trigger.clone()), inside: inside.clone() }));

@@ -1,7 +1,8 @@
 //! Playwright spec files: which files they are, the URLs they open with a `goto` written in place, and the addresses
 //! they check with `toHaveURL` or `waitForURL`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use ignore::WalkBuilder;
@@ -276,7 +277,7 @@ pub struct Specs<'c> {
 
 impl<'c> Specs<'c> {
     pub fn new(cfg: &'c Config) -> Self {
-        Specs { cfg, seen: HashMap::new() }
+        Specs { cfg, seen: HashMap::default() }
     }
 
     pub fn is_spec(&mut self, file: &str) -> bool {

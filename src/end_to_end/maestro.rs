@@ -1,6 +1,6 @@
 //! The links that Maestro flows open: `openLink`, also in the flows a `runFlow` runs, with the variables each passes.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use ignore::WalkBuilder;
@@ -132,7 +132,7 @@ impl Reader<'_> {
         let Some(docs) = documents(&text) else { return };
         let head = docs.first().filter(|d| matches!(d.value, Yaml::Map(_)));
         // What the caller passes wins over the flow's own.
-        let mut all = with_env(Env::new(), head.and_then(|h| h.get("env")));
+        let mut all = with_env(Env::default(), head.and_then(|h| h.get("env")));
         all.extend(env.iter().map(|(k, v)| (k.clone(), v.clone())));
         for list in head.and_then(|h| h.get("onFlowStart")).into_iter().chain(docs.iter().rfind(|d| matches!(d.value, Yaml::List(_)))) {
             self.commands(list, at, &all);
@@ -150,7 +150,7 @@ impl Reader<'_> {
                     self.links.push(Link {
                         line: at.first.unwrap_or(k.line),
                         url: fill(url, env, None),
-                        path: fill(&fill(url, env, None), &Env::new(), Some("~")),
+                        path: fill(&fill(url, env, None), &Env::default(), Some("~")),
                         via: at.first.map(|_| at.file.to_string()),
                         conditional: at.conditional,
                     });
@@ -194,10 +194,10 @@ pub fn read(cfg: &Config) -> Vec<(String, Vec<Link>)> {
     }
     files.sort();
     files.dedup();
-    let mut r = Reader { root: &cfg.root, links: Vec::new(), ran: HashSet::new() };
+    let mut r = Reader { root: &cfg.root, links: Vec::new(), ran: HashSet::default() };
     let mut out = Vec::new();
     for f in files {
-        r.flow(At { file: &f, first: None, conditional: false, depth: 0 }, &Env::new());
+        r.flow(At { file: &f, first: None, conditional: false, depth: 0 }, &Env::default());
         out.push((f, std::mem::take(&mut r.links)));
     }
     out.retain(|(f, links)| !links.is_empty() && !r.ran.contains(f));
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn variables() {
-        let env = Env::from([("A".to_string(), "x".to_string())]);
+        let env = Env::from_iter([("A".to_string(), "x".to_string())]);
         assert_eq!(fill("s://${A}/${ B }/${A}", &env, None), "s://x/${ B }/x");
         assert_eq!(fill("s://${A}/${B}", &env, Some("*")), "s://x/*");
         assert_eq!(fill("s://${A", &env, Some("*")), "s://${A");

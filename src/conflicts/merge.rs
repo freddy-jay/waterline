@@ -4,7 +4,8 @@
 //! the suggested order has it. An old branch that clashes with the base alone is told apart, so it does not look like
 //! a clash with every newer branch. Commits only: a worktree's uncommitted edits are not in a merge yet.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;

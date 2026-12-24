@@ -11,7 +11,8 @@
 //! fails for sure when some value would have to pass checks that no value passes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
 use super::widths::{At, Ex, STEPS, Val};

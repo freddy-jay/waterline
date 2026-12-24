@@ -2,7 +2,8 @@
 //! level that can test it. A table with its columns, policies, triggers, grants and later changes is one item: a
 //! migration writes them apart, but a database test sees one table.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::paths::Form;
 use super::{Ask, Item, Test};
@@ -34,7 +35,7 @@ pub fn fold(rep: &Report, asks: Vec<Ask>) -> Vec<Ask> {
         live.get(&(Kind::Table, table)).or_else(|| live.get(&(Kind::View, table))).copied()
     };
     let mut out: Vec<Ask> = Vec::new();
-    let mut at: HashMap<u32, usize> = HashMap::new();
+    let mut at: HashMap<u32, usize> = HashMap::default();
     for a in asks {
         let head = owner(a.node);
         match (head.unwrap_or(a.node), head.is_some()) {
@@ -64,7 +65,7 @@ pub fn complete(rep: &Report, it: &mut Item, users: &[Vec<u32>]) {
     for &p in &it.parts {
         it.meets.extend(super::meets(rep, p, None, &it.tests, users));
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     it.meets.retain(|m| !group.contains(&m.node) && seen.insert(m.node));
     let known: HashSet<u32> = it.tests.iter().map(|t| t.file).collect();
     let files: BTreeSet<u32> = group.iter().flat_map(|&n| super::own_tests(rep, n, users)).filter(|f| !known.contains(f)).collect();

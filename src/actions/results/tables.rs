@@ -1,6 +1,7 @@
 //! The tables a declaration saves to, itself or through a database function, and the code that reads them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::report::Report;
 use crate::system::sql::{Kind, op};
@@ -29,7 +30,7 @@ pub fn through(rep: &Report, n: u32) -> HashSet<u32> {
 fn walk(rep: &Report, n: u32) -> (BTreeMap<u32, u8>, HashSet<u32>) {
     let mut out: BTreeMap<u32, u8> = BTreeMap::new();
     let Some(s) = &rep.built.system else { return Default::default() };
-    let (mut seen, mut todo) = (HashSet::from([n]), vec![(n, 0)]);
+    let (mut seen, mut todo) = (HashSet::from_iter([n]), vec![(n, 0)]);
     while let Some((n, depth)) = todo.pop() {
         for (to, _) in rep.engine.deps(n) {
             match kind(s, to) {
@@ -49,7 +50,7 @@ fn walk(rep: &Report, n: u32) -> (BTreeMap<u32, u8>, HashSet<u32>) {
 /// Whether a declaration reads a third of all tables, and at least `MANY`: an export or a backup. It shows no save.
 pub fn reads_most(rep: &Report, n: u32) -> bool {
     let Some(s) = &rep.built.system else { return false };
-    let (mut seen, mut todo, mut tables) = (HashSet::from([n]), vec![n], 0);
+    let (mut seen, mut todo, mut tables) = (HashSet::from_iter([n]), vec![n], 0);
     while let Some(n) = todo.pop() {
         for (to, _) in rep.engine.deps(n) {
             let read = || s.access.get(&(n, to)).is_none_or(|a| a & op::READ != 0);
@@ -67,7 +68,7 @@ pub fn reads_most(rep: &Report, n: u32) -> bool {
 /// The code that reads a table, itself or through a view or a database function. `users`: who uses each node.
 pub fn readers(rep: &Report, table: u32, users: &[Vec<u32>]) -> Vec<u32> {
     let Some(s) = &rep.built.system else { return Vec::new() };
-    let (mut seen, mut todo, mut out) = (HashSet::from([table]), vec![table], Vec::new());
+    let (mut seen, mut todo, mut out) = (HashSet::from_iter([table]), vec![table], Vec::new());
     while let Some(n) = todo.pop() {
         for &from in &users[n as usize] {
             // What only saves to it does not read it.

@@ -1,7 +1,8 @@
 //! Which lines of the current file a pure deletion touches. Git places one between two lines, and either may belong to
 //! a declaration that did not change: the base version says which declaration lost the lines.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use anyhow::Result;

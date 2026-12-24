@@ -3,7 +3,7 @@
 //! first, and only when there is none is the test conditional, with the tests on the way it would take.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::sync::{Mutex, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};

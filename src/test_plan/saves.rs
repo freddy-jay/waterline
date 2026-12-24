@@ -1,7 +1,8 @@
 //! Where code saves, sends or deletes data: a database write, a request that sends something, a write to storage on the
 //! device. Read from the calls as written, for the risk level of a test plan (`risk`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
