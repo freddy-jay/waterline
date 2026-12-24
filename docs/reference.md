@@ -1736,6 +1736,8 @@ One request for each item of a list
   Jest). Not counted: a read after a save to the same server, and a second try after a failure.
 - **One request for each item**: five or more alike, from the same code, where only the values differ. Pages of a list are
   not counted.
+- The code starts at the function that asked. A helper that sends three or more different paths, such as a wrapper around
+  `fetch`, is left out.
 - Requests that a test sends itself are counted and not judged.
 
 How many requests and redraws there are hardly differs between machines. The times are those of this run: they say something

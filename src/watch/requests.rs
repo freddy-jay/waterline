@@ -1,7 +1,7 @@
 //! Requests that were not needed: the same read again although nothing was saved in between, and one request for each
 //! item of a list where one could ask for all.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use globset::GlobSet;
@@ -20,6 +20,8 @@ const LOOP: usize = 5;
 const PAUSE: f64 = 1_000.0;
 /// No save takes longer than this.
 const LONG: f64 = 60_000.0;
+/// Code that asks for this many different paths is a helper that others ask through.
+const HELPER: usize = 3;
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -94,13 +96,14 @@ pub fn asks_database(processes: &[Process]) -> bool {
 pub fn find(root: &Path, processes: &[Process], reads: &GlobSet, mut database: Option<Database>) -> Found {
     let (mut total, mut by_tests, mut unclear) = (0, 0, 0);
     let (mut again, mut loops) = (BTreeMap::new(), BTreeMap::new());
+    let mut codes = callers(root, processes).into_iter();
     for p in processes {
         // Each test starts anew: what an earlier one asked for says nothing.
         let mut scopes: BTreeMap<Option<&str>, Vec<Seen>> = BTreeMap::new();
         for e in &p.events {
             let Event::Request(r) = e else { continue };
             total += 1;
-            let Some(code) = stack::app(root, &r.stack) else {
+            let Some(code) = codes.next().flatten() else {
                 by_tests += 1;
                 continue;
             };
@@ -123,6 +126,26 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet, mut database: O
     again.sort_by_key(|(_, a): &(Kind, Again)| std::cmp::Reverse(a.times));
     loops.sort_by_key(|(_, l): &(Kind, Loop)| std::cmp::Reverse(l.most));
     Found { total, by_tests, unclear, again, loops }
+}
+
+/// The code behind each request, in their order, from the first function that is not a helper. None: a test sent it.
+fn callers(root: &Path, processes: &[Process]) -> Vec<Option<Vec<Frame>>> {
+    let requests = processes.iter().flat_map(|p| &p.events).filter_map(|e| if let Event::Request(r) = e { Some(r) } else { None });
+    let (mut codes, paths): (Vec<_>, Vec<_>) = requests.map(|r| (stack::app(root, &r.stack), shape(&r.path))).unzip();
+    let mut asked: HashMap<(&str, u32), HashSet<&str>> = HashMap::new();
+    for (code, path) in codes.iter().zip(&paths) {
+        for f in code.iter().flatten() {
+            asked.entry((&f.file, f.line)).or_default().insert(path);
+        }
+    }
+    let helpers: HashSet<(String, u32)> = asked.into_iter().filter(|(_, paths)| paths.len() >= HELPER).map(|((file, line), _)| (file.to_string(), line)).collect();
+    for code in codes.iter_mut().flatten() {
+        let first = code.iter().position(|f| !helpers.contains(&(f.file.clone(), f.line)));
+        // With helpers alone, the outermost one says most.
+        code.drain(..first.unwrap_or(code.len().saturating_sub(1)));
+        code.truncate(4);
+    }
+    codes
 }
 
 fn find_again(seen: &[Seen], out: &mut BTreeMap<Kind, Again>) {

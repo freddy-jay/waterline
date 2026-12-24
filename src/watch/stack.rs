@@ -57,7 +57,6 @@ pub fn app(root: &Path, stack: &[String]) -> Option<Vec<Frame>> {
     }
     let mut out: Vec<Frame> = frames.take_while(|f| !in_tests(&f.file)).collect();
     out.dedup_by(|b, a| a.name == b.name && a.file == b.file);
-    out.truncate(4);
     Some(out)
 }
 
