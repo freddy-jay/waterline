@@ -197,7 +197,7 @@ impl Found {
         };
         let skipped = |(_, place): &Key, d: &Drawn| {
             if place.is_some() && d.compiled == Some(false) && self.compiler.as_ref().is_some_and(Compiler::ran) {
-                println!("    not compiled, although other components are: the compiler's lint rules can say why");
+                println!("    not compiled, although other components are: the compiler skipped it, or was told to");
             }
         };
         if let Some(c) = &self.compiler {

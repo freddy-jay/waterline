@@ -145,6 +145,15 @@ module.exports = ({ say, now, test }, target = globalThis) => {
     return [...by.values()].sort((a, b) => b.idle - a.idle).slice(0, 6).map((s) => ({ ...s, props: [...s.props].slice(0, 8) }));
   };
 
+  /** Whether React's Strict Mode is on somewhere on the way to the app: it is near the top of the tree, or nowhere. */
+  const STRICT = 8;
+  let strict = false;
+  const lookForStrict = (root) => {
+    let left = 50;
+    for (let f = root.current.child; f && left-- > 0 && !strict; f = f.child) strict = (f.mode & STRICT) !== 0;
+    if (strict) say({ kind: 'note', note: 'strict_mode' });
+  };
+
   const commit = (root) => {
     const tops = [];
     const { drew, idle } = walk(root.current, false, tops);
@@ -182,6 +191,8 @@ module.exports = ({ say, now, test }, target = globalThis) => {
   const before = hook.onCommitFiberRoot;
   hook.onCommitFiberRoot = function (id, root, ...rest) {
     try {
+      // Only the development build does more because of it.
+      if (!strict && this.renderers?.get(id)?.bundleType === 1) lookForStrict(root);
       commit(root);
     } catch {}
     return before?.call(this, id, root, ...rest);

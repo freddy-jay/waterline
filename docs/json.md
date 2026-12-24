@@ -793,8 +793,8 @@ With sets picked:
   - `compiler`, null when nothing drew again: `state` (`compiled`: some components were, `not_compiled`: none, `both`: the
     same component ran both ways, `unknown`), `compiled` of how many `components` of the app, and `used_in`: the config file
     that names React Compiler, or null
-- `notes[]`: what keeps the report from naming code: `release` (React ran in its build for release) and `no_map` (a page's
-  script has no source map)
+- `notes[]`: what to know about the run: `release` (React ran in its build for release), `no_map` (a page's
+  script has no source map) and `strict_mode` (React's development build ran with Strict Mode on)
 
 ## Errors
 

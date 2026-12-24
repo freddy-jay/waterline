@@ -1739,7 +1739,11 @@ One request for each item of a list
 ```
 
 - **The same read again**: the same address, body and user within 5 seconds, in one process and one test (Vitest and
-  Jest). Not counted: a read after a save to the same server, and a second try after a failure.
+  Jest). Not counted: a read after a save to the same server, and a second try after a failure. Two causes are of React:
+  - Strict Mode runs the effects of a new component twice, in development only. The report says when it was on.
+  - A component that asks while it is drawn, as in `useState(() => load())`, can ask more than once: React starts a first draw
+    over when another update comes in between. A slow machine and the development build make that more likely, but a
+    release build does it too. Ask in an effect or in an event instead.
 - **One request for each item**: five or more alike, from the same code, where only the values differ. Pages of a list are
   not counted.
 - The code starts at the function that asked. A helper that sends three or more different paths, such as a wrapper around
@@ -1794,7 +1798,8 @@ not a change. The line is that of an element the component makes.
 an app that ships compiled. The report says how many of the components it lists were compiled, and warns when none was but a
 config file of the project names React Compiler. That is common in unit tests, which often build the app another way: watch a
 compiled development build instead. When other components were compiled, an entry says that this one was not: the
-compiler leaves out what it can't be sure of, and the rules of `eslint-plugin-react-hooks` can say why. A component counts as
+compiler leaves out what it can't be sure of, and the rules of `eslint-plugin-react-hooks` can say why (`todo`, for
+code it does not support yet, is off unless you turn it on). A component counts as
 compiled by the cache it asks React for. A class, and a component whose code is not known, can't be told: with only
 those the report says it does not know. A release build has no names, so it is not known there either.
 
