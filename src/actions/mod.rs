@@ -15,7 +15,7 @@ pub mod results;
 pub mod state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -147,7 +147,7 @@ struct Finder<'r> {
     /// Every node that makes a Zustand store.
     stores: Vec<u32>,
     resolver: Resolver<'r>,
-    defs: HashMap<u32, Option<Rc<Def>>>,
+    defs: Mutex<HashMap<u32, Option<Arc<Def>>>>,
 }
 
 /// Zustand's own functions that make a store. A default import goes by its local name.
@@ -168,7 +168,7 @@ impl<'r> Finder<'r> {
                 }
             }
         }
-        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: HashMap::new() }
+        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: Mutex::default() }
     }
 
     fn file(&self, n: u32) -> &'r str {
@@ -183,12 +183,13 @@ impl<'r> Finder<'r> {
         std::fs::read_to_string(self.rep.cfg.root.join(file)).ok()
     }
 
-    fn def(&mut self, n: u32) -> Option<Rc<Def>> {
-        if !self.defs.contains_key(&n) {
-            let d = self.text(self.file(n)).and_then(|t| read::def(self.file(n), &t, self.name(n)));
-            self.defs.insert(n, d.map(Rc::new));
+    fn def(&self, n: u32) -> Option<Arc<Def>> {
+        if let Some(known) = self.defs.lock().unwrap().get(&n) {
+            return known.clone();
         }
-        self.defs[&n].clone()
+        let d = self.text(self.file(n)).and_then(|t| read::def(self.file(n), &t, self.name(n))).map(Arc::new);
+        self.defs.lock().unwrap().insert(n, d.clone());
+        d
     }
 
     /// What a node uses, with re-exports followed to the declarations behind them.
@@ -212,7 +213,7 @@ impl<'r> Finder<'r> {
     }
 
     /// The slices of a store: functions it uses that return a part of it.
-    fn parts(&mut self, store: u32) -> Vec<u32> {
+    fn parts(&self, store: u32) -> Vec<u32> {
         if self.def(store).is_none_or(|d| d.parts.is_empty()) {
             return Vec::new();
         }
@@ -221,16 +222,16 @@ impl<'r> Finder<'r> {
     }
 
     /// The stores a declaration is, or is a slice of.
-    fn stores_of(&mut self, n: u32) -> Vec<u32> {
+    fn stores_of(&self, n: u32) -> Vec<u32> {
         if self.stores.contains(&n) {
             return vec![n];
         }
-        let near: Vec<u32> = self.stores.clone().into_iter().filter(|&s| self.uses(s).contains(&n)).collect();
+        let near: Vec<u32> = self.stores.iter().copied().filter(|&s| self.uses(s).contains(&n)).collect();
         near.into_iter().filter(|&s| self.parts(s).contains(&n)).collect()
     }
 
-    /// The names other files import a declaration by, and the nodes that stand for it: itself and its re-exports.
-    fn names(&self, n: u32) -> (HashSet<(String, String)>, Vec<u32>) {
+    /// The nodes that stand for a declaration: itself and its re-exports.
+    fn stand(&self, n: u32) -> Vec<u32> {
         let mut stand = vec![n];
         let mut i = 0;
         while i < stand.len() {
@@ -241,6 +242,12 @@ impl<'r> Finder<'r> {
             }
             i += 1;
         }
+        stand
+    }
+
+    /// The names other files import a declaration by, and the nodes that stand for it.
+    fn names(&self, n: u32) -> (HashSet<(String, String)>, Vec<u32>) {
+        let stand = self.stand(n);
         let f = self.file(n);
         let mut names: HashSet<(String, String)> = stand[1..].iter().map(|&t| (self.file(t).to_string(), self.name(t).to_string())).collect();
         if let Some(t) = self.text(f) {

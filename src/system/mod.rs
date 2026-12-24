@@ -181,7 +181,7 @@ pub struct SystemBuilt {
     /// Edges from a function in a `hubs` file to what every call of it reaches, as `Built::whole`.
     pub whole: HashSet<(u32, u32)>,
     /// What an edge to a table or a column does with it, as `sql::op` bits: `save_order()` inserts into `orders`.
-    pub access: HashMap<(u32, u32), u8>,
+    pub access: rustc_hash::FxHashMap<(u32, u32), u8>,
     /// Per table with a trigger, or a policy for saves alone: the nodes that stand for its saves (`insert on orders`). Code that
     /// saves depends on them, and they on what the save runs, so a read does not lead to a trigger.
     pub saves: HashMap<u32, Vec<u32>>,
@@ -190,7 +190,7 @@ pub struct SystemBuilt {
     /// The node of each SQL test file.
     pub sql_tests: Vec<u32>,
     /// Database nodes: what each is.
-    pub info: HashMap<u32, NodeInfo>,
+    pub info: rustc_hash::FxHashMap<u32, NodeInfo>,
     pub sql_files: usize,
 }
 

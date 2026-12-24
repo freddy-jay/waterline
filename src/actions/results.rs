@@ -50,7 +50,7 @@ enum Place {
 }
 
 /// What changed and may write to a store.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Writer {
     Decl(u32),
     /// A changed action, by its place in `Actions::list`.
@@ -128,6 +128,13 @@ struct Written {
     wide: bool,
 }
 
+/// The places a change writes to, and the functions it calls that were not followed: how many stores each writes, and how
+/// many calls away it is.
+struct Writes {
+    places: BTreeMap<Place, Written>,
+    wide: Vec<(u32, usize, u32)>,
+}
+
 /// A change that writes to a store: its id, its name and what it writes. `nearest`: it writes nothing nearer.
 struct By {
     id: String,
@@ -187,35 +194,56 @@ pub struct Results<'r> {
     saves: HashMap<u32, bool>,
     /// Place and key (None: any), with the hits of what reads it.
     hits: HashMap<(Place, Option<String>), Rc<Vec<Reads>>>,
+    /// The answers of `step`, `wide` and `written`: changes share the functions they call, and each platform asks
+    /// for the same changes.
+    steps: HashMap<u32, Rc<Step>>,
+    wide: HashMap<u32, Option<usize>>,
+    written: HashMap<Writer, Rc<Writes>>,
+    /// The answers of `tables::reads_most`.
+    most: HashMap<u32, bool>,
 }
 
-impl<'r> Results<'r> {
-    pub fn new(rep: &'r Report<'r>, actions: &'r Actions, files: &'r HashSet<String>) -> Results<'r> {
-        let stores: Vec<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(rep, n)).collect();
-        Results {
-            rep,
-            actions,
-            fd: Finder::new(rep, stores),
-            uses: HashMap::new(),
-            cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
-            refreshed: HashMap::new(),
-            tables: HashMap::new(),
-            saves: HashMap::new(),
-            hits: HashMap::new(),
-        }
-    }
+/// What a function writes itself, and the functions it calls.
+struct Step {
+    writes: Vec<(Place, StateKeys)>,
+    calls: Vec<u32>,
+}
 
+impl Step {
+    fn stores(&self) -> impl Iterator<Item = u32> + '_ {
+        self.writes.iter().filter_map(|w| if let Place::Store(s) = w.0 { Some(s) } else { None })
+    }
+}
+
+/// What finds the uses of one store.
+struct Asked<'a> {
+    store: u32,
+    /// Its actions.
+    paths: Vec<Keys>,
+    /// What other files import it by.
+    names: HashSet<(String, String)>,
+    files: BTreeSet<&'a str>,
+}
+
+/// The uses of one store in one file: the actions by their place in `Asked::paths`, with the declaration.
+struct InFile {
+    file: String,
+    touches: Touches,
+    runs: Vec<(String, usize)>,
+}
+
+impl Finder<'_> {
     /// The keys an action of a store writes, itself or through other actions.
-    fn action_keys(&mut self, store: u32, path: &Keys) -> StateKeys {
-        let parts: Vec<u32> = std::iter::once(store).chain(self.fd.parts(store)).collect();
+    fn action_keys(&self, store: u32, path: &Keys) -> StateKeys {
+        let parts: Vec<u32> = std::iter::once(store).chain(self.parts(store)).collect();
         let mut out = StateKeys::default();
         let (mut seen, mut todo) = (HashSet::from([path.clone()]), vec![path.clone()]);
         while let Some(path) = todo.pop() {
             for &p in &parts {
-                let Some(def) = self.fd.def(p) else { continue };
+                let Some(def) = self.def(p) else { continue };
                 let Some(m) = def.actions().find(|m| m.path == path) else { continue };
-                let (file, name) = (self.fd.file(p), self.fd.name(p));
-                let Some((keys, runs)) = self.fd.text(file).and_then(|t| state::action_writes(file, &t, name, m)) else { continue };
+                let (file, name) = (self.file(p), self.name(p));
+                let Some((keys, runs)) = self.text(file).and_then(|t| state::action_writes(file, &t, name, m)) else { continue };
                 out.add(&keys);
                 todo.extend(runs.into_iter().filter(|r| seen.insert(r.clone())));
             }
@@ -224,8 +252,8 @@ impl<'r> Results<'r> {
     }
 
     /// What a value the store derives is made from: `open()` gives `orders` for `open: () => get().orders.filter(...)`.
-    fn derived(&mut self, store: u32, keys: &mut StateKeys) {
-        let parts: Vec<u32> = std::iter::once(store).chain(self.fd.parts(store)).collect();
+    fn derived(&self, store: u32, keys: &mut StateKeys) {
+        let parts: Vec<u32> = std::iter::once(store).chain(self.parts(store)).collect();
         // Each with whether its value may be drawn: what it is made from is then drawn too.
         let called = |k: &StateKeys, drawn: bool| -> Vec<(String, bool)> { k.named.iter().filter_map(|n| Some((n.strip_suffix(CALLED)?.to_string(), drawn && k.drawn.contains(n)))).collect() };
         let mut todo = called(keys, true);
@@ -235,10 +263,10 @@ impl<'r> Results<'r> {
                 continue;
             }
             for &p in &parts {
-                let Some(def) = self.fd.def(p) else { continue };
+                let Some(def) = self.def(p) else { continue };
                 let Some(m) = def.actions().find(|m| m.path == [name.clone()]) else { continue };
-                let (file, of) = (self.fd.file(p), self.fd.name(p));
-                let Some(text) = self.fd.text(file) else { continue };
+                let (file, of) = (self.file(p), self.name(p));
+                let Some(text) = self.text(file) else { continue };
                 let mut read = state::action_reads(file, &text, of, m);
                 read.drawn = if drawn { read.named.clone() } else { BTreeSet::new() };
                 todo.extend(called(&read, drawn));
@@ -247,45 +275,60 @@ impl<'r> Results<'r> {
         }
     }
 
-    fn uses(&mut self, store: u32) -> Rc<Uses> {
-        if let Some(u) = self.uses.get(&store) {
-            return u.clone();
-        }
+    /// Who writes and who reads the state of each store. A file that uses several of them is read once.
+    fn uses_of(&self, stores: &[u32]) -> Vec<Uses> {
         let rep = self.rep;
-        let mut paths: Vec<Keys> = Vec::new();
-        for p in std::iter::once(store).chain(self.fd.parts(store)) {
-            paths.extend(self.fd.def(p).iter().flat_map(|d| d.actions()).map(|m| m.path.clone()));
+        let asked: Vec<Asked> = stores.par_iter().map(|&s| self.asked(s)).collect();
+        let mut files: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, a) in asked.iter().enumerate() {
+            for f in &a.files {
+                files.entry(f).or_default().push(i);
+            }
         }
-        let (names, stand) = self.fd.names(store);
-        let own_file = self.fd.file(store);
-        let files: BTreeSet<&str> = stand
+        let read = |(file, of): (&str, Vec<usize>)| {
+            let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
+            let one = |f: &read::File, a: &Asked| {
+                let import = |spec: &str, imported: &str| -> Vec<String> {
+                    read::imported_as(&a.names, imported, || self.resolver.resolve(file, spec))
+                };
+                let own = (file == self.file(a.store)).then_some(self.name(a.store));
+                let ask = Ask { source: Source::Store, paths: &a.paths, own, import: &import, parts: &[] };
+                let (touches, found) = (state::touches(f, own, &|s, i| !import(s, i).is_empty()), read::uses_in(f, &ask));
+                InFile { file: file.to_string(), touches, runs: found.uses.into_iter().map(|(i, p)| (p.decl, i)).collect() }
+            };
+            read::with_file(file, &text, |f| of.iter().map(|&i| (i, one(f, &asked[i]))).collect::<Vec<_>>())
+        };
+        let read: Vec<_> = files.into_iter().collect::<Vec<_>>().into_par_iter().filter_map(read).collect();
+        let mut by_store: Vec<Vec<InFile>> = asked.iter().map(|_| Vec::new()).collect();
+        for (i, f) in read.into_iter().flatten() {
+            by_store[i].push(f);
+        }
+        asked.par_iter().zip(by_store).map(|(a, read)| self.uses_in(a, read)).collect()
+    }
+
+    /// What to look for to find the uses of a store, and where.
+    fn asked(&self, store: u32) -> Asked<'_> {
+        let mut paths: Vec<Keys> = Vec::new();
+        for p in std::iter::once(store).chain(self.parts(store)) {
+            paths.extend(self.def(p).iter().flat_map(|d| d.actions()).map(|m| m.path.clone()));
+        }
+        let (names, stand) = self.names(store);
+        let files = stand
             .iter()
-            .flat_map(|&t| &self.fd.users[t as usize])
-            .map(|&u| self.fd.file(u))
-            .chain([own_file])
+            .flat_map(|&t| &self.users[t as usize])
+            .map(|&u| self.file(u))
+            .chain([self.file(store)])
             .filter(|f| !crate::config::is_test_file(f))
             .collect();
-        let resolver = &self.fd.resolver;
-        let (store_name, paths_ref) = (self.fd.name(store), &paths);
-        let read: Vec<(&str, Touches, Vec<(String, usize)>)> = files
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .filter_map(|file| {
-                let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
-                let import = |spec: &str, imported: &str| -> Vec<String> {
-                    read::imported_as(&names, imported, || resolver.resolve(file, spec))
-                };
-                let own = (file == own_file).then_some(store_name);
-                let ask = Ask { source: Source::Store, paths: paths_ref, own, import: &import, parts: &[] };
-                let (touches, found) = read::with_file(file, &text, |f| (state::touches(f, own, &|s, i| !import(s, i).is_empty()), read::uses_in(f, &ask))).unwrap_or_default();
-                Some((file, touches, found.uses.into_iter().map(|(i, p)| (p.decl, i)).collect()))
-            })
-            .collect();
+        Asked { store, paths, names, files }
+    }
+
+    fn uses_in(&self, &Asked { store, ref paths, .. }: &Asked, read: Vec<InFile>) -> Uses {
+        let rep = self.rep;
         let mut out = Uses { actions: paths.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()).collect(), ..Default::default() };
         let mut of_action: HashMap<usize, StateKeys> = HashMap::new();
-        for (file, touches, runs) in read {
-            let nodes = &rep.engine.file_nodes[rep.built.file_index[file] as usize];
+        for InFile { file, touches, runs } in read {
+            let nodes = &rep.engine.file_nodes[rep.built.file_index[&file] as usize];
             let named = |name: &str| nodes.iter().copied().find(|&n| rep.built.graph.node_name[n as usize] == name);
             for (decl, keys) in touches.writes {
                 if let Some(n) = named(&decl) {
@@ -308,9 +351,49 @@ impl<'r> Results<'r> {
         for i in 0..out.reads.len() {
             self.derived(store, &mut out.reads[i].1);
         }
-        let out = Rc::new(out);
-        self.uses.insert(store, out.clone());
         out
+    }
+}
+
+impl<'r> Results<'r> {
+    pub fn new(rep: &'r Report<'r>, actions: &'r Actions, files: &'r HashSet<String>) -> Results<'r> {
+        let stores: Vec<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| makes_store(rep, n)).collect();
+        Results {
+            rep,
+            actions,
+            fd: Finder::new(rep, stores),
+            uses: HashMap::new(),
+            cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
+            refreshed: HashMap::new(),
+            tables: HashMap::new(),
+            saves: HashMap::new(),
+            hits: HashMap::new(),
+            steps: HashMap::new(),
+            wide: HashMap::new(),
+            written: HashMap::new(),
+            most: HashMap::new(),
+        }
+    }
+
+    fn uses(&mut self, store: u32) -> Rc<Uses> {
+        self.read_uses(&[store].into());
+        self.uses[&store].clone()
+    }
+
+    /// Reads the uses of several stores at the same time, for `uses` to answer from.
+    fn read_uses(&mut self, stores: &BTreeSet<u32>) {
+        let new: Vec<u32> = stores.iter().copied().filter(|s| !self.uses.contains_key(s)).collect();
+        let read = self.fd.uses_of(&new);
+        self.uses.extend(new.into_iter().zip(read.into_iter().map(Rc::new)));
+    }
+
+    /// Reads the stores that `step` and `wide` ask for next, of all these functions.
+    fn read_ahead(&mut self, nodes: &[u32]) {
+        let of = |n: u32| self.fd.uses(n).into_iter();
+        let near: BTreeSet<u32> = nodes.iter().filter(|n| !self.steps.contains_key(n)).flat_map(|&n| of(n)).collect();
+        let next: BTreeSet<u32> = near.iter().filter(|n| self.calls(**n) && !self.steps.contains_key(n)).flat_map(|&n| of(n)).collect();
+        let stores = near.union(&next).copied().filter(|n| self.fd.stores.contains(n)).collect();
+        self.read_uses(&stores);
     }
 
     /// The code that writes and reads a store.
@@ -332,7 +415,7 @@ impl<'r> Results<'r> {
     pub fn stores_written(&mut self, n: u32, action: Option<&str>) -> Vec<(u32, StateKeys)> {
         if let Some(a) = action {
             let path: Keys = a.split('.').map(String::from).collect();
-            return self.fd.stores_of(n).into_iter().map(|s| (s, self.action_keys(s, &path))).filter(|k| !k.1.is_empty()).collect();
+            return self.fd.stores_of(n).into_iter().map(|s| (s, self.fd.action_keys(s, &path))).filter(|k| !k.1.is_empty()).collect();
         }
         let stores: Vec<u32> = self.fd.uses(n).into_iter().filter(|u| self.fd.stores.contains(u)).collect();
         stores.into_iter().filter_map(|s| self.uses(s).writes.get(&n).filter(|k| !k.is_empty()).map(|k| (s, k.clone()))).collect()
@@ -377,8 +460,10 @@ impl<'r> Results<'r> {
         self.fd.name(n) == INIT && self.rep.top.get(self.fd.file(n)).is_some_and(|t| !t.now.is_empty())
     }
 
-    /// What a function writes itself, and the functions it calls.
-    fn step(&mut self, n: u32) -> (Vec<(Place, StateKeys)>, Vec<u32>) {
+    fn step(&mut self, n: u32) -> Rc<Step> {
+        if let Some(s) = self.steps.get(&n) {
+            return s.clone();
+        }
         let (mut writes, mut calls) = (Vec::new(), Vec::new());
         for u in self.fd.uses(n) {
             if self.fd.stores.contains(&u) {
@@ -398,7 +483,9 @@ impl<'r> Results<'r> {
             }
             writes.push((Place::Tables, keys));
         }
-        (writes, calls)
+        let out = Rc::new(Step { writes, calls });
+        self.steps.insert(n, out.clone());
+        out
     }
 
     /// The queries a declaration refreshes itself, inside `span`.
@@ -432,8 +519,9 @@ impl<'r> Results<'r> {
     /// `useMutation({ mutationFn: sendOrder, onSuccess: () => refresh() })`.
     fn after(&mut self, n: u32) -> Vec<(u32, Place, StateKeys)> {
         let name = self.fd.name(n);
-        let (_, stand) = self.fd.names(n);
+        let stand = self.fd.stand(n);
         let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
+        self.read_ahead(&callers.iter().copied().filter(|&c| c != n && self.calls(c)).collect::<Vec<_>>());
         let mut out = Vec::new();
         for c in callers {
             if c == n || self.rep.built.reexports.contains(&c) || crate::config::is_test_file(self.fd.file(c)) {
@@ -447,7 +535,7 @@ impl<'r> Results<'r> {
             }
             // A component also writes what has nothing to do with this save.
             if self.calls(c) && self.wide(c).is_none() {
-                out.extend(self.step(c).0.into_iter().filter(|w| matches!(w.0, Place::Store(_))).map(|(p, k)| (c, p, k)));
+                out.extend(self.step(c).writes.iter().filter(|w| matches!(w.0, Place::Store(_))).map(|(p, k)| (c, *p, k.clone())));
             }
         }
         out
@@ -456,28 +544,42 @@ impl<'r> Results<'r> {
     /// How many stores it writes to, itself or in the functions it calls, when they are many. A function that only calls
     /// such a one is not wide for it.
     fn wide(&mut self, n: u32) -> Option<usize> {
-        let (writes, calls) = self.step(n);
-        let of = |w: (Place, StateKeys)| if let Place::Store(s) = w.0 { Some(s) } else { None };
-        let mut stores: BTreeSet<u32> = writes.into_iter().filter_map(of).collect();
-        for c in calls.into_iter().filter(|&c| c != n) {
-            let own: Vec<u32> = self.step(c).0.into_iter().filter_map(of).collect();
+        if let Some(&w) = self.wide.get(&n) {
+            return w;
+        }
+        let step = self.step(n);
+        let mut stores: BTreeSet<u32> = step.stores().collect();
+        for &c in step.calls.iter().filter(|&&c| c != n) {
+            let own: Vec<u32> = self.step(c).stores().collect();
             if own.len() <= WIDE {
                 stores.extend(own);
             }
         }
-        Some(stores.len()).filter(|&n| n > WIDE)
+        let wide = Some(stores.len()).filter(|&n| n > WIDE);
+        self.wide.insert(n, wide);
+        wide
+    }
+
+    fn written(&mut self, w: Writer) -> Rc<Writes> {
+        if let Some(known) = self.written.get(&w) {
+            return known.clone();
+        }
+        let (places, wide) = self.find_written(w);
+        let out = Rc::new(Writes { places, wide });
+        self.written.insert(w, out.clone());
+        out
     }
 
     /// The places a change writes to, and the functions it calls that were not followed: how many stores each writes, and
     /// how many calls away it is.
-    fn written(&mut self, w: Writer) -> (BTreeMap<Place, Written>, Vec<(u32, usize, u32)>) {
+    fn find_written(&mut self, w: Writer) -> (BTreeMap<Place, Written>, Vec<(u32, usize, u32)>) {
         let mut out: BTreeMap<Place, Written> = BTreeMap::new();
         let start = match w {
             Writer::Action(a) => {
                 let a = &self.actions.list[a];
                 let path: Keys = a.name.split('.').map(String::from).collect();
                 for s in self.fd.stores_of(a.node) {
-                    let keys = self.action_keys(s, &path);
+                    let keys = self.fd.action_keys(s, &path);
                     if !keys.is_empty() {
                         out.insert(Place::Store(s), Written { keys, ..Default::default() });
                     }
@@ -492,18 +594,23 @@ impl<'r> Results<'r> {
         }
         let mut wide = Vec::new();
         let (mut seen, mut todo) = (HashSet::from([start]), VecDeque::from([(start, 0)]));
+        let mut level = None;
         while let Some((n, depth)) = todo.pop_front() {
+            if level != Some(depth) {
+                level = Some(depth);
+                self.read_ahead(&todo.iter().map(|t| t.0).chain([n]).collect::<Vec<_>>());
+            }
             if n != start && let Some(stores) = self.wide(n) {
                 wide.push((n, stores, depth));
                 continue;
             }
-            let (writes, calls) = self.step(n);
-            for (place, keys) in writes {
+            let step = self.step(n);
+            for (place, keys) in &step.writes {
                 // Breadth first: the first write found is the nearest.
-                out.entry(place).or_insert_with(|| Written { calls: depth, ..Default::default() }).keys.add(&keys);
+                out.entry(*place).or_insert_with(|| Written { calls: depth, ..Default::default() }).keys.add(keys);
             }
             if depth < DEPTH {
-                todo.extend(calls.into_iter().filter(|&c| seen.insert(c)).map(|c| (c, depth + 1)));
+                todo.extend(step.calls.iter().filter(|&&c| seen.insert(c)).map(|&c| (c, depth + 1)));
             }
         }
         if !self.rep.cfg.verify.shown_on.is_empty() {
@@ -535,13 +642,13 @@ impl<'r> Results<'r> {
         let mut found = false;
         let (mut seen, mut todo) = (HashSet::from([wide]), VecDeque::from([(wide, depth)]));
         while let Some((n, depth)) = todo.pop_front() {
-            let (writes, calls) = self.step(n);
-            for (place, keys) in writes.into_iter().filter(|w| !self.main(w.0).is_empty()) {
+            let step = self.step(n);
+            for (place, keys) in step.writes.iter().filter(|w| !self.main(w.0).is_empty()) {
                 found = true;
-                out.entry(place).or_insert_with(|| Written { calls: depth, wide: true, ..Default::default() }).keys.add(&keys);
+                out.entry(*place).or_insert_with(|| Written { calls: depth, wide: true, ..Default::default() }).keys.add(keys);
             }
             if depth < DEPTH {
-                todo.extend(calls.into_iter().filter(|&c| !known.contains(&c) && seen.insert(c)).map(|c| (c, depth + 1)));
+                todo.extend(step.calls.iter().filter(|&&c| !known.contains(&c) && seen.insert(c)).map(|&c| (c, depth + 1)));
             }
         }
         found
@@ -550,9 +657,25 @@ impl<'r> Results<'r> {
     /// The screens that draw what reads a key of a place.
     fn readers(&mut self, place: Place, key: Option<&String>) -> Rc<Vec<Reads>> {
         let at = (place, key.cloned());
-        if let Some(h) = self.hits.get(&at) {
-            return h.clone();
-        }
+        self.find_readers(vec![at.clone()]);
+        self.hits[&at].clone()
+    }
+
+    /// Finds the screens that draw what reads each of these at the same time, for `readers` to answer from.
+    fn find_readers(&mut self, mut list: Vec<(Place, Option<String>)>) {
+        list.retain(|at| !self.hits.contains_key(at));
+        let nodes: Vec<(Vec<u32>, Vec<u32>)> = list.iter().map(|(place, key)| self.reading(*place, key.as_ref())).collect();
+        let rep = self.rep;
+        let reach = |nodes: &[u32], checks: bool| {
+            let hits = if nodes.is_empty() { Vec::new() } else { rep.engine.drawn_by(nodes).draws };
+            hits.into_iter().filter(|h| h.timing != Timing::Later).map(move |hit| Reads { hit, checks })
+        };
+        let found: Vec<Vec<Reads>> = nodes.par_iter().map(|(drawing, checking)| reach(drawing, false).chain(reach(checking, true)).collect()).collect();
+        self.hits.extend(list.into_iter().zip(found.into_iter().map(Rc::new)));
+    }
+
+    /// The declarations that read a key of a place: those that may draw it, and those that only check it.
+    fn reading(&mut self, place: Place, key: Option<&String>) -> (Vec<u32>, Vec<u32>) {
         // Of a store: the readers that may draw the value.
         let mut draw: HashSet<u32> = HashSet::new();
         let nodes: Vec<u32> = match (place, key) {
@@ -569,19 +692,12 @@ impl<'r> Results<'r> {
             }
             (Place::Tables, Some(t)) => {
                 let mut read = tables::readers(self.rep, self.tables[t], &self.fd.users);
-                read.retain(|&n| !tables::reads_most(self.rep, n));
+                read.retain(|&n| !*self.most.entry(n).or_insert_with(|| tables::reads_most(self.rep, n)));
                 read
             }
             (Place::Tables, None) => Vec::new(),
         };
-        let reach = |nodes: &[u32], checks: bool| {
-            let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(nodes).draws };
-            hits.into_iter().filter(|h| h.timing != Timing::Later).map(move |hit| Reads { hit, checks })
-        };
-        let (drawing, checking): (Vec<u32>, Vec<u32>) = nodes.into_iter().partition(|n| !matches!(place, Place::Store(_)) || draw.contains(n));
-        let out: Rc<Vec<Reads>> = Rc::new(reach(&drawing, false).chain(reach(&checking, true)).collect());
-        self.hits.insert(at, out.clone());
-        out
+        nodes.into_iter().partition(|n| !matches!(place, Place::Store(_)) || draw.contains(n))
     }
 
     /// The screens of one platform that draw what reads a key, each once, and whether that is at least half of the app.
@@ -609,7 +725,9 @@ impl<'r> Results<'r> {
         let mut narrow = false;
         let mut wide: BTreeMap<u32, Wide> = BTreeMap::new();
         for &w in writers {
-            let (written, not_followed) = self.written(w);
+            let found = self.written(w);
+            let Writes { places: written, wide: not_followed } = &*found;
+            self.find_readers(written.iter().flat_map(|(&place, x)| each(&x.keys).map(move |k| (place, k.cloned()))).collect());
             writes |= !written.is_empty() || matches!(w, Writer::Decl(n) if (self.calls(n) || self.is_changed_top(n)) && self.saves(n));
             // The nearest that a screen shows. A table is read by many screens and says less, so it does not hide a
             // store. A store that half of the app reads (is it busy?) does not hide another one either.
@@ -624,19 +742,19 @@ impl<'r> Results<'r> {
                 }
             }
             narrow |= near[1].is_some();
-            for (node, stores, _) in not_followed {
+            for &(node, stores, _) in not_followed {
                 wide.entry(node).or_insert(Wide { node, stores, alone: false }).alone |= near[1].or(near[2]).is_none();
             }
-            for (place, Written { keys, calls, caller, .. }) in written {
+            for (&place, &Written { ref keys, calls, caller, .. }) in written {
                 let (id, name) = match w {
                     Writer::Decl(n) if self.fd.name(n) == INIT => (self.rep.decl_id(n), "(top-level code)".to_string()),
                     Writer::Decl(n) => (self.rep.decl_id(n), self.fd.name(n).to_string()),
                     Writer::Action(a) => (self.actions.list[a].id(self.rep), self.actions.list[a].label(self.rep)),
                 };
                 let e = by_place.entry(place).or_default();
-                e.0.add(&keys);
+                e.0.add(keys);
                 let nearest = if place == Place::Tables { near[0] } else { near[1].or(near[2]) };
-                e.1.push(By { id, name, keys, calls, nearest: nearest == Some(calls), caller });
+                e.1.push(By { id, name, keys: keys.clone(), calls, nearest: nearest == Some(calls), caller });
             }
         }
         let (mut out, mut on_pick, mut everywhere) = (Vec::new(), false, false);
