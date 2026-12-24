@@ -35,20 +35,23 @@ function test() {
 const tools = { say, now, hash, test };
 
 /** Nothing that goes wrong here may reach the app. */
-function load(part, ...more) {
+function load(part, ...args) {
   try {
-    require(path.join(__dirname, part))(tools, ...more);
+    return require(path.join(__dirname, part))(...args);
   } catch {}
 }
 
-load('requests.cjs');
-load('redraws.cjs');
+const { fetch } = globalThis;
+const requests = load('requests.cjs', tools);
+if (requests) load('http.cjs', requests);
+load('redraws.cjs', tools);
+load('pages.cjs', { say, fetch });
 
 const vm = require('node:vm');
 const { createContext } = vm;
 vm.createContext = function (...args) {
   const context = Reflect.apply(createContext, this, args);
   scope = context;
-  load('redraws.cjs', context);
+  load('redraws.cjs', tools, context);
   return context;
 };

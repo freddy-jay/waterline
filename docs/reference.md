@@ -1752,8 +1752,8 @@ reads = ["/rpc/get_*"]
 command prints on stderr. No file of the repository changes. The report names paths and the names of query values, never
 the values.
 
-Limits: it sees `fetch`, `http` and React in Node. It does not see a browser page, a phone, Deno or Bun, nor a test that
-replaces `fetch` or the module around it. Code that was bundled without source maps has no file and line.
+Limits: it sees `fetch`, `http` and React in Node, and the [pages Playwright opens](#pages-that-playwright-opens). It does not
+see a page in your own browser, a phone, Deno or Bun, nor a test that replaces `fetch` or the module around it.
 
 ### Redraws
 
@@ -1783,6 +1783,19 @@ It works in tests that render with React, such as Testing Library in Vitest or J
 not listed. Names, lines and times need React's development build, and its times are longer than those of a release.
 An effect that changes something outside React, such as a map or a canvas, is not seen: look at the component before you
 skip its update. A library that a test replaces with an empty stand-in draws less than the real one.
+
+### Pages that Playwright opens
+
+```sh
+waterline watch -- npx playwright test
+```
+
+Every page the tests open is watched too, also in a script that uses Playwright without its test runner: `fetch`,
+`XMLHttpRequest` and React. Each page load is judged alone, as a test is, so what two tests ask for is not a repeat.
+
+Files and lines come from the source map that the server has beside the bundle: build with source maps (`--sourcemap` in
+esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
+components need React's development build. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
 
 ## Compare two builds
 
