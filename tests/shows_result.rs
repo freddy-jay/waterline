@@ -255,11 +255,11 @@ fn the_nearest_write_comes_first() {
     assert_eq!(calls, [0, 1]);
     let t = app.text("sync.ts:sync");
     assert!(t.contains("(inferred): /history") && !t.contains("(inferred): /s0"), "{t}");
-    assert!(t.contains("shows the result: +1 more store (--all lists them)\n"), "{t}");
+    assert!(t.contains("shows the result: +1 more store, read on /s0 (--all lists them)\n"), "{t}");
 }
 
 #[test]
-fn only_distant_writes_left_are_counted_on_their_own() {
+fn only_distant_writes_left_name_their_screens() {
     let sync = "import { reset0 } from './state/s0'\nimport { reset1 } from './state/s1'\nimport { useRecords } from './store'\nexport function sync() { reset0(); reset1(); useRecords.setState({ records: [] }) }\n";
     let app = with_clear("distant", "", sync);
     // The suggested screen shows the nearest write itself.
@@ -267,6 +267,23 @@ fn only_distant_writes_left_are_counted_on_their_own() {
     std::fs::write(app.0.join("app/refresh.tsx"), both).unwrap();
     std::fs::remove_file(app.0.join("app/history.tsx")).unwrap();
     let t = app.text("sync.ts:sync");
-    assert!(t.contains("      may also show on screens that read 2 other stores (--all lists them)\n"), "{t}");
+    assert!(t.contains("      may also show on /s0, /s1: they read 2 other stores (--all lists them)\n"), "{t}");
     assert!(!t.contains("shows the result"), "{t}");
+    // Three at most, one of each store first.
+    let more = "import { useS0 } from '../state/s0'\nexport default function S() { return <p>{useS0((s) => s.v)}</p> }\n";
+    std::fs::write(app.0.join("app/b0.tsx"), more).unwrap();
+    std::fs::write(app.0.join("app/b1.tsx"), more).unwrap();
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("      may also show on /b0, /s1, /b1 +1 more: they read 2 other stores (--all lists them)\n"), "{t}");
+}
+
+#[test]
+fn a_distant_store_that_half_of_the_app_reads_names_no_screen() {
+    let app = with_clear("distant-many", "", "import { reset0 } from './state/s0'\nimport { useRecords } from './store'\nexport function sync() { reset0(); useRecords.setState({ records: [] }) }\n");
+    let many = "import { useS0 } from '../state/s0'\nexport default function S() { return <p>{useS0((s) => s.v)}</p> }\n";
+    for i in 0..9 {
+        std::fs::write(app.0.join(format!("app/m{i}.tsx")), many).unwrap();
+    }
+    let t = app.text("sync.ts:sync");
+    assert!(t.contains("(inferred): /history") && t.contains("shows the result: +1 more store (--all lists them)\n"), "{t}");
 }
