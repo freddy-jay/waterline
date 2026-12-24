@@ -221,11 +221,10 @@ pub fn find(rep: &Report, files: &Files, now: &Tree, was: &Tree, look: &Look, to
     }
     // Whoever imports one must have used one of those it was.
     let place: HashMap<(&str, &str), usize> = same.iter().enumerate().map(|(i, (c, _))| ((c.file.as_str(), c.name.as_str()), i)).collect();
-    for f in touched.iter().filter(|f| is_code(f) && now.files.contains(**f)) {
-        let old = files.old_path(f);
-        if !was.files.contains(old) {
-            continue;
-        }
+    let edited: Vec<(&str, &str)> = touched.iter().map(|&f| (f, files.old_path(f))).filter(|(f, old)| is_code(f) && now.files.contains(*f) && was.files.contains(*old)).collect();
+    now.read_ahead(edited.iter().map(|e| e.0));
+    was.read_ahead(edited.iter().map(|e| e.1));
+    for (f, old) in edited {
         let Some(m) = now.module(f) else { continue };
         for (local, b) in &m.bindings {
             let Some(to) = now.behind(f, &b.spec, &b.imported, &mut HashSet::new()) else { continue };

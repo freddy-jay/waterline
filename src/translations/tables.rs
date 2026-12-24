@@ -10,6 +10,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
+use rayon::prelude::*;
 
 use super::{Call, line_starts, nodes_at};
 use crate::report::Report;
@@ -84,23 +85,22 @@ pub fn follow(rep: &Report, calls: Vec<Call>) -> Vec<Call> {
     }
     let users = users(rep, &calls.iter().filter(|c| c.asked.field.is_some()).map(|c| c.node).collect());
     let files: BTreeSet<u32> = users.values().flatten().map(|&n| rep.built.graph.node_file[n as usize]).collect();
-    // (field, declaration that reads it)
-    let mut reads: BTreeSet<(String, u32)> = BTreeSet::new();
-    for path in files.into_iter().map(|f| rep.file(f)) {
+    let read = |f: u32| -> Vec<(String, u32)> {
+        let path = rep.file(f);
         let src = std::fs::read_to_string(rep.cfg.root.join(path)).unwrap_or_default();
         if !fields.iter().any(|f| src.contains(f.as_str())) || !rep.built.ranges.contains_key(path) {
-            continue;
+            return Vec::new();
         }
         let alloc = Allocator::default();
         let ret = Parser::new(&alloc, &src, SourceType::from_path(path).unwrap_or_default()).parse();
         let mut v = Reads { fields: &fields, out: Vec::new() };
         v.visit_program(&ret.program);
         let starts = line_starts(&src);
-        for (at, field) in v.out {
-            let line = starts.partition_point(|&s| s <= at) as u32;
-            reads.extend(nodes_at(rep, path, line).into_iter().map(|n| (field.clone(), n)));
-        }
-    }
+        let nodes = |at| nodes_at(rep, path, starts.partition_point(|&s| s <= at) as u32);
+        v.out.into_iter().flat_map(|(at, field)| nodes(at).into_iter().map(move |n| (field.clone(), n))).collect()
+    };
+    // (field, declaration that reads it)
+    let reads: BTreeSet<(String, u32)> = files.into_par_iter().flat_map_iter(read).collect();
     calls
         .into_iter()
         .flat_map(|c| {
