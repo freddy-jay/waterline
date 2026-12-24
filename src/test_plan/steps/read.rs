@@ -25,6 +25,8 @@ pub struct Write {
     pub target: Option<String>,
     /// It leaves the device or the server it runs on. False for a database file next to the code.
     pub network: bool,
+    /// It gives an error back and does not throw it: a Supabase query, or an answer of `fetch`.
+    pub gives_error: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +294,8 @@ fn write(c: &CallExpression, how: How, names: &[String]) -> Write {
             }
         },
     };
-    Write { how, verb, target, network }
+    let gives_error = names == ["fetch"] || ["from", "rpc", "functions"].iter().any(|n| names.iter().any(|x| x == n));
+    Write { how, verb, target, network, gives_error }
 }
 
 fn names_error(n: &str) -> bool {
@@ -441,7 +444,8 @@ impl Reader<'_> {
         self.depth += 1;
         body(self);
         self.depth -= 1;
-        let f = std::mem::replace(&mut self.frame, outer);
+        let mut f = std::mem::replace(&mut self.frame, outer);
+        f.flow.open_end = f.state.is_some();
         let lines = (self.line(span.start), self.line(span.end));
         self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow });
     }
@@ -509,6 +513,26 @@ impl Reader<'_> {
         ((plain && self.own.contains(last)) || (names.len() <= 2 && self.known.contains(last))).then(|| last.clone())
     }
 
+    /// Whether an expression is a call this reader follows, and nothing else.
+    fn is_call(&self, e: &Expression) -> bool {
+        match e.get_inner_expression() {
+            Expression::AwaitExpression(a) => self.is_call(&a.argument),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::Void => self.is_call(&u.argument),
+            Expression::CallExpression(c) => self.follows(&callee(c)).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The function returns `e`, with the steps read since `from` in it.
+    fn gives_back(&mut self, e: &Expression, from: usize) {
+        if matches!(e.get_inner_expression(), Expression::Identifier(i) if i.name == "undefined") {
+            return;
+        }
+        self.frame.flow.gives = true;
+        let of = self.origin(e, from).unwrap_or_default();
+        self.frame.flow.hands_back(&of);
+    }
+
     fn all_at_once<'a>(&mut self, a: &ArrayExpression<'a>) {
         let from = self.frame.steps.len();
         let id = self.id();
@@ -529,7 +553,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         let from = self.frame.steps.len();
         walk::walk_variable_declarator(self, it);
         self.name = None;
-        if let Some(e) = it.init.as_ref().filter(|_| self.frame.flow.in_loop()) {
+        if let Some(e) = &it.init {
             let of = self.origin(e, from);
             it.id.get_binding_identifiers().iter().for_each(|b| self.frame.flow.holds(&b.name, of.as_deref(), false));
         }
@@ -538,10 +562,8 @@ impl<'a> Visit<'a> for Reader<'_> {
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         let from = self.frame.steps.len();
         walk::walk_assignment_expression(self, it);
-        if self.frame.flow.in_loop() {
-            let of = self.origin(&it.right, from);
-            names_set(&it.left).iter().for_each(|n| self.frame.flow.holds(n, of.as_deref(), true));
-        }
+        let of = self.origin(&it.right, from);
+        names_set(&it.left).iter().for_each(|n| self.frame.flow.holds(n, of.as_deref(), true));
     }
 
     fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
@@ -550,6 +572,8 @@ impl<'a> Visit<'a> for Reader<'_> {
         let last = self.frame.steps.len().wrapping_sub(1);
         if self.frame.steps.len() > from && matches!(self.frame.steps[last].act, Act::Save(_)) && gives_error(&it.expression) {
             self.frame.flow.unchecked(last);
+        } else if self.frame.steps.len() > from && matches!(self.frame.steps[last].act, Act::Call(_)) && self.is_call(&it.expression) {
+            self.frame.flow.dropped(last);
         }
     }
 
@@ -574,7 +598,12 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let name = self.name.take();
-        self.apart(it.span, name, |r| walk::walk_arrow_function_expression(r, it));
+        self.apart(it.span, name, |r| {
+            walk::walk_arrow_function_expression(r, it);
+            if let Some(e) = it.body.as_expression() {
+                r.gives_back(e, 0);
+            }
+        });
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
@@ -583,7 +612,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         let fails = fails(&it.test, &self.errors);
         // The side that runs after a failure, for the loop around it: the first one, or the other.
         let first = fails.or_else(|| needs_success(&it.test, &self.errors).then_some(false));
-        let of = first.filter(|_| self.frame.flow.in_loop()).and_then(|_| self.origin(&it.test, from));
+        let of = first.and_then(|_| self.origin(&it.test, from));
         let start = self.frame.flow.mark();
         let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).collect();
         let yes = self.side(fails == Some(true), |r| r.visit_statement(&it.consequent));
@@ -611,7 +640,16 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_statements(&mut self, it: &ArenaVec<'a, Statement<'a>>) {
         let failing = self.frame.failing.len();
-        walk::walk_statements(self, it);
+        let mut rests = Vec::new();
+        for s in it {
+            self.visit_statement(s);
+            if matches!(s, Statement::IfStatement(_)) && let Some(c) = self.frame.flow.open_check() {
+                rests.push((c, self.frame.flow.mark(), self.line(s.span().start)));
+            }
+        }
+        for (check, start, line) in rests {
+            self.frame.flow.rest(check, start, line, self.frame.state.is_some());
+        }
         self.frame.failing.truncate(failing);
     }
 
@@ -728,8 +766,13 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
         self.waited.extend(it.argument.as_ref().and_then(waited));
+        let from = self.frame.steps.len();
         walk::walk_return_statement(self, it);
-        self.frame.flow.returns();
+        if let Some(e) = it.argument.as_ref().filter(|_| self.frame.returns.is_empty()) {
+            self.gives_back(e, from);
+        }
+        let line = self.line(it.span.start);
+        self.frame.flow.returns(line);
         let state = self.frame.state.take();
         if let Some(back) = self.frame.returns.last_mut() {
             *back = merge(back.take(), state);
@@ -809,12 +852,22 @@ impl<'a> Visit<'a> for Reader<'_> {
         if repeats(last) && let Some(Expression::Identifier(f)) = args().next().map(|a| a.get_inner_expression()) {
             if let Some(name) = self.follows(&[f.name.to_string()]) {
                 self.repeat(true, true, false, |r| r.step(it.span.start, Act::Call(name)));
+                if last == "forEach" && self.frame.steps.len() > from {
+                    self.frame.flow.dropped(self.frame.steps.len() - 1);
+                }
             }
         }
         if atomic {
             (self.frame.transaction, self.frame.loops) = outside;
             if self.frame.steps.len() > from {
                 return;
+            }
+        }
+        if last == "throwOnError" {
+            for i in self.result(from) {
+                if let Act::Save(w) = &mut self.frame.steps[i].act {
+                    w.gives_error = false;
+                }
             }
         }
         let at = it.callee.span().end.saturating_sub(1);
@@ -836,7 +889,7 @@ impl<'a> Visit<'a> for Reader<'_> {
         walk::walk_tagged_template_expression(self, it);
         if let Some(q) = it.quasi.quasis.first().filter(|q| writes_sql(q.value.raw.as_str())) {
             let (verb, target) = sql(q.value.raw.as_str());
-            self.step(it.span.start, Act::Save(Write { how: How::Database, verb, target, network: true }));
+            self.step(it.span.start, Act::Save(Write { how: How::Database, verb, target, network: true, gives_error: false }));
         }
     }
 }

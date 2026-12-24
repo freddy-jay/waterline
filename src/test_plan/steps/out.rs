@@ -62,7 +62,7 @@ impl Step {
     }
 
     /// What is left behind when this step fails.
-    fn left(&self, steps: &[Step]) -> Option<String> {
+    fn left(&self, rep: &Report, own: u32, steps: &[Step]) -> Option<String> {
         if self.after_failure {
             return Some("only after a failure".into());
         }
@@ -87,10 +87,19 @@ impl Step {
         if !stay.is_empty() {
             let verb = if stay.len() == 1 { "stays" } else { "stay" };
             let undo = if self.undone_by.is_empty() { String::new() } else { format!(", unless {} {} it", lines(steps, self.undone_by.iter().copied()), if self.undone_by.len() == 1 { "undoes" } else { "undo" }) };
-            let on = self.goes_on.map_or(String::new(), |g| match (g.unchecked, g.line) {
-                (true, _) => ", and the later items are still sent, as nothing checks its result".into(),
-                (_, Some(l)) => format!(", and the later items are still sent (:{l})"),
-                _ => ", and the later items are still sent".into(),
+            let on = self.goes_on.as_ref().map_or(String::new(), |g| {
+                let still = if g.sure { ", and the later items are still sent" } else { ", and the later items may still be sent" };
+                match (&g.by, g.line) {
+                    (Some((f, _)), None) => format!("{still}, as nothing in {f} checks its result"),
+                    (Some((f, file)), Some(l)) => {
+                        let at = if *file == own { format!(":{l}") } else { format!("{}:{l}", rep.file(*file)) };
+                        format!("{still} ({f} {} after a failure, {at})", if g.sure { "returns" } else { "can return" })
+                    }
+                    (None, _) if g.unchecked => format!("{still}, as nothing checks its result"),
+                    (None, Some(l)) => format!("{still} (:{l})"),
+                    (None, None) if !g.sure => format!("; whether the later items are still sent is not clear from {}", self.through.as_deref().unwrap_or("the source")),
+                    (None, None) => still.into(),
+                }
             });
             out.push(format!("if this fails, {} {verb}{undo}{on}", stay.join(" and ")));
         }
@@ -119,7 +128,7 @@ impl Sequence {
         };
         println!("  {}{}", rep.b(&head), rep.d(&name));
         for s in self.steps.iter().take(limit) {
-            let left = s.left(&self.steps);
+            let left = s.left(rep, own, &self.steps);
             let mut returns: Vec<String> = Vec::new();
             // Of several calls in one step, which one.
             let of = |c: &Save| c.write.target.as_ref().filter(|_| s.saves.len() > 1).map_or(String::new(), |t| format!("{t} "));
@@ -173,7 +182,10 @@ impl Saves {
                         })).collect::<Vec<_>>(),
                         "stays": t.stays.iter().map(|&(i, sure)| json!({ "line": s.steps[i].line, "sure": sure })).collect::<Vec<_>>(),
                         "looped": t.looped,
-                        "goes_on": t.goes_on.map(|g| json!({ "line": g.line, "unchecked": g.unchecked })),
+                        "goes_on": t.goes_on.as_ref().map(|g| json!({
+                            "line": g.line, "unchecked": g.unchecked, "sure": g.sure,
+                            "by": g.by.as_ref().map(|(f, file)| json!({ "function": f, "file": rep.file(*file) })),
+                        })),
                         "together": t.together.iter().map(|&i| s.steps[i].line).collect::<Vec<_>>(),
                         "transaction": t.transaction,
                         "after_failure": t.after_failure,
