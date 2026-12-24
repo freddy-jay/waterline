@@ -356,6 +356,14 @@ fn waited(e: &Expression) -> Option<u32> {
     matches!(e.get_inner_expression(), Expression::CallExpression(_)).then(|| e.get_inner_expression().span().end)
 }
 
+/// Whether a condition needs that there was no failure: `!error && latest === m`. Its other side says nothing.
+fn needs_success(e: &Expression, errors: &HashSet<String>) -> bool {
+    match e.get_inner_expression() {
+        Expression::LogicalExpression(l) if l.operator == LogicalOperator::And => needs_success(&l.left, errors) || needs_success(&l.right, errors),
+        e => fails(e, errors) == Some(false),
+    }
+}
+
 /// Whether a call gives its error back and does not throw it: a Supabase query, or an answer of `fetch`.
 fn gives_error(e: &Expression) -> bool {
     let e = match e.get_inner_expression() {
@@ -573,12 +581,14 @@ impl<'a> Visit<'a> for Reader<'_> {
         let from = self.frame.steps.len();
         self.visit_expression(&it.test);
         let fails = fails(&it.test, &self.errors);
-        let of = fails.filter(|_| self.frame.flow.in_loop()).and_then(|_| self.origin(&it.test, from));
+        // The side that runs after a failure, for the loop around it: the first one, or the other.
+        let first = fails.or_else(|| needs_success(&it.test, &self.errors).then_some(false));
+        let of = first.filter(|_| self.frame.flow.in_loop()).and_then(|_| self.origin(&it.test, from));
         let start = self.frame.flow.mark();
         let done: Vec<usize> = self.frame.state.iter().flat_map(|s| s.keys().copied()).collect();
         let yes = self.side(fails == Some(true), |r| r.visit_statement(&it.consequent));
         let line = self.line(it.span.start);
-        if let Some(of) = of.clone().filter(|_| fails == Some(true)) {
+        if let Some(of) = of.clone().filter(|_| first == Some(true)) {
             self.frame.flow.check(of, Some(start), line, yes.is_some());
         }
         let start = self.frame.flow.mark();
@@ -587,7 +597,7 @@ impl<'a> Visit<'a> for Reader<'_> {
                 r.visit_statement(s);
             }
         });
-        if let Some(of) = of.filter(|_| fails == Some(false)) {
+        if let Some(of) = of.filter(|_| first == Some(false)) {
             // After `if (!error) continue;` the rest of the block is what runs after the failure.
             let apart = it.alternate.is_some() || yes.is_some();
             self.frame.flow.check(of, apart.then_some(start), line, no.is_some());
@@ -959,6 +969,8 @@ mod tests {
             ("if (error || !r) {\nlog(error);\ncontinue;\n}\ndone(r);", "5"),
             ("if (error) log(error);\nelse done(r);", "3"),
             ("if (!error) done(r);", "3"),
+            ("if (r.last && !error) done(r);", "3"),
+            ("if (!error && r.last) return;", "no"),
             ("if (!error) {\ndone(r);\n} else {\nfailed.push(r);\n}", "3"),
             ("switch (error?.code) { case '1': break; }\nif (error) continue;", "4"),
             ("if (error) throw error;", "no"),
