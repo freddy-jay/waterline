@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Did a change make waterline slower? Compares the work two builds do for the same reports on a made-up app.
+
+Usage: speed.py OLD NEW [LIMIT]
+
+  OLD, NEW  the binaries to compare
+  LIMIT     how much more work is too much, in percent (default 3)
+
+It counts instructions with valgrind on one thread, not seconds: a busy machine changes the time, not the count. Work
+in a program that waterline starts (git) is not counted, nor is waiting. Exits 1 when a report does more work than the
+limit allows. Needs Linux, git and valgrind.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPORTS = {
+    "--review": ["--review", "--diff", "HEAD^"],
+    "--test-plan": ["--test-plan", "--diff", "HEAD^"],
+    "--impact": ["--impact", "--diff", "HEAD^"],
+    "--data": ["--data"],
+    "--screen": ["--screen", "/page7"],
+}
+
+TABLES, MIGRATIONS, STORES, LIBS, PARTS, PAGES, TESTS = 24, 72, 8, 120, 160, 48, 140
+
+
+def app():
+    """The files of the app, by path: screens, components, helpers, stores, a database and tests that use one another."""
+    out = {
+        "package.json": '{"name":"shop","dependencies":{"expo-router":"*","react":"*","react-native":"*","zustand":"*","@supabase/supabase-js":"*"},"devDependencies":{"vitest":"*"}}',
+        "tsconfig.json": '{"compilerOptions":{"jsx":"react-jsx","baseUrl":".","paths":{"@/*":["./*"]}}}',
+        "waterline.toml": 'adapter = "expo-router"\n[system]\nmigrations = ["supabase/migrations"]\n',
+        "lib/db.ts": "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('url', 'key');\n",
+        "lib/fn0.ts": "export const fn0 = (n: number) => n;\n",
+    }
+    for t in range(TABLES):
+        out[f"supabase/migrations/{t:04}.sql"] = (
+            f"create table public.t{t} (id uuid primary key, owner uuid, name text, total int, at timestamptz);\n"
+            f"alter table public.t{t} enable row level security;\n"
+            f"create policy t{t}_own on public.t{t} for select using (owner = auth.uid());\n"
+        )
+    # Each function is written again in later migrations, as a database grows: only the last one is live.
+    for m in range(TABLES, MIGRATIONS):
+        text = ""
+        for t in (m % TABLES, m * 7 % TABLES, m * 11 % TABLES):
+            rows = "".join(
+                f"  if new_total > {k} then\n    update public.t{t} set total = new_total + {k}, name = 'v{m}' where id = row_id and total < {k};\n  end if;\n"
+                for k in range(12)
+            )
+            text += (
+                f"create or replace function public.save{t}(row_id uuid, new_total int) returns int language plpgsql as $$\nbegin\n{rows}"
+                f"  insert into public.t{(t + 1) % TABLES} (id, name, total) values (row_id, 'copy', new_total);\n"
+                f"  perform public.save{t // 2}(row_id, new_total);\n  return (select count(*) from public.t{t});\nend $$;\n"
+            )
+        out[f"supabase/migrations/{m:04}.sql"] = text
+    for i in range(1, LIBS):
+        ifs = "".join(f"  if (n > {k * i}) return fn{i // 2}(n) + {k};\n" for k in range(1, 12))
+        out[f"lib/fn{i}.ts"] = f"import {{ fn{i // 2} }} from '@/lib/fn{i // 2}';\nexport function fn{i}(n: number) {{\n{ifs}  return n;\n}}\n"
+    for s in range(STORES):
+        actions = "".join(
+            f"  save{a}: async (id: string, n: number) => {{\n    if (n < {a}) return;\n    set({{ row{a}: fn{s * 5 + a + 1}(n) }});\n"
+            f"    await db.rpc('save{(s * 3 + a) % TABLES}', {{ row_id: id, new_total: get().row{a} }});\n  }},\n"
+            f"  add{a}: async (name: string) => {{\n    const {{ data }} = await db.from('t{(s * 3 + a) % TABLES}').insert({{ name }});\n    set({{ row{a}: data }});\n  }},\n"
+            for a in range(5)
+        )
+        imports = "".join(f"import {{ fn{s * 5 + a + 1} }} from '@/lib/fn{s * 5 + a + 1}';\n" for a in range(5))
+        rows = "".join(f"  row{a}: 0,\n" for a in range(5))
+        out[f"lib/store{s}.ts"] = (
+            f"import {{ create }} from 'zustand';\nimport {{ db }} from '@/lib/db';\n{imports}"
+            f"export const useStore{s} = create((set, get) => ({{\n{rows}{actions}}}));\n"
+        )
+    for c in range(PARTS):
+        s, a, f = c % STORES, c % 5, c % (LIBS - 1) + 1
+        inner = [k for k in (c * 2 + 1, c * 2 + 2) if k < PARTS]
+        imports = "".join(f"import {{ Part{k} }} from './Part{k}';\n" for k in inner)
+        draws = "".join(f"      {{open ? <Part{k} title={{title}} /> : null}}\n" for k in inner)
+        out[f"components/Part{c}.tsx"] = (
+            f"import {{ useState }} from 'react';\nimport {{ Pressable, Text, View }} from 'react-native';\nimport {{ useStore{s} }} from '@/lib/store{s}';\n"
+            f"import {{ fn{f} }} from '@/lib/fn{f}';\n{imports}export function Part{c}({{ title }}: {{ title: string }}) {{\n"
+            f"  const [open, setOpen] = useState(false);\n  const row = useStore{s}((s) => s.row{a});\n  const save = useStore{s}((s) => s.save{a});\n"
+            f"  return (\n    <View>\n      <Pressable onPress={{() => save(title, fn{f}(row))}}><Text>Save {c}</Text></Pressable>\n"
+            f"      <Pressable onPress={{() => setOpen(!open)}}><Text>{{title}} {{row}}</Text></Pressable>\n{draws}    </View>\n  );\n}}\n"
+        )
+    for p in range(PAGES):
+        uses = sorted({p * 3 % PARTS, (p * 5 + 40) % PARTS, (p * 7 + 90) % PARTS})
+        imports = "".join(f"import {{ Part{k} }} from '@/components/Part{k}';\n" for k in uses)
+        draws = "".join(f"<Part{k} title=\"{p}\" />" for k in uses)
+        out[f"app/page{p}.tsx"] = f"import {{ View }} from 'react-native';\n{imports}export default function Page{p}() {{\n  return <View>{draws}</View>;\n}}\n"
+    for t in range(TESTS):
+        c, s = t * 3 % PARTS, t % STORES
+        mock = f"vi.mock('@/lib/store{s}', () => ({{ useStore{s}: () => 1 }}));\n" if t % 3 else ""
+        out[f"test/part{t}.test.tsx"] = (
+            f"import {{ render }} from '@testing-library/react-native';\nimport {{ Part{c} }} from '@/components/Part{c}';\n{mock}"
+            f"it('draws part {c}', () => {{\n  render(<Part{c} title=\"a\" />);\n}});\n"
+        )
+    return out
+
+
+# The change that is reviewed: a helper, a store's save, a component and a database function.
+EDITS = [
+    ("lib/fn3.ts", "return n;", "return n + 1;"),
+    ("lib/store2.ts", "if (n < 1) return;", "if (n < 2) return;"),
+    ("components/Part20.tsx", "Save 20", "Save now"),
+    (f"supabase/migrations/{MIGRATIONS - 1:04}.sql", "'copy'", "'copied'"),
+]
+
+
+def write(root):
+    def git(*args):
+        who = ["-c", "user.name=speed", "-c", "user.email=speed@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *who, *args], cwd=root, check=True, capture_output=True)
+
+    for path, text in app().items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", "start")
+    for path, a, b in EDITS:
+        text = (root / path).read_text()
+        assert a in text, f"{path} has no {a}"
+        (root / path).write_text(text.replace(a, b))
+    git("commit", "-qam", "change")
+
+
+def work(binary, args, root):
+    """Instructions, in millions. None when the build does not have the report."""
+    cmd = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null", binary, *args]
+    p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, env=dict(os.environ, RAYON_NUM_THREADS="1"))
+    if "unexpected argument" in p.stderr:
+        return None
+    if p.returncode:
+        sys.exit(f"{' '.join([binary, *args])} failed:\n{p.stderr}")
+    return int(re.search(r"I\s+refs:\s+([\d,]+)", p.stderr).group(1).replace(",", "")) / 1e6
+
+
+def main():
+    if len(sys.argv) not in (3, 4):
+        sys.exit(__doc__)
+    binaries = [os.path.abspath(b) for b in sys.argv[1:3]]
+    limit = float(sys.argv[3]) if len(sys.argv) == 4 else 3
+    slower = []
+    with tempfile.TemporaryDirectory(prefix="waterline-speed-") as tmp:
+        root = Path(tmp)
+        write(root)
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            runs = {name: [pool.submit(work, b, args, root) for b in binaries] for name, args in REPORTS.items()}
+            print("| Report | Before | After | Change |\n| --- | ---: | ---: | ---: |")
+            for name, pair in runs.items():
+                old, new = (r.result() for r in pair)
+                if old is None or new is None:
+                    print(f"| `{name}` | | | in one build only |")
+                    continue
+                change = (new / old - 1) * 100
+                print(f"| `{name}` | {old:,.0f}M | {new:,.0f}M | {change:+.1f}% |")
+                if change > limit:
+                    slower.append(name)
+    print(f"\nInstructions on a made-up app, in millions. More than {limit:g}% more is too much.")
+    if slower:
+        print(f"\nSlower: {', '.join(slower)}.")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
