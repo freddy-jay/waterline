@@ -390,6 +390,19 @@ fn risk_and_its_reasons() {
     std::fs::write(dir.join("test/orders.test.ts"), test("vi.mock('../lib/client');")).unwrap();
     let r = risk("lib/orders.ts:saveOrder");
     assert_eq!((&r["level"], &r["reasons"][0]["test_gap"]), (&json!("high"), &json!({ "tests": 1, "all_mock": ["lib/client.ts:getDb"] })));
+    // Tests further away than the plan reads count too, but not one that mocks the way there.
+    std::fs::write(dir.join("lib/checkout.ts"), "import { saveOrder } from './orders';\nexport const checkout = () => saveOrder(1);\n").unwrap();
+    let far = |n: u32, mock: &str| {
+        let text = format!("import {{ checkout }} from '../lib/checkout';\nvi.mock('../lib/{mock}');\nit('checks out', () => checkout());\n");
+        std::fs::write(dir.join(format!("test/far{n:02}.test.ts")), text).unwrap();
+    };
+    (1..=12).for_each(|n| far(n, if n == 12 { "orders" } else { "client" }));
+    let r = risk("lib/orders.ts:saveOrder");
+    assert_eq!(r["reasons"][0]["test_gap"], json!({ "tests": 12, "all_mock": ["lib/client.ts:getDb"] }), "{r}");
+    // The last one runs it all: no gap.
+    far(12, "label");
+    assert_eq!(risk("lib/orders.ts:saveOrder")["reasons"][0]["test_gap"], Value::Null);
+    (1..=12).for_each(|n| std::fs::remove_file(dir.join(format!("test/far{n:02}.test.ts"))).unwrap());
     // Untested, it saves nothing: the client is given its storage, and does not use it here.
     let saves = |t: &str| risk(t)["reasons"][0]["saves"].clone();
     assert_eq!(saves("lib/orders.ts:orders"), Value::Null);

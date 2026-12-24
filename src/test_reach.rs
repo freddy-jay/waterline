@@ -49,7 +49,7 @@ pub struct Tests {
 /// Where a walk may go: only through `useful` nodes, never into `blocked`, never over `cut`, and over a dynamic
 /// `import()` edge only when `lazy` is None.
 struct Rules<'a> {
-    useful: &'a HashSet<u32>,
+    useful: &'a dyn Fn(u32) -> bool,
     blocked: &'a HashSet<u32>,
     lazy: Option<&'a Edges>,
     cut: &'a Edges,
@@ -69,7 +69,7 @@ fn walk(rep: &Report, from: &[u32], goal: &HashSet<u32>, rules: &Rules) -> Optio
         for (to, flags) in rep.engine.deps(cur) {
             if flags & TYPE_ONLY != 0
                 || parent.has(to)
-                || !useful.contains(&to)
+                || !useful(to)
                 || blocked.contains(&to)
                 || lazy.is_some_and(|l| l.contains(&(cur, to)))
                 || cut.contains(&(cur, to))
@@ -97,13 +97,10 @@ pub fn users(rep: &Report) -> Vec<Vec<u32>> {
     rev
 }
 
-/// The files among `tests` with a way to `starts`, sorted by kind and distance. `rev` is `users`.
-pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Vec<Hit> {
-    let g = &rep.built.graph;
-    let goal: HashSet<u32> = starts.iter().copied().collect();
-    // Every node with a runtime way to the change: the forward walks stay inside it.
-    let mut useful: HashSet<u32> = goal.clone();
-    let mut queue: Vec<u32> = starts.to_vec();
+/// Every node with a runtime way to `goal`, and `goal`: the forward walks stay inside it. `rev` is `users`.
+fn leading(goal: &HashSet<u32>, rev: &[Vec<u32>]) -> HashSet<u32> {
+    let mut useful = goal.clone();
+    let mut queue: Vec<u32> = goal.iter().copied().collect();
     while let Some(n) = queue.pop() {
         for &from in &rev[n as usize] {
             if useful.insert(from) {
@@ -111,6 +108,36 @@ pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Ve
             }
         }
     }
+    useful
+}
+
+/// The modules that a test mocks.
+fn mocked(rep: &Report, test: u32) -> HashSet<u32> {
+    rep.built.mocks.get(&test).map(|m| m.iter().copied().collect()).unwrap_or_default()
+}
+
+/// The files among `tests` that run `start`: the ones `hits` has that are not `Mocked`. It asks only whether there is
+/// a way, not for the shortest one or what must hold on it.
+pub fn running(rep: &Report, start: u32, rev: &[Vec<u32>], tests: &[u32]) -> Vec<u32> {
+    let goal = HashSet::from([start]);
+    let useful = leading(&goal, rev);
+    let runs = |t: u32| {
+        let own = &rep.engine.file_nodes[t as usize];
+        if !own.iter().any(|n| useful.contains(n)) {
+            return false;
+        }
+        let blocked = mocked(rep, t);
+        let rules = Rules { useful: &|n| useful.contains(&n), blocked: &blocked, lazy: None, cut: &Edges::new() };
+        blocked.is_disjoint(&useful) || walk(rep, own, &goal, &rules).is_some()
+    };
+    tests.iter().copied().filter(|&t| runs(t)).collect()
+}
+
+/// The files among `tests` with a way to `starts`, sorted by kind and distance. `rev` is `users`.
+pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Vec<Hit> {
+    let g = &rep.built.graph;
+    let goal: HashSet<u32> = starts.iter().copied().collect();
+    let useful = leading(&goal, rev);
     let none = HashSet::new();
     let lazy: HashSet<(u32, u32)> = g.lazy.iter().copied().collect();
     let branches = Branches::new(rep, &useful, &goal);
@@ -120,15 +147,12 @@ pub fn hits(rep: &Report, starts: &[u32], rev: &[Vec<u32>], tests: &[u32]) -> Ve
         if !own.iter().any(|n| useful.contains(n)) {
             continue;
         }
-        let blocked: HashSet<u32> = rep.built.mocks.get(&t).map(|m| m.iter().copied().collect()).unwrap_or_default();
+        let blocked = mocked(rep, t);
         // Direct: the test's own code imports it (a static import, through barrel entries at most). An `import()`,
         // as a mock factory's `...await import('./Button')` is, only loads it for other code to use.
-        let near: HashSet<u32> = useful
-            .iter()
-            .copied()
-            .filter(|&n| g.node_file[n as usize] == t || rep.built.reexports.contains(&n) || goal.contains(&n))
-            .collect();
-        let ways = |useful: &HashSet<u32>, blocked: &HashSet<u32>, lazy: Option<&Edges>| branches.way(|cut| walk(rep, own, &goal, &Rules { useful, blocked, lazy, cut }));
+        let useful = |n: u32| useful.contains(&n);
+        let near = |n: u32| (g.node_file[n as usize] == t || rep.built.reexports.contains(&n) || goal.contains(&n)) && useful(n);
+        let ways = |useful: &dyn Fn(u32) -> bool, blocked: &HashSet<u32>, lazy: Option<&Edges>| branches.way(|cut| walk(rep, own, &goal, &Rules { useful, blocked, lazy, cut }));
         if let Some(w) = ways(&near, &blocked, Some(&lazy)) {
             hits.push(Hit { file: t, kind: Kind::Direct, chain: w.chain, mock: None, needs: w.needs });
         } else if let Some(w) = ways(&useful, &blocked, Some(&lazy)).or_else(|| ways(&useful, &blocked, None)) {
