@@ -400,7 +400,7 @@ Changed store actions: a visit checks that the action runs, not what it changes 
     called by Edit (app/update.tsx:1)
 ```
 
-- The visit checks **invocation only**. The screens that show what the action wrote are named apart
+- The visit checks **invocation only**. A screen that shows what the action wrote is named before it or below it
   ([Screens that show the result](#screens-that-show-the-result)).
 - The changed lines pick the actions. A change to state (`color: 'green'`) keeps the screens that read the store.
 - You can name an action as a target: `waterline --review store.ts:useBag.add`, or `useBag.actions.add` for a nested one.
@@ -419,12 +419,26 @@ store action writes to a Zustand store, refreshes the query cache or saves to a 
 that, the review names the screens that do:
 
 ```text
-What to check: 1 screen covers the changes that reach a screen
-  all platforms: /refresh
-    /refresh  covers sync
-      runs the change only on an event or effect: opening the screen may not show it
+What to check: 1 screen covers the changes that reach a screen, and 1 more shows the result
+  all platforms: /history, /refresh
+    /history  shows the result of what /refresh starts
       shows the result (inferred): /history, which reads records of useRecords, written by sync
+    /refresh  starts it, covers sync
+      runs the change only on an event or effect: opening the screen may not show it
 ```
+
+The screen that shows the result comes first, and the one that starts the change after it, when all of these hold. Else
+the review leads with the screen that starts it and names the others below it.
+
+- The change is shared code: the screen runs it only on an event or effect, or at least half of the screens run it. When
+  the change also touches something the screen draws, or sits in the file of a component on it (what its button does),
+  the screen itself comes first.
+- It is clear which screen shows the result: one named in [`[verify.shown_on]`](#the-screen-that-shows-the-main-data),
+  or the best of three at most that draw what the nearest writes wrote. Screens that only read a table do not count.
+- The suggested screen does not show the result itself. One named in `[verify.shown_on]` still comes first, unless the
+  suggested screen shows a nearer write.
+
+More about the screens named:
 
 - It is **inferred** from the keys: `sync` writes `records`, and `/history` reads `records` through the store's hook.
   A screen that reads only another key is not named.
