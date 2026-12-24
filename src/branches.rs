@@ -2,6 +2,7 @@
 //! imports, but a test that leaves the flag off never runs the change. So each walk looks for a way with no such edge
 //! first, and only when there is none is the test conditional, with the tests on the way it would take.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Mutex, RwLock};
 
@@ -15,14 +16,32 @@ use crate::states::Seen;
 pub type Edges = FxHashSet<(u32, u32)>;
 
 /// Parent pointers of a forward walk. Node ids are dense and a query walks once per test or more, so a list beats a map.
-pub struct Parents(Vec<u32>);
+/// The lists are kept for the thread's next walks: undoing what one set is much less work than filling a new list.
+pub struct Parents(Vec<u32>, Vec<u32>);
+
+thread_local! {
+    static SPARE: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Parents {
+    fn drop(&mut self) {
+        let mut list = std::mem::take(&mut self.0);
+        for &n in &self.1 {
+            list[n as usize] = Self::NEW;
+        }
+        // The thread may be ending: then the list is freed.
+        let _ = SPARE.try_with(|s| s.borrow_mut().push(list));
+    }
+}
 
 impl Parents {
     const NEW: u32 = u32::MAX;
     const START: u32 = u32::MAX - 1;
 
     pub fn new(nodes: usize) -> Self {
-        Parents(vec![Self::NEW; nodes])
+        // A list of another length is from another graph.
+        let spare = SPARE.with(|s| s.borrow_mut().pop()).filter(|p| p.len() == nodes);
+        Parents(spare.unwrap_or_else(|| vec![Self::NEW; nodes]), Vec::new())
     }
 
     pub fn has(&self, n: u32) -> bool {
@@ -30,7 +49,7 @@ impl Parents {
     }
 
     pub fn start(&mut self, n: u32) {
-        self.0[n as usize] = Self::START;
+        self.set(n, Self::START);
     }
 
     pub fn is_start(&self, n: u32) -> bool {
@@ -39,6 +58,7 @@ impl Parents {
 
     pub fn set(&mut self, n: u32, from: u32) {
         self.0[n as usize] = from;
+        self.1.push(n);
     }
 
     /// From a start of the walk to `n`.

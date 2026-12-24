@@ -2,6 +2,7 @@
 //! The CLI uses it natively; the HTML map runs the same code as WASM, so the two always agree.
 
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -448,7 +449,7 @@ impl<'g> Engine<'g> {
 
     /// As `reach_by`; `no_maybe`: also leave out the edges in `Graph::maybe`.
     fn reach_with(&self, starts: &[u32], with_types: bool, near: bool, skip: u32, plat: u8, no_maybe: bool) -> Walk {
-        let mut w = Walk { parent: vec![0; self.g.node_file.len()], order: Vec::new(), limited: false };
+        let mut w = Walk::new(self.g.node_file.len());
         for &s in starts {
             if !w.has(s) {
                 w.parent[s as usize] = START;
@@ -802,7 +803,37 @@ fn per<'a>(walks: Option<&'a [Walk; 3]>, timed: Option<&'a [(Walk, Walk); 3]>) -
     Some([0, 1, 2].map(|i| (&t[i].0, &t[i].1, &w[i])))
 }
 
+thread_local! {
+    /// The lists of finished walks, all zeros again: clearing the few nodes a walk met is much less work than a new list.
+    static SPARE: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Lists a thread keeps for its next walks. A query has about this many walks at the same time.
+const SPARES: usize = 32;
+
+impl Drop for Walk {
+    fn drop(&mut self) {
+        let mut parent = std::mem::take(&mut self.parent);
+        for &n in &self.order {
+            parent[n as usize] = 0;
+        }
+        // The thread may be ending: then the list is freed.
+        let _ = SPARE.try_with(|s| {
+            let mut s = s.borrow_mut();
+            if s.len() < SPARES {
+                s.push(parent);
+            }
+        });
+    }
+}
+
 impl Walk {
+    fn new(nodes: usize) -> Walk {
+        // A list of another length is from another graph.
+        let spare = SPARE.with(|s| s.borrow_mut().pop()).filter(|p| p.len() == nodes);
+        Walk { parent: spare.unwrap_or_else(|| vec![0; nodes]), order: Vec::new(), limited: false }
+    }
+
     fn has(&self, nd: u32) -> bool {
         self.parent[nd as usize] != 0
     }
