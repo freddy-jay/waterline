@@ -13,6 +13,7 @@ Run Waterline inside the app's Git repository. It finds the repository root and 
 | `waterline --doctor` | Print the effective config, screen URLs, unresolved imports, parse errors and suggested hubs. |
 | `waterline init` | Write a missing config, validate the setup and add local agent hooks. |
 | `waterline init --no-hook` | Write and validate the config without installing hooks. |
+| `waterline record` | Run each Rust test once and keep what it ran, so that `--review` names [the tests that ran a change](#record-what-each-rust-test-runs). |
 | `waterline hook install` | Add the [agent hooks](#the-agent-hook) to existing settings. |
 | `waterline hook uninstall` | Remove the hooks and delete the settings file if nothing else remains in it. |
 
@@ -268,7 +269,9 @@ The tests that can run it are of two kinds:
 
 When many tests only start the program, "start here" names those whose file or name shares a word with the change, from
 six test files at most. That is a guess at where to begin; the commands under it have them all. Changed functions that no test was found for are listed last.
-Code that nearly every command runs is listed with nearly every such test, as the words cannot tell them apart. Not seen: tests in doc comments, and tests that find the program's file in another way.
+Code that nearly every command runs is listed with nearly every such test, as the words cannot tell them apart:
+[record the tests](#record-what-each-rust-test-runs) for a short list. Not seen: tests in doc comments, and tests that
+find the program's file in another way.
 
 `cargo test` builds the default members of the workspace with their default features, for this machine. Code behind a
 feature that is off, for another platform, in a benchmark, in a member that is not a default one or in a package outside
@@ -279,6 +282,42 @@ What changed is found by comparing the code of both versions, so a comment, the 
 is no change. `--diff` takes a commit, or a range (`A..B`) that ends at the commit checked out. Name files or declarations
 to ask before an edit: `waterline --review pricing::total`. In a repository with
 an app and Rust code, the Rust review follows the app's when Rust code changed.
+
+#### Record what each Rust test runs
+
+```sh
+waterline record
+```
+
+This runs every test once, each alone, and keeps which functions it ran, also those in programs it starts. From then on
+`waterline --review` names the tests that ran the change:
+
+```text
+Tests that ran it: 2 of 214 (recorded at 1a2b3c4, 3 commits ago)
+  cargo test -p shop-cli --test report -- --exact a_month_is_added_up an_empty_month_is_zero
+    2 start the program
+  1 more can run it: the record does not have them, or code they ran has changed since
+  cargo test -p pricing --lib -- --exact tests::adds_every_line
+    1 calls it
+```
+
+It is optional, and a review without a record is no slower for it. It records the last commit, so commit first. It takes a
+build of the tests and then about as long as they take one by one, shared by the cores (`--jobs`). For other features or
+packages, hand arguments to cargo: `waterline record -- --features export`.
+
+A record is not thrown away when the code changes. A test is left out only when it passed, ran nothing of the change, and
+ran no function that has changed since. All others that can run the change by the source stay in the list. After a
+change to code that every test runs, such as `main`, that is the long list again: record again. A constant, a type or a
+`const fn` has no mark of its own, so the functions that use it stand for it.
+
+What it does: it clones the last commit into the temporary directory, writes a mark after the opening brace of every
+function there, builds that in `target/waterline`, and runs each test with `cargo test`'s own directory and variables.
+Your files are not touched. The record is in `.git/waterline`, shared by the worktrees of the repository. Files that git
+does not track are not in the copy: a test that needs one fails there and is listed by the source, as are tests marked
+`#[ignore]`.
+
+Limits: a test can take another way when a file it reads, a dependency or the machine has changed, and only changes in Rust
+code are noticed. A dependency at a path outside the repository does not build from the copy.
 
 ## Review
 

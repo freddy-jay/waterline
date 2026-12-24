@@ -10,6 +10,7 @@ use super::body::{Given, Sure};
 use super::builds::Usual;
 use super::graph::{Graph, Reach};
 use super::read::What;
+use super::record::Known;
 use super::workspace::Kind;
 
 #[derive(Debug, Clone)]
@@ -21,6 +22,8 @@ pub struct Test {
     pub program: bool,
     pub sure: Sure,
     pub ignored: bool,
+    /// It ran the change when `waterline record` ran it.
+    pub ran: bool,
 }
 
 /// One command, and the tests in it that run the change, nearest first.
@@ -43,6 +46,8 @@ pub struct Proof {
 
 /// Names in one command. With more, the modules they are in, or the whole target.
 const NAMES: usize = 8;
+/// The same when a record picked them: a module would add those it left out.
+const PICKED: usize = 40;
 /// Commands for tests that start the program. With more, one command for all integration tests of the package.
 const TARGETS: usize = 6;
 
@@ -62,24 +67,54 @@ struct Starts {
     test: Vec<u32>,
 }
 
-pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual) -> Proof {
+pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual, known: Option<&Known>) -> Proof {
     let all: Vec<u32> = (0..g.names.node_file.len() as u32).filter(|&n| is_test(g, n)).collect();
     let starts = Starts::read(g, &all);
     // A trait can lead to code that the test's package does not know, so cannot run.
     let of: BTreeSet<usize> = changed.iter().filter_map(|&n| g.package(n)).collect();
     let knows = |n: u32| g.package(n).is_some_and(|p| of.iter().any(|c| g.names.sees[p].contains(c)));
     let mut tests: BTreeMap<u32, Test> = BTreeMap::new();
-    let test = |n: u32, program: bool, sure: Sure| Test { node: n, name: name(g, n), program, sure, ignored: g.names.decl(n).ignored };
+    let test = |n: u32, program: bool, sure: Sure| Test { node: n, name: name(g, n), program, sure, ignored: g.names.decl(n).ignored, ran: known.is_some_and(|k| k.ran(n)) };
     for &n in all.iter().filter(|&&n| r.steps.contains_key(&n) && knows(n)) {
         tests.insert(n, test(n, false, r.sure[&n]));
     }
     for n in starts.of(changed) {
         tests.entry(n).or_insert_with(|| test(n, true, Sure::Inferred));
     }
-    let untested = untested(g, changed, &tests, &starts);
+    let mut idle = BTreeSet::new();
+    if let Some(k) = known {
+        // What the record cannot speak about is asked of the source, as without one.
+        let (calls, program) = if k.open.is_empty() { Default::default() } else { (g.reach(&k.open).steps, starts.of(&k.open)) };
+        let open = |t: u32| calls.contains_key(&t) || program.contains(&t);
+        tests.retain(|&n, _| !k.is_out(n, open));
+        for &n in all.iter().filter(|&&n| k.ran(n)) {
+            tests.entry(n).or_insert_with(|| test(n, starts.test.contains(&n), Sure::Inferred));
+        }
+        let rest: BTreeMap<u32, Test> = tests.iter().filter(|(n, _)| k.is_unsure(**n) || open(**n)).map(|(n, t)| (*n, t.clone())).collect();
+        idle = untested(g, &k.idle.iter().copied().collect::<Vec<_>>(), &rest, |n| starts.of(&[n]).iter().any(|t| rest.contains_key(t))).into_iter().collect();
+    }
+    let untested: Vec<u32> = untested(g, changed, &tests, |n| !starts.of(&[n]).is_empty()).into_iter().filter(|n| known.is_none_or(|k| k.open.contains(n) || k.idle.contains(n))).chain(idle).collect::<BTreeSet<_>>().into_iter().collect();
+    let mut size: HashMap<Place, usize> = HashMap::new();
+    for &n in &all {
+        if let Some(p) = place(g, n, usual) {
+            *size.entry(p).or_default() += 1;
+        }
+    }
     let far = |t: &Test| r.far.get(&t.node).copied().unwrap_or(u32::MAX);
+    // Those a record saw run it come first, in commands of their own.
+    let (ran, can): (Vec<Test>, Vec<Test>) = tests.into_values().partition(|t| t.ran);
+    let by = places(g, usual, can);
+    // A record leaves no need to guess where to begin.
+    let first = if known.is_some() { None } else { closest(g, changed, usual, &by) };
+    let mut runs = commands(g, usual, together(places(g, usual, ran), &mut size), &size, PICKED, &far);
+    runs.extend(commands(g, usual, by, &size, NAMES, &far));
+    Proof { total: all.len(), runs, first, untested }
+}
+
+/// The tests by the command that runs them.
+fn places(g: &Graph, usual: &Usual, tests: Vec<Test>) -> BTreeMap<Place, Vec<Test>> {
     let mut by: BTreeMap<Place, Vec<Test>> = BTreeMap::new();
-    for t in tests.into_values() {
+    for t in tests {
         if let Some(p) = place(g, t.node, usual) {
             by.entry(p).or_default().push(t);
         }
@@ -92,13 +127,34 @@ pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual) -> Proof {
             by.entry(rich).or_default().extend(v);
         }
     }
-    let mut size: HashMap<Place, usize> = HashMap::new();
-    for &n in &all {
-        if let Some(p) = place(g, n, usual) {
-            *size.entry(p).or_default() += 1;
+    by
+}
+
+/// One command for the integration tests of a package that a record picked: it names every file.
+fn together(by: BTreeMap<Place, Vec<Test>>, size: &mut HashMap<Place, usize>) -> BTreeMap<Place, Vec<Test>> {
+    let mut out: BTreeMap<Place, Vec<Test>> = BTreeMap::new();
+    // Their files, how many tests those have, and the picked ones.
+    type Files = (String, usize, Vec<Test>);
+    let mut files: BTreeMap<(usize, Vec<String>), Files> = BTreeMap::new();
+    for (p, v) in by {
+        if p.target.starts_with(" --test ") {
+            let e = files.entry((p.package, p.features.clone())).or_default();
+            e.0.push_str(&p.target);
+            e.1 += size.get(&p).copied().unwrap_or(usize::MAX / 2);
+            e.2.extend(v);
+        } else {
+            out.insert(p, v);
         }
     }
-    let first = closest(g, changed, usual, &by);
+    for ((package, features), (target, n, v)) in files {
+        let p = Place { package, target, features };
+        size.insert(p.clone(), n);
+        out.insert(p, v);
+    }
+    out
+}
+
+fn commands(g: &Graph, usual: &Usual, mut by: BTreeMap<Place, Vec<Test>>, size: &HashMap<Place, usize>, most: usize, far: &dyn Fn(&Test) -> u32) -> Vec<Run> {
     // Many files of tests that only start the program: one command for all of them.
     let mut many: BTreeMap<(usize, Vec<String>), Vec<Place>> = BTreeMap::new();
     for (p, _) in by.iter().filter(|(p, v)| p.target.starts_with(" --test ") && v.iter().all(|t| t.program)) {
@@ -110,10 +166,10 @@ pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual) -> Proof {
     }
     let mut runs: Vec<Run> = by.into_iter().map(|(p, mut v)| {
         v.sort_by_key(|t| (t.program, t.ignored, t.sure, far(t), t.node));
-        Run { command: command(g, usual, &p, &v, size.get(&p).copied().unwrap_or(usize::MAX)), tests: v }
+        Run { command: command(g, usual, &p, &v, size.get(&p).copied().unwrap_or(usize::MAX), most), tests: v }
     }).collect();
     runs.sort_by_key(|r| (r.tests[0].program, r.tests[0].sure, far(&r.tests[0])));
-    Proof { total: all.len(), runs, first, untested }
+    runs
 }
 
 /// Names that say nothing of what the code is about.
@@ -150,11 +206,11 @@ fn closest(g: &Graph, changed: &[u32], usual: &Usual, by: &BTreeMap<Place, Vec<T
         tests.retain(|t| of(t).is_some_and(|p| targets.contains(&p.as_str())));
     }
     let p = Place { package, target: targets.concat(), features: features.clone() };
-    Some(Run { command: command(g, usual, &p, &tests, usize::MAX), tests })
+    Some(Run { command: command(g, usual, &p, &tests, usize::MAX, NAMES), tests })
 }
 
 /// A function that `cargo test` runs, also one that a macro of the repo writes: `rgtest!(name, ..)`.
-fn is_test(g: &Graph, n: u32) -> bool {
+pub fn is_test(g: &Graph, n: u32) -> bool {
     let d = g.names.decl(n);
     match d.what {
         Some(What::Fn) => d.test,
@@ -164,7 +220,7 @@ fn is_test(g: &Graph, n: u32) -> bool {
 }
 
 /// `money::tests::rounds`: the path inside its crate.
-fn name(g: &Graph, n: u32) -> Option<String> {
+pub fn name(g: &Graph, n: u32) -> Option<String> {
     let d = g.names.decl(n);
     let full = g.full(n);
     let path = full.split_once("::").map(|(_, p)| p.to_string())?;
@@ -195,7 +251,7 @@ fn place(g: &Graph, n: u32, usual: &Usual) -> Option<Place> {
     })
 }
 
-fn command(g: &Graph, usual: &Usual, p: &Place, tests: &[Test], size: usize) -> String {
+fn command(g: &Graph, usual: &Usual, p: &Place, tests: &[Test], size: usize, most: usize) -> String {
     let pkg = &g.ws.packages[p.package];
     let mut c = "cargo test".to_string();
     let from = if usual.dir.is_empty() || pkg.workspace != usual.dir { &pkg.workspace } else { &usual.dir };
@@ -211,7 +267,7 @@ fn command(g: &Graph, usual: &Usual, p: &Place, tests: &[Test], size: usize) -> 
     c += &p.target;
     let names: Option<Vec<&str>> = tests.iter().map(|t| t.name.as_deref()).collect();
     let Some(names) = names.filter(|v| v.len() < size && !p.target.ends_with("'*'")) else { return c };
-    if names.len() <= NAMES {
+    if names.len() <= most {
         return format!("{c} -- --exact {}", names.join(" "));
     }
     let modules: BTreeSet<&str> = names.iter().map(|n| n.rsplit_once("::").map_or("", |(m, _)| m)).collect();
@@ -406,7 +462,8 @@ fn run_by(g: &Graph, starts: &[Start], of: &[(u32, std::ops::Range<usize>)]) -> 
     by
 }
 
-fn untested(g: &Graph, changed: &[u32], tests: &BTreeMap<u32, Test>, starts: &Starts) -> Vec<u32> {
+/// `starts`: whether a test starts a program that can run it.
+fn untested(g: &Graph, changed: &[u32], tests: &BTreeMap<u32, Test>, starts: impl Fn(u32) -> bool) -> Vec<u32> {
     // Down from the tests that call code: everything they can run.
     let mut run: HashSet<u32> = tests.values().filter(|t| !t.program).map(|t| t.node).collect();
     let mut todo: Vec<u32> = run.iter().copied().collect();
@@ -417,5 +474,5 @@ fn untested(g: &Graph, changed: &[u32], tests: &BTreeMap<u32, Test>, starts: &St
         let d = g.names.decl(n);
         d.what == Some(What::Fn) && (d.in_trait.is_none() || d.default) && !run.contains(&n) && !super::data::only_tests(g, n)
     }).collect();
-    left.into_iter().filter(|&n| starts.of(&[n]).is_empty()).collect()
+    left.into_iter().filter(|&n| !starts(n)).collect()
 }

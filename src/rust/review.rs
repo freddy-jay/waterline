@@ -11,6 +11,7 @@ use super::data::{self, Saved};
 use super::entries::{self, Command, Endpoint};
 use super::graph::{self, Graph, Reach};
 use super::proof::{self, Proof};
+use super::record::{self, Known};
 use crate::config::Config;
 use crate::report::{BUILD, SCHEMA, VERSION};
 
@@ -24,6 +25,8 @@ pub struct Review {
     public: Vec<u32>,
     saved: Vec<Saved>,
     proof: Proof,
+    /// What `waterline record` kept, when it was run.
+    known: Option<Known>,
     /// The base as given and the commit compared with. None with targets.
     base: Option<(String, String)>,
 }
@@ -44,18 +47,19 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
         None => Changes { nodes: g.targets(targets)?, ..Changes::default() },
     };
     let reach = g.reach(&changes.nodes);
+    let known = if changes.nodes.is_empty() { None } else { Known::read(&cfg.root, &g, &changes.nodes, base.as_ref().map(|(_, since)| since.as_str())) };
     let (skipped, proof) = if changes.nodes.is_empty() {
         Default::default()
     } else {
         let usual = Usual::new(&g, &changes.nodes);
-        (usual.skipped(&g, &reach), proof::find(&g, &changes.nodes, &reach, &usual))
+        (usual.skipped(&g, &reach), proof::find(&g, &changes.nodes, &reach, &usual, known.as_ref()))
     };
     let (commands, endpoints, public, saved) = if changes.nodes.is_empty() {
         Default::default()
     } else {
         (entries::commands(&g, &changes.nodes, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &changes.nodes, &reach))
     };
-    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, proof, base }))
+    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, proof, known, base }))
 }
 
 impl Review {
@@ -135,7 +139,7 @@ impl Review {
     fn tests(&self, compact: bool) -> Value {
         let (g, p) = (&self.g, &self.proof);
         let test = |t: &proof::Test| {
-            let mut v = json!({ "id": g.names.id(t.node), "name": t.name, "how": if t.program { "program" } else { "calls" }, "sure": t.sure.word(), "ignored": t.ignored });
+            let mut v = json!({ "id": g.names.id(t.node), "name": t.name, "how": if t.program { "program" } else { "calls" }, "sure": t.sure.word(), "ignored": t.ignored, "ran": self.known.is_some().then_some(t.ran) });
             if !compact {
                 v["chain"] = if t.program { Value::Null } else { json!(self.chain(t.node)) };
             }
@@ -143,6 +147,7 @@ impl Review {
         };
         json!({
             "total": p.total,
+            "recorded": self.known.as_ref().map(|k| json!({ "commit": k.commit, "behind": k.behind })),
             "start_with": p.first.as_ref().map(|r| json!({ "command": r.command, "tests": r.tests.iter().map(|t| g.names.id(t.node)).collect::<Vec<_>>() })),
             "run": p.runs.iter().map(|r| json!({ "command": r.command, "tests": r.tests.iter().map(test).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "untested": p.untested.iter().map(|&n| g.names.id(n)).collect::<Vec<_>>(),
@@ -234,18 +239,29 @@ impl Review {
         let (g, p) = (&self.g, &self.proof);
         let n: usize = p.runs.iter().map(|r| r.tests.len()).sum();
         if n == 0 {
-            println!("\nNo test found that runs it, among {}.", p.total);
+            println!("\nNo test found that runs it, among {}{}.", p.total, self.recorded());
             return;
         }
-        println!("\nTests that can run it: {n} of {}", p.total);
+        match &self.known {
+            None => println!("\nTests that can run it: {n} of {}", p.total),
+            Some(_) => println!("\nTests that ran it: {} of {}{}", p.runs.iter().flat_map(|r| &r.tests).filter(|t| t.ran).count(), p.total, self.recorded()),
+        }
         if let Some(r) = &p.first {
             println!("  {}\n    start here: {} whose names are closest to the change", r.command, r.tests.len());
         }
         let most = if all { usize::MAX } else { 8 };
+        let mut more = p.runs.iter().filter(|r| !r.tests[0].ran).map(|r| r.tests.len()).sum::<usize>();
+        if self.known.is_none() {
+            more = 0;
+        }
         for r in p.runs.iter().take(most) {
+            if more > 0 && !r.tests[0].ran {
+                println!("  {more} more can run it: the record does not have them, or code they ran has changed since");
+                more = 0;
+            }
             let calls = r.tests.iter().filter(|t| !t.program).count();
             let how = [(calls, "call it"), (r.tests.len() - calls, "start the program")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {}", if *n == 1 { w.replacen("call", "calls", 1).replacen("start", "starts", 1) } else { w.to_string() })).collect::<Vec<_>>().join(", ");
-            let maybe = r.tests.iter().filter(|t| !t.program && t.sure == Sure::Inferred).count();
+            let maybe = r.tests.iter().filter(|t| !t.program && t.sure == Sure::Inferred && !t.ran).count();
             println!("  {}\n    {how}{}", r.command, if maybe > 0 { format!(" ({maybe} only through a trait or a name, so maybe not)") } else { String::new() });
             let ignored = r.tests.iter().filter(|t| t.ignored).count();
             if ignored > 0 {
@@ -259,6 +275,17 @@ impl Review {
             let shown = if all { usize::MAX } else { 5 };
             let more = if p.untested.len() > shown { format!(", +{} more", p.untested.len() - shown) } else { String::new() };
             println!("  no test found for: {}{more}", p.untested.iter().take(shown).map(|&n| g.full(n)).collect::<Vec<_>>().join(", "));
+        }
+    }
+
+    /// How old the record is.
+    fn recorded(&self) -> String {
+        let Some(k) = &self.known else { return String::new() };
+        let at = record::short(&k.commit);
+        match k.behind {
+            Some(0) => format!(" (recorded at {at})"),
+            Some(n) => format!(" (recorded at {at}, {n} {} ago)", if n == 1 { "commit" } else { "commits" }),
+            None => format!(" (recorded at {at}, on another branch)"),
         }
     }
 

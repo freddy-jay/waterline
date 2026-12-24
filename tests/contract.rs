@@ -154,9 +154,9 @@ fn rust() {
     assert_eq!(keys(&v["rust"]["builds_skipped"][0]), ["command", "package", "note", "holds"]);
     assert_eq!(keys(&v["rust"]["builds_skipped"][0]["holds"][0]), ["id", "line", "chain"]);
     let t = &v["rust"]["tests"];
-    assert_eq!(keys(t), ["total", "start_with", "run", "untested"]);
+    assert_eq!(keys(t), ["total", "recorded", "start_with", "run", "untested"]);
     assert_eq!(keys(&t["run"][0]), ["command", "tests"]);
-    assert_eq!(keys(&t["run"][0]["tests"][0]), ["id", "name", "how", "sure", "ignored", "chain"]);
+    assert_eq!(keys(&t["run"][0]["tests"][0]), ["id", "name", "how", "sure", "ignored", "ran", "chain"]);
     let v = run_in(&fixture("rust-server"), &["--review", "src/prices.rs:with_tax"]).0;
     let r = &v["rust"]["reaches"];
     assert_eq!(keys(r), ["commands", "endpoints", "public", "files", "tables"]);

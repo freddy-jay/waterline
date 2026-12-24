@@ -14,6 +14,7 @@ mod names;
 mod outside;
 mod proof;
 mod read;
+mod record;
 mod review;
 mod types;
 mod work;
@@ -21,6 +22,7 @@ mod workspace;
 
 pub use callers::run as callers;
 pub use changes::is_touched;
+pub use record::{Asked as Recording, one_binary as record_one, run as record};
 pub use work::{INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
 

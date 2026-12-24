@@ -77,16 +77,28 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     `{name}` is a part known only when it runs.
 - `tests`: the tests that can run the change
   - `total`: every test in the repository
+  - `recorded`: `null` without a record of [`waterline record`](#record-waterline-record), else its `commit` and
+    `behind`, how many commits `HEAD` has since (`null` when the record is of another branch)
   - `start_with`: `command` and `tests[]` (ids) of the tests closest to the change by name, or `null`. Only when many
-    tests start the program.
+    tests start the program, and never with a record.
   - `run[]`: `command`, and its `tests[]`: `id`, `name` (as `cargo test` writes it; `null` when a macro makes several),
     `how` (`calls`, or `program` when it starts a program with a command that reaches the change), `sure`, `ignored`,
-    and `chain` (`null` for `program`)
+    `ran` (it ran the change when it was recorded; `null` without a record) and `chain` (`null` for `program`). Tests
+    that ran the change come first, in commands of their own.
   - `untested[]`: ids of the changed functions that no test found runs
 - `usual_check`: the command whose gaps `builds_skipped` lists
 - `builds_skipped[]`: `command`, `package`, `note` (what to install first, or why no command does it; else `null`), and
   `holds`, the code only that build has and that uses the change: `id`, `line`, `chain`
 - `parse_errors[]`, and `ms` (build time)
+
+### Record: `waterline record`
+
+- `commit`: the commit whose tests ran
+- `total` and `recorded`: how many tests were found, and how many are in the record
+- `failed[]`, `slow[]`, `ignored[]`, `unseen[]`: the others: they did not pass in the copy, took longer than `--limit`, are
+  marked `#[ignore]`, or ran no marked function. Each is `package directory|part of the cargo command|test`.
+- `functions`: how many functions were marked, and `unmarked[]`, the ids of those that did not build with a mark
+- `file`: where the record is, and `ms`
 
 ## Review: `waterline --review`
 

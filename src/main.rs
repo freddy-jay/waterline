@@ -292,6 +292,30 @@ enum Cmd {
         #[arg(long, conflicts_with = "rev")]
         clear: bool,
     },
+    /// Run every Rust test once, each alone, in a copy of the last commit, and keep which functions each one ran.
+    /// `--review` then lists the tests that ran the change, and reads the source only for what has changed since.
+    /// Kept outside the repo's files; the build is kept in the target directory, under `waterline`. Works with --json.
+    Record {
+        /// How many tests run at the same time (default: one per core).
+        #[arg(long, value_name = "N")]
+        jobs: Option<usize>,
+        /// Stop a test after this many seconds. It is then not in the record.
+        #[arg(long, value_name = "SECONDS", default_value_t = 120)]
+        limit: u64,
+        /// More arguments for `cargo test`: `waterline record -- --features export`.
+        #[arg(last = true, value_name = "CARGO_ARGS")]
+        cargo: Vec<String>,
+    },
+    /// Runs one test program for `record`: cargo starts it.
+    #[command(hide = true)]
+    RecordOne {
+        done: PathBuf,
+        jobs: usize,
+        limit: u64,
+        exe: PathBuf,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
     /// The quiet agent hook, for Claude Code and Codex: `install` adds it to .claude/settings.local.json and
     /// .codex/hooks.json, `uninstall` removes it. `start`, `edit`, `commit` and `stop` are what the hook runs (`warm`
     /// is started by them); they never block and print nothing unless there is something to say.
@@ -382,6 +406,10 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         if cli.json { built.json(cli.all) } else { built.text(cli.all) }
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(Cmd::RecordOne { done, jobs, limit, exe, .. }) = &cli.cmd {
+        rust::record_one(done, *jobs, *limit, exe)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut root = repo_root(&cli)?;
     let hook = match cli.cmd {
         Some(Cmd::Hook { action: a @ (HookAction::Install | HookAction::Uninstall), global, .. }) => {
@@ -414,6 +442,11 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             base::run(&root, cli.config.as_deref(), rev.as_deref(), clear)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some(Cmd::Record { jobs, limit, cargo }) => {
+            rust::record(&root, &rust::Recording { jobs, limit, cargo: &cargo, json: cli.json })?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Cmd::RecordOne { .. }) => return Ok(ExitCode::SUCCESS),
         Some(Cmd::Init { no_hook }) => {
             init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;
             return Ok(ExitCode::SUCCESS);
