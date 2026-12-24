@@ -232,8 +232,8 @@ fn asks(rep: &Report, starts: &[u32], actions: &Actions) -> Vec<Ask> {
     out
 }
 
-/// `touched`: the changed lines, when the change comes from a diff. `all`: look at every test, not the nearest.
-pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&Touched>, guards: crate::guards::Guards, all: bool) -> Plan {
+/// `touched` and `diff`: the changed lines, and the commit and the text of the diff, when the change comes from one. `all`: look at every test, not the nearest.
+pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&Touched>, diff: Option<(&str, &str)>, guards: crate::guards::Guards, all: bool) -> Plan {
     let g = &rep.built.graph;
     let users = test_reach::users(rep);
     let starts: Vec<u32> = starts.iter().copied().filter(|&n| !is_support(rep, n, &users)).collect();
@@ -294,7 +294,7 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let end_to_end = crate::end_to_end::find(rep, &starts, &screens.iter().map(|s| s.0).collect::<Vec<_>>(), &playwright);
     let packages = packages::find(rep, &items, &said);
     let device = device::find(rep, &items, &said);
-    let old_copies = old_copies::find(rep, &items, &types, touched);
+    let old_copies = old_copies::find(rep, &items, &types, touched, diff);
     let mut source = risk::Source::new(rep);
     let risk = risk::find(rep, &mut source, &items, &users, touched);
     let saves = steps::find(rep, &mut source, &items, touched);

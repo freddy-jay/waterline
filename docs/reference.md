@@ -993,6 +993,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
   ```
 
   A change inside its actions alone says nothing here. So a new shape that only an action writes is not seen.
+  A store that the change adds, or starts to keep on the device, has no old copies and is left out too.
 
   It does not say what to try. Large text, a small screen and a refused permission are good places to start.
 

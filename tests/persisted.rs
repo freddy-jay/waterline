@@ -160,3 +160,54 @@ fn only_a_change_to_what_is_saved_counts() {
     }
     assert_eq!(run_in(&app.0, &["--test-plan", "store/moves.ts:useMoves.add"]).0["old_copies"], json!([]));
 }
+
+#[test]
+fn a_store_that_no_version_kept_has_no_old_copies() {
+    let store = |name: &str, key: &str| format!("export const {name} = create()(\n  persist(() => ({{ moves: [] }}), {{\n    name: {key},\n  }}),\n);\n");
+    const HEAD: &str = "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nimport { KEYS } from './keys';\n";
+    const PLAIN: &str = "import { create } from 'zustand';\nexport const usePlain = create(() => ({ moves: [] }));\n";
+    let old = format!("{HEAD}{}", store("useOld", "KEYS.old"));
+    let keys = |more: &str| format!("export const KEYS = {{\n  old: 'old-moves',\n{more}}};\n");
+    let first: [(&str, String); 3] = [("store/old.ts", old.clone()), ("store/keys.ts", keys("")), ("store/plain.ts", PLAIN.to_string())];
+    // What the change writes (no text: it deletes the file), and the stores that have old copies.
+    let cases: [(&str, Vec<(&str, String)>, &[&str]); 7] = [
+        ("a new file", vec![("store/new.ts", format!("{HEAD}{}", store("useNew", "'new-moves'")))], &[]),
+        ("a new store with a new constant", vec![("store/old.ts", format!("{old}{}", store("useNew", "KEYS.fresh"))), ("store/keys.ts", keys("  fresh: 'new-moves',\n"))], &[]),
+        ("starts to be kept", vec![("store/plain.ts", format!("{HEAD}{}", store("usePlain", "'plain-moves'")))], &[]),
+        ("edited", vec![("store/old.ts", old.replace("moves: []", "moves: [], sent: 0"))], &["store/old.ts:useOld"]),
+        ("moved and edited", vec![("store/old.ts", String::new()), ("store/new.ts", old.replace("moves: []", "sent: 0"))], &["store/new.ts:useOld"]),
+        ("renamed", vec![("store/old.ts", old.replace("useOld", "useNew").replace("moves: []", "sent: 0"))], &["store/old.ts:useNew"]),
+        ("a new store with a name used before", vec![("store/new.ts", format!("{HEAD}{}", store("useNew", "KEYS.old")))], &["store/new.ts:useNew"]),
+    ];
+    let mut wrong = Vec::new();
+    for (i, (what, edits, want)) in cases.iter().enumerate() {
+        for staged in [false, true] {
+            let app = App::new(&format!("new{i}{staged}"), "create(creator)");
+            let git = |args: &[&str]| {
+                let set = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+                assert!(Command::new("git").args(set).args(args).current_dir(&app.0).output().unwrap().status.success(), "{args:?}");
+            };
+            let write = |f: &str, text: &str| {
+                let p = app.0.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                if text.is_empty() { std::fs::remove_file(p).unwrap() } else { std::fs::write(p, text).unwrap() }
+            };
+            write("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*"}}"#);
+            write("app/index.tsx", "export default function Home() { return <Text>hi</Text>; }\n");
+            first.iter().for_each(|(f, t)| write(f, t));
+            git(&["init", "-q", "-b", "main"]);
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "one"]);
+            edits.iter().for_each(|(f, t)| write(f, t));
+            if staged {
+                git(&["add", "-A"]);
+            }
+            let v = run_in(&app.0, &["--test-plan", "--diff", "main"]).0;
+            let got: Vec<&str> = v["old_copies"].as_array().unwrap_or_else(|| panic!("{what}: {v}")).iter().map(|c| c["id"].as_str().unwrap()).collect();
+            if got != *want {
+                wrong.push(format!("{what}, staged {staged}: got {got:?}, want {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
