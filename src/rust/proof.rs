@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use rustc_hash::FxHashSet;
+
+use super::ask::{self, Asked, Start, Within};
 use super::body::{Given, Sure};
 use super::builds::Usual;
-use super::entries;
 use super::graph::{Graph, Reach};
 use super::read::What;
 use super::workspace::Kind;
@@ -43,8 +45,6 @@ pub struct Proof {
 const NAMES: usize = 8;
 /// Commands for tests that start the program. With more, one command for all integration tests of the package.
 const TARGETS: usize = 6;
-/// Changed functions looked up one by one for a program test.
-const EACH: usize = 60;
 
 /// Where a test is: the package, the part of the cargo command that picks its target, and the features it needs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,16 +54,12 @@ struct Place {
     features: Vec<String>,
 }
 
-/// One start of a program: the words written where the test starts it, and all those in the code on the way there.
-struct Start<'g> {
-    given: Vec<&'g str>,
-    all: HashSet<&'g str>,
-}
-
-/// The tests that start a program, each with its starts.
-struct Starts<'g> {
-    g: &'g Graph,
-    by: HashMap<&'g str, Vec<(u32, Vec<Start<'g>>)>>,
+/// The tests that start a program, each with the declarations its words can lead to.
+struct Starts {
+    /// By declaration: the starts that can run it, a bit each.
+    by: Vec<Vec<u64>>,
+    /// By start: the test.
+    test: Vec<u32>,
 }
 
 pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual) -> Proof {
@@ -77,7 +73,7 @@ pub fn find(g: &Graph, changed: &[u32], r: &Reach, usual: &Usual) -> Proof {
     for &n in all.iter().filter(|&&n| r.steps.contains_key(&n) && knows(n)) {
         tests.insert(n, test(n, false, r.sure[&n]));
     }
-    for n in starts.of(changed, r) {
+    for n in starts.of(changed) {
         tests.entry(n).or_insert_with(|| test(n, true, Sure::Inferred));
     }
     let untested = untested(g, changed, &tests, &starts);
@@ -142,9 +138,16 @@ fn closest(g: &Graph, changed: &[u32], usual: &Usual, by: &BTreeMap<Place, Vec<T
             e.1.extend(v);
         }
     }
-    let ((package, features), (targets, tests)) = picked.into_iter().max_by_key(|(_, (_, v))| v.len())?;
+    let ((package, features), (mut targets, mut tests)) = picked.into_iter().max_by_key(|(_, (_, v))| v.len())?;
     if targets.len() > TARGETS {
-        return None;
+        // The files named after the change, then those with the most tests that are.
+        let of = |t: &Test| place(g, t.node, usual).map(|p| p.target);
+        let mut size: HashMap<String, usize> = HashMap::new();
+        tests.iter().filter_map(of).for_each(|t| *size.entry(t).or_default() += 1);
+        targets.sort_by_key(|t| (words(t).is_disjoint(&about), std::cmp::Reverse(size.get(*t).copied().unwrap_or(0))));
+        targets.truncate(TARGETS);
+        targets.sort_unstable();
+        tests.retain(|t| of(t).is_some_and(|p| targets.contains(&p.as_str())));
     }
     let p = Place { package, target: targets.concat(), features: features.clone() };
     Some(Run { command: command(g, usual, &p, &tests, usize::MAX), tests })
@@ -218,76 +221,189 @@ fn command(g: &Graph, usual: &Usual, p: &Place, tests: &[Test], size: usize) -> 
     format!("{c} -- {}", modules.iter().map(|m| format!("{m}::")).collect::<Vec<_>>().join(" "))
 }
 
-impl<'g> Starts<'g> {
-    fn read(g: &'g Graph, tests: &[u32]) -> Starts<'g> {
-        let mut by = HashMap::new();
+impl Starts {
+    fn read<'g>(g: &'g Graph, tests: &[u32]) -> Starts {
         let mut from: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
         for (n, p) in &g.programs {
             from.entry(p).or_default().push(*n);
         }
+        let mut out = Starts { by: Vec::new(), test: Vec::new() };
+        if from.is_empty() {
+            return out;
+        }
         let mut words: HashMap<u32, Vec<&str>> = HashMap::new();
-        for (n, w) in g.words.iter().filter(|_| !from.is_empty()) {
+        for (n, w) in &g.words {
             words.entry(*n).or_default().push(w);
         }
-        let mut calls: HashMap<u32, Vec<&Given>> = HashMap::new();
-        for c in g.given.iter().filter(|c| !from.is_empty() && !c.words.is_empty()) {
+        let mut calls: HashMap<u32, Vec<&'g Given>> = HashMap::new();
+        for c in &g.given {
             calls.entry(c.from).or_default().push(c);
         }
+        // Tests that read their cases from a file.
+        let reads: HashSet<u32> = g.io.iter().filter(|i| !i.save).map(|i| i.from).collect();
+        let (switches, subcommands) = (ask::switches(&g.names), ask::subcommands(&g.names));
+        let (mut starts, mut of) = (Vec::new(), Vec::new());
         for (program, nodes) in from {
+            let Some(main) = main_of(g, program) else { continue };
             let above = g.reach(&nodes).steps;
-            let said = |start: u32, own: bool| {
-                let (mut seen, mut todo, mut said) = (HashSet::from([start]), vec![start], HashSet::new());
+            let gives_value = |c: &Given| ask::holds_value(&c.list, &switches, &subcommands);
+            // What the helpers on the way write.
+            let on_the_way = |t: u32| {
+                let (mut seen, mut todo, mut said) = (HashSet::from([t]), vec![t], FxHashSet::default());
                 while let Some(n) = todo.pop() {
-                    if own || n != start {
+                    if n != t {
                         said.extend(words.get(&n).into_iter().flatten().copied());
                     }
                     todo.extend(g.uses_of(n).iter().map(|u| u.to).filter(|n| above.contains_key(n) && seen.insert(*n)));
                 }
                 said
             };
-            let found = tests.iter().filter(|t| above.contains_key(t)).map(|&t| {
-                // Each call of a helper that starts the program is a command of its own.
-                let of = calls.get(&t).into_iter().flatten().filter(|c| above.contains_key(&c.to));
-                let around = said(t, false);
-                let mut starts: Vec<Start> = of.map(|c| {
-                    let given: Vec<&str> = c.words.iter().map(String::as_str).collect();
-                    Start { all: around.iter().copied().chain(given.iter().copied()).collect(), given }
-                }).collect();
-                if starts.is_empty() {
-                    let all = said(t, true);
-                    starts.push(Start { given: all.iter().copied().collect(), all });
+            // A helper that makes one call on the way always gives the words of that call.
+            let always = |s: &mut Start<'g>, plain: bool, mut at: u32| {
+                let mut seen = HashSet::new();
+                while seen.insert(at) && !nodes.contains(&at) {
+                    // A file that several test crates load is read once for each.
+                    let mut on = calls.get(&at).into_iter().flatten().filter(|c| above.contains_key(&c.to));
+                    let Some(c) = on.next() else { break };
+                    if !on.all(|o| (o.to, &o.words, &o.list) == (c.to, &c.words, &c.list)) {
+                        break;
+                    }
+                    s.add(c.words.iter().map(String::as_str).filter(|w| w.starts_with('-')), true);
+                    // What the test gives it can be a flag, which is no value.
+                    s.value |= plain && gives_value(c);
+                    at = c.to;
                 }
-                (t, starts)
-            }).collect();
-            by.insert(program, found);
+            };
+            let first = starts.len();
+            for &t in tests.iter().filter(|t| above.contains_key(t)) {
+                // Each call of a helper that starts the program is a command of its own.
+                let mut helpers = Start::default();
+                helpers.add(on_the_way(t).into_iter(), false);
+                let around = helpers.all;
+                // Those the test writes elsewhere, in constants too, for words that are in a variable.
+                let own = || std::iter::once(t).chain(g.uses_of(t).iter().map(|u| u.to).filter(|&n| matches!(g.names.decl(n).what, Some(What::Const | What::Static)))).filter_map(|n| words.get(&n)).flatten().copied();
+                let before = starts.len();
+                for c in calls.get(&t).into_iter().flatten().filter(|c| above.contains_key(&c.to)) {
+                    let mut s = Start { all: around.clone(), more: (c.more || c.loose) && reads.contains(&t), value: gives_value(c), ..Start::default() };
+                    s.add(c.words.iter().map(String::as_str), true);
+                    always(&mut s, !c.loose && !c.words.iter().any(|w| w.starts_with('-')), c.to);
+                    s.add(c.list.iter().map(String::as_str), false);
+                    if c.more || c.loose {
+                        s.add(own(), false);
+                    }
+                    starts.push(s);
+                }
+                // It can also start the program itself, or hand a helper on: `runs.map(shop)`.
+                let handed = |n: u32| matches!(g.names.decl(n).what, Some(What::Fn | What::Macro)) && above.contains_key(&n) && !calls.get(&t).is_some_and(|v| v.iter().any(|c| c.to == n));
+                if starts.len() == before || nodes.contains(&t) || g.uses_of(t).iter().any(|u| handed(u.to)) {
+                    let mut s = Start { more: reads.contains(&t), all: around, ..Start::default() };
+                    s.add(own(), false);
+                    starts.push(s);
+                }
+                out.test.resize(starts.len(), t);
+            }
+            of.push((main, first..starts.len()));
         }
-        Starts { g, by }
+        out.by = run_by(g, &starts, &of);
+        out
     }
 
-    /// The tests that start a program with a command that runs the change.
-    fn of(&self, changed: &[u32], r: &Reach) -> BTreeSet<u32> {
+    /// The tests that start a program with words that can run one of these.
+    fn of(&self, changed: &[u32]) -> BTreeSet<u32> {
         let mut out = BTreeSet::new();
-        if self.by.is_empty() {
-            return out;
-        }
-        for c in entries::commands(self.g, changed, r) {
-            for (t, starts) in self.by.get(c.program.as_str()).into_iter().flatten() {
-                if starts.iter().any(|s| gives(s, &c.under)) {
-                    out.insert(*t);
-                }
+        for v in changed.iter().filter_map(|&n| self.by.get(n as usize)) {
+            for (i, bits) in v.iter().enumerate() {
+                out.extend((0..64).filter(|b| bits >> b & 1 == 1).map(|b| self.test[i * 64 + b]));
             }
         }
         out
     }
 }
 
-/// Whether these words hold a command: `report --dry-run`. A value alone (`<FILE>`) is one when no flag is given.
-fn gives(s: &Start, command: &str) -> bool {
-    let (values, words): (Vec<&str>, Vec<&str>) = command.split_whitespace().partition(|w| w.starts_with('<'));
-    if words.is_empty() && !values.is_empty() {
-        return !s.given.is_empty() && !s.given.iter().any(|w| w.starts_with("--"));
+fn main_of(g: &Graph, program: &str) -> Option<u32> {
+    g.names.crates.iter().find_map(|k| {
+        let t = &g.ws.packages[k.package].targets[k.target];
+        (matches!(t.kind, Kind::Bin | Kind::Example) && t.name == program).then(|| g.names.modules[k.root].decls.get("main")?.first().copied()).flatten()
+    })
+}
+
+/// The starts that can fulfil a condition: with a value typed, and without.
+type Fulfil = [Vec<u64>; 2];
+
+fn fulfil<'c>(g: &Graph, starts: &[Start], w: &Within, known: &'c mut HashMap<*const Within, Fulfil>) -> &'c Fulfil {
+    let key = std::ptr::from_ref(w);
+    if !known.contains_key(&key) {
+        let around = w.around.as_ref().map(|a| fulfil(g, starts, a, known).clone());
+        let mut v = [vec![0u64; starts.len().div_ceil(64)], vec![0u64; starts.len().div_ceil(64)]];
+        for (i, s) in starts.iter().enumerate() {
+            let (at, bit) = (i / 64, 1u64 << (i % 64));
+            let open = |k: usize| around.as_ref().is_none_or(|a| a[k][at] & bit != 0);
+            let open = [open(0), open(1)];
+            if open == [false; 2] {
+                continue;
+            }
+            for (k, can) in g.asks.can(&w.ask, s).into_iter().enumerate() {
+                if can && open[k] {
+                    v[k][at] |= bit;
+                }
+            }
+        }
+        known.insert(key, v);
     }
-    words.iter().all(|w| s.all.contains(w) || s.all.iter().any(|s| s.strip_prefix(w).is_some_and(|r| r.starts_with('='))))
+    &known[&key]
+}
+
+/// By declaration: the starts that can run it. Down from each `main`, past every condition that the words of a start
+/// can fulfil.
+fn run_by(g: &Graph, starts: &[Start], of: &[(u32, std::ops::Range<usize>)]) -> Vec<Vec<u64>> {
+    let size = starts.len().div_ceil(64);
+    let mut asked: HashMap<u32, Vec<&Asked>> = HashMap::new();
+    for a in &g.asked {
+        asked.entry(a.from).or_default().push(a);
+    }
+    // The uses of one part share one condition.
+    let mut can: HashMap<*const Within, Fulfil> = HashMap::new();
+    let mut by: Vec<Vec<u64>> = vec![Vec::new(); g.names.node_file.len()];
+    for (main, range) in of {
+        let mut all = vec![0u64; size];
+        range.clone().for_each(|i| all[i / 64] |= 1 << (i % 64));
+        let sees = g.package(*main).map(|p| &g.names.sees[p]);
+        let mut todo = std::collections::VecDeque::from([*main]);
+        let add = |to: u32, bits: &[u64], by: &mut Vec<Vec<u64>>| {
+            let had = &mut by[to as usize];
+            had.resize(size, 0);
+            let mut new = false;
+            for (h, b) in had.iter_mut().zip(bits) {
+                new |= b & !*h != 0;
+                *h |= b;
+            }
+            new
+        };
+        add(*main, &all, &mut by);
+        while let Some(n) = todo.pop_front() {
+            let here: Vec<u64> = by[n as usize].iter().zip(&all).map(|(a, b)| a & b).collect();
+            let parts = asked.get(&n);
+            // A use that no condition is noted for: through a trait, or in a function without any.
+            let plain = g.uses_of(n).iter().filter(|u| parts.is_none_or(|v| !v.iter().any(|a| a.to == u.to))).map(|u| (u.to, None));
+            for (to, when) in plain.chain(parts.into_iter().flatten().map(|a| (a.to, a.when.as_ref()))) {
+                if sees.is_some_and(|s| g.package(to).is_some_and(|p| !s.contains(&p))) {
+                    continue;
+                }
+                let new = match when {
+                    None => add(to, &here, &mut by),
+                    Some(w) => {
+                        let [with, without] = fulfil(g, starts, w, &mut can);
+                        let bits: Vec<u64> = here.iter().zip(with.iter().zip(without)).map(|(h, (a, b))| h & (a | b)).collect();
+                        add(to, &bits, &mut by)
+                    }
+                };
+                if new {
+                    todo.push_back(to);
+                }
+            }
+        }
+    }
+    by
 }
 
 fn untested(g: &Graph, changed: &[u32], tests: &BTreeMap<u32, Test>, starts: &Starts) -> Vec<u32> {
@@ -301,5 +417,5 @@ fn untested(g: &Graph, changed: &[u32], tests: &BTreeMap<u32, Test>, starts: &St
         let d = g.names.decl(n);
         d.what == Some(What::Fn) && (d.in_trait.is_none() || d.default) && !run.contains(&n) && !super::data::only_tests(g, n)
     }).collect();
-    left.into_iter().enumerate().filter(|&(i, n)| i >= EACH || starts.of(&[n], &g.reach(&[n])).is_empty()).map(|(_, n)| n).collect()
+    left.into_iter().filter(|&n| starts.of(&[n]).is_empty()).collect()
 }

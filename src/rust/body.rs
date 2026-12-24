@@ -1,16 +1,19 @@
 //! Walks what a declaration runs and notes what it uses, with the types of its values as far as the source tells them.
 
+mod asks;
 mod flow;
 mod gates;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, BinOp, Block, Expr, FnArg, Lit, Macro, Member, Pat, Path, Signature, Stmt, Token, UnOp};
 
+use super::ask::{Ask, Asked, Within, not};
 use super::cfg::Cfg;
 use super::names::{Found, Miss, Names, Params, Ty};
 use super::outside;
@@ -63,6 +66,9 @@ pub struct Out {
     pub io: Vec<Io>,
     pub given: Vec<Given>,
     pub arms: Vec<Arm>,
+    /// The uses of functions in which some depend on what is typed, and what functions that give a `bool` ask.
+    pub asked: Vec<Asked>,
+    pub gives: Vec<(u32, Ask)>,
     /// What the last line of a function gives back, when it is a text the source tells something of.
     pub texts: Vec<(u32, Text)>,
     /// Texts of one word, and the programs of the repo that code starts, for `proof`.
@@ -96,12 +102,19 @@ pub struct Walker<'n> {
     touched: Vec<(u32, Rc<Vec<String>>)>,
     /// It reads the words of the command line itself, so a text compared with one is a command.
     words: bool,
+    /// What must be asked for on the command line for this part to run, and every use with it.
+    under_ask: Option<Arc<Within>>,
+    when_asked: Vec<(u32, Option<Arc<Within>>)>,
+    /// The text a condition is about, and the fields of the command line that code here sets itself.
+    it: Option<String>,
+    set_here: HashSet<String>,
+    gives_bool: bool,
 }
 
 /// Walks one declaration in one module.
 pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
     let d = n.decl(nd);
-    let mut w = Walker { n, out, nd, m, params: n.scope(nd, m), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false };
+    let mut w = Walker { params: n.scope(nd, m), ..Walker::new(n, out, nd, m) };
     for (p, at) in &d.mentions {
         w.path(p, *at);
     }
@@ -133,6 +146,13 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
         None => {}
     }
     w.arms();
+    w.asks();
+}
+
+impl<'n> Walker<'n> {
+    fn new(n: &'n Names, out: &'n mut Out, nd: u32, m: usize) -> Walker<'n> {
+        Walker { n, out, nd, m, params: Params::new(), locals: vec![HashMap::new()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::new(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::new(), gives_bool: false }
+    }
 }
 
 impl Walker<'_> {
@@ -140,6 +160,7 @@ impl Walker<'_> {
         if to != self.nd {
             self.seen.push(to);
             self.touched.push((to, self.under_gate.clone()));
+            self.when_asked.push((to, self.under_ask.clone()));
             self.out.uses.push(Use { from: self.nd, to, line, sure, cfg: self.cfg.clone() });
         }
     }
@@ -284,6 +305,18 @@ impl Walker<'_> {
                 }
             }
         }
+        // `fn is_rust(target: &str) -> bool` asks about its only text.
+        if !self.nested && matches!(&sig.output, syn::ReturnType::Type(_, t) if matches!(&**t, syn::Type::Path(p) if p.path.is_ident("bool"))) {
+            let mut texts = sig.inputs.iter().filter_map(|a| match a {
+                FnArg::Typed(p) => match &*p.pat {
+                    Pat::Ident(i) if matches!(self.local(&ident(&i.ident)), Some(Ty::Outside(t, _)) if t == "str" || t == "String") => Some(ident(&i.ident)),
+                    _ => None,
+                },
+                _ => None,
+            });
+            self.it = texts.next().filter(|_| texts.next().is_none());
+            self.gives_bool = true;
+        }
         if let Some(b) = block {
             self.block(b);
         }
@@ -305,6 +338,7 @@ impl Walker<'_> {
                 }
             }
             let mut last = Ty::Tuple(Vec::new());
+            let had = w.under_ask.clone();
             for (i, s) in b.stmts.iter().enumerate() {
                 let start = w.seen.len();
                 last = match s {
@@ -314,7 +348,9 @@ impl Walker<'_> {
                             let t = match &l.init {
                                 Some(i) => {
                                     let t = w.expr(&i.expr);
-                                    v = Val { made: w.kept(start), text: Some(w.text(&i.expr)), flag: w.flags(&i.expr) };
+                                    v = Val { made: w.kept(start), text: Some(w.text(&i.expr)), flag: w.flags(&i.expr), ask: None };
+                                    let a = w.question(&i.expr);
+                                    v.ask = (!a.is_open()).then(|| Rc::new(a));
                                     if let Some((_, e)) = &i.diverge {
                                         w.expr(e);
                                     }
@@ -331,6 +367,16 @@ impl Walker<'_> {
                         // The body of the function itself, not a block inside it.
                         if semi.is_none() && i + 1 == b.stmts.len() && w.locals.len() == 2 && !w.nested {
                             w.tail(e);
+                            if w.gives_bool {
+                                w.gives_ask(e);
+                            }
+                        }
+                        // `if cli.review { ..; return }`: the rest runs without it.
+                        if let Expr::If(f) = e
+                            && f.else_branch.is_none()
+                            && asks::leaves(&f.then_branch)
+                        {
+                            w.ask(not(w.question(&f.cond)));
                         }
                         if semi.is_some() { Ty::Tuple(Vec::new()) } else { t }
                     }
@@ -344,6 +390,7 @@ impl Walker<'_> {
                     w.seen.truncate(start);
                 }
             }
+            w.under_ask = had;
             last
         })
     }
@@ -678,6 +725,11 @@ impl Walker<'_> {
                 }
             }
         }
+        if matches!(name.as_str(), "push" | "extend" | "insert" | "retain" | "clear" | "take" | "append" | "truncate" | "remove" | "get_or_insert" | "get_or_insert_with")
+            && let Expr::Field(f) = &*c.receiver
+        {
+            self.set_here.insert(member(&f.member));
+        }
         let known = self.n.method(&on, &name);
         let takes = if known.is_ok() { Vec::new() } else { outside::closure_takes(&on, &name) };
         let (mut made, mut arg) = (None, None);
@@ -902,23 +954,24 @@ impl Walker<'_> {
                 let start = w.seen.len();
                 // Before the condition binds its names.
                 let (yes, no) = (w.flags(&i.cond), w.otherwise(&i.cond));
+                let ask = w.question(&i.cond);
                 w.expr(&i.cond);
                 let on = w.made(start);
-                let t = w.when(&on, |w| w.gate(yes, |w| w.block(&i.then_branch)));
-                let other = i.else_branch.as_ref().map(|(_, e)| w.when(&on, |w| w.gate(no, |w| w.expr(e))));
+                let t = w.when(&on, |w| w.gate(yes, |w| w.asked(ask.clone(), |w| w.block(&i.then_branch))));
+                let other = i.else_branch.as_ref().map(|(_, e)| w.when(&on, |w| w.gate(no, |w| w.asked(not(ask), |w| w.expr(e)))));
                 if known(&t) { t } else { other.unwrap_or_default() }
             }),
             Expr::Let(l) => {
                 let start = self.seen.len();
                 let t = self.expr(&l.expr);
-                let v = Val { made: self.kept(start), text: Some(self.text(&l.expr)), flag: self.flags(&l.expr) };
+                let v = Val { made: self.kept(start), text: Some(self.text(&l.expr)), flag: self.flags(&l.expr), ask: None };
                 self.give(&l.pat, t, v);
                 Ty::Other
             }
             Expr::Match(m) => {
                 let start = self.seen.len();
                 let on = self.expr(&m.expr);
-                let v = Val { made: self.kept(start), text: Some(self.text(&m.expr)), flag: self.flags(&m.expr) };
+                let v = Val { made: self.kept(start), text: Some(self.text(&m.expr)), flag: self.flags(&m.expr), ask: None };
                 let made = self.made(start);
                 let mut out = Ty::Unknown;
                 for a in &m.arms {
@@ -929,7 +982,8 @@ impl Walker<'_> {
                     let t = self.under(&a.attrs, |w| {
                         w.scoped(|w| {
                             w.give(&a.pat, on.clone(), v.clone());
-                            w.when(&made, |w| w.gate(command, |w| w.expr(&a.body)))
+                            let ask = asks::words_of(command.clone()).unwrap_or(Ask::Open);
+                            w.when(&made, |w| w.gate(command, |w| w.asked(ask, |w| w.expr(&a.body))))
                         })
                     });
                     if !known(&out) {
@@ -986,7 +1040,12 @@ impl Walker<'_> {
             }
             Expr::Binary(b) => {
                 let on = self.expr(&b.left);
-                self.expr(&b.right);
+                match b.op {
+                    // The right side runs only after this answer of the left.
+                    BinOp::And(_) => self.asked(self.question(&b.left), |w| w.expr(&b.right)),
+                    BinOp::Or(_) => self.asked(not(self.question(&b.left)), |w| w.expr(&b.right)),
+                    _ => self.expr(&b.right),
+                };
                 let at = line(b.span());
                 let name = match b.op {
                     BinOp::Add(_) => "add",
@@ -1038,7 +1097,7 @@ impl Walker<'_> {
                 self.under(&a.attrs, |w| {
                     let start = w.seen.len();
                     let t = w.expr(&a.right);
-                    let v = Val { made: w.kept(start), text: Some(w.text(&a.right)), flag: Vec::new() };
+                    let v = Val { made: w.kept(start), text: Some(w.text(&a.right)), flag: Vec::new(), ask: None };
                     let had = w.expr(&a.left);
                     w.assigned(&a.left, &v);
                     // `let x; x = Cart::new();`

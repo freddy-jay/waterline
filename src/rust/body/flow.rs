@@ -7,6 +7,7 @@ use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprMethodCall, Lit, Macro, Token, punctuated::Punctuated};
 
+use super::super::names::Ty;
 use super::super::names::Found;
 use super::super::read::{What, member};
 use super::super::types::{ident, line, names};
@@ -82,6 +83,11 @@ pub struct Given {
     pub when: Vec<u32>,
     /// The texts of one word written in it: `run(&["report", "--dry-run"])`.
     pub words: Vec<String>,
+    /// The words of the list in it, in order, up to one that is not written there.
+    pub list: Vec<String>,
+    /// A list in it has parts that are not written there, or a whole argument may be more words.
+    pub more: bool,
+    pub loose: bool,
 }
 
 /// What a local variable holds.
@@ -91,6 +97,8 @@ pub struct Val {
     pub text: Option<Text>,
     /// The flag it holds: `let json = cli.json;`.
     pub flag: Vec<String>,
+    /// For a `bool`: what it asks of the command line.
+    pub ask: Option<Rc<super::Ask>>,
 }
 
 /// Calls whose text argument is a query.
@@ -104,6 +112,9 @@ const SAME: [&str; 22] = [
 impl Walker<'_> {
     /// `x = value` and `x.field = value`: what `x` holds is made from the value too.
     pub(super) fn assigned(&mut self, to: &Expr, v: &Val) {
+        if let Expr::Field(f) = to {
+            self.set_here.insert(member(&f.member));
+        }
         let whole = matches!(to, Expr::Path(_)) && self.around.is_empty();
         let Some(name) = root(to) else { return };
         if let Some((_, l)) = self.locals.iter_mut().rev().find_map(|s| s.get_mut(&name)) {
@@ -114,7 +125,7 @@ impl Walker<'_> {
             let mut made: Vec<u32> = l.made.iter().chain(v.made.iter()).chain(&self.around).copied().collect();
             made.sort_unstable();
             made.dedup();
-            *l = Val { made: Rc::new(made), text: None, flag: Vec::new() };
+            *l = Val { made: Rc::new(made), text: None, flag: Vec::new(), ask: None };
         }
     }
 
@@ -138,7 +149,7 @@ impl Walker<'_> {
         if self.nested {
             return Val::default();
         }
-        Val { made: Rc::new(vec![PARAM | i as u32]), text: Some(Text(vec![Piece::Param(i, name.to_string())])), flag: Vec::new() }
+        Val { made: Rc::new(vec![PARAM | i as u32]), text: Some(Text(vec![Piece::Param(i, name.to_string())])), flag: Vec::new(), ask: None }
     }
 
     /// Runs `f` where what is saved depends on `on` too: what a condition was made from.
@@ -195,8 +206,23 @@ impl Walker<'_> {
         when.dedup();
         let mut words = Vec::new();
         parts.iter().for_each(|(_, e)| spelled(e, &mut words));
+        let (mut list, mut more, mut loose) = (Vec::new(), false, false);
+        for (_, e) in parts {
+            match elements(e) {
+                Some(v) => {
+                    for e in &v {
+                        match self.told(e) {
+                            Some(w) if !more => list.push(w),
+                            Some(_) => {}
+                            None => more = true,
+                        }
+                    }
+                }
+                None => loose |= self.told(e).is_none() && self.may_be_words(e),
+            }
+        }
         for to in fns {
-            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone(), words: words.clone() });
+            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone(), words: words.clone(), list: list.clone(), more, loose });
         }
         // What the function gives back is not the open file.
         let mut i = 0;
@@ -271,6 +297,22 @@ impl Walker<'_> {
         }
     }
 
+    /// A text that is known here, or that the caller gives. None: only known when it runs.
+    fn told(&self, e: &Expr) -> Option<String> {
+        let t = self.text(e);
+        let known = |p: &Piece| matches!(p, Piece::Lit(_) | Piece::Param(..));
+        (!t.0.is_empty() && t.0.iter().all(known)).then(|| t.show())
+    }
+
+    /// Whether an argument that is no text here can hold words for a program: not a path, a number or a closure.
+    fn may_be_words(&self, e: &Expr) -> bool {
+        match self.peek(e) {
+            Ty::Outside(n, _) => matches!(n.as_str(), "str" | "String" | "Vec" | "OsString" | "Cow"),
+            Ty::Unknown => !matches!(e, Expr::Closure(_) | Expr::Lit(_)),
+            _ => false,
+        }
+    }
+
     /// `Command::cargo_bin("shop")` of assert_cmd.
     pub(super) fn starts(&mut self, name: &str, args: &[&Expr]) {
         if matches!(name, "cargo_bin" | "cargo_bin_cmd" | "get_cargo_bin")
@@ -298,6 +340,12 @@ impl Walker<'_> {
         if let Some(p) = s.strip_prefix("CARGO_BIN_EXE_") {
             self.out.programs.push((self.nd, p.to_string()));
         } else if is_word(s) {
+            self.out.words.push((self.nd, s.to_string()));
+        } else if s.starts_with('-') && s.len() <= WORD {
+            // `"--json --all".split(' ')`.
+            self.out.words.extend(s.split_whitespace().map(|w| (self.nd, w.to_string())));
+        } else if s.len() <= WORD && !s.contains('\n') && s.split_whitespace().next().is_some_and(|w| w.contains(['/', '.'])) {
+            // `src/money.rs:<Money as Add>::add`.
             self.out.words.push((self.nd, s.to_string()));
         }
         // A constant is read where it is used.
@@ -522,8 +570,22 @@ impl Walker<'_> {
     }
 }
 
+/// The parts of a list as written: `&["report", month]`, `vec![..]`.
+fn elements(e: &Expr) -> Option<Vec<Expr>> {
+    match e {
+        Expr::Reference(r) => elements(&r.expr),
+        Expr::Paren(r) => elements(&r.expr),
+        Expr::Array(a) => Some(a.elems.iter().cloned().collect()),
+        Expr::Macro(m) if m.mac.path.is_ident("vec") => m.mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).ok().map(|v| v.into_iter().collect()),
+        _ => None,
+    }
+}
+
+/// The longest text that can be a word of a command line.
+const WORD: usize = 120;
+
 fn is_word(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 40 && !s.contains(char::is_whitespace)
+    !s.is_empty() && s.len() <= WORD && !s.contains(char::is_whitespace)
 }
 
 /// The words written in an argument: a text, or a list of them.
