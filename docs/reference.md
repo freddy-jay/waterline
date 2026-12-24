@@ -460,6 +460,9 @@ More about the screens named:
   call away. An error (`const { data, error } = await fetchOrders()`) is not followed into one, nor is a value that goes
   to a method of an object (`repo.keep(list)`). Nor is one that is only used while a function inside runs (`onEnd: () => log(list)`) or that
   only chooses (`keep(list.length ? 1 : 2)`).
+- Rows that are put in a list first are followed too: `pages[i] = await fetchOrders(i)`, then `keep(pages.flat())`. So are
+  `push`, `unshift`, `splice` and an object that is filled by id (`byId[row.id] = row`). A `Map`, a `Set` and a named field
+  (`page.rows = rows`) are not.
 - A key that at least half of the screens read, such as `busy` in a header, is only counted (`+1 more store`) when
   something else is written that fewer screens read.
 - Screens that may draw a store's value come before those that only decide something with it: `disabled={!orders.length}`,
@@ -1401,7 +1404,8 @@ Who shows what it puts in a store (inferred)
     shown on /orders
 ```
 
-The value is followed from the call to the key it is written to, through local names, `.then(...)`, an action of the store
+The value is followed from the call to the key it is written to, through local names, lists it is put in first
+(`pages[i] = rows`, `all.push(...rows)`), `.then(...)`, an action of the store
 (`setOrders(rows)`) and functions that give it back, three calls away at most. What is only written after the call
 (`await loadOrders(); setState({ ready: true })`) is left out. A function that is called with the value (`keep(rows)`) is
 read from the parameter that gets it, and is one more call away.
