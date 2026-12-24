@@ -2,6 +2,7 @@
 //! rest of waterline reads the source; this sees what runs. A small script is loaded into every Node process the command
 //! starts (`assets/watch`), so tests, a server and a one-off script are watched alike, and no file of the repo changes.
 
+mod compiler;
 mod database;
 mod redraws;
 mod requests;

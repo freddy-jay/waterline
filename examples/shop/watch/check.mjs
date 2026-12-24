@@ -11,4 +11,7 @@ assert.deepEqual(requests.loops.map((l) => [l.path, l.most, l.one_by_one, at(l.c
 assert.deepEqual(requests.again.map((a) => [a.path, a.times, a.together, a.code.some((c) => at(c) === 'watch/orders.tsx:loadShop')]), [['/api/shop', 1, 1, true]]);
 assert.deepEqual(redraws.nothing_changed.map((r) => [r.name, r.times, r.drew, r.why.equal, r.code.file]), [['Orders', 1, 31, true, 'watch/orders.tsx']]);
 assert.deepEqual(redraws.much_for_little.map((r) => [r.name, r.idle, r.along.name, r.along.new_props]), [['Orders', 30, 'OrderRow', []]]);
+// `Heading` is written as React Compiler does, the others are not.
+assert.deepEqual([redraws.compiler.state, redraws.compiler.compiled], ['compiled', 1]);
+assert.ok(redraws.much_for_little.every((r) => r.compiled === false));
 console.log('waterline watch saw the loop and the needless redraws in the page');
