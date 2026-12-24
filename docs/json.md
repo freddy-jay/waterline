@@ -74,8 +74,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     `id`, `line`, `sure`, `chain`
   - `endpoints[]`: `endpoint` (`GET /price/{cents}`) and the function that answers it, with the same keys
   - `public[]`: functions that other crates can name: `name` and the same keys
-  - `files[]` and `tables[]`: `file` or `table`, `sure`, `saved_by[]` and `read_by[]`, each `id` and `line`. In a file,
-    `{name}` is a part known only when it runs.
+  - `files[]` and `tables[]`: `file` or `table`, `sure`, `saved_by[]`, `read_by[]` and `read_by_tests[]` (the tests that
+    read it, looked up only when `read_by` is empty), each `id` and `line`. In a file, `{name}` is a part known only when
+    it runs.
 - `tests`: the tests that can run the change
   - `total`: every test in the repository
   - `recorded`: `null` without a record of [`waterline record`](#record-waterline-record), else its `commit` and

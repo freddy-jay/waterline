@@ -163,6 +163,6 @@ fn rust() {
     assert_eq!(keys(&r["commands"][0]), ["id", "line", "sure", "chain", "command"]);
     assert_eq!(keys(&r["endpoints"][0]), ["id", "line", "sure", "chain", "endpoint"]);
     assert_eq!(keys(&r["public"][0]), ["id", "line", "sure", "chain", "name"]);
-    assert_eq!(keys(&r["tables"][0]), ["table", "sure", "saved_by", "read_by"]);
+    assert_eq!(keys(&r["tables"][0]), ["table", "sure", "saved_by", "read_by", "read_by_tests"]);
     assert_eq!(keys(&r["tables"][0]["read_by"][0]), ["id", "line"]);
 }

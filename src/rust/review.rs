@@ -126,7 +126,7 @@ impl Review {
             v
         };
         let places = |v: &[(u32, u32)]| v.iter().map(|&(n, line)| json!({ "id": g.names.id(n), "line": line })).collect::<Vec<_>>();
-        let stored = |what: &str| self.saved.iter().filter(|s| s.what == what).map(|s| json!({ what: s.name, "sure": s.sure.word(), "saved_by": places(&s.by), "read_by": places(&s.read) })).collect::<Vec<_>>();
+        let stored = |what: &str| self.saved.iter().filter(|s| s.what == what).map(|s| json!({ what: s.name, "sure": s.sure.word(), "saved_by": places(&s.by), "read_by": places(&s.read), "read_by_tests": places(&s.tests) })).collect::<Vec<_>>();
         json!({
             "commands": self.commands.iter().map(|c| with(at(c.node, c.sure), "command", &c.name)).collect::<Vec<_>>(),
             "endpoints": self.endpoints.iter().map(|e| with(at(e.node, e.sure), "endpoint", &e.route)).collect::<Vec<_>>(),
@@ -225,6 +225,7 @@ impl Review {
             println!("  {:<17} {}{}  saved by {}", format!("saves {}", s.what), s.name, unsure(s.sure), place(&s.by));
             let read = match &s.read[..] {
                 [] if !s.is_named() => "who reads it is not known: its name is only clear when it runs".to_string(),
+                [] if !s.tests.is_empty() => format!("only tests read it: {}", place(&s.tests)),
                 [] => "no code found that reads it".to_string(),
                 v => format!("read by {}", place(v)),
             };
