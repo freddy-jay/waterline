@@ -22,11 +22,6 @@ impl Save {
         }
     }
 
-    /// `upsert orders by id`.
-    fn by_key(&self) -> String {
-        format!("{} by {}", self.text(), self.key.as_deref().unwrap_or("its key"))
-    }
-
     /// The same as a thing that stays: `the update of orders`.
     fn noun(&self) -> Option<String> {
         let to = self.write.target.as_deref().filter(|_| self.write.how == How::Database)?;
@@ -215,21 +210,10 @@ impl Saves {
     }
 }
 
-/// One line for the whole change: the declarations (by id) that save over the network without a key that comes from
-/// outside. Then the ones whose saves all have one.
-pub fn run_twice(rep: &Report, ids: &[String], safe: &[(String, &Saves)], few: usize) {
+/// One line for the whole change: the declarations (by id) that save over the network.
+pub fn run_twice(rep: &Report, ids: &[String], few: usize) {
     if !ids.is_empty() {
         println!("  Safe to run twice? {}", some(ids, few));
         println!("    {}", rep.d("a save over the network can succeed while its answer is lost, and is then tried again"));
     }
-    if !safe.is_empty() {
-        let safe: Vec<String> = safe.iter().map(|(id, s)| format!("{id} ({})", some(&s.keyed.iter().map(Save::by_key).collect::<Vec<_>>(), 2))).collect();
-        println!("  Safe to run twice: {}", some(&safe, few));
-        println!("    {}", rep.d("the key comes from outside, so a second run with the same input adds nothing"));
-    }
-}
-
-pub fn run_twice_json(rep: &Report, safe: &[(String, &Saves)]) -> Value {
-    let keys = |s: &Saves| s.keyed.iter().map(|k| json!({ "what": k.text(), "target": k.write.target, "key": k.key, "file": rep.file(k.file), "line": k.line })).collect::<Vec<_>>();
-    json!(safe.iter().map(|(id, s)| json!({ "id": id, "saves": keys(s) })).collect::<Vec<_>>())
 }

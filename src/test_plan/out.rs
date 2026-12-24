@@ -321,12 +321,7 @@ impl Plan {
         format!("{GUIDE}{}", if self.covered.is_some() { COVERED } else { NOT_KNOWN })
     }
 
-    /// The ones whose saves over the network all have a key that comes from outside.
-    fn safe_twice(&self, rep: &Report) -> Vec<(String, &super::steps::Saves)> {
-        self.items.iter().filter(|i| !i.saves.network && !i.saves.keyed.is_empty()).map(|i| (i.id(rep), &i.saves)).collect()
-    }
-
-    /// The declarations that save over the network, except those.
+    /// The declarations that save over the network.
     fn run_twice(&self, rep: &Report) -> Vec<String> {
         self.items.iter().filter(|i| i.saves.network).map(|i| i.id(rep)).collect()
     }
@@ -375,7 +370,7 @@ impl Plan {
         self.guards.text(rep, all);
         println!("\n{}", rep.b("Before you rely on the tests"));
         self.risk.text(rep, &self.items, few);
-        super::steps::run_twice(rep, &self.run_twice(rep), &self.safe_twice(rep), few);
+        super::steps::run_twice(rep, &self.run_twice(rep), few);
         super::packages::text(rep, &self.packages, &self.items, few);
         super::device::text(rep, &self.device, few);
         super::old_copies::text(rep, &self.old_copies, few);
@@ -407,7 +402,6 @@ impl Plan {
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "risk": self.risk.json(rep, &self.items),
             "run_twice": self.run_twice(rep),
-            "run_twice_safe": super::steps::run_twice_json(rep, &self.safe_twice(rep)),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
             "old_copies": super::old_copies::json(rep, &self.old_copies),
