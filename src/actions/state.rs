@@ -8,6 +8,7 @@ use oxc_ast::ast::*;
 use oxc_semantic::{NodeId, SymbolId};
 use oxc_span::GetSpan;
 
+use super::drawn::{may_draw, name_may_draw};
 use super::read::{File, Func, Member, func_of, identifier, key_of, with_file};
 use crate::parse::js_text;
 
@@ -19,6 +20,8 @@ pub const CALLED: &str = "()";
 pub struct StateKeys {
     pub named: BTreeSet<String>,
     pub any: bool,
+    /// Those of `named` whose value may be drawn (see `drawn`). Only for keys that are read.
+    pub drawn: BTreeSet<String>,
 }
 
 impl StateKeys {
@@ -29,6 +32,7 @@ impl StateKeys {
     pub fn add(&mut self, o: &StateKeys) {
         self.any |= o.any;
         self.named.extend(o.named.iter().cloned());
+        self.drawn.extend(o.drawn.iter().cloned());
     }
 
     fn key(&mut self, k: Option<String>) {
@@ -38,6 +42,12 @@ impl StateKeys {
             }
             None => self.any = true,
         }
+    }
+
+    /// A key that is read. `drawn`: its value may be drawn.
+    fn read(&mut self, k: Option<String>, drawn: bool) {
+        self.drawn.extend(k.clone().filter(|_| drawn));
+        self.key(k);
     }
 }
 
@@ -216,7 +226,7 @@ fn pattern(f: &File, p: &BindingPattern, keys: &mut StateKeys) {
         }
         BindingPattern::ObjectPattern(o) => {
             for bp in &o.properties {
-                keys.key(key_of(&bp.key));
+                keys.read(key_of(&bp.key), name_may_draw(f, &bp.value));
             }
             keys.any |= o.rest.is_some();
         }
@@ -235,7 +245,8 @@ fn value(f: &File, n: NodeId, keys: &mut StateKeys) {
             AstKind::StaticMemberExpression(m) => {
                 // `s.open()` gives what the function reads.
                 let called = matches!(f.nodes.parent_kind(p), AstKind::CallExpression(c) if c.callee.span() == m.span);
-                return keys.key(Some(format!("{}{}", m.property.name, if called { CALLED } else { "" })));
+                let key = format!("{}{}", m.property.name, if called { CALLED } else { "" });
+                return keys.read(Some(key), may_draw(f, p));
             }
             AstKind::VariableDeclarator(d) => return pattern(f, &d.id, keys),
             AstKind::ExpressionStatement(_) => return,

@@ -15,6 +15,7 @@
 //! A changed component gets no answer, since the edit is often to what it draws.
 
 mod fills;
+pub mod main_screens;
 pub mod tables;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -76,10 +77,31 @@ pub struct Shown {
     screens: Vec<(u32, u32)>,
     /// How many calls away the nearest write is: 0 in the changed function itself.
     calls: u32,
+    /// The config names its first screen as where people look at it. It is always told, and first.
+    main: bool,
     /// Some change has no nearer write that a screen shows.
     nearest: bool,
     /// A picked screen shows these keys too. It may only use them for a detail, so the others are named as well.
     on_pick: bool,
+}
+
+/// A screen that reads a key.
+#[derive(Clone)]
+struct Reads {
+    hit: Hit,
+    /// It only decides something with it, such as whether a button is disabled.
+    checks: bool,
+}
+
+/// How well a screen shows what is written; the least is the best.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    /// Not one that the config names for the store.
+    other: bool,
+    checks: bool,
+    /// How many of the keys it reads.
+    keys: std::cmp::Reverse<usize>,
+    chain: usize,
 }
 
 /// Written keys, and how many calls away the nearest write is.
@@ -149,7 +171,7 @@ pub struct Results<'r> {
     tables: HashMap<String, u32>,
     saves: HashMap<u32, bool>,
     /// Place and key (None: any), with the hits of what reads it.
-    hits: HashMap<(Place, Option<String>), Rc<Vec<Hit>>>,
+    hits: HashMap<(Place, Option<String>), Rc<Vec<Reads>>>,
 }
 
 impl<'r> Results<'r> {
@@ -189,10 +211,12 @@ impl<'r> Results<'r> {
     /// What a value the store derives is made from: `open()` gives `orders` for `open: () => get().orders.filter(...)`.
     fn derived(&mut self, store: u32, keys: &mut StateKeys) {
         let parts: Vec<u32> = std::iter::once(store).chain(self.fd.parts(store)).collect();
-        let mut todo: Vec<String> = keys.named.iter().filter_map(|k| k.strip_suffix(CALLED)).map(String::from).collect();
+        // Each with whether its value may be drawn: what it is made from is then drawn too.
+        let called = |k: &StateKeys, drawn: bool| -> Vec<(String, bool)> { k.named.iter().filter_map(|n| Some((n.strip_suffix(CALLED)?.to_string(), drawn && k.drawn.contains(n)))).collect() };
+        let mut todo = called(keys, true);
         let mut seen = HashSet::new();
-        while let Some(name) = todo.pop() {
-            if !seen.insert(name.clone()) {
+        while let Some((name, drawn)) = todo.pop() {
+            if !seen.insert((name.clone(), drawn)) {
                 continue;
             }
             for &p in &parts {
@@ -200,8 +224,9 @@ impl<'r> Results<'r> {
                 let Some(m) = def.actions().find(|m| m.path == [name.clone()]) else { continue };
                 let (file, of) = (self.fd.file(p), self.fd.name(p));
                 let Some(text) = self.fd.text(file) else { continue };
-                let read = state::action_reads(file, &text, of, m);
-                todo.extend(read.named.iter().filter_map(|k| k.strip_suffix(CALLED)).map(String::from));
+                let mut read = state::action_reads(file, &text, of, m);
+                read.drawn = if drawn { read.named.clone() } else { BTreeSet::new() };
+                todo.extend(called(&read, drawn));
                 keys.add(&read);
             }
         }
@@ -284,7 +309,7 @@ impl<'r> Results<'r> {
         writes.sort_by_key(|w| self.rep.decl_id(w.node));
         let state = |(node, k): &(u32, StateKeys), live| {
             let named: BTreeSet<String> = k.named.iter().filter(|k| !u.actions.contains(k.strip_suffix(CALLED).unwrap_or(k))).cloned().collect();
-            StoreRead { node: *node, keys: StateKeys { named, any: k.any }, live }
+            StoreRead { node: *node, keys: StateKeys { named, any: k.any, ..Default::default() }, live }
         };
         let reads = u.reads.iter().map(|r| state(r, true)).chain(u.asks.iter().map(|r| state(r, false))).filter(|r| !r.keys.is_empty()).collect();
         StoreUses { writes, reads }
@@ -477,15 +502,19 @@ impl<'r> Results<'r> {
     }
 
     /// The screens that draw what reads a key of a place.
-    fn readers(&mut self, place: Place, key: Option<&String>) -> Rc<Vec<Hit>> {
+    fn readers(&mut self, place: Place, key: Option<&String>) -> Rc<Vec<Reads>> {
         let at = (place, key.cloned());
         if let Some(h) = self.hits.get(&at) {
             return h.clone();
         }
+        // Of a store: the readers that may draw the value.
+        let mut draw: HashSet<u32> = HashSet::new();
         let nodes: Vec<u32> = match (place, key) {
             (Place::Store(store), _) => {
                 let uses = self.uses(store);
-                uses.reads.iter().filter(|(_, k)| k.any || key.is_none_or(|key| k.named.contains(key))).map(|r| r.0).collect()
+                let read: Vec<_> = uses.reads.iter().filter(|(_, k)| k.any || key.is_none_or(|key| k.named.contains(key))).collect();
+                draw.extend(read.iter().filter(|(_, k)| k.any || key.map_or(!k.drawn.is_empty(), |key| k.drawn.contains(key))).map(|r| r.0));
+                read.into_iter().map(|r| r.0).collect()
             }
             (Place::Cache(lib), _) => {
                 let writes = key.map_or(vec![Write { node: 0, at: 0, line: 0, lib, what: What::All }], |k| self.refreshed[&(lib, k.clone())].clone());
@@ -499,21 +528,35 @@ impl<'r> Results<'r> {
             }
             (Place::Tables, None) => Vec::new(),
         };
-        let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(&nodes).draws };
-        let hits = Rc::new(hits.into_iter().filter(|h| h.timing != Timing::Later).collect::<Vec<_>>());
-        self.hits.insert(at, hits.clone());
-        hits
+        let reach = |nodes: &[u32], checks: bool| {
+            let hits = if nodes.is_empty() { Vec::new() } else { self.rep.engine.impact(nodes).draws };
+            hits.into_iter().filter(|h| h.timing != Timing::Later).map(move |hit| Reads { hit, checks })
+        };
+        let (drawing, checking): (Vec<u32>, Vec<u32>) = nodes.into_iter().partition(|n| !matches!(place, Place::Store(_)) || draw.contains(n));
+        let out: Rc<Vec<Reads>> = Rc::new(reach(&drawing, false).chain(reach(&checking, true)).collect());
+        self.hits.insert(at, out.clone());
+        out
     }
 
-    /// The screens of one platform that draw what reads a key, and whether that is at least half of the app.
-    fn shown(&mut self, place: Place, key: Option<&String>, plat: &str) -> (Vec<Hit>, bool) {
-        let hits: Vec<Hit> = self.readers(place, key).iter().filter(|h| label_has(h.platform.as_deref(), plat)).cloned().collect();
-        let many = self.rep.is_many(hits.iter().map(|h| h.screen).collect::<HashSet<_>>().len());
-        (hits, many)
+    /// The screens of one platform that draw what reads a key, each once, and whether that is at least half of the app.
+    /// What the config gives a main screen for says enough, however many read it.
+    fn shown(&mut self, place: Place, key: Option<&String>, plat: &str) -> (Vec<Reads>, bool) {
+        let mut seen = HashSet::new();
+        // One that draws the value comes before one that checks it.
+        let reads: Vec<Reads> = self.readers(place, key).iter().filter(|r| label_has(r.hit.platform.as_deref(), plat) && seen.insert(r.hit.screen)).cloned().collect();
+        let main = self.main(place);
+        let many = self.rep.is_many(reads.len()) && !reads.iter().any(|r| main_screens::has(self.rep, main, r.hit.screen));
+        (reads, many)
+    }
+
+    /// The main screens of a store, from the config.
+    fn main(&self, place: Place) -> &'r [String] {
+        if let Place::Store(s) = place { main_screens::of(self.rep, s) } else { &[] }
     }
 
     /// What `writers` write that some screen shows which is none of the `picked` ones.
     pub fn missed(&mut self, writers: &[Writer], picked: &BTreeSet<u32>, plat: &str) -> Found {
+        let rep = self.rep;
         let mut by_place: BTreeMap<Place, (StateKeys, Vec<By>)> = BTreeMap::new();
         let mut writes = false;
         // Something is written that points at some screens, not at half of the app.
@@ -547,9 +590,10 @@ impl<'r> Results<'r> {
         }
         let (mut out, mut on_pick, mut everywhere) = (Vec::new(), false, false);
         for (place, (all, by)) in by_place {
-            // By what a picked screen shows, and what half of the app does: the keys, and each screen to how many keys it
-            // shows, the length of its chain, the reader.
-            let mut groups: BTreeMap<(bool, bool), (StateKeys, BTreeMap<u32, (usize, usize, u32)>)> = BTreeMap::new();
+            // By what a picked screen shows, and what half of the app does: the keys, and each screen with how well it
+            // shows them and its reader.
+            let mut groups: BTreeMap<(bool, bool), (StateKeys, BTreeMap<u32, (Rank, u32)>)> = BTreeMap::new();
+            let main = self.main(place);
             for key in each(&all) {
                 let (hits, many) = self.shown(place, key, plat);
                 if hits.is_empty() {
@@ -560,21 +604,27 @@ impl<'r> Results<'r> {
                     everywhere = true;
                     continue;
                 }
-                let picks = hits.iter().any(|h| picked.contains(&h.screen));
+                let is_main = |r: &Reads| main_screens::has(rep, main, r.hit.screen);
+                let picks = hits.iter().any(|r| picked.contains(&r.hit.screen));
                 // A mark in a header is not the result when there is another one.
                 let aside = many && narrow;
-                on_pick |= picks && !aside;
+                // With a main screen, only that one shows the result.
+                let named = hits.iter().any(is_main);
+                on_pick |= picks && !aside && hits.iter().any(|r| picked.contains(&r.hit.screen) && (!named || is_main(r)));
                 let (keys, screens) = groups.entry((picks, aside)).or_default();
                 match key {
                     Some(k) => drop(keys.named.insert(k.clone())),
                     None => keys.any = true,
                 }
-                for h in hits.iter().filter(|h| !picked.contains(&h.screen)) {
-                    let Some(&reader) = h.chain.last() else { continue };
-                    let e = screens.entry(h.screen).or_insert((0, h.chain.len(), reader));
-                    e.0 += 1;
-                    if h.chain.len() < e.1 {
-                        (e.1, e.2) = (h.chain.len(), reader);
+                for r in hits.iter().filter(|r| !picked.contains(&r.hit.screen)) {
+                    let Some(&reader) = r.hit.chain.last() else { continue };
+                    let len = r.hit.chain.len();
+                    let new = || (Rank { other: !is_main(r), checks: r.checks, keys: std::cmp::Reverse(0), chain: len }, reader);
+                    let (rank, by) = screens.entry(r.hit.screen).or_insert_with(new);
+                    rank.keys.0 += 1;
+                    // The reader that shows it best, then the nearest.
+                    if (r.checks, len) < (rank.checks, rank.chain) {
+                        (rank.checks, rank.chain, *by) = (r.checks, len, reader);
                     }
                 }
             }
@@ -583,20 +633,21 @@ impl<'r> Results<'r> {
                     continue;
                 }
                 let mut screens: Vec<_> = screens.into_iter().collect();
-                screens.sort_by_key(|&(s, (n, len, _))| (std::cmp::Reverse(n), len, s));
+                screens.sort_by(|a, b| (&a.1.0, a.0).cmp(&(&b.1.0, b.0)));
+                let main = !screens[0].1.0.other;
                 let mut by: Vec<&By> = by.iter().filter(|b| (b.keys.any && keys.any) || !b.keys.named.is_disjoint(&keys.named)).collect();
                 // A changed function that writes says enough: what else changed that it calls is not told.
                 let own: HashSet<&str> = by.iter().filter(|b| b.caller.is_none()).map(|b| b.id.as_str()).collect();
                 by.retain(|b| b.caller.is_none_or(|c| !own.contains(self.rep.decl_id(c).as_str())));
                 // Where a suggested screen shows it as well, a quarter of the app and the readers of a table say little more.
-                let quiet = aside || (picks && (place == Place::Tables || self.rep.is_many(screens.len() * 2)));
+                let quiet = !main && (aside || (picks && (place == Place::Tables || self.rep.is_many(screens.len() * 2))));
                 let calls = by.iter().map(|b| b.calls).min().unwrap_or(0);
-                let nearest = !quiet && by.iter().any(|b| b.nearest);
+                let nearest = main || (!quiet && by.iter().any(|b| b.nearest));
                 let by = by.into_iter().map(|b| (b.id.clone(), b.name.clone(), b.caller.map(|c| (c, b.calls)))).collect();
-                out.push(Shown { place, keys, by, calls, nearest, on_pick: picks, screens: screens.into_iter().map(|(s, (_, _, r))| (s, r)).collect() });
+                out.push(Shown { place, keys, by, calls, main, nearest, on_pick: picks, screens: screens.into_iter().map(|(s, (_, r))| (s, r)).collect() });
             }
         }
-        out.sort_by_key(|s| (!s.nearest, s.calls, s.on_pick, s.place));
+        out.sort_by_key(|s| (!s.main, !s.nearest, s.calls, s.on_pick, s.place));
         let none = writes && !on_pick && !everywhere && out.is_empty();
         Found { list: out, on_pick, none }
     }

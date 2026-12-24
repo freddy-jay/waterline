@@ -424,7 +424,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     /// `[add]` as the dependencies of a hook.
-    fn is_deps(&self, array: NodeId) -> bool {
+    pub(super) fn is_deps(&self, array: NodeId) -> bool {
         let span = self.nodes.kind(array).span();
         matches!(self.nodes.parent_kind(array), AstKind::CallExpression(c)
             if c.callee_name().is_some_and(|n| n.starts_with("use")) && c.arguments.iter().skip(1).any(|a| a.span() == span))

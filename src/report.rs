@@ -1013,7 +1013,7 @@ impl Report<'_> {
                 "parse_errors": self.built.parse_errors.iter().map(|(f, e)| json!({ "file": f, "error": e.lines().next().unwrap_or("") })).collect::<Vec<_>>(),
                 "hub_suggestions": self.hub_suggestions().into_iter().map(|(d, n)| json!({ "dir": format!("{d}/"), "files": n })).collect::<Vec<_>>(),
                 "screens": self.built.graph.screens.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
-                "warnings": self.built.graph.screens.is_empty().then(|| no_screens_hint(c)).into_iter().chain(crate::routes::glob::problems(&c.layouts, g)).chain(crate::routes::addresses::problems(&c.addresses, g)).collect::<Vec<_>>(),
+                "warnings": self.built.graph.screens.is_empty().then(|| no_screens_hint(c)).into_iter().chain(crate::routes::glob::problems(&c.layouts, g)).chain(crate::routes::addresses::problems(&c.addresses, g)).chain(crate::actions::results::main_screens::problems(self)).collect::<Vec<_>>(),
             });
             let mut out = out;
             if let Some(s) = crate::system::doctor_json(self) {
@@ -1138,7 +1138,7 @@ impl Report<'_> {
             let edges = crate::surfaces::edges::resolve(self, &found);
             print!("{}", crate::surfaces::unfollowed::find(self, &found, &edges).text(self, &found));
         }
-        for p in crate::routes::glob::problems(&c.layouts, g).into_iter().chain(crate::routes::addresses::problems(&c.addresses, g)) {
+        for p in crate::routes::glob::problems(&c.layouts, g).into_iter().chain(crate::routes::addresses::problems(&c.addresses, g)).chain(crate::actions::results::main_screens::problems(self)) {
             println!("\n{p}");
         }
         if !c.surfaces.notices.is_empty() {
