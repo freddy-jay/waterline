@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::deletions::{self, Deletion, Deletions, Ranges};
 use crate::members::Added;
@@ -75,6 +75,24 @@ pub fn common_dir(root: &Path) -> Result<PathBuf> {
 /// tell).
 pub fn merge_base(root: &Path, base: &str) -> String {
     git(root, &["merge-base", base, "HEAD"]).unwrap_or_else(|_| base.to_string())
+}
+
+/// The commit to compare the checkout with, for a base or a range (`A..B`, `A...B`) that ends at the commit checked out.
+/// An error when the code of the end is not here to read, or `base` is no commit.
+pub fn start(root: &Path, base: &str) -> Result<String> {
+    let commit = |rev: &str| git(root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")]).map(|s| s.trim().to_string()).map_err(|_| anyhow!("--diff {base}: git knows no commit {rev}"));
+    let Some((from, to)) = base.split_once("..") else {
+        // `merge_base` gives `base` itself when git cannot tell.
+        let since = merge_base(root, base);
+        return if since == base { commit(base) } else { Ok(since) };
+    };
+    let (three, to) = to.strip_prefix('.').map_or((false, to), |t| (true, t));
+    let named = |r: &str| if r.is_empty() { "HEAD".to_string() } else { r.to_string() };
+    let (from, to) = (commit(&named(from))?, commit(&named(to))?);
+    if to != commit("HEAD")? {
+        bail!("--diff {base}: the Rust review reads the code that is checked out, and that is another commit. Check out the end of the range first.");
+    }
+    Ok(if three { merge_base(root, &from) } else { from })
 }
 
 /// Each file's text at `rev`, through one `git cat-file --batch`: one process, not one per file. `None` when missing.

@@ -146,3 +146,22 @@ fn an_app_with_a_crate_beside_it_gets_both_reviews() {
     assert_eq!(v["rust"]["changed"][0]["path"], "native::open");
     assert_eq!(v["rust"]["usual_check"], "cd native && cargo test");
 }
+
+#[test]
+fn a_range_is_compared_with_its_start() {
+    let dir = edited("rust-range", "pricing/src/lib.rs", "fold(Money(0)", "fold(Money(5)");
+    assert!(std::process::Command::new("git").args(["commit", "-qam", "second"]).current_dir(&dir).status().unwrap().success());
+    for range in ["HEAD^", "HEAD^..HEAD", "HEAD^..", "HEAD^...HEAD"] {
+        let v = run_in(&dir, &["--review", "--diff", range]).0;
+        let changed: Vec<&str> = v["rust"]["changed"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+        assert_eq!(changed, ["pricing::total"], "{range}");
+        assert_eq!(v["rust"]["changed"][0]["new"], false, "{range}");
+    }
+    // The code at the end of the range is not what is checked out.
+    let (v, code) = run_in(&dir, &["--review", "--diff", "HEAD..HEAD^"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("checked out"), "{v}");
+    let (v, code) = run_in(&dir, &["--review", "--diff", "nowhere"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().contains("no commit"), "{v}");
+}

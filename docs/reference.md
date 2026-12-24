@@ -257,7 +257,8 @@ the workspace is skipped without a word. Such a build is listed only when code t
 or through others.
 
 What changed is found by comparing the code of both versions, so a comment, the layout, or a function moved word for word
-is no change. Name files or declarations to ask before an edit: `waterline --review pricing::total`. In a repository with
+is no change. `--diff` takes a commit, or a range (`A..B`) that ends at the commit checked out. Name files or declarations
+to ask before an edit: `waterline --review pricing::total`. In a repository with
 an app and Rust code, the Rust review follows the app's when Rust code changed.
 
 ## Review
