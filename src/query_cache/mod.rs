@@ -129,6 +129,13 @@ impl<'r> QueryCache<'r> {
         self.writes.get(&node).map_or(&[], Vec::as_slice)
     }
 
+    /// Reads what these declarations refresh, for `writes` to answer from: many files at once.
+    pub fn read_ahead(&mut self, nodes: &[u32]) {
+        let mut files: Vec<u32> = nodes.iter().map(|&n| self.rep.built.graph.node_file[n as usize]).collect();
+        files.retain(|&f| self.done.insert(f));
+        self.keep_writes(&files);
+    }
+
     fn keep_writes(&mut self, files: &[u32]) {
         for (node, u, what) in self.read(files, &read::WRITES, false) {
             let of = self.writes.entry(node).or_default();

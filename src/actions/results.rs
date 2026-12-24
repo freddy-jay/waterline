@@ -455,13 +455,17 @@ impl<'r> Results<'r> {
         self.read_uses(&stores);
     }
 
-    /// Reads the stores that `step` and `wide` ask for next, of all these functions.
+    /// Reads the stores and the refreshes that `step` and `wide` ask for next, of all these functions.
     fn read_ahead(&mut self, nodes: &[u32]) {
         let of = |n: u32| self.fd.uses(n).into_iter();
         let near: BTreeSet<u32> = nodes.iter().filter(|n| !self.steps.contains_key(n)).flat_map(|&n| of(n)).collect();
         let next: BTreeSet<u32> = near.iter().filter(|n| self.calls(**n) && !self.steps.contains_key(n)).flat_map(|&n| of(n)).collect();
         let stores = near.union(&next).copied().filter(|n| self.fd.stores.contains(n)).collect();
         self.read_uses(&stores);
+        let steps: Vec<u32> = nodes.iter().chain(near.iter().filter(|n| self.calls(**n))).copied().filter(|n| !self.steps.contains_key(n)).collect();
+        if let Some(cache) = &mut self.cache {
+            cache.read_ahead(&steps);
+        }
     }
 
     /// The code that writes and reads a store.
