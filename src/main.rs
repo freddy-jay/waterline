@@ -65,6 +65,7 @@ mod translations;
 mod unchanged;
 mod values;
 mod versions;
+mod watch;
 mod whole;
 
 use std::io::IsTerminal;
@@ -308,6 +309,17 @@ enum Cmd {
         #[arg(last = true, value_name = "CARGO_ARGS")]
         cargo: Vec<String>,
     },
+    /// Run a command and list the requests it did not need: the same read sent again, and one request for each item of a
+    /// list, each with the code that sends it. Tests, a server, a script: whatever starts Node. Changes no file, and
+    /// exits as the command does. Works with --json.
+    Watch {
+        /// List everything found, not only the first ten of each kind.
+        #[arg(long)]
+        all: bool,
+        /// The command: `waterline watch -- npm test`.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
     /// Runs one test program for `record`: cargo starts it.
     #[command(hide = true)]
     RecordOne {
@@ -448,6 +460,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             rust::record(&root, &rust::Recording { jobs, limit, cargo: &cargo, json: cli.json })?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some(Cmd::Watch { all, command }) => return watch::watch(&root, cli.config.as_deref(), &command, cli.json, all),
         Some(Cmd::RecordOne { .. }) => return Ok(ExitCode::SUCCESS),
         Some(Cmd::Init { no_hook }) => {
             init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;

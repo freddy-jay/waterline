@@ -1662,6 +1662,55 @@ Only declared entries are listed: nothing is guessed. The entries are report-onl
 tests, so no screen count, chain or test changes, and waterline never runs `made_by`, writes `parts` or publishes
 anything.
 
+## Watch a command
+
+```sh
+waterline watch -- npm test
+```
+
+The other reports read the source. This one runs a command and lists the requests it did not need, with the code that sends
+them. The command can be anything that starts Node: tests, a dev server (stop it with Ctrl-C and the report follows), a
+script. It exits as the command does.
+
+```text
+Watched for 14.2 s: 412 requests
+
+The same read again, with nothing saved in between
+  GET /user
+    12 not needed, up to 3 in one go, before the first had its answer, 340 ms
+      loadUser  src/data/user.ts:17
+      from openPage  src/screens/Home.tsx:15
+
+One request for each item of a list
+  GET /orders/:id
+    up to 24 in a row, 6 times, each waits for the one before, 1910 ms
+      loadOrder  src/data/orders.ts:5
+      from loadAll  src/data/orders.ts:10
+```
+
+- **The same read again**: the same address, body and user within 5 seconds, in one process and one test (Vitest and
+  Jest). Not counted: a read after a save to the same server, and a second try after a failure.
+- **One request for each item**: five or more alike, from the same code, where only the values differ. Pages of a list are
+  not counted.
+- Requests that a test sends itself are counted and not judged.
+
+How many there are is the same on every machine. The times are those of this run: they say something only with a real server
+behind it.
+
+Some servers read with POST. Name those paths, or they count as saves:
+
+```toml
+[watch]
+reads = ["/rpc/get_*"]
+```
+
+`--all` lists more than ten of each kind, and `--json` prints [the same as data](json.md#watch-waterline-watch), with what the
+command prints on stderr. No file of the repository changes. The report names paths and the names of query values, never
+the values.
+
+Limits: it sees `fetch` and `http` in Node. It does not see a browser page, a phone, Deno or Bun, nor a test that replaces
+`fetch` or the module around it. Code that was bundled without source maps has no file and line.
+
 ## Compare two builds
 
 A site generator reads templates, data and translations as files and writes HTML, so no import leads from a changed
@@ -2284,6 +2333,7 @@ platforms = ["web", "ios", "android", "native"]
   [Playwright specs](#playwright-specs).
 - `[[refresh]]` declares things outside the app to refresh when a change reaches what they show. See
   [Refresh after release](#refresh-after-release).
+- `[watch]` names the paths that only read although they are sent as POST. See [Watch a command](#watch-a-command).
 - `[[guard]]` ties a text on a changed line to the tests that must run. See [Required tests](#required-tests).
 
 ## Architecture
