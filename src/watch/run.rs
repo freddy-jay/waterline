@@ -1,11 +1,12 @@
 //! Starts the command with the script loaded into its Node processes, and reads back what they wrote.
 
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 
 use super::{Event, Process};
 
@@ -40,13 +41,14 @@ impl Drop for Dir {
     }
 }
 
-pub fn run(command: &[String], quiet: bool) -> Result<Ran> {
+pub fn run(root: &Path, command: &[String], quiet: bool) -> Result<Ran> {
     let [program, args @ ..] = command else { bail!("name a command to watch: waterline watch -- npm test") };
     let dir = Dir(std::env::temp_dir().canonicalize()?.join(format!("waterline-watch-{}", std::process::id())));
     std::fs::create_dir(&dir.0).with_context(|| format!("cannot make {}", dir.0.display()))?;
     for (name, text) in SCRIPTS {
         std::fs::write(dir.0.join(name), text)?;
     }
+    std::fs::write(dir.0.join("places.json"), json!({ "root": root, "packages": packages(root) }).to_string())?;
     // Node reads quotes and backslashes in this variable.
     let script = dir.0.join("node.cjs").to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let options = std::env::var("NODE_OPTIONS").unwrap_or_default();
@@ -76,4 +78,10 @@ pub fn run(command: &[String], quiet: bool) -> Result<Ran> {
     }
     processes.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Ran { code, ms, processes: processes.into_iter().map(|p| p.1).collect() })
+}
+
+/// The directories with a package.json: a bundler names files from there.
+fn packages(root: &Path) -> Vec<PathBuf> {
+    let files = crate::diff::git(root, &["-c", "core.quotePath=false", "ls-files", "--", ":(glob)**/package.json"]).unwrap_or_default();
+    files.lines().filter(|f| !f.contains("node_modules/")).filter_map(|f| Some(root.join(f).parent()?.to_path_buf())).collect()
 }

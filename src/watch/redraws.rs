@@ -22,6 +22,12 @@ pub struct Commit {
     tops: Vec<Top>,
 }
 
+impl Commit {
+    pub fn stacks(&self) -> Vec<&[String]> {
+        self.tops.iter().flat_map(|t| [&t.inside[..], &t.outside].into_iter().chain(t.parts.iter().map(|p| &p.inside[..]))).collect()
+    }
+}
+
 /// A component that drew by itself, with those it drew along.
 #[derive(Deserialize)]
 struct Top {
@@ -182,6 +188,11 @@ impl Found {
     pub fn json(&self) -> Value {
         let list = |v: &[(Key, Drawn)]| v.iter().map(|(k, d)| d.json(k)).collect::<Vec<_>>();
         json!({ "drew": self.drew, "idle": self.idle, "nothing_changed": list(&self.nothing), "much_for_little": list(&self.much), "compiler": self.compiler.as_ref().map(Compiler::json) })
+    }
+
+    /// React Compiler builds the app, and not what ran here.
+    pub fn not_the_app(&self) -> bool {
+        self.compiler.as_ref().is_some_and(Compiler::left_out)
     }
 
     pub fn text(&self, all: bool) {

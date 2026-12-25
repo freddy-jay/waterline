@@ -100,3 +100,29 @@ fn strict_mode_is_named() {
     // A release build does nothing twice.
     assert_eq!(notes("0"), json!(["release"]));
 }
+
+#[test]
+fn a_run_from_another_directory_finds_the_repo() {
+    let repo = git_repo("watch", "watch-outside");
+    let elsewhere = std::env::temp_dir().join(format!("waterline-elsewhere-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let run = |args: &[&str], script: &str| -> Value {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["watch", "--json"]).args(args).args(["--", "sh", "-c", script]).arg(&repo).current_dir(&elsewhere);
+        serde_json::from_slice(&c.output().unwrap().stdout).unwrap()
+    };
+    let inside = run(&[], "cd \"$0\" && node redraws.js");
+    let above = Command::new(env!("CARGO_BIN_EXE_waterline"))
+        .args(["watch", "--json", "--", "sh", "-c", "cd \"$0\" && node redraws.js"]).arg(&repo).current_dir(std::env::temp_dir()).output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&above.stdout).unwrap()["redraws"], inside["redraws"]);
+    assert_eq!(inside["redraws"]["nothing_changed"][0]["code"]["file"], "src/List.js");
+    // The app is compiled and what ran was not: said in the notes too, for whoever reads only a part.
+    assert_eq!(inside["notes"], json!(["not_compiled"]));
+    // Nothing leads to the repo: said, not left out quietly.
+    let outside = run(&[], "node \"$0/redraws.js\"");
+    assert_eq!((&outside["redraws"]["nothing_changed"][0]["code"], &outside["notes"]), (&Value::Null, &json!(["no_code"])));
+    let named = run(&["--repo", repo.to_str().unwrap()], "node \"$0/redraws.js\"");
+    assert_eq!(named["redraws"], inside["redraws"]);
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+}

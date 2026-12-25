@@ -42,6 +42,12 @@ pub struct Request {
     status: Option<u16>,
 }
 
+impl Request {
+    pub fn stack(&self) -> &[String] {
+        &self.stack
+    }
+}
+
 /// A kind of request and the code that sends it.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Kind {
