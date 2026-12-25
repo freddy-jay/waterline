@@ -69,6 +69,19 @@ fn a_record_names_the_tests_that_ran_a_change() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn slow_tests_bring_up_a_release_build() {
+    let dir = git_repo("rust-record", "record-slow");
+    std::fs::write(dir.join("tests/program.rs"), "#[test]\nfn waits() {\n    std::thread::sleep(std::time::Duration::from_secs(30));\n}\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-qm", "slow"]] {
+        assert!(Command::new("git").args(args).current_dir(&dir).status().unwrap().success());
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).args(["record", "--limit", "2"]).current_dir(&dir).env_remove("CARGO_TARGET_DIR").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("1 took too long (--limit): waits\n") && text.contains("  Tests are built without optimisation. If that is what makes them slow, run `waterline record -- --release`."), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Whether a process runs.
 #[cfg(unix)]
 fn runs(pid: &str) -> bool {
