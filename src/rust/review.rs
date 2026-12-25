@@ -101,7 +101,7 @@ fn newest(cfg: &Config, g: &Graph, changes: &Changes, since: &str) -> Option<(Re
     if changes.nodes.len() <= recent::MANY {
         return None;
     }
-    let r = recent::find(&cfg.root, since)?;
+    let r = recent::find(&cfg.root, since, &[])?;
     let own = changes::since(&cfg.root, g, r.rev).ok()?.nodes;
     let new: Vec<u32> = changes.nodes.iter().copied().filter(|n| own.contains(n)).collect();
     (!new.is_empty() && new.len() < changes.nodes.len()).then_some((r, new))

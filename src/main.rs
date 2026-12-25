@@ -1112,7 +1112,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         actions,
         same,
         stacked: if cli.review || cli.compact { stacked() } else { None },
-        recent: since.as_ref().filter(|_| (cli.review || cli.compact) && changed.len() > recent::MANY).and_then(|s| recent::find(&root, s)?.part(changed.iter().map(|c| &c.file))),
+        recent: since.as_ref().filter(|_| (cli.review || cli.compact) && changed.len() > recent::MANY).and_then(|s| recent::find(&root, s, &changed.iter().map(|c| c.file.as_str()).collect::<Vec<_>>())?.part(changed.iter().map(|c| &c.file))),
         rust: rust_part,
         compiler: compiler.and_then(|c| compiler::review::finish(&rep, c)),
     };
@@ -1186,7 +1186,7 @@ fn rust_review(cli: &Cli, root: &Path, cfg: &Config, only: bool) -> Result<Optio
             let stacked = base.as_ref().map(|b| b.0.clone()).zip(from).filter(|_| only).map(|(b, from)| s.spawn(move || stacked_on(root, &b, from)));
             // A long change asks it later, and git keeps the answer.
             if let Some((_, since)) = base.clone() {
-                s.spawn(move || recent::find(root, &since));
+                s.spawn(move || recent::find(root, &since, &[]));
             }
             let review = rust::review(cfg, &cli.targets, base);
             let stacked = stacked.and_then(|t| t.join().ok().flatten());
