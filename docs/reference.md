@@ -1785,8 +1785,8 @@ One request for each item of a list
   - A component that asks while it is drawn, as in `useState(() => load())`, can ask more than once: React starts a first draw
     over when another update comes in between. A slow machine and the development build make that more likely, but a
     release build does it too. Ask in an effect or in an event instead.
-- **One request for each item**: five or more alike, from the same code, where only the values differ. Pages of a list are
-  not counted.
+- **One request for each item**: five or more alike, from the same code, where only the values differ. Pages of a list and
+  batches that name five or more items each are not counted.
 - The code starts at the function that asked. A helper that sends three or more different paths, such as a wrapper around
   `fetch`, is left out.
 - Requests that a test sends itself are counted and not judged, and so are those of a script that
