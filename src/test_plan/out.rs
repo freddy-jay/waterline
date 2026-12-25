@@ -376,6 +376,9 @@ impl Plan {
         self.risk.text(rep, &self.items, few);
         super::steps::run_twice(rep, &self.run_twice(rep), few);
         crate::data_view::later::text(rep, &self.sent_later, all);
+        if let Some(r) = &self.removed {
+            crate::data_view::removed::text(rep, r, all);
+        }
         super::packages::text(rep, &self.packages, &self.items, few);
         super::device::text(rep, &self.device, few);
         super::old_copies::text(rep, &self.old_copies, few);
@@ -407,6 +410,7 @@ impl Plan {
             "guards": self.guards.json(rep),
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "sent_later": crate::data_view::later::json(rep, &self.sent_later),
+            "removes": self.removed.as_ref().map_or(json!([]), |r| crate::data_view::removed::json(rep, r)),
             "risk": self.risk.json(rep, &self.items),
             "run_twice": self.run_twice(rep),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),

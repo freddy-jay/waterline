@@ -32,6 +32,7 @@ mod saves;
 mod steps;
 
 use crate::data_view::later::Later;
+use crate::data_view::removed::Removals;
 use crate::data_view::same;
 pub use risk::{is_function, reads, saves_itself, sends_itself};
 pub use saves::{How, may_save, saving};
@@ -174,6 +175,7 @@ pub struct Plan {
     pub same_data: Vec<same::Same>,
     /// Queues on the device that send the same data later.
     pub sent_later: Vec<Later>,
+    pub removed: Option<Removals>,
     /// What only a phone or tablet can show.
     pub device: Vec<device::Check>,
     /// Stores kept on the device whose saved shape the change may touch.
@@ -277,10 +279,10 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let code: Vec<u32> = code.into_iter().filter(|&n| plain(n) && !rep.built.reexports.contains(&n)).collect();
     let asks = database::fold(rep, asks(rep, &code, actions));
     // The code with the same data takes as long as all the rest, and needs only what the change is.
-    let changes: Vec<same::Change> = asks.iter().map(|a| same::Change { node: a.node, action: a.action.clone() }).collect();
+    let changes: Vec<same::Change> = asks.iter().map(|a| same::Change { node: a.node, action: a.action.clone(), parts: a.parts.clone() }).collect();
     let of = Of { starts, types, asks, users };
-    let ((same_data, sent_later), plan) = rayon::join(|| same::find(rep, &changes, all), || planned(rep, of, actions, touched, diff, guards, all));
-    Plan { same_data, sent_later, ..plan }
+    let (around, plan) = rayon::join(|| same::find(rep, &changes, all), || planned(rep, of, actions, touched, diff, guards, all));
+    Plan { same_data: around.same, sent_later: around.later, removed: Some(around.removed), ..plan }
 }
 
 /// What to plan: the changed declarations, and who uses each declaration of the app.
@@ -374,7 +376,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     items.iter_mut().zip(saved_by).for_each(|(it, s)| it.saved_by = saved_by::told(rep, s, &functions));
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     let realtime = realtime::find(rep, &items);
-    Plan { items, realtime, same_data: Vec::new(), sent_later: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    Plan { items, realtime, same_data: Vec::new(), sent_later: Vec::new(), removed: None, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

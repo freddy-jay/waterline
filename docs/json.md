@@ -443,6 +443,9 @@ With `--compact` the rows have no `chain`.
 - `run_twice[]`: ids of the declarations that save over the network, where a save can succeed while its answer is lost
 - `sent_later[]`: queues on the device that send what the change is about: `kind` (`store` or `device`), `name`, `sent_by[]` (`id`,
   `line`), `tables[]` (saved by both; empty when the change only sends for the queue or fills it) and `changed[]` (ids)
+- `removes[]`: what the change removes something from: `kind` (`table` or `store`), `name`, `changed[]` (ids), `columns[]` (new
+  ones that record a removal), `put_back_by[]` (named after Undo) and `saved_by[]` (other code that adds to it, or saves it),
+  both with `id` and `line`
 - `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
   declarations that use it: a changed one, or one at most two steps from it), `mocked` and `unmocked` (the tests that
   run what uses it, by whether it is seen to be replaced for them), and `in_setup` (those of `mocked` where a setup file,

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
 use super::later::Later;
+use super::removed::Removals;
 use super::out::{name, on, place, some, urls};
 use super::{Data, Screens, Views};
 use crate::actions::Actions;
@@ -45,6 +46,8 @@ pub struct Same {
 pub struct Change {
     pub node: u32,
     pub action: Option<String>,
+    /// For a database object: its changed columns, policies and triggers.
+    pub parts: Vec<u32>,
 }
 
 fn words(ops: u8) -> Vec<&'static str> {
@@ -100,8 +103,15 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
     tests.into_iter().collect::<Vec<_>>().into_par_iter().map(of).collect()
 }
 
-/// With the queues of the device that the change has to do with, which `later` reads from the same views.
-pub fn find(rep: &Report, changes: &[Change], all: bool) -> (Vec<Same>, Vec<Later>) {
+/// What the test plan reads from one set of views: they are slow to make.
+pub struct Around {
+    pub same: Vec<Same>,
+    /// Queues on the device that send the same data later.
+    pub later: Vec<Later>,
+    pub removed: Removals,
+}
+
+pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
     let (actions, files) = (Actions::default(), rep.built.graph.files.iter().cloned().collect());
     let mut views = Views::new(rep, &actions, &files);
     let whole = || changes.iter().filter(|c| c.action.is_none()).map(|c| c.node);
@@ -232,7 +242,8 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> (Vec<Same>, Vec<Late
         }
     }
     let later = super::later::find(&mut views, changes, &tables);
-    (out, later)
+    let removed = super::removed::find(&mut views, changes, &tables);
+    Around { same: out, later, removed }
 }
 
 /// `  on /orders, in 1 shared layout`
