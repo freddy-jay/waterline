@@ -9,6 +9,7 @@ use globset::GlobSet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::compare::{Count, What};
 use super::database::{self, Database, Touches};
 use super::stack::{self, Frame};
 use super::{Event, Process, count};
@@ -74,6 +75,7 @@ struct Again {
 struct Loop {
     runs: usize,
     most: usize,
+    sent: usize,
     /// Whether the next one waited for the one before.
     one_by_one: bool,
     ms: f64,
@@ -219,6 +221,7 @@ fn find_loops(seen: &[Seen], out: &mut BTreeMap<Kind, Loop>) {
             if run.len() >= LOOP {
                 let l = out.entry(kind.clone()).or_default();
                 l.runs += 1;
+                l.sent += run.len();
                 l.one_by_one |= run.windows(2).all(|w| w[1].start >= w[0].end);
                 l.most = l.most.max(run.len());
                 l.ms += end - run[0].start;
@@ -273,6 +276,13 @@ impl Found {
             "again": self.again.iter().map(|(k, a)| with(k, json!({ "times": a.times, "most": a.most, "together": a.together, "ms": a.ms.round() }))).collect::<Vec<_>>(),
             "loops": self.loops.iter().map(|(k, l)| with(k, json!({ "runs": l.runs, "most": l.most, "one_by_one": l.one_by_one, "ms": l.ms.round() }))).collect::<Vec<_>>(),
         })
+    }
+
+    pub fn counts(&self) -> Vec<Count> {
+        let one = |what, k: &Kind, n: usize| Count { what, name: k.text(), code: k.code.first().cloned(), n: n as f64 };
+        let total = Count { what: What::TotalRequests, name: String::new(), code: None, n: (self.total - self.by_tests) as f64 };
+        let again = self.again.iter().map(|(k, a)| one(What::Again, k, a.times));
+        again.chain(self.loops.iter().map(|(k, l)| one(What::Loop, k, l.sent))).chain([total]).collect()
     }
 
     pub fn text(&self, all: bool) {

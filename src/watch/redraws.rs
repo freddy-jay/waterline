@@ -7,12 +7,13 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::compare::{Count, What};
 use super::compiler::{Compiler, Seen};
 use super::stack::{self, Frame};
 use super::{Event, Process, count};
 
 /// Fewer components than this, drawn for nothing by all updates together, cost too little to name.
-const FEW: usize = 20;
+pub const FEW: usize = 20;
 
 /// One time React put something on screen that was there before.
 #[derive(Deserialize)]
@@ -92,6 +93,8 @@ pub struct Found {
     /// Updates that changed nothing, and those that drew much more than what changed.
     nothing: Vec<(Key, Drawn)>,
     much: Vec<(Key, Drawn)>,
+    /// How many each component drew for nothing, also those with few.
+    idle_of: BTreeMap<Key, usize>,
     compiler: Option<Compiler>,
 }
 
@@ -139,6 +142,10 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
             }
         }
     }
+    let mut idle_of: BTreeMap<Key, usize> = BTreeMap::new();
+    for (k, d) in by.iter().flatten().filter(|(_, d)| d.idle > 0) {
+        *idle_of.entry(k.clone()).or_default() += d.idle;
+    }
     let [nothing, much] = by.map(|m| {
         let mut v: Vec<(Key, Drawn)> = m.into_iter().filter(|(_, d)| d.idle >= FEW).collect();
         v.sort_by_key(|(_, d)| std::cmp::Reverse(d.idle));
@@ -147,7 +154,7 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
     // Most of what it drew had to change: nothing to gain.
     let much = much.into_iter().filter(|(_, d)| d.idle * 2 > d.drew && d.idle >= FEW * d.times).collect();
     let compiler = (drew > 0).then(|| seen.judge(root));
-    Found { drew, idle, nothing, much, compiler }
+    Found { drew, idle, nothing, much, idle_of, compiler }
 }
 
 impl Why {
@@ -188,6 +195,12 @@ impl Found {
     pub fn json(&self) -> Value {
         let list = |v: &[(Key, Drawn)]| v.iter().map(|(k, d)| d.json(k)).collect::<Vec<_>>();
         json!({ "drew": self.drew, "idle": self.idle, "nothing_changed": list(&self.nothing), "much_for_little": list(&self.much), "compiler": self.compiler.as_ref().map(Compiler::json) })
+    }
+
+    pub fn counts(&self) -> Vec<Count> {
+        let one = |((name, code), n): (&Key, &usize)| Count { what: What::Idle, name: name.clone(), code: code.clone(), n: *n as f64 };
+        let total = Count { what: What::TotalIdle, name: String::new(), code: None, n: self.idle as f64 };
+        self.idle_of.iter().map(one).chain([total]).collect()
     }
 
     /// React Compiler builds the app, and not what ran here.

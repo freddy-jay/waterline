@@ -37,6 +37,8 @@ const rows = Array.from({ length: 30 }, (_, i) => i);
 // One row of thirty changed.
 commit(node({ type: List, state: [{ picked: 'private' }, { picked: 'other' }], line: 2, children: rows.map((i) => row(i, i === 4 ? 'new' : i)) }));
 // Another object with the same content: no row changed.
-commit(node({ type: List, state: [{ picked: 1 }, { picked: 1 }], line: 2, children: rows.map((i) => row(i)) }));
+for (let i = 0; i < (process.env.UPDATES ?? 1); i++) {
+  commit(node({ type: List, state: [{ picked: 1 }, { picked: 1 }], line: 2, children: rows.map((i) => row(i)) }));
+}
 // A small one that has to change.
 commit(node({ type: Clock, state: [1, 2], line: 4, children: [text('10:00', '10:01')] }));
