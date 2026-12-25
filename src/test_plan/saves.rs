@@ -166,6 +166,16 @@ pub(super) fn writes_sql(text: &str) -> bool {
     ["insert into ", "insert or ", "update ", "delete from ", "replace into "].iter().any(|v| t.starts_with(v))
 }
 
+/// The same for a whole text. `Alert.alert('Update available')` is a message: an update in SQL says what it sets.
+pub(super) fn is_sql_save(text: &str) -> bool {
+    writes_sql(text) && (!text.trim_start().to_ascii_lowercase().starts_with("update ") || text.split_whitespace().any(|w| w.eq_ignore_ascii_case("set")))
+}
+
+/// The same for a template, by all that is written in it.
+pub(super) fn is_sql_template(t: &TemplateLiteral) -> bool {
+    t.quasis.first().is_some_and(|q| writes_sql(q.value.raw.as_str())) && is_sql_save(&t.quasis.iter().map(|q| q.value.raw.as_str()).collect::<Vec<_>>().join(" "))
+}
+
 pub(super) fn how(c: &CallExpression) -> Option<How> {
     let mut names = Vec::new();
     chain(&c.callee, &mut names);
@@ -192,8 +202,8 @@ pub(super) fn how(c: &CallExpression) -> Option<How> {
         return Some(How::Send);
     }
     let sql = match first.map(|e| e.get_inner_expression()) {
-        Some(Expression::TemplateLiteral(t)) => t.quasis.first().is_some_and(|q| writes_sql(q.value.raw.as_str())),
-        Some(e) => static_string(e).is_some_and(|s| writes_sql(&s)),
+        Some(Expression::TemplateLiteral(t)) => is_sql_template(t),
+        Some(e) => static_string(e).is_some_and(|s| is_sql_save(&s)),
         None => false,
     };
     (sql && names.len() > 1).then_some(How::Database)
@@ -255,7 +265,7 @@ impl<'a> Visit<'a> for Facts {
 
     // db.execute(sql`insert into ...`)
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
-        if it.quasi.quasis.first().is_some_and(|q| writes_sql(q.value.raw.as_str())) {
+        if is_sql_template(&it.quasi) {
             let mut names = Vec::new();
             chain(&it.tag, &mut names);
             self.save(it.span.start, How::Database, names.first().map_or("", String::as_str));
@@ -275,7 +285,7 @@ mod tests {
 
     #[test]
     fn writes_and_reads() {
-        for t in ["db.from('orders').insert({ a })", "client\n.from('orders')\n.update(x)\n.eq('id', 1)", "prisma.order.deleteMany()", "db.run('DELETE FROM a')", "sql`insert into a values (1)`"] {
+        for t in ["db.from('orders').insert({ a })", "client\n.from('orders')\n.update(x)\n.eq('id', 1)", "prisma.order.deleteMany()", "db.run('DELETE FROM a')", "sql`insert into a values (1)`", "db.run(`update ${table}\n set at = 1`)", "sql`UPDATE a SET b = 1`"] {
             assert_eq!(found(t), [How::Database], "{t}");
         }
         for t in ["fetch(url, { method: 'POST', body })", "axios.patch(url, x)", "c.storage.from('photos').upload(p, f)"] {
@@ -284,7 +294,7 @@ mod tests {
         for t in ["AsyncStorage.setItem('a', b)", "SecureStore.deleteItemAsync('a')"] {
             assert_eq!(found(t), [How::Device], "{t}");
         }
-        for t in ["db.from('orders').select('*').eq('a', 1)", "fetch(url)", "hash.update(x)", "map.delete(k)", "set.insert(1)", "sessionStorage.setItem('a', b)", "AsyncStorage.getItem('a')", "log('update the list')"] {
+        for t in ["db.from('orders').select('*').eq('a', 1)", "fetch(url)", "hash.update(x)", "map.delete(k)", "set.insert(1)", "sessionStorage.setItem('a', b)", "AsyncStorage.getItem('a')", "log('update the list')", "Alert.alert('Update available', text)", "toast.show(`Update ${name} now`)"] {
             assert_eq!(found(t), [], "{t}");
         }
         assert_eq!(found("db.rpc('save_order', { a })"), [How::Rpc("save_order".into())]);
