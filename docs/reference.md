@@ -1892,7 +1892,7 @@ Every page the tests open is watched too, also in a script that uses Playwright 
 Files and lines come from the source map that the server has beside the bundle: build with source maps (`--sourcemap` in
 esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
 components need React's development build. The report says so when either is missing, and when
-the map a bundle names can't be read, as after an Expo export without `--source-maps`. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
+the map that a bundle names can't be read, there or beside the bundle. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
 
 ### From a tap to its result
 
