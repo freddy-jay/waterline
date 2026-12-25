@@ -17,6 +17,9 @@ pub const SCHEMA: u32 = 1;
 
 /// What to set when no screen is found, for the adapter in use.
 pub fn no_screens_hint(cfg: &Config) -> String {
+    if crate::rust::is_all(cfg) {
+        return crate::rust::hint(None);
+    }
     let key = if cfg.adapter == "glob" { "screens (globs of the files that are screens)" } else { "routes (the routes directory)" };
     format!("no screens found: set `{key}` in {}, or run `waterline --doctor`", crate::config::CONFIG_FILE)
 }

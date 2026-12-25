@@ -1338,6 +1338,9 @@ fn from_targets(
         // `useBag.add`: the store's declaration, and its action (`actions::find` reads it).
         let decl = sym.map(|s| s.split('.').next().unwrap_or(s));
         let Some(f) = graph_file(root, built, path) else {
+            if rust::is_target(raw) {
+                bail!("{}", rust::hint(Some(raw)));
+            }
             bail!(
                 "{raw} is not in the graph (not under a source root, ignored, or not a code file)"
             );
