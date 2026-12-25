@@ -5,6 +5,25 @@
 // What makes the same address another request: who asks, and for what shape or part.
 const HEADERS = ['authorization', 'cookie', 'apikey', 'accept', 'accept-language', 'accept-profile', 'content-profile', 'prefer', 'range'];
 
+/** The lists a request holds, such as the ids of `?id=in.(1,2,3)` or `{ "ids": [1, 2, 3] }`: how long, and a hash. */
+const listsOf = (url, body, hash) => {
+  const lists = [];
+  const add = (name, items) => {
+    if (items.length > 1) lists.push({ name, n: items.length, hash: hash(JSON.stringify(items)) });
+  };
+  for (const name of new Set(url.searchParams.keys())) {
+    const values = url.searchParams.getAll(name);
+    add(name, values.length > 1 ? values : values[0].replace(/^[\w.]*\((.*)\)$/s, '$1').split(','));
+  }
+  if (typeof body === 'string' && body.length < 1e6 && /^\s*[[{]/.test(body) && body.includes('[')) {
+    try {
+      const data = JSON.parse(body);
+      for (const [name, value] of Array.isArray(data) ? [['', data]] : Object.entries(data)) if (Array.isArray(value)) add(name, value);
+    } catch {}
+  }
+  return lists;
+};
+
 module.exports = ({ say, now, hash, test, sent }) => {
   const answered = new WeakMap();
   const stack = () => {
@@ -29,6 +48,7 @@ module.exports = ({ say, now, hash, test, sent }) => {
       embeds: [...(url.searchParams.get('select') ?? '').matchAll(/(?:^|[,(:.])\s*(\w+)(?:!\w+)*\(/g)].map((m) => m[1]),
       // Without a key it is never taken for the same as another.
       key: known ? hash(JSON.stringify([method, url.href, String(body ?? ''), HEADERS.map((h) => header(h) ?? '')])) : undefined,
+      lists: listsOf(url, body, hash),
       graphql: typeof body === 'string' && /^\s*\{/.test(body) && /"query"\s*:\s*"\s*(query\b|\{)/.test(body) ? true : undefined,
       test: test(),
       stack: stack(),

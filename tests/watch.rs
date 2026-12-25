@@ -149,3 +149,27 @@ fn two_versions_are_compared() {
     assert!(text.contains("List  src/List.js:2\n    components drawn for nothing: 91 before, 122 now\n"), "{text}");
     std::fs::remove_file(&saved).unwrap();
 }
+
+#[test]
+fn batches_are_not_one_request_for_each_item() {
+    // Five batches of ten ids, in the address or in the body, or one id at a time next to a list that stays the same.
+    let script = "const server = require('node:http').createServer((_, a) => a.end('{}'));
+        server.listen(0, '127.0.0.1', async () => {
+          const base = `http://127.0.0.1:${server.address().port}/lines`;
+          for (let i = 0; i < 5; i++) {
+            const ids = Array.from({ length: 10 }, (_, n) => i * 10 + n);
+            if (process.argv[1] === 'address') await fetch(`${base}?id=in.(${ids})`);
+            if (process.argv[1] === 'body') await fetch(base, { method: 'POST', body: JSON.stringify({ ids }) });
+            if (process.argv[1] === 'one') await fetch(`${base}?columns=a,b,c,d,e,f&id=${i}`);
+          }
+          server.close();
+        });";
+    let loops = |how: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["watch", "--json", "--repo"]).arg(fixture("watch")).args(["--", "node", "-e", script, how]);
+        let v: Value = serde_json::from_slice(&c.output().unwrap().stdout).unwrap();
+        assert_eq!(v["requests"]["total"], 5);
+        v["requests"]["loops"].as_array().unwrap().len()
+    };
+    assert_eq!((loops("address"), loops("body"), loops("one")), (0, 0, 1));
+}

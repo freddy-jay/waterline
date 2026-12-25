@@ -35,6 +35,8 @@ pub struct Request {
     embeds: Vec<String>,
     key: Option<String>,
     #[serde(default)]
+    lists: Vec<List>,
+    #[serde(default)]
     graphql: bool,
     test: Option<String>,
     stack: Vec<String>,
@@ -44,6 +46,14 @@ pub struct Request {
     /// Sent by a page, not by the process that opened it.
     #[serde(default)]
     page: bool,
+}
+
+/// Several values sent at once, such as ids.
+#[derive(Deserialize, Clone)]
+struct List {
+    name: String,
+    n: usize,
+    hash: String,
 }
 
 impl Request {
@@ -218,7 +228,7 @@ fn find_loops(seen: &[Seen], out: &mut BTreeMap<Kind, Loop>) {
                 end = end.max(r.end);
                 continue;
             }
-            if run.len() >= LOOP {
+            if run.len() >= LOOP && !in_batches(&run) {
                 let l = out.entry(kind.clone()).or_default();
                 l.runs += 1;
                 l.sent += run.len();
@@ -233,6 +243,17 @@ fn find_loops(seen: &[Seen], out: &mut BTreeMap<Kind, Loop>) {
             }
         }
     }
+}
+
+/// Whether each asks for many others at once: that is how a long list should be loaded. The list has to change from one to the
+/// next, since a fixed one, such as the columns, says nothing.
+fn in_batches(run: &[&Request]) -> bool {
+    let lists = |r: &Request| r.lists.iter().filter(|l| l.n >= LOOP).map(|l| (l.name.clone(), l.hash.clone())).collect::<Vec<_>>();
+    run.windows(2).all(|w| {
+        let next = lists(w[1]);
+        // The last batch can be short.
+        lists(w[0]).iter().any(|(name, hash)| next.iter().find(|n| n.0 == *name).is_none_or(|n| n.1 != *hash))
+    })
 }
 
 /// `/orders/17/lines` as `/orders/:id/lines`.
@@ -332,7 +353,7 @@ mod tests {
 
     fn request(method: &str, key: &str, start: f64, status: u16) -> Event {
         Event::Request(Request {
-            method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], embeds: vec![], key: Some(key.into()),
+            method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], embeds: vec![], key: Some(key.into()), lists: vec![],
             graphql: false, test: None, stack: vec![], start, end: start + 10.0, status: Some(status), page: false,
         })
     }
@@ -377,6 +398,23 @@ mod tests {
         assert_eq!(loops(row(5, 20.0)), [(5, true)]);
         assert_eq!(loops(row(6, 1.0)), [(6, false)]);
         assert_eq!(loops(row(6, 2_000.0)), []);
+    }
+
+    #[test]
+    fn batches_are_not_a_loop() {
+        // Batches of `sizes`, each with other ids, next to a list that stays the same.
+        let run = |sizes: &[usize]| {
+            let events = sizes.iter().enumerate().map(|(i, n)| match request("GET", &i.to_string(), i as f64 * 20.0, 200) {
+                Event::Request(r) => {
+                    let list = |name: &str, n, hash| List { name: name.into(), n, hash };
+                    Event::Request(Request { lists: vec![list("select", 9, "same".into()), list("id", *n, i.to_string())], ..r })
+                }
+                e => e,
+            });
+            found(events.collect()).loops.len()
+        };
+        assert_eq!(run(&[50, 50, 50, 50, 50, 3]), 0);
+        assert_eq!(run(&[1, 1, 1, 1, 1]), 1);
     }
 
     #[test]
