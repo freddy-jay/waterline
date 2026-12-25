@@ -90,11 +90,20 @@ pub fn reads(name: &str) -> bool {
 
 /// Whether a declaration saves, sends or deletes data itself, as far as its calls tell.
 pub fn saves_itself(rep: &Report, node: u32) -> bool {
+    saves_so(rep, node, |_| true)
+}
+
+/// The same, over the network: not on the device.
+pub fn sends_itself(rep: &Report, node: u32) -> bool {
+    saves_so(rep, node, |h| *h != How::Device)
+}
+
+fn saves_so(rep: &Report, node: u32, counts: impl Fn(&How) -> bool) -> bool {
     let path = rep.file(rep.built.graph.node_file[node as usize]);
     let lines = super::ask(rep, node).ranges.into_iter().flat_map(|(a, b)| a..=b).collect();
     let facts = std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| saves::read(path, &t));
     facts.is_some_and(|f| {
-        f.saves(&lines).any(|s| match &s.how {
+        f.saves(&lines).any(|s| counts(&s.how) && match &s.how {
             How::Rpc(n) | How::Invoke(n) => !reads(n),
             _ => true,
         })
@@ -266,7 +275,7 @@ fn ranges_words(rep: &Report, file: u32, lines: &BTreeSet<u32>) -> HashSet<Strin
 }
 
 /// A function of the repo that the change can call and that is no component or hook: those run when they are drawn.
-pub(super) fn is_function(name: &str) -> bool {
+pub fn is_function(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_uppercase()) && !name.strip_prefix("use").is_some_and(|r| r.starts_with(|c: char| c.is_uppercase()))
 }
 
