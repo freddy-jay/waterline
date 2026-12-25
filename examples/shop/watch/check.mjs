@@ -7,6 +7,8 @@ const { exit, requests, redraws, notes } = JSON.parse(await text(process.stdin))
 const at = ({ file, name }) => `${file}:${name}`;
 assert.equal(exit, 0);
 assert.deepEqual(notes, []);
+// `prepare` asks twice, for the test and not for the page.
+assert.equal(requests.by_tests, 2);
 assert.deepEqual(requests.loops.map((l) => [l.path, l.most, l.one_by_one, at(l.code[0])]), [['/api/orders/:id', 30, true, 'watch/orders.tsx:load']]);
 assert.deepEqual(requests.again.map((a) => [a.path, a.times, a.together, a.code.some((c) => at(c) === 'watch/orders.tsx:loadShop')]), [['/api/shop', 1, 1, true]]);
 assert.deepEqual(redraws.nothing_changed.map((r) => [r.name, r.times, r.drew, r.why.equal, r.code.file]), [['Orders', 1, 31, true, 'watch/orders.tsx']]);

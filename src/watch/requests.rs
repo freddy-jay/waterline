@@ -40,6 +40,9 @@ pub struct Request {
     start: f64,
     end: f64,
     status: Option<u16>,
+    /// Sent by a page, not by the process that opened it.
+    #[serde(default)]
+    page: bool,
 }
 
 impl Request {
@@ -78,7 +81,7 @@ struct Loop {
 
 pub struct Found {
     pub total: usize,
-    /// Sent by the tests themselves: these are not judged.
+    /// Sent by the tests themselves, or by the script that opens the pages: these are not judged.
     by_tests: usize,
     /// Sent as POST and not known to only read, so they count as saves.
     unclear: usize,
@@ -107,10 +110,12 @@ pub fn find(root: &Path, processes: &[Process], reads: &GlobSet, mut database: O
     for p in processes {
         // Each test starts anew: what an earlier one asked for says nothing.
         let mut scopes: BTreeMap<Option<&str>, Vec<Seen>> = BTreeMap::new();
+        let opens_pages = p.events.iter().any(|e| matches!(e, Event::Request(r) if r.page));
         for e in &p.events {
             let Event::Request(r) = e else { continue };
             total += 1;
-            let Some(code) = codes.next().flatten() else {
+            // What drives a browser is not the app, whatever its files are called.
+            let Some(code) = codes.next().flatten().filter(|_| r.page || !opens_pages) else {
                 by_tests += 1;
                 continue;
             };
@@ -306,7 +311,7 @@ impl Found {
             println!("\n{} sent as POST and taken for saves, which can hide repeats. If they only read, name their paths in `reads` of [watch].", count(self.unclear, "request"));
         }
         if self.by_tests > 0 {
-            println!("\n{} sent by the tests themselves: not judged.", count(self.by_tests, "request"));
+            println!("\n{} sent by the tests themselves, or by the script that opens the pages: not judged.", count(self.by_tests, "request"));
         }
     }
 }
@@ -318,7 +323,7 @@ mod tests {
     fn request(method: &str, key: &str, start: f64, status: u16) -> Event {
         Event::Request(Request {
             method: method.into(), origin: "http://a".into(), path: "/orders".into(), query: vec!["id".into()], embeds: vec![], key: Some(key.into()),
-            graphql: false, test: None, stack: vec![], start, end: start + 10.0, status: Some(status),
+            graphql: false, test: None, stack: vec![], start, end: start + 10.0, status: Some(status), page: false,
         })
     }
 
@@ -339,6 +344,19 @@ mod tests {
         assert_eq!(times(vec![request("GET", "a", 0.0, 200), request("GET", "a", 9_000.0, 200)]), []);
         // A save that was done before the first read.
         assert_eq!(times(vec![request("POST", "s", 0.0, 200), request("GET", "a", 15.0, 200), request("GET", "a", 30.0, 200)]), [(1, 0)]);
+    }
+
+    #[test]
+    fn a_script_that_opens_pages_is_not_judged() {
+        let page = |key, start| match request("GET", key, start, 200) {
+            Event::Request(r) => Event::Request(Request { page: true, test: Some("page 1".into()), ..r }),
+            e => e,
+        };
+        let own = |start| request("GET", "own", start, 200);
+        let f = found(vec![own(0.0), own(20.0), page("a", 30.0), page("a", 50.0)]);
+        assert_eq!((f.total, f.by_tests, f.again.len(), f.again[0].1.times), (4, 2, 1, 1));
+        // Without a page it is a program like any other.
+        assert_eq!(found(vec![own(0.0), own(20.0)]).again.len(), 1);
     }
 
     #[test]

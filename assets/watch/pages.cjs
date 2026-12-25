@@ -103,7 +103,7 @@ module.exports = ({ say, fetch }) => {
   process.on('exit', () => waiting.forEach(write));
   const heard = (_, line) => {
     try {
-      const event = JSON.parse(line);
+      const event = { ...JSON.parse(line), page: true };
       waiting.add(event);
       const urls = new Set([...stacks(event)].flatMap(([of, key]) => of[key].map((l) => l.match(PLACE)?.[1]).filter(Boolean)));
       const open = [...urls].map(mapOf).filter((m) => m.map === undefined);
