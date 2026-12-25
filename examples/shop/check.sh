@@ -14,6 +14,8 @@ node -e "const fs = require('fs'), f = 'dist/orders.js'
 fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/sourceMappingURL=.*/, 'sourceMappingURL=http://localhost:9/orders.map?dev=true') + '//# debugId=1\\n')"
 npx playwright test
 "$waterline" watch --repo . --json -- npx playwright test watch | node watch/check.mjs
+# The same from another directory: the files a source map names are looked for in the repository.
+(cd / && "$waterline" watch --repo "$OLDPWD" --json -- node "$OLDPWD/node_modules/@playwright/test/cli.js" test --config "$OLDPWD/playwright.config.ts" watch) | node watch/check.mjs
 
 "$waterline" compiler --repo . --config compiler/waterline.toml --json | node compiler/check.mjs
 bash compiler/review.sh "$waterline"

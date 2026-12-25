@@ -60,6 +60,11 @@ pub fn app(root: &Path, stack: &[String]) -> Option<Vec<Frame>> {
     Some(out)
 }
 
+/// Whether the stack names a file of this repo.
+pub fn is_in(root: &Path, stack: &[String]) -> bool {
+    stack.iter().any(|l| Frame::read(root, l).is_some())
+}
+
 fn in_tests(file: &str) -> bool {
     is_test_file(file) || file.split('/').rev().skip(1).any(|d| matches!(d, "test" | "tests" | "e2e"))
 }

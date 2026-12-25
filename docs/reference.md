@@ -1766,7 +1766,8 @@ reads = ["/rpc/get_*"]
 ```
 
 `--all` lists more than ten of each kind, and `--json` prints [the same as data](json.md#watch-waterline-watch), with what the
-command prints on stderr. No file of the repository changes. The report names paths and the names of query values, never
+command prints on stderr. No file of the repository changes. Started outside the repository, it takes the one that the command's
+own processes ran in; name it with `--repo` when there is none, and the report says so when no file of it was in what ran. The report names paths and the names of query values, never
 the values.
 
 Limits: it sees `fetch`, `http` and React in Node, and the [pages Playwright opens](#pages-that-playwright-opens). It does not
@@ -1798,7 +1799,7 @@ not a change. The line is that of an element the component makes.
 
 **React Compiler.** It skips most redraws that change nothing, so the counts of code that it did not compile say little about
 an app that ships compiled. The report says how many of the components it lists were compiled, and warns when none was but a
-config file of the project names React Compiler. That is common in unit tests, which often build the app another way: watch a
+config file of the project names React Compiler, above the lists and again at the end. That is common in unit tests, which often build the app another way: watch a
 compiled development build instead. When other components were compiled, an entry says that this one was not: the
 compiler leaves out what it can't be sure of, and the rules of `eslint-plugin-react-hooks` can say why (`todo`, for
 code it does not support yet, is off unless you turn it on). A component counts as
@@ -1821,7 +1822,8 @@ Every page the tests open is watched too, also in a script that uses Playwright 
 
 Files and lines come from the source map that the server has beside the bundle: build with source maps (`--sourcemap` in
 esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
-components need React's development build. The report says so when either is missing. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
+components need React's development build. The report says so when either is missing, and when
+the map a bundle names can't be read, as after an Expo export without `--source-maps`. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
 
 ## What React Compiler skips
 

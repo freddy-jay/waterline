@@ -472,7 +472,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             compiler::run(&root, cli.config.as_deref(), cli.json, all)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Cmd::Watch { all, command }) => return watch::watch(&root, cli.config.as_deref(), &command, cli.json, all),
+        Some(Cmd::Watch { all, command }) => return watch::watch(&root, cli.repo.is_some(), cli.config.as_deref(), &command, cli.json, all),
         Some(Cmd::RecordOne { .. }) => return Ok(ExitCode::SUCCESS),
         Some(Cmd::Init { no_hook }) => {
             init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;

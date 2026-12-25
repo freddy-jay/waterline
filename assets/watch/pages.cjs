@@ -42,25 +42,42 @@ module.exports = ({ say, fetch }) => {
     if (!name) return null;
     const read = async (address) => new Module.SourceMap(await (await fetch(address)).json());
     // The address can be that of a dev server that does not run: then the map is beside the script.
-    return read(new URL(name, url)).catch(() => read(`${url.replace(/[?#].*$/, '')}.map`));
+    return read(new URL(name, url)).catch(() => read(`${url.replace(/[?#].*$/, '')}.map`)).catch(() => {
+      say({ kind: 'note', note: 'lost_map' });
+    });
   };
   const mapOf = (url) => {
     if (!maps.has(url)) {
       const entry = { map: undefined };
       entry.ready = load(url).catch(() => null).then((map) => {
         entry.map = map;
-        if (!map) say({ kind: 'note', note: 'no_map' });
+        if (map === null) say({ kind: 'note', note: 'no_map' });
       });
       maps.set(url, entry);
     }
     return maps.get(url);
   };
 
+  /** Where the app can be: the repository, and the directories of its packages. The command can run anywhere. */
+  let where;
+  const places = () => {
+    try {
+      where ??= JSON.parse(fs.readFileSync(path.join(__dirname, 'places.json'), 'utf8'));
+    } catch {
+      where = { root: process.cwd(), packages: [] };
+    }
+    return where;
+  };
   /** A file named by a source map, on this disk. */
   const onDisk = (source) => {
     const name = source.replace(/^\w+:\/\/[^/]*/, '').replace(/\?.*$/, '');
     const inside = path.normalize(name).replace(/^[./\\]+/, '');
-    return [name, path.join(process.cwd(), inside)].find((f) => path.isAbsolute(f) && fs.existsSync(f));
+    const { root, packages } = places();
+    const found = [name, path.join(process.cwd(), inside), path.join(root, inside)].find((f) => path.isAbsolute(f) && fs.existsSync(f));
+    if (found) return found;
+    // Two packages can have a file of this name: then it is not known which one ran.
+    const [one, ...others] = packages.map((p) => path.join(p, inside)).filter((f) => fs.existsSync(f));
+    return others.length ? undefined : one;
   };
   const original = (line) => {
     const [, url, row, column] = line.match(PLACE) ?? [];

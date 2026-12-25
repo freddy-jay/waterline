@@ -797,7 +797,9 @@ With sets picked:
     same component ran both ways, `unknown`), `compiled` of how many `components` of the app, and `used_in`: the config file
     that names React Compiler, or null
 - `notes[]`: what to know about the run: `release` (React ran in its build for release), `no_map` (a page's
-  script has no source map) and `strict_mode` (React's development build ran with Strict Mode on)
+  script has no source map), `lost_map` (it names one that can't be read), `strict_mode` (React's development build ran with
+  Strict Mode on), `not_compiled` (a config file names React Compiler, which compiled nothing that ran: the redraws are
+  not those of the shipped app) and `no_code` (no file of the repository was in what ran: give `--repo`)
 
 ## Skipped: `waterline compiler`
 

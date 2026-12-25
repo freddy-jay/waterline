@@ -56,6 +56,11 @@ impl Compiler {
         self.state == State::Compiled
     }
 
+    /// The project uses it, and nothing that ran was compiled.
+    pub fn left_out(&self) -> bool {
+        self.state == State::NotCompiled && self.used_in.is_some()
+    }
+
     pub fn json(&self) -> Value {
         let state = match self.state {
             State::Compiled => "compiled",

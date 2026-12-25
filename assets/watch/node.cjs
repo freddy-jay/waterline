@@ -12,7 +12,10 @@ let file;
 /** Written at once: a test runner stops its processes without telling them. */
 function say(event) {
   try {
-    file ??= fs.openSync(path.join(__dirname, `${process.pid}-${threadId}.jsonl`), 'a');
+    if (file === undefined) {
+      file = fs.openSync(path.join(__dirname, `${process.pid}-${threadId}.jsonl`), 'a');
+      say({ kind: 'start', cwd: process.cwd() });
+    }
     fs.writeSync(file, JSON.stringify(event) + '\n');
   } catch {}
 }
