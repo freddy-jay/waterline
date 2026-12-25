@@ -597,7 +597,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         rust::callers(&cfg, &cli.targets, cli.json, cli.all)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let rust_only = if cli.targets.is_empty() { rust::is_all(&cfg) } else { cli.targets.iter().all(|t| rust::is_target(t)) };
+    let rust_only = if cli.targets.is_empty() { rust::is_all(&cfg) } else { cli.targets.iter().all(|t| rust::is_target(t) || cli.review && rust::is_data_target(&cfg, t)) };
     let mut rust_beside = None;
     if (cli.review || cli.compact) && hook.is_none() && !cli.compare {
         if rust_only {

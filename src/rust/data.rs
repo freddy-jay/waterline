@@ -31,9 +31,23 @@ impl Saved {
 
 /// A save or read with what its callers give filled in. `through`: the function that saves, then those that called it.
 #[derive(Debug, Clone)]
-struct Full {
+pub struct Full {
     io: Io,
     through: Vec<u32>,
+}
+
+impl Full {
+    /// The declaration with the save or read.
+    pub fn from(&self) -> u32 {
+        self.io.from
+    }
+
+    pub fn file(&self) -> Option<&Text> {
+        match &self.io.thing {
+            Thing::File(t) => Some(t),
+            Thing::Table(_) => None,
+        }
+    }
 }
 
 /// Calls followed up from a function that saves what it is given.
@@ -123,23 +137,33 @@ fn is_of(g: &Graph, f: &Full, s: &Saved) -> bool {
     }
 }
 
-/// Every read in a test, or in code that a test tells what to read.
-fn test_reads(g: &Graph) -> Vec<Full> {
+/// Every read, in tests too, with what its callers give.
+pub fn every_read(g: &Graph) -> Vec<Full> {
     let mut calls: BTreeMap<u32, Vec<&Given>> = BTreeMap::new();
     for c in &g.given {
         calls.entry(c.to).or_default().push(c);
     }
+    g.io.iter().filter(|io| !io.save).flat_map(|io| full(io, &calls)).collect()
+}
+
+/// Every read in a test, or in code that a test tells what to read.
+fn test_reads(g: &Graph) -> Vec<Full> {
     let mut tests: HashMap<u32, bool> = HashMap::default();
     let mut only = |nd: u32| *tests.entry(nd).or_insert_with(|| only_tests(g, nd));
-    g.io.iter().filter(|io| !io.save).flat_map(|io| full(io, &calls)).filter(|f| f.through.last().is_some_and(|&n| only(n))).collect()
+    every_read(g).into_iter().filter(|f| f.through.last().is_some_and(|&n| only(n))).collect()
+}
+
+/// The declaration that says which file it is, with the line that reads or calls what does.
+pub fn top(g: &Graph, f: &Full) -> (u32, u32) {
+    let top = f.through[f.through.len() - 1];
+    (top, f.through.iter().rev().nth(1).and_then(|&n| g.uses_of(top).iter().find(|u| u.to == n)).map_or(f.io.line, |u| u.line))
 }
 
 /// The tests that run a read of test code, each with the line that reads or calls what does. The function that reads,
 /// when no test is known to call it.
 fn tests_of(g: &Graph, f: &Full) -> Vec<(u32, u32)> {
-    let top = f.through[f.through.len() - 1];
+    let (top, line) = top(g, f);
     if is_test(g, top) {
-        let line = f.through.iter().rev().nth(1).and_then(|&n| g.uses_of(top).iter().find(|u| u.to == n)).map_or(f.io.line, |u| u.line);
         return vec![(top, line)];
     }
     let (mut out, mut seen, mut now) = (Vec::new(), HashSet::from_iter([top]), vec![top]);
@@ -203,7 +227,7 @@ fn full(io: &Io, calls: &BTreeMap<u32, Vec<&Given>>) -> Vec<Full> {
 }
 
 /// With what the functions in it give back.
-fn whole(g: &Graph, t: &Text, deep: usize) -> Text {
+pub fn whole(g: &Graph, t: &Text, deep: usize) -> Text {
     Text(t.0.iter().flat_map(|p| match p {
         Piece::Call(f, args, name) => match g.texts.get(f).filter(|_| deep < DEEP) {
             Some(t) => whole(g, &given(t, |i| args.get(i).cloned()), deep + 1).0,

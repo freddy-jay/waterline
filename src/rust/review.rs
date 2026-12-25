@@ -10,6 +10,7 @@ use super::changes::{self, Changes};
 use super::data::{self, Saved};
 use super::entries::{self, Command, Endpoint};
 use super::graph::{self, Graph, Reach};
+use super::inputs::{self, Input};
 use super::proof::{self, Proof};
 use super::record::{self, Known};
 use crate::config::Config;
@@ -18,6 +19,12 @@ use crate::report::{BUILD, SCHEMA, VERSION};
 pub struct Review {
     g: Graph,
     changes: Changes,
+    /// The changed files that are not Rust code, with who reads each.
+    inputs: Vec<Input>,
+    /// The changed declarations, and those that read a changed file.
+    starts: Vec<u32>,
+    /// No app is beside the Rust code, whose files are for its own review.
+    alone: bool,
     reach: Reach,
     skipped: Vec<Skipped>,
     commands: Vec<Command>,
@@ -29,6 +36,10 @@ pub struct Review {
     known: Option<Known>,
     /// The base as given and the commit compared with. None with targets.
     base: Option<(String, String)>,
+}
+
+fn unsure(s: Sure) -> &'static str {
+    if s == Sure::Inferred { " (inferred)" } else { "" }
 }
 
 /// How many declarations a list shows without `--all`.
@@ -44,31 +55,45 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     };
     let changes = match &base {
         Some((_, since)) => changes::since(&cfg.root, &g, since)?,
-        None => Changes { nodes: g.targets(targets)?, ..Changes::default() },
+        None => {
+            let (data, code): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|t| super::is_data_target(cfg, t));
+            if let Some(t) = data.iter().find(|t| !cfg.root.join(t).is_file()) {
+                bail!("{t}: no such file");
+            }
+            let data = data.iter().map(|t| inputs::under("", t)).collect();
+            Changes { nodes: g.targets(&code)?, data, ..Changes::default() }
+        }
     };
-    let reach = g.reach(&changes.nodes);
-    let known = if changes.nodes.is_empty() { None } else { Known::read(&cfg.root, &g, &changes.nodes, base.as_ref().map(|(_, since)| since.as_str())) };
-    let (skipped, proof) = if changes.nodes.is_empty() {
+    let inputs = inputs::find(&g, &changes.data);
+    // Code that reads a changed file does something else, as if it had changed.
+    let readers = |sure: Sure| inputs.iter().flat_map(|i| &i.read).filter(move |r| r.2 == sure).map(|r| r.0);
+    let mut starts: Vec<u32> = changes.nodes.iter().copied().chain(readers(Sure::Confirmed)).collect();
+    let reach = g.reach_too(&starts, &readers(Sure::Inferred).collect::<Vec<_>>());
+    starts.extend(readers(Sure::Inferred));
+    starts.sort_unstable();
+    starts.dedup();
+    let known = if starts.is_empty() { None } else { Known::read(&cfg.root, &g, &starts, base.as_ref().map(|(_, since)| since.as_str())) };
+    let (skipped, proof) = if starts.is_empty() {
         Default::default()
     } else {
-        let usual = Usual::new(&g, &changes.nodes);
-        (usual.skipped(&g, &reach), proof::find(&g, &changes.nodes, &reach, &usual, known.as_ref()))
+        let usual = Usual::new(&g, &starts);
+        (usual.skipped(&g, &reach), proof::find(&g, &starts, &reach, &usual, known.as_ref()))
     };
-    let (commands, endpoints, public, saved) = if changes.nodes.is_empty() {
+    let (commands, endpoints, public, saved) = if starts.is_empty() {
         Default::default()
     } else {
-        (entries::commands(&g, &changes.nodes, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &changes.nodes, &reach))
+        (entries::commands(&g, &starts, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &starts, &reach))
     };
-    Ok(Some(Review { g, changes, reach, skipped, commands, endpoints, public, saved, proof, known, base }))
+    Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, proof, known, base }))
 }
 
 impl Review {
     pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
+        self.changes.is_empty() && !self.inputs.iter().any(Input::is_read)
     }
 
     fn usual(&self) -> String {
-        let dir = Usual::new(&self.g, &self.changes.nodes).dir;
+        let dir = Usual::new(&self.g, &self.starts).dir;
         if dir.is_empty() { "cargo test".into() } else { format!("cd {dir} && cargo test") }
     }
 
@@ -103,6 +128,11 @@ impl Review {
             "removed": c.removed.iter().map(|(f, p)| format!("{f}:{p}")).collect::<Vec<_>>(),
             "no_code_change": c.quiet,
             "other_files": c.other,
+            "data_files": self.inputs.iter().filter(|i| i.is_read()).map(|i| json!({
+                "file": i.file,
+                "read_by": i.read.iter().map(|&(n, line, sure)| json!({ "id": g.names.id(n), "line": line, "sure": sure.word() })).collect::<Vec<_>>(),
+                "may_be_read_by": i.maybe.iter().map(|&(n, line)| json!({ "id": g.names.id(n), "line": line })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
             "reaches": self.reaches(compact),
             "tests": self.tests(compact),
             "usual_check": self.usual(),
@@ -167,7 +197,14 @@ impl Review {
         let (g, c) = (&self.g, &self.changes);
         let since = self.base.as_ref().map(|(b, m)| format!(" since {b} ({})", &m[..m.len().min(7)])).unwrap_or_default();
         let n = c.nodes.len();
-        println!("Rust review · {n} {} changed{since}", if n == 1 { "declaration" } else { "declarations" });
+        let read = self.inputs.iter().filter(|i| i.is_read()).count();
+        let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let changed = match (n, read) {
+            (_, 0) => count(n, "declaration"),
+            (0, _) => count(read, "data file"),
+            _ => format!("{} and {}", count(n, "declaration"), count(read, "data file")),
+        };
+        println!("Rust review · {changed} changed{since}");
         let limit = |n: usize| if all { usize::MAX } else { n };
         for &nd in c.nodes.iter().take(limit(12)) {
             println!("  {}{}  {}:{}", if c.added.contains(&nd) { "new " } else { "" }, g.full(nd), g.names.file(nd), g.names.decl(nd).first);
@@ -184,10 +221,8 @@ impl Review {
         if !c.quiet.is_empty() {
             println!("  no change in what runs: {}", c.quiet.join(", "));
         }
-        if self.is_empty() {
-            return;
-        }
-        if n > 0 {
+        self.inputs_text(all);
+        if !self.starts.is_empty() {
             self.reaches_text(all);
             self.tests_text(all);
             self.builds_text(all);
@@ -197,6 +232,47 @@ impl Review {
         }
     }
 
+    /// The changed files that are not Rust code: who reads them, and those the review says nothing about.
+    fn inputs_text(&self, all: bool) {
+        let g = &self.g;
+        let most = if all { usize::MAX } else { SHOWN };
+        let more = |n: usize| if n > most { format!(" +{} more", n - most) } else { String::new() };
+        let place = |n: u32, line: u32| format!("{} ({}:{line})", g.names.decl(n).path, g.names.file(n));
+        let read: Vec<&Input> = self.inputs.iter().filter(|i| i.is_read()).collect();
+        let files = if all { usize::MAX } else { 8 };
+        for i in read.iter().take(files) {
+            if !i.read.is_empty() {
+                let by: Vec<String> = i.read.iter().take(most).map(|&(n, line, sure)| place(n, line) + unsure(sure)).collect();
+                println!("  {}  read by {}{}", i.file, by.join(", "), more(i.read.len()));
+            }
+            if !i.maybe.is_empty() {
+                let by: Vec<String> = i.maybe.iter().take(most).map(|&(n, line)| place(n, line)).collect();
+                println!("  {}  may be read by {}{}: its folder is only known when it runs, so not followed", i.file, by.join(", "), more(i.maybe.len()));
+            }
+        }
+        if read.len() > files {
+            println!("  +{} more data files (--all lists them)", read.len() - files);
+        }
+        if !self.alone {
+            return;
+        }
+        let list = |v: &[&str]| v[..v.len().min(most)].join(", ") + &more(v.len());
+        let (build, rest): (Vec<&str>, Vec<&str>) = self.unread().into_iter().partition(|f| inputs::is_build(f));
+        if !build.is_empty() {
+            println!("  not reviewed: {}, which can change how all of it is built", list(&build));
+        }
+        if !rest.is_empty() {
+            println!("  not reviewed: {}: no Rust code found that reads {}", list(&rest), if rest.len() == 1 { "it" } else { "them" });
+        }
+    }
+
+    /// Changed files that are not Rust code, or named as targets, and that no code was found to read.
+    fn unread(&self) -> Vec<&str> {
+        let read: Vec<&str> = self.inputs.iter().filter(|i| i.is_read()).map(|i| i.file.as_str()).collect();
+        let of = if self.base.is_some() { &self.changes.other } else { &self.changes.data };
+        of.iter().map(String::as_str).filter(|f| !f.ends_with(".rs") && !read.contains(f)).collect()
+    }
+
     fn reaches_text(&self, all: bool) {
         let g = &self.g;
         if self.commands.is_empty() && self.endpoints.is_empty() && self.public.is_empty() && self.saved.is_empty() {
@@ -204,7 +280,6 @@ impl Review {
             return;
         }
         println!("\nWhat it reaches");
-        let unsure = |s: Sure| if s == Sure::Inferred { " (inferred)" } else { "" };
         let list = |what: &str, v: Vec<String>, most: usize| {
             if v.is_empty() {
                 return;

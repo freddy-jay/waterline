@@ -279,9 +279,21 @@ feature that is off, for another platform, in a benchmark, in a member that is n
 the workspace is skipped without a word. Such a build is listed only when code that only it has uses the change, directly
 or through others.
 
+A changed file that is not Rust counts too when Rust code reads it, by `include_str!` or by one of the calls above:
+
+```text
+Rust review · 1 data file changed since origin/main (1a2b3c4)
+  data/prices.csv  read by PRICES (pricing/src/lib.rs:3), prices_end_with_a_line (pricing/tests/prices.rs:14)
+```
+
+The review goes on from the code that reads it, tests included. `(inferred)` marks a path with a part known only when it
+runs, such as `data/{name}.csv`. Code that reads a file of that name in a folder known only when it runs is named but not
+followed. The other changed files, `Cargo.toml` among them, are listed as `not reviewed`.
+
 What changed is found by comparing the code of both versions, so a comment, the layout, or a function moved word for word
 is no change. `--diff` takes a commit, or a range (`A..B`) that ends at the commit checked out. Name files or declarations
-to ask before an edit: `waterline --review pricing::total`. In a repository with
+to ask before an edit: `waterline --review pricing::total`, or `waterline --review data/prices.csv` in a repository that is
+Rust alone. In a repository with
 an app and Rust code, the Rust review follows the app's when Rust code changed.
 
 #### Record what each Rust test runs

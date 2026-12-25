@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::graph::Graph;
+use super::inputs::is_build;
 use super::read::{self, Source};
 use crate::diff::{blobs, git};
 
@@ -26,6 +27,8 @@ pub struct Changes {
     pub quiet: Vec<String>,
     /// Changed files that are not Rust code, or did not parse.
     pub other: Vec<String>,
+    /// Changed files that are not Rust code, those kept for tests included: `inputs` finds who reads them.
+    pub data: Vec<String>,
 }
 
 impl Changes {
@@ -38,12 +41,13 @@ impl Changes {
 pub fn since(root: &Path, g: &Graph, since: &str) -> Result<Changes> {
     let names = |t: String| t.lines().filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
     let mut files: BTreeSet<String> = names(git(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "--no-ext-diff", since])?).into_iter().collect();
-    files.extend(names(git(root, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "--", "*.rs"])?));
+    files.extend(names(git(root, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"])?));
+    let data = files.iter().filter(|f| !f.ends_with(".rs") && !is_app(f)).cloned().collect();
     files.retain(|f| !f.split('/').any(|d| matches!(d, "fixtures" | "testdata")));
     let (rust, other): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| f.ends_with(".rs"));
     let old = blobs(root, since, &rust.iter().map(String::as_str).collect::<Vec<_>>())?;
     let new: Vec<String> = rust.iter().map(|f| std::fs::read(root.join(f)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()).collect();
-    let mut out = Changes { other, ..Changes::default() };
+    let mut out = Changes { other, data, ..Changes::default() };
     let (mut gone, mut came) = (Vec::new(), Vec::new());
     for ((f, old), new) in rust.iter().zip(&old).zip(&new) {
         let (Ok((was, _)), Ok((is, _))) = (read::read(old.as_deref().unwrap_or_default(), true), read::read(new, true)) else {
@@ -107,8 +111,22 @@ fn compare(g: &Graph, file: &str, was: &Source, is: &Source, out: &mut Changes, 
     gone.extend(old.into_values().flatten().map(|(code, d)| (file.to_string(), d.name.clone(), d.path.clone(), code)));
 }
 
-/// Whether a Rust file changed since a commit, untracked ones included.
+/// Whether a file is an app's code, which the app's own review reads.
+pub fn is_app(file: &str) -> bool {
+    file.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts"))
+}
+
+/// Whether a Rust file changed since a commit, untracked ones included, or a file whose name a Rust file holds.
 pub fn is_touched(root: &Path, since: &str) -> Result<bool> {
-    let changed = git(root, &["diff", "--name-only", "--no-ext-diff", since, "--", "*.rs"])?;
-    Ok(!changed.is_empty() || !git(root, &["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?.is_empty())
+    let changed = git(root, &["diff", "--name-only", "--no-ext-diff", since])?;
+    if changed.lines().any(|f| f.ends_with(".rs")) || !git(root, &["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?.is_empty() {
+        return Ok(true);
+    }
+    let names: BTreeSet<&str> = changed.lines().filter(|f| !is_app(f) && !is_build(f)).filter_map(|f| f.rsplit('/').next()).collect();
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let args: Vec<&str> = ["grep", "-lF"].into_iter().chain(names.into_iter().flat_map(|n| ["-e", n])).chain(["--", "*.rs"]).collect();
+    // Git ends with an error when no file has any of them.
+    Ok(git(root, &args).is_ok_and(|t| !t.is_empty()))
 }

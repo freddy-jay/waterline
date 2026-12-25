@@ -69,6 +69,10 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
 - `no_code_change[]`: changed Rust files in which nothing runs differently: comments, imports, layout, or code moved word
   for word
 - `other_files[]`: changed files that are not Rust code, or did not parse
+- `data_files[]`: the changed files that Rust code reads, from where the review goes on as if that code had changed:
+  `file`, `read_by[]` (`id`, `line` and `sure`: `inferred` when part of the path is only known when it runs, as in
+  `data/{name}.csv`), and `may_be_read_by[]` (`id`, `line`): code that reads a file of that name in an unknown folder,
+  which the review does not follow
 - `reaches`: where the change comes out
   - `commands[]`: `command` (`shop report --dry-run`; the program alone when it needs no command or flag) and its `main`:
     `id`, `line`, `sure`, `chain`

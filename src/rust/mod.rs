@@ -10,6 +10,7 @@ mod cfg;
 mod data;
 mod entries;
 mod graph;
+mod inputs;
 mod names;
 mod outside;
 mod proof;
@@ -21,7 +22,7 @@ mod work;
 mod workspace;
 
 pub use callers::run as callers;
-pub use changes::is_touched;
+pub use changes::{is_app, is_touched};
 pub use record::{Asked as Recording, one_binary as record_one, run as record};
 pub use work::{INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
@@ -29,6 +30,11 @@ pub use review::{Review, find as review};
 /// Whether every target is Rust code: a `.rs` file, `file.rs:name`, or a path as code writes it (`shop::cart::total`).
 pub fn is_target(t: &str) -> bool {
     t.ends_with(".rs") || t.contains(".rs:") || (t.contains("::") && !t.contains(['/', '.']))
+}
+
+/// Whether a target is a file that Rust code can read (`data/prices.csv`), in a repo that is Rust alone.
+pub fn is_data_target(cfg: &crate::config::Config, t: &str) -> bool {
+    is_all(cfg) && !is_app(t) && !t.contains(".rs") && !t.contains("::") && !t.contains(':')
 }
 
 /// Whether the repo is a Cargo package or workspace and nothing says that an app is in it too.

@@ -7,6 +7,7 @@ use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprMethodCall, Lit, Macro, Token, punctuated::Punctuated};
 
+use super::super::inputs::under;
 use super::super::names::Ty;
 use super::super::names::Found;
 use super::super::read::{What, member};
@@ -561,10 +562,16 @@ impl Walker<'_> {
         }
     }
 
-    /// `include_str!("../data/prices.json")`.
+    /// `include_str!("../data/prices.json")`: from the folder of the file it is written in, so its place in the repo is
+    /// known.
     pub(super) fn include(&mut self, args: &Punctuated<Expr, Token![,]>, at: Span) {
         if let Some(a) = args.first() {
-            let t = self.text(a);
+            let mut t = self.text(a);
+            if let Some(Piece::Lit(s)) = t.0.first_mut().filter(|p| matches!(p, Piece::Lit(s) if !s.starts_with('/'))) {
+                let file = &self.n.files[self.n.node_file[self.nd as usize] as usize];
+                *s = format!("/{}", under(file.rsplit_once('/').map_or("", |(dir, _)| dir), s));
+                t.0.insert(0, Piece::Hole("repo".into()));
+            }
             self.io(false, Thing::File(t), Vec::new(), line(at));
         }
     }
