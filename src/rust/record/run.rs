@@ -134,6 +134,9 @@ pub fn run(root: &Path, asked: &Asked) -> Result<()> {
             println!("  {} {what}: {}", ends[k].len(), shown(k));
         }
     }
+    if !ends["slow"].is_empty() && !asked.cargo.iter().any(|a| a == "-r" || a.starts_with("--release") || a.starts_with("--profile")) {
+        println!("  Tests are built without optimisation. If that is what makes them slow, run `waterline record {}`.", [&["--".to_string(), "--release".to_string()], asked.cargo].concat().join(" "));
+    }
     if !unmarked.is_empty() {
         println!("  {} functions do not build with a mark: {}", unmarked.len(), unmarked.iter().take(5).cloned().collect::<Vec<_>>().join(", ") + if unmarked.len() > 5 { ", ..." } else { "" });
     }

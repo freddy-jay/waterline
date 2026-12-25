@@ -314,9 +314,16 @@ Tests that ran it: 2 of 214 (recorded at 1a2b3c4, 3 commits ago)
     1 calls it
 ```
 
-It is optional, and a review without a record is no slower for it. It records the last commit, so commit first. It takes a
+It is optional, and a review without a record is no slower for it. It is worth its time when the source cannot tell which
+tests run a change: many tests that start the program, calls through traits (`dyn Discount`), or macros that write code.
+Where most tests call the functions themselves, `--review` finds them from the source, and a record changes little.
+
+It records the last commit, so commit first. It takes a
 build of the tests and then about as long as they take one by one, shared by the cores (`--jobs`). For other features or
 packages, hand arguments to cargo: `waterline record -- --features export`.
+
+A test is stopped after 120 seconds (`--limit`), and is then listed by the source. The build has no optimisation, like that
+of `cargo test`, so when tests that compute much are too slow, use `waterline record -- --release`.
 
 A record is not thrown away when the code changes. A test is left out only when it passed, ran nothing of the change, and
 ran no function that has changed since. All others that can run the change by the source stay in the list. After a
