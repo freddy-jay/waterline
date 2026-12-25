@@ -69,13 +69,14 @@ mod versions;
 mod watch;
 mod whole;
 
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use waterline_core::{Engine, INIT};
 
 use crate::config::Config;
@@ -380,7 +381,7 @@ fn main() -> ExitCode {
         }
         default_hook(info)
     }));
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(command_first(std::env::args_os().collect()));
     let json = cli.json;
     let quiet = matches!(
         cli.cmd,
@@ -402,6 +403,24 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `--config FILE compiler` as `compiler --config FILE`: clap takes a command only in front, and read this one as a file.
+/// Only options that every command has are moved.
+fn command_first(mut args: Vec<OsString>) -> Vec<OsString> {
+    let mut at = 1;
+    while let Some(a) = args.get(at).and_then(|a| a.to_str()) {
+        match a {
+            "--config" | "--repo" => at += 2,
+            "--json" => at += 1,
+            _ if a.starts_with("--config=") || a.starts_with("--repo=") => at += 1,
+            _ => break,
+        }
+    }
+    if at > 1 && args.get(at).and_then(|a| a.to_str()).is_some_and(|a| a == "help" || Cli::command().find_subcommand(a).is_some()) {
+        args[1..=at].rotate_right(1);
+    }
+    args
 }
 
 fn repo_root(cli: &Cli) -> Result<PathBuf> {
@@ -1403,4 +1422,20 @@ fn from_diff(rep: &Report, touched: &diff::Touched, same: &unchanged::Unchanged)
         });
     }
     (starts, changed, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_can_come_before_the_command() {
+        let first = |line: &str| command_first(line.split(' ').map(OsString::from).collect()).join(std::ffi::OsStr::new(" "));
+        assert_eq!(first("waterline --config a.toml --json compiler --all"), "waterline compiler --config a.toml --json --all");
+        assert_eq!(first("waterline --repo=. watch -- npm test"), "waterline watch --repo=. -- npm test");
+        // A command in front, a file, and a file that is the value of an option stay where they are.
+        for line in ["waterline compiler --config a.toml", "waterline --json src/a.ts", "waterline --config compiler src/a.ts", "waterline --diff main compiler"] {
+            assert_eq!(first(line), line);
+        }
+    }
 }
