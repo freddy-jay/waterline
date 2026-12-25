@@ -24,6 +24,7 @@ mod old_copies;
 mod out;
 mod packages;
 mod paths;
+mod realtime;
 mod returns;
 mod risk;
 mod saved_by;
@@ -174,6 +175,8 @@ pub struct Plan {
     pub device: Vec<device::Check>,
     /// Stores kept on the device whose saved shape the change may touch.
     pub old_copies: Vec<(u32, crate::persisted::Kept)>,
+    /// New columns that can outgrow a realtime message.
+    pub realtime: Vec<realtime::Grows>,
     pub covered: Option<Covered>,
 }
 
@@ -208,7 +211,7 @@ impl Plan {
 }
 
 /// A test file, or any file in a test directory.
-fn in_tests(f: &str) -> bool {
+pub(crate) fn in_tests(f: &str) -> bool {
     crate::config::is_test_file(f) || f.split('/').rev().skip(1).any(|d| matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs" | "__mocks__"))
 }
 
@@ -367,7 +370,8 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     items.iter_mut().zip(mixed).for_each(|(it, m)| it.mixed = m);
     items.iter_mut().zip(saved_by).for_each(|(it, s)| it.saved_by = saved_by::told(rep, s, &functions));
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
-    Plan { items, same_data: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    let realtime = realtime::find(rep, &items);
+    Plan { items, realtime, same_data: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest
