@@ -91,7 +91,8 @@ module.exports = ({ say, now, test }, target = globalThis) => {
         }
       };
       found = { inside: made(fiber.child) ?? [], outside: lines(fiber), compiled: compiled(fiber) };
-      places.set(fiber.type, found);
+      // One that makes no element of its own yet, such as before its data is there, can make one later.
+      if (found.inside.length) places.set(fiber.type, found);
     }
     return found;
   };

@@ -99,7 +99,7 @@ impl Found {
     }
 
     pub fn counts(&self) -> Vec<Count> {
-        self.0.iter().map(|(k, t)| Count { what: What::Tap, name: k.name(), code: k.code.first().cloned(), n: of(t, |t| t.done) }).collect()
+        self.0.iter().map(|(k, t)| Count { what: What::Tap, name: k.name(), code: k.code.first().cloned(), used_at: false, n: of(t, |t| t.done) }).collect()
     }
 
     pub fn json(&self) -> Value {

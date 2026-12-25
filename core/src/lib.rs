@@ -492,6 +492,11 @@ impl<'g> Engine<'g> {
         w
     }
 
+    /// These declarations and all that use them, directly or not, stores and modules that only run included.
+    pub fn users(&self, starts: &[u32]) -> HashSet<u32> {
+        self.reach(starts, false, false).order.iter().copied().collect()
+    }
+
     pub fn impact(&self, starts: &[u32]) -> Impact {
         self.impact_of(starts, false)
     }

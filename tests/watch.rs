@@ -139,7 +139,7 @@ fn two_versions_are_compared() {
     let compared = |updates: &str| -> Value { serde_json::from_slice::<Value>(&run(&["--json", "--against"], updates).stdout).unwrap()["compared"].clone() };
     let v = compared("3");
     let list = json!({ "name": "List", "file": "src/List.js", "line": 2 });
-    assert_eq!(v["worse"], json!([{ "what": "idle", "name": "List", "code": list, "before": [91.0, 91.0, 91.0], "after": [122.0, 122.0, 122.0] }]));
+    assert_eq!(v["worse"], json!([{ "what": "idle", "name": "List", "code": list, "before": [91.0, 91.0, 91.0], "after": [122.0, 122.0, 122.0], "reached": null }]));
     assert_eq!((&v["better"], &v["runs_before"], &v["same_command"]), (&json!([]), &json!(3), &json!(true)));
     let v = compared("2");
     assert_eq!((&v["worse"], &v["better"]), (&json!([]), &json!([])));
@@ -148,6 +148,34 @@ fn two_versions_are_compared() {
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("List  src/List.js:2\n    components drawn for nothing: 91 before, 122 now\n"), "{text}");
     std::fs::remove_file(&saved).unwrap();
+}
+
+#[test]
+fn what_the_change_does_not_reach_is_marked() {
+    let repo = git_repo("watch", "watch-reach");
+    let saved = std::env::temp_dir().join(format!("waterline-watch-reach-{}.json", std::process::id()));
+    let run = |args: &[&str], updates: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["watch", "--times", "3", "--json"]).args(args).args(["--", "node", "redraws.js"]).current_dir(&repo).env("UPDATES", updates);
+        let out = c.output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+    };
+    let saved = saved.to_str().unwrap();
+    run(&["--save", saved], "2");
+    let reached = |args: &[&str]| run(&[&["--against", saved], args].concat(), "3")["compared"]["worse"][0]["reached"].clone();
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = std::fs::read_to_string(repo.join(file)).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(repo.join(file), text.replacen(from, to, 1)).unwrap();
+    };
+    // No code changed: another build, whose change is not here.
+    assert_eq!(reached(&[]), Value::Null);
+    edit("src/orders.js", "loadAll", "loadEach");
+    assert_eq!(reached(&[]), json!(false));
+    edit("src/List.js", "List() {}", "List() { return 1; }");
+    assert_eq!(reached(&["--since", "HEAD"]), json!(true));
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::remove_file(saved).unwrap();
 }
 
 #[test]

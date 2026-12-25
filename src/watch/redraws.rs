@@ -95,13 +95,17 @@ pub struct Found {
     much: Vec<(Key, Drawn)>,
     /// How many each component drew for nothing, also those with few.
     idle_of: BTreeMap<Key, usize>,
+    /// Those whose place is where they are used, as they made no element that tells their own.
+    guessed: BTreeSet<(String, Frame)>,
     compiler: Option<Compiler>,
 }
 
 pub fn find(root: &Path, processes: &[Process]) -> Found {
     let (mut drew, mut idle) = (0, 0);
+    let mut guessed = BTreeSet::new();
     let mut seen = Seen::default();
     let mut by: [BTreeMap<Key, Drawn>; 2] = Default::default();
+    let own = own_places(root, processes);
     for e in processes.iter().flat_map(|p| &p.events) {
         let Event::Commit(c) = e else { continue };
         drew += c.drew;
@@ -111,9 +115,15 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
             let Some(inside) = stack::app(root, &t.inside) else { continue };
             let place = match inside.into_iter().next() {
                 Some(f) => Some(f),
-                None => match stack::app(root, &t.outside) {
-                    Some(v) => v.into_iter().next(),
-                    None => continue,
+                // Where it is used. Another time it made an element, which tells its own file.
+                None => match (stack::app(root, &t.outside), own.get(t.name.as_str())) {
+                    (None, _) => continue,
+                    (Some(_), Some(Some(own))) => Some(own.clone()),
+                    (Some(v), _) => {
+                        let used = v.into_iter().next();
+                        guessed.extend(used.clone().map(|f| (t.name.clone(), f)));
+                        used
+                    }
                 },
             };
             // A bundle for release has no names worth telling: `t`, `Re`.
@@ -154,7 +164,21 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
     // Most of what it drew had to change: nothing to gain.
     let much = much.into_iter().filter(|(_, d)| d.idle * 2 > d.drew && d.idle >= FEW * d.times).collect();
     let compiler = (drew > 0).then(|| seen.judge(root));
-    Found { drew, idle, nothing, much, idle_of, compiler }
+    Found { drew, idle, nothing, much, idle_of, guessed, compiler }
+}
+
+/// The place of each component in its own file, by its name. None: components in several files have this name.
+fn own_places<'a>(root: &Path, processes: &'a [Process]) -> BTreeMap<&'a str, Option<Frame>> {
+    let mut out: BTreeMap<&str, Option<Frame>> = BTreeMap::new();
+    let tops = processes.iter().flat_map(|p| &p.events).filter_map(|e| if let Event::Commit(c) = e { Some(&c.tops) } else { None }).flatten();
+    for (name, inside) in tops.flat_map(|t| std::iter::once((&t.name, &t.inside)).chain(t.parts.iter().map(|p| (&p.name, &p.inside)))) {
+        let Some(place) = stack::app(root, inside).and_then(|v| v.into_iter().next()) else { continue };
+        let known = out.entry(name).or_insert_with(|| Some(place.clone()));
+        if known.as_ref().is_some_and(|k| k.file != place.file) {
+            *known = None;
+        }
+    }
+    out
 }
 
 impl Why {
@@ -198,8 +222,8 @@ impl Found {
     }
 
     pub fn counts(&self) -> Vec<Count> {
-        let one = |((name, code), n): (&Key, &usize)| Count { what: What::Idle, name: name.clone(), code: code.clone(), n: *n as f64 };
-        let total = Count { what: What::TotalIdle, name: String::new(), code: None, n: self.idle as f64 };
+        let one = |((name, code), n): (&Key, &usize)| Count { what: What::Idle, name: name.clone(), code: code.clone(), used_at: code.as_ref().is_some_and(|f| self.guessed.contains(&(name.clone(), f.clone()))), n: *n as f64 };
+        let total = Count { what: What::TotalIdle, name: String::new(), code: None, used_at: false, n: self.idle as f64 };
         self.idle_of.iter().map(one).chain([total]).collect()
     }
 

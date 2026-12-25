@@ -1816,16 +1816,19 @@ see a page in your own browser, a phone, Deno or Bun, nor a test that replaces `
 ### Compare two versions
 
 ```sh
-git switch main && waterline watch --times 3 --save /tmp/before.json -- npm test
-git switch feature/cards && waterline watch --times 3 --against /tmp/before.json -- npm test
+git switch main && waterline watch --times 5 --save /tmp/before.json -- npm test
+git switch feature/cards && waterline watch --times 5 --against /tmp/before.json -- npm test
 ```
 
 ```text
-Compared with /tmp/before.json: 3 runs before, 3 runs now
+Compared with /tmp/before.json: 5 runs before, 5 runs now
 
 Got worse
   OrderRow  src/components/OrderRow.tsx:14
     components drawn for nothing: 121 before, 344 now (118 to 125, 330 to 352)
+  Header  src/components/Header.tsx:9
+    components drawn for nothing: 0 before, 50 now (0 to 24, 50 to 52), not in every run: in 1 of 5 before, 5 of 5 now
+    neither its code nor what it uses changed: chance, or other data
 
 4 got better: --all
 
@@ -1834,11 +1837,20 @@ In total
   component redraws that drew what was there already: 5120 before, 5298 now (4980 to 5211, 5240 to 5302)
 ```
 
-The same app watched twice does not give the same counts, above all in a browser. So an entry got worse only when each run
-now is above every run before, and by more than 10%. With fewer than three runs on a side there is no range to go by: then it
-takes 30%, and can still be chance. For components a difference below 20 is left out.
-For [taps](#from-a-tap-to-its-result) it takes 20% and 50 ms, and only those that both sides have are compared. A component or request is known by
-its name and file, so moving it within a file changes nothing, and moving it to another file lists it as new.
+The same app watched twice does not give the same counts, above all in a browser. So something got worse only when each run
+now is above every run before, and by more than 10%. With three runs on each side that still happens by chance for one of twenty
+entries that vary, with five for one of 250: use `--times 5`. With three or four runs, those where the gap is smaller than what
+the runs of one side differ, and those that were in no run before, are listed apart as `can be chance`. With one or two runs all are.
+
+For components a difference below 20 is left out. For [taps](#from-a-tap-to-its-result) it takes 20% and 50 ms, and only those that both sides have are compared.
+
+- `not in every run`: some runs did not have it at all. Which data arrived first can decide that.
+- `neither its code nor what it uses changed`: waterline follows the change since the commit that ran before to all that uses it.
+  The entry can still be real when the change gives it other data. The mark is left out when the code before was not that of a
+  commit. When two builds made earlier are compared, name the revision with `--since main`.
+
+A component or request is known by its name and file, so moving it within a file changes nothing, and moving it to another file
+lists it as new.
 
 The file holds counts, names and files, and no values. `--save` and `--against` can be given together.
 
