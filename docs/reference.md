@@ -1029,6 +1029,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **what this returns is saved by** names the code that [saves the data](#what-saves-the-data-a-function-returns) it returns.
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Waits on the device and is sent later** is a save that [arrives late or twice](#a-save-that-waits-for-a-connection).
+- **Removes something** names what can [bring it back](#a-removal-that-comes-back).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1253,6 +1254,29 @@ the plan names the queue under **Before you rely on the tests**:
   writes again. It has to say what it is, in its own name or in the name of what it holds: `outbox`, `queue`, `pending`,
   `unsent`, `unsynced`, `dirty`, `offline`, `waiting`, `toSend` or `toSync`.
 - Not seen: a queue with another name, and one that a package keeps, such as the paused mutations of React Query.
+
+### A removal that comes back
+
+A line that one device deletes is still on another one, which may save its own copy and bring the line back. Undo saves it
+again too. When a change removes something, the plan names the code that can bring it back, under **Before you rely on
+the tests**:
+
+```text
+  Removes something
+    table lines  by removeLine
+      put back by undoRemove (lib/undo.ts:2)
+      added by addLine (lib/orders.ts:3), importLines (lib/import.ts:9)
+    Does it stay removed when another device still has it and saves? When it is undone, does it come back everywhere?
+```
+
+- A change removes something when it deletes from a table, when its name says so (`removeLine`, `archiveOrder`) and it
+  updates a table or a store that `persist` keeps, or when it adds a column that records it (`deleted_at`,
+  `removed_lines`). For a column, every save of the table is listed.
+- A function that deletes rows and adds the new ones only replaces a list, and is left out. So is a table that only the
+  database itself deletes from and adds to.
+- `put back by` is code named after it (`undo`, `restore`, `unarchive`) that saves to the same place, at most two calls
+  away. Undo is only asked about when something in the app has that name.
+- Not seen: a removal under another name, such as `update({ hidden: true })` in `saveLine`.
 
 ### A download that starts over
 

@@ -7,6 +7,7 @@
 mod control;
 mod out;
 pub mod later;
+pub mod removed;
 pub mod same;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
