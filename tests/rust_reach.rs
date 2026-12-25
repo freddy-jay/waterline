@@ -114,7 +114,7 @@ fn a_test_that_reads_the_saved_file_is_named() {
     let (code, tests, line) = readers(&shop("reads-literal", "tests/orders.rs", literal));
     assert!(code.is_empty());
     assert_eq!(tests, ["tests/orders.rs:matches:3"]);
-    assert_eq!(line, "only tests read it: matches (tests/orders.rs:3)");
+    assert_eq!(line, "in Rust only tests read it: matches (tests/orders.rs:3)");
 
     let (_, tests, _) = readers(&shop("reads-included", "tests/orders.rs", "#[test]\nfn matches() {\n    assert_eq!(include_str!(\"../data/orders.txt\"), \"40\");\n}\n"));
     assert_eq!(tests, ["tests/orders.rs:matches:3"]);
@@ -181,7 +181,7 @@ fn a_test_that_saves_the_file_or_reads_another_is_not_a_reader() {
     let text = "#[test]\nfn other() {\n    std::fs::write(\"data/orders.txt\", \"1\").unwrap();\n    std::fs::read_to_string(\"data/prices.txt\").unwrap();\n}\n";
     let (_, tests, line) = readers(&shop("reads-none", "tests/orders.rs", text));
     assert!(tests.is_empty());
-    assert_eq!(line, "no code found that reads it");
+    assert_eq!(line, "no Rust code found that reads it");
 }
 
 #[test]
