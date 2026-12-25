@@ -40,6 +40,7 @@ mod playwright;
 mod props;
 mod query_cache;
 mod reads_source;
+mod recent;
 mod refresh;
 mod report;
 mod resolve;
@@ -1111,6 +1112,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         actions,
         same,
         stacked: if cli.review || cli.compact { stacked() } else { None },
+        recent: since.as_ref().filter(|_| (cli.review || cli.compact) && changed.len() > recent::MANY).and_then(|s| recent::find(&root, s)?.part(changed.iter().map(|c| &c.file))),
         rust: rust_part,
         compiler: compiler.and_then(|c| compiler::review::finish(&rep, c)),
     };
@@ -1162,15 +1164,34 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
 /// The Rust part of a review; none when it has nothing to say. `only`: the review is about Rust alone. Else Rust is
 /// beside an app, and reviewed when the branch changed it.
 fn rust_review(cli: &Cli, root: &Path, cfg: &Config, only: bool) -> Result<Option<rust::Review>> {
+    diff::keep();
+    let mut from = None;
     let base = if cli.targets.is_empty() {
-        let base = base::or_resolved(root, cli.diff.as_deref().unwrap_or_default(), cli.config.as_deref(), Ask::Always)?;
+        let base = match cli.diff.as_deref().unwrap_or_default() {
+            "" => {
+                let (base, source) = base::resolve(root, cli.config.as_deref(), Ask::Always)?;
+                from = Some(source);
+                base
+            }
+            given => given.to_string(),
+        };
         diff::start(root, &base).map(|since| Some((base, since)))
     } else {
         Ok(None)
     };
     match base {
         // An app's repo without a changed `.rs` file pays only for asking git.
-        Ok(base) if only || rust::is_touched(root, base.as_ref().map_or("HEAD", |b| &b.1))? => rust::review(cfg, &cli.targets, base),
+        Ok(base) if only || rust::is_touched(root, base.as_ref().map_or("HEAD", |b| &b.1))? => std::thread::scope(|s| {
+            // Beside an app, the app's review says it.
+            let stacked = base.as_ref().map(|b| b.0.clone()).zip(from).filter(|_| only).map(|(b, from)| s.spawn(move || stacked_on(root, &b, from)));
+            // A long change asks it later, and git keeps the answer.
+            if let Some((_, since)) = base.clone() {
+                s.spawn(move || recent::find(root, &since));
+            }
+            let review = rust::review(cfg, &cli.targets, base);
+            let stacked = stacked.and_then(|t| t.join().ok().flatten());
+            review.map(|r| r.map(|r| r.stacked_on(stacked)))
+        }),
         Ok(_) => Ok(None),
         Err(e) if only => Err(e),
         Err(e) => {

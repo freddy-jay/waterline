@@ -71,6 +71,8 @@ pub struct Extras {
     pub same: crate::unchanged::Unchanged,
     /// The branch below this one, whose changes a review counts too.
     pub stacked: Option<crate::stacked::Stacked>,
+    /// The newest part of a long change, and its files.
+    pub recent: Option<(crate::recent::Recent, Vec<String>)>,
     /// The review of the Rust code beside the app; None when none of it changed.
     pub rust: Option<crate::rust::Review>,
     /// What React Compiler no longer compiles; None when that is nothing, or when it is not asked.
@@ -100,6 +102,9 @@ impl Extras {
         }
         if let Some(s) = &self.stacked {
             v["stacked"] = s.json();
+        }
+        if let Some((r, files)) = &self.recent {
+            v["recent"] = r.json(files);
         }
         if let Some(c) = &self.compiler {
             v["compiler"] = c.json();

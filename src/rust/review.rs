@@ -15,6 +15,8 @@ use super::proof::{self, Proof};
 use super::record::{self, Known};
 use super::writers::{self, Writer, Writers};
 use crate::config::Config;
+use crate::recent::{self, Recent};
+use crate::stacked::Stacked;
 use crate::report::{BUILD, SCHEMA, VERSION};
 
 pub struct Review {
@@ -38,6 +40,10 @@ pub struct Review {
     known: Option<Known>,
     /// The base as given and the commit compared with. None with targets.
     base: Option<(String, String)>,
+    /// The branch below this one, whose changes are counted too.
+    stacked: Option<Stacked>,
+    /// The newest part of a long change, and which of the changed declarations are in it.
+    recent: Option<(Recent, Vec<u32>)>,
 }
 
 fn unsure(s: Sure) -> &'static str {
@@ -75,7 +81,7 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     starts.sort_unstable();
     starts.dedup();
     let known = if starts.is_empty() { None } else { Known::read(&cfg.root, &g, &starts, base.as_ref().map(|(_, since)| since.as_str())) };
-    let ((skipped, proof), (commands, endpoints, public, saved, writers)) = if starts.is_empty() {
+    let parts = || if starts.is_empty() {
         Default::default()
     } else {
         let usual = Usual::new(&g, &starts);
@@ -85,10 +91,28 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
             (Programs::new(&g).commands(&starts, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), saved, writers)
         })
     };
-    Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, writers, proof, known, base }))
+    let new = || base.as_ref().and_then(|(_, since)| newest(cfg, &g, &changes, since));
+    let (((skipped, proof), (commands, endpoints, public, saved, writers)), recent) = rayon::join(parts, new);
+    Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, writers, proof, known, base, stacked: None, recent }))
+}
+
+/// What of a long change is new since the last commit, or in it. None when that is none or all of it.
+fn newest(cfg: &Config, g: &Graph, changes: &Changes, since: &str) -> Option<(Recent, Vec<u32>)> {
+    if changes.nodes.len() <= recent::MANY {
+        return None;
+    }
+    let r = recent::find(&cfg.root, since)?;
+    let own = changes::since(&cfg.root, g, r.rev).ok()?.nodes;
+    let new: Vec<u32> = changes.nodes.iter().copied().filter(|n| own.contains(n)).collect();
+    (!new.is_empty() && new.len() < changes.nodes.len()).then_some((r, new))
 }
 
 impl Review {
+    /// The caller knows whether someone chose the base, so whether the branch below is worth a line.
+    pub fn stacked_on(self, stacked: Option<Stacked>) -> Review {
+        Review { stacked, ..self }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty() && !self.inputs.iter().any(Input::is_read)
     }
@@ -106,6 +130,9 @@ impl Review {
     pub fn print_json(&self, compact: bool) -> Result<()> {
         let mut v = self.head();
         v["rust"] = self.json(compact);
+        if let Some(s) = &self.stacked {
+            v["stacked"] = s.json();
+        }
         println!("{}", if compact { serde_json::to_string(&v)? } else { serde_json::to_string_pretty(&v)? });
         Ok(())
     }
@@ -120,7 +147,7 @@ impl Review {
             }
             v
         };
-        json!({
+        let mut v = json!({
             "changed": c.nodes.iter().map(|&n| {
                 let mut v = row(g, n);
                 v["new"] = json!(c.added.contains(&n));
@@ -141,7 +168,11 @@ impl Review {
             "builds_skipped": self.skipped.iter().map(|s| json!({ "command": s.command, "package": s.package, "note": s.note, "holds": s.nodes.iter().map(used).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "parse_errors": g.errors.iter().map(|(f, e)| json!({ "file": f, "error": e })).collect::<Vec<_>>(),
             "ms": g.ms as u64,
-        })
+        });
+        if let Some((r, new)) = &self.recent {
+            v["recent"] = r.json(&new.iter().map(|&n| g.names.id(n)).collect::<Vec<_>>());
+        }
+        v
     }
 
     fn reaches(&self, compact: bool) -> Value {
@@ -214,8 +245,17 @@ impl Review {
             _ => format!("{} and {}", count(n, "declaration"), count(read, "data file")),
         };
         println!("Rust review · {changed} changed{since}");
+        if let Some(s) = &self.stacked {
+            println!("{}", s.text());
+        }
+        // The newest first: they are what the reader just wrote.
+        let mut nodes = c.nodes.clone();
+        if let Some((r, new)) = &self.recent {
+            println!("{}", r.text(new.len()));
+            nodes.sort_by_key(|n| !new.contains(n));
+        }
         let limit = |n: usize| if all { usize::MAX } else { n };
-        for &nd in c.nodes.iter().take(limit(12)) {
+        for nd in nodes.into_iter().take(limit(12)) {
             println!("  {}{}  {}:{}", if c.added.contains(&nd) { "new " } else { "" }, g.full(nd), g.names.file(nd), g.names.decl(nd).first);
         }
         if n > limit(12) {

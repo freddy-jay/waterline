@@ -65,6 +65,8 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
 [review](#review-waterline---review), only when Rust code changed. With `--compact` there are no chains.
 
 - `changed[]`: the keys above, plus `new` (the base does not have it)
+- `recent` (only when more than 12 declarations changed): as in the [review](#review-waterline---review), with ids in
+  `changed[]`. `stacked`, beside `rust`, is the same too.
 - `removed[]`: ids only the base has
 - `no_code_change[]`: changed Rust files in which nothing runs differently: comments, imports, layout, or code moved word
   for word
@@ -120,6 +122,8 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
   (it was not there before), and `error`: why the compiler could not be asked, or null
 - `stacked` (only when the branch holds commits of another branch that is not in the base): `on`, the nearest such
   branch, and `commits`, how many of its commits are counted here. `waterline base ON` leaves them out.
+- `recent` (only when more than 12 files changed, and some of them since the last commit or in it): `diff`, what `--diff`
+  takes to review those alone (`HEAD`; `HEAD~1` when everything is committed), and `changed[]`, those files
 - `commit`: the commit the graph was built at
 - `files[]`: `file`, `note`; one entry per changed file, however many targets name it
 - `changed[]`: one row per changed declaration, or per whole changed file. Declarations of one file with the same

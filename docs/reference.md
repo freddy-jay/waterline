@@ -2513,6 +2513,15 @@ In that worktree, `waterline base feature/cards` checks against the parent inste
 back to the default. `waterline base` shows the current base. Each worktree keeps its own, in `.git/waterline/base` (or the worktree's git directory). `--diff origin/main`
 still checks the whole branch. `--conflicts` always compares worktrees against the default branch.
 
+On a long branch the last edit is hard to find among the rest. When more than 12 files changed (in Rust, declarations),
+`--review` says how many of them changed since your last commit, or in it when everything is committed. In Rust, those
+come first in the list:
+
+```text
+Rust review · 31 declarations changed since main (1a2b3c4)
+1 of them since your last commit; to review only that: waterline --review --diff HEAD
+```
+
 The hooks never block the agent. On current `main`, Waterline saves each worktree summary as it arrives in
 `.git/waterline/others.json` and refreshes after a minute through the shared cache. Later edits can surface
 findings that weren't ready for the first edit. Each finding appears once per session.
