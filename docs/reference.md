@@ -1750,7 +1750,8 @@ One request for each item of a list
   not counted.
 - The code starts at the function that asked. A helper that sends three or more different paths, such as a wrapper around
   `fetch`, is left out.
-- Requests that a test sends itself are counted and not judged.
+- Requests that a test sends itself are counted and not judged, and so are those of a script that
+  [opens pages](#pages-that-playwright-opens): only what the pages ask for is the app.
 
 How many requests and redraws there are hardly differs between machines. The times are those of this run: they say something
 only with a real server behind it.

@@ -780,7 +780,8 @@ With sets picked:
 ## Watch: `waterline watch`
 
 - `command[]`, `exit` (its exit code), `ms`, and `processes`: how many sent a request or drew
-- `requests`: `total`, `by_tests` (sent by the tests themselves, not judged), `unclear` (sent as POST, taken for
+- `requests`: `total`, `by_tests` (sent by the tests themselves or by the script that
+  opens the pages, not judged), `unclear` (sent as POST, taken for
   saves because nothing tells that they only read), and two lists. Each entry has `method`, `path`
   (`:id` for an id), `query[]` (names only) and `code[]` (`name`, `file`, `line`, the nearest first; empty when no file of
   the repo is known).
