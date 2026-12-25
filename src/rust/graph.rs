@@ -194,6 +194,11 @@ impl Graph {
     /// Everything that uses `starts`, directly or through others. Confirmed ways come first: a declaration is inferred only
     /// when no confirmed way leads to it.
     pub fn reach(&self, starts: &[u32]) -> Reach {
+        self.reach_too(starts, &[])
+    }
+
+    /// The same, also from `maybe`: inferred, as is all that only they lead to.
+    pub fn reach_too(&self, starts: &[u32], maybe: &[u32]) -> Reach {
         let mut r = Reach { steps: BTreeMap::new(), order: Vec::new(), far: BTreeMap::new(), sure: BTreeMap::new() };
         for &s in starts {
             r.steps.insert(s, None);
@@ -215,6 +220,14 @@ impl Graph {
             }
             if level == Sure::Confirmed {
                 now = std::mem::take(&mut r.order).into();
+                for &s in maybe {
+                    if let std::collections::btree_map::Entry::Vacant(e) = r.steps.entry(s) {
+                        e.insert(None);
+                        r.far.insert(s, 0);
+                        r.sure.insert(s, Sure::Inferred);
+                        now.push_back(s);
+                    }
+                }
             }
         }
         r
