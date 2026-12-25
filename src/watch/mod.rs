@@ -9,6 +9,7 @@ mod redraws;
 mod requests;
 mod run;
 mod stack;
+mod taps;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,7 @@ impl WatchFile {
 enum Event {
     Request(requests::Request),
     Commit(redraws::Commit),
+    Tap(taps::Tap),
     Note { note: Note },
     /// The first line of each process: where it ran.
     Start { cwd: PathBuf },
@@ -105,6 +107,7 @@ struct Report {
     ran: run::Ran,
     requests: requests::Found,
     redraws: redraws::Found,
+    taps: taps::Found,
     notes: BTreeSet<Note>,
 }
 
@@ -119,7 +122,7 @@ pub fn watch(root: &Path, command: &[String], o: &Options) -> Result<ExitCode> {
             eprintln!("waterline: run {} of {}", i + 1, o.times);
         }
         let r = once(root, command, o)?;
-        runs.push(r.requests.counts().into_iter().chain(r.redraws.counts()).collect());
+        runs.push(r.requests.counts().into_iter().chain(r.redraws.counts()).chain(r.taps.counts()).collect());
         code = if code == 0 { r.ran.code } else { code };
         last = Some(r);
     }
@@ -178,7 +181,8 @@ fn once(root: &Path, command: &[String], o: &Options) -> Result<Report> {
     if !has_code && !told && requests.total + redraws.drew > 0 {
         notes.insert(Note::NoCode);
     }
-    Ok(Report { ran, requests, redraws, notes })
+    let taps = taps::find(root, &ran.processes);
+    Ok(Report { ran, requests, redraws, taps, notes })
 }
 
 impl Report {
@@ -186,14 +190,16 @@ impl Report {
         json!({
             "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
             "command": command, "exit": self.ran.code, "ms": self.ran.ms, "processes": self.ran.processes.len(),
-            "requests": self.requests.json(), "redraws": self.redraws.json(), "notes": self.notes,
+            "requests": self.requests.json(), "redraws": self.redraws.json(), "taps": self.taps.json(), "notes": self.notes,
         })
     }
 
     fn text(&self, all: bool) {
-        println!("\nWatched for {:.1} s: {}, {}", self.ran.ms as f64 / 1000.0, count(self.requests.total, "request"), count(self.redraws.drew, "component redraw"));
+        let taps = if self.taps.total() > 0 { format!(", {}", count(self.taps.total(), "tap")) } else { String::new() };
+        println!("\nWatched for {:.1} s: {}, {}{taps}", self.ran.ms as f64 / 1000.0, count(self.requests.total, "request"), count(self.redraws.drew, "component redraw"));
         self.requests.text(all);
         self.redraws.text(all);
+        self.taps.text(all);
         self.notes.iter().for_each(|n| println!("\n{}", n.text()));
     }
 }
@@ -203,6 +209,7 @@ impl Process {
         self.events.iter().flat_map(|e| match e {
             Event::Request(r) => vec![r.stack()],
             Event::Commit(c) => c.stacks(),
+            Event::Tap(t) => t.stacks().collect(),
             Event::Note { .. } | Event::Start { .. } => vec![],
         })
     }

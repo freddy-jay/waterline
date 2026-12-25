@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { text } from 'node:stream/consumers';
 
-const { exit, requests, redraws, notes } = JSON.parse(await text(process.stdin));
+const { exit, requests, redraws, taps, notes } = JSON.parse(await text(process.stdin));
 const at = ({ file, name }) => `${file}:${name}`;
 assert.equal(exit, 0);
 assert.deepEqual(notes, []);
@@ -16,4 +16,12 @@ assert.deepEqual(redraws.much_for_little.map((r) => [r.name, r.idle, r.along.nam
 // `Heading` is written as React Compiler does, the others are not.
 assert.deepEqual([redraws.compiler.state, redraws.compiler.compiled], ['compiled', 1]);
 assert.ok(redraws.much_for_little.every((r) => r.compiled === false));
+// `Clear` changes nothing, so it has no result. `Save` answers at once and waits for two requests of 200 ms.
+const [save, count] = taps;
+assert.deepEqual(taps.map((t) => [t.element, t.test_id, t.code.map((c) => c.name), t.times, t.requests, t.unfinished]), [
+  ['button', 'save', ['Save', 'Actions'], 1, 2, 0],
+  ['button', null, ['Orders'], 1, 0, 0],
+]);
+assert.ok(save.ms >= 400 && save.waited >= 380 && save.waited <= save.ms && save.first < 200, JSON.stringify(save));
+assert.ok(count.ms < 200 && count.ms === count.first, JSON.stringify(count));
 console.log('waterline watch saw the loop and the needless redraws in the page');

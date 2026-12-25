@@ -27,9 +27,11 @@ const inPage = () => `(() => {
     now: () => zero + clock(), hash, test: () => id,
   };
   const load = (part, given) => { try { const module = {}; part(module); return module.exports(given); } catch {} };
-  const requests = load(${part('requests.cjs')}, tools);
+  let taps;
+  const requests = load(${part('requests.cjs')}, { ...tools, sent: () => taps?.sent() });
   if (requests) load(${part('xhr.cjs')}, requests);
-  load(${part('redraws.cjs')}, tools);
+  const who = load(${part('redraws.cjs')}, tools);
+  taps = load(${part('taps.cjs')}, { ...tools, who });
 })()`;
 
 module.exports = ({ say, fetch }) => {
@@ -91,6 +93,7 @@ module.exports = ({ say, fetch }) => {
   /** Each stack of an event, wherever it is. */
   const stacks = function* (event) {
     if (event.stack) yield [event, 'stack'];
+    for (const owner of event.owners ?? []) yield [owner, 'inside'];
     for (const top of event.tops ?? []) for (const of of [top, ...top.parts]) yield* [[of, 'inside'], [of, 'outside']];
   };
   const waiting = new Set();

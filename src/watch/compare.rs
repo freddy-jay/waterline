@@ -14,6 +14,7 @@ use crate::report::{SCHEMA, VERSION};
 /// With this many runs on both sides their ranges tell how much differs by chance, and a small margin is enough.
 const ENOUGH: usize = 3;
 const MARGIN: f64 = 0.1;
+const MARGIN_OF_TIMES: f64 = 0.2;
 const MARGIN_OF_FEW: f64 = 0.3;
 
 /// What is compared. The number of what was done for nothing, except the totals.
@@ -25,6 +26,8 @@ pub enum What {
     Idle,
     Again,
     Loop,
+    /// Milliseconds, the middle one of a run.
+    Tap,
 }
 
 impl What {
@@ -35,6 +38,7 @@ impl What {
             What::Idle => "components drawn for nothing",
             What::Again => "reads that were not needed",
             What::Loop => "requests sent one for each item",
+            What::Tap => "ms from the tap to its result",
         }
     }
 
@@ -42,7 +46,17 @@ impl What {
     fn least(self) -> f64 {
         match self {
             What::TotalRequests | What::Again | What::Loop => 1.0,
+            What::Tap => 50.0,
             What::TotalIdle | What::Idle => super::redraws::FEW as f64,
+        }
+    }
+
+    /// A time differs more by chance than a count.
+    fn margin(self, runs: usize) -> f64 {
+        match self {
+            _ if runs < ENOUGH => MARGIN_OF_FEW,
+            What::Tap => MARGIN_OF_TIMES,
+            _ => MARGIN,
         }
     }
 
@@ -125,10 +139,18 @@ pub fn compare(before: &Saved, after: &Saved) -> Compared {
             }
         }
     }
-    let margin = if a.min(b) >= ENOUGH { MARGIN } else { MARGIN_OF_FEW };
     let (totals, parts): (Vec<Pair>, Vec<Pair>) = all.into_values().partition(|p| p.what.is_total());
     let (mut worse, mut better) = (Vec::new(), Vec::new());
-    for p in parts {
+    for mut p in parts {
+        if p.what == What::Tap {
+            // A run where it was not tapped has no time. New ones have nothing to be compared with.
+            p.before.retain(|n| *n > 0.0);
+            p.after.retain(|n| *n > 0.0);
+            if p.before.is_empty() || p.after.is_empty() {
+                continue;
+            }
+        }
+        let margin = p.what.margin(p.before.len().min(p.after.len()));
         if rose(&p.before, &p.after, p.what.least(), margin) {
             worse.push(p);
         } else if rose(&p.after, &p.before, p.what.least(), margin) {
@@ -151,7 +173,7 @@ fn range(v: &[f64]) -> (f64, f64) {
     v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), n| (lo.min(*n), hi.max(*n)))
 }
 
-fn middle(v: &[f64]) -> f64 {
+pub fn middle(v: &[f64]) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
     let half = v.len() / 2;
@@ -246,6 +268,19 @@ mod tests {
     fn one_run_needs_more() {
         assert_eq!(worse(&[&[("A", 100.0)]], &[&[("A", 125.0)]]), Vec::<String>::new());
         assert_eq!(worse(&[&[("A", 100.0)]], &[&[("A", 140.0)]]), ["A"]);
+    }
+
+    #[test]
+    fn a_tap_is_compared_only_when_both_have_it() {
+        let runs = |v: &[&[(&str, f64)]]| {
+            let mut s = saved(v);
+            s.runs.iter_mut().flatten().for_each(|c| c.what = What::Tap);
+            s
+        };
+        let before: &[&[_]] = &[&[("A", 400.0), ("B", 400.0)], &[("A", 410.0), ("B", 420.0)], &[("A", 405.0)]];
+        let after: &[&[_]] = &[&[("A", 600.0), ("B", 440.0), ("C", 900.0)], &[("A", 620.0), ("B", 450.0)], &[("A", 610.0), ("B", 445.0)]];
+        let c = compare(&runs(before), &runs(after));
+        assert_eq!(c.worse.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

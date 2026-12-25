@@ -32,6 +32,20 @@ function Heading({ title }: { title: string }) {
   return $[1] as ReactNode;
 }
 
+/** Answers at once, and has its result after two requests. */
+function Save() {
+  const [text, setText] = useState('Save');
+  const save = async () => {
+    setText('Saving');
+    await fetch('/api/save?slow', { method: 'POST' });
+    await fetch('/api/saved?slow');
+    setText('Saved');
+  };
+  return <button data-testid="save" onClick={() => void save()}>{text}</button>;
+}
+
+const Actions = () => <p><Save /></p>;
+
 function Orders() {
   const [names, setNames] = useState<string[]>([]);
   const [count, setCount] = useState(0);
@@ -53,4 +67,4 @@ function Orders() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<><Heading title="Orders" /><Orders /></>);
+createRoot(document.getElementById('root')!).render(<><Heading title="Orders" /><Orders /><Actions /></>);

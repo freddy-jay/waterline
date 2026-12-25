@@ -797,6 +797,10 @@ With sets picked:
   - `compiler`, null when nothing drew again: `state` (`compiled`: some components were, `not_compiled`: none, `both`: the
     same component ran both ways, `unknown`), `compiled` of how many `components` of the app, and `used_in`: the config file
     that names React Compiler, or null
+- `taps[]`: from a tap to its visible result in the pages Playwright opened, the slowest first: `element` (its tag), `test_id` (or
+  null), `code[]` (the components of the app around it, the nearest first), `times`, `ms` (the middle one), `most`, `first`
+  (until the first change), `waited` (of `ms`, with a request open), `requests`, and `unfinished` (times the page was left before
+  the last answer)
 - `notes[]`: what to know about the run: `release` (React ran in its build for release), `no_map` (a page's
   script has no source map), `lost_map` (it names one that can't be read), `strict_mode` (React's development build ran with
   Strict Mode on), `not_compiled` (a config file names React Compiler, which compiled nothing that ran: the redraws are
@@ -805,7 +809,7 @@ With sets picked:
 With `--times` the lists are those of the last run, and `exit` is the first code that was not 0. With `--against` there is also
 `compared`: `runs_before`, `runs_after`, `same_command` (false: the runs before were of another command), and three lists, `totals[]`,
 `worse[]` and `better[]`. Each entry has `what` (`idle`: components drawn for nothing, `again`: reads that were not needed,
-`loop`: requests sent one for each item, and in the totals `total_idle` and `total_requests`), `name`, `code`, and one number for
+`loop`: requests sent one for each item, `tap`: ms from a tap to its result, in the runs that have it, and in the totals `total_idle` and `total_requests`), `name`, `code`, and one number for
 each run in `before[]` and `after[]`.
 
 ## Skipped: `waterline compiler`

@@ -312,7 +312,7 @@ enum Cmd {
         cargo: Vec<String>,
     },
     /// Run a command and list what it did for nothing, with the code behind it: the same read sent again, one request for
-    /// each item of a list, and React components drawn again that show the same. Tests, a server, a script: whatever
+    /// each item of a list, and React components drawn again that show the same. Times taps in the pages Playwright opens. Tests, a server, a script: whatever
     /// starts Node. Changes no file, and exits as the command does. Works with --json.
     Watch {
         /// List everything found, not only the first ten of each kind.
