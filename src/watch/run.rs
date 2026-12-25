@@ -42,14 +42,15 @@ impl Drop for Dir {
     }
 }
 
-pub fn run(root: &Path, command: &[String], quiet: bool) -> Result<Ran> {
+/// `named`: the user said that `root` is the repo, so its files come before those where the command runs.
+pub fn run(root: &Path, named: bool, command: &[String], quiet: bool) -> Result<Ran> {
     let [program, args @ ..] = command else { bail!("name a command to watch: waterline watch -- npm test") };
     let dir = Dir(std::env::temp_dir().canonicalize()?.join(format!("waterline-watch-{}", std::process::id())));
     std::fs::create_dir(&dir.0).with_context(|| format!("cannot make {}", dir.0.display()))?;
     for (name, text) in SCRIPTS {
         std::fs::write(dir.0.join(name), text)?;
     }
-    std::fs::write(dir.0.join("places.json"), json!({ "root": root, "packages": packages(root) }).to_string())?;
+    std::fs::write(dir.0.join("places.json"), json!({ "root": root, "named": named, "packages": packages(root) }).to_string())?;
     // Node reads quotes and backslashes in this variable.
     let script = dir.0.join("node.cjs").to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let options = std::env::var("NODE_OPTIONS").unwrap_or_default();

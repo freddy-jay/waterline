@@ -74,12 +74,17 @@ module.exports = ({ say, fetch }) => {
   const onDisk = (source) => {
     const name = source.replace(/^\w+:\/\/[^/]*/, '').replace(/\?.*$/, '');
     const inside = path.normalize(name).replace(/^[./\\]+/, '');
-    const { root, packages } = places();
-    const found = [name, path.join(process.cwd(), inside), path.join(root, inside)].find((f) => path.isAbsolute(f) && fs.existsSync(f));
+    const { root, named, packages } = places();
+    const there = (dirs) => dirs.map((d) => path.join(d, inside)).find((f) => fs.existsSync(f));
+    if (path.isAbsolute(name) && fs.existsSync(name)) return name;
+    const cwd = process.cwd();
+    // The command can run in another checkout of the named repository, which has a file of the same name.
+    const elsewhere = named && path.relative(root, cwd).split(path.sep)[0] === '..';
+    const found = there(elsewhere ? [root] : [cwd, root]);
     if (found) return found;
     // Two packages can have a file of this name: then it is not known which one ran.
     const [one, ...others] = packages.map((p) => path.join(p, inside)).filter((f) => fs.existsSync(f));
-    return others.length ? undefined : one;
+    return others.length ? undefined : one ?? there([cwd]);
   };
   const original = (line) => {
     const [, url, row, column] = line.match(PLACE) ?? [];

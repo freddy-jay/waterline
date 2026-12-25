@@ -174,7 +174,7 @@ pub fn watch(root: &Path, command: &[String], o: &Options) -> Result<ExitCode> {
 
 fn once(root: &Path, command: &[String], o: &Options) -> Result<Report> {
     let mut reads = crate::config::watch(root, o.config)?.reads()?;
-    let ran = run::run(root, command, o.json)?;
+    let ran = run::run(root, o.named, command, o.json)?;
     let mut has_code = names_code(root, &ran.processes);
     // Started outside the app's repo, perhaps in a directory above it: then the repo is the one its processes ran in.
     let other = if o.named || (has_code && root.join(".git").exists()) { None } else { ran_in(&ran.processes) };
