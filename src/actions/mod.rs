@@ -150,12 +150,15 @@ struct Finder<'r> {
     /// Every node that makes a Zustand store.
     stores: Vec<u32>,
     resolver: Resolver<'r>,
-    defs: Mutex<HashMap<u32, Option<Arc<Def>>>>,
     /// By declaration: the stores that use it.
     used_by: OnceLock<HashMap<u32, Vec<u32>>>,
     /// By action, with the store or slice that holds it: what `action_keys` read.
     writes: Mutex<HashMap<(u32, Keys), Option<Arc<(StateKeys, Vec<Keys>)>>>>,
 }
+
+/// What was read of each declaration that makes a store or a part of one. Kept with the graph: a report asks from several
+/// places at the same time.
+pub type Defs = Mutex<HashMap<u32, Option<Arc<Def>>>>;
 
 /// Zustand's own functions that make a store. A default import goes by its local name.
 pub(crate) fn makes_store(rep: &Report, n: u32) -> bool {
@@ -175,7 +178,7 @@ impl<'r> Finder<'r> {
                 }
             }
         }
-        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), defs: Mutex::default(), used_by: OnceLock::new(), writes: Mutex::default() }
+        Finder { rep, users, stores, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), used_by: OnceLock::new(), writes: Mutex::default() }
     }
 
     fn file(&self, n: u32) -> &'r str {
@@ -191,11 +194,11 @@ impl<'r> Finder<'r> {
     }
 
     fn def(&self, n: u32) -> Option<Arc<Def>> {
-        if let Some(known) = self.defs.lock().unwrap().get(&n) {
+        if let Some(known) = self.rep.built.store_defs.lock().unwrap().get(&n) {
             return known.clone();
         }
         let d = self.text(self.file(n)).and_then(|t| read::def(self.file(n), &t, self.name(n))).map(Arc::new);
-        self.defs.lock().unwrap().insert(n, d.clone());
+        self.rep.built.store_defs.lock().unwrap().insert(n, d.clone());
         d
     }
 
