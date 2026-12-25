@@ -69,6 +69,42 @@ fn a_record_names_the_tests_that_ran_a_change() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Whether a process runs.
+#[cfg(unix)]
+fn runs(pid: &str) -> bool {
+    Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_record_stops_the_tests_and_what_they_started() {
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("waterline-record-stop-{}", std::process::id()));
+    copy_dir(&fixture("rust-record"), &dir.join("repo"));
+    let (repo, pids) = (dir.join("repo"), dir.join("pids"));
+    let test = format!("#[test]\nfn waits() {{\n    let mut c = std::process::Command::new(\"sleep\").arg(\"300\").spawn().unwrap();\n    std::fs::write({pids:?}, format!(\"{{}} {{}} \", std::process::id(), c.id())).unwrap();\n    c.wait().unwrap();\n}}\n");
+    std::fs::write(repo.join("tests/program.rs"), test).unwrap();
+    for args in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"]] {
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    let mut record = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("record").current_dir(&repo).env_remove("CARGO_TARGET_DIR").stderr(std::process::Stdio::null()).spawn().unwrap();
+    let wait = |what: &dyn Fn() -> bool, secs: u64| {
+        let t0 = Instant::now();
+        while !what() && t0.elapsed() < Duration::from_secs(secs) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
+    };
+    let started = || std::fs::read_to_string(&pids).is_ok_and(|t| t.ends_with(' '));
+    assert!(wait(&started, 120), "the test did not start");
+    let all = std::fs::read_to_string(&pids).unwrap();
+    assert!(all.split_whitespace().all(runs), "{all}");
+    record.kill().unwrap();
+    record.wait().unwrap();
+    assert!(wait(&|| !all.split_whitespace().any(runs), 20), "still running: {all}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn what_changed_since_the_record_is_asked_of_the_source() {
     let dir = repo("record-old");

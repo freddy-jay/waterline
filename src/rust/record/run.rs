@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::guard::Alive;
 use super::mark::{self, LOST, Marked, TEST};
 use super::{FORMAT, Record, key, short};
 use crate::diff::git;
@@ -154,9 +155,10 @@ fn workspace(root: &Path, code: &Path, at: &str, marked: &mut Marked, asked: &As
     let meta = Command::new("cargo").args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(root.join(at)).stderr(Stdio::inherit()).output().context("running cargo")?;
     let meta: Value = serde_json::from_slice(&meta.stdout).context("cargo metadata gave no answer")?;
     let target = Path::new(meta["target_directory"].as_str().unwrap_or("target")).join("waterline");
-    let cargo = || {
-        let mut c = Command::new("cargo");
-        c.arg("test").current_dir(&dir).env("CARGO_TARGET_DIR", &target).stdin(Stdio::null());
+    let alive = Alive::new()?;
+    let cargo = || -> Result<Command> {
+        let mut c = alive.cargo()?;
+        c.arg("test").current_dir(&dir).env("CARGO_TARGET_DIR", &target);
         // Nobody debugs these programs, and what debuggers read is most of their size.
         c.envs([("CARGO_PROFILE_DEV_DEBUG", "false"), ("CARGO_PROFILE_TEST_DEBUG", "false")]);
         // `--tests` leaves out the tests in doc comments, which are programs of their own.
@@ -164,11 +166,11 @@ fn workspace(root: &Path, code: &Path, at: &str, marked: &mut Marked, asked: &As
         if !asked.cargo.iter().any(|a| a.starts_with("-p") || a.starts_with("--package")) {
             c.arg("--workspace");
         }
-        c
+        Ok(c)
     };
     eprintln!("waterline: building a marked copy of the tests in {}", target.display());
     let programs = loop {
-        let out = cargo().args(["--no-run", "--no-fail-fast", "--quiet", "--message-format=json"]).stderr(Stdio::piped()).output().context("running cargo")?;
+        let out = cargo()?.args(["--no-run", "--no-fail-fast", "--quiet", "--message-format=json"]).stderr(Stdio::piped()).output().context("running cargo")?;
         let messages: Vec<Value> = out.stdout.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
         if out.status.success() {
             break programs(code, &messages);
@@ -194,7 +196,7 @@ fn workspace(root: &Path, code: &Path, at: &str, marked: &mut Marked, asked: &As
     let me = std::env::current_exe()?;
     let jobs = asked.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let runner = [me.to_string_lossy().into_owned(), "record-one".into(), done.to_string_lossy().into_owned(), jobs.to_string(), asked.limit.to_string()];
-    let status = cargo().args(["--quiet", "--no-fail-fast", "--config", &format!("target.{host}.runner={}", serde_json::to_string(&runner)?)]).stdout(Stdio::null()).status()?;
+    let status = cargo()?.args(["--quiet", "--no-fail-fast", "--config", &format!("target.{host}.runner={}", serde_json::to_string(&runner)?)]).stdout(Stdio::null()).status()?;
     if !status.success() {
         bail!("cargo test stopped early");
     }

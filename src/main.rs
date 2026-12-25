@@ -351,6 +351,12 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
+    /// Runs cargo for `record`, and stops it when `record` is stopped.
+    #[command(hide = true)]
+    RecordGuard {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// The quiet agent hook, for Claude Code and Codex: `install` adds it to .claude/settings.local.json and
     /// .codex/hooks.json, `uninstall` removes it. `start`, `edit`, `commit` and `stop` are what the hook runs (`warm`
     /// is started by them); they never block and print nothing unless there is something to say.
@@ -463,6 +469,9 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         rust::record_one(done, *jobs, *limit, exe)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Some(Cmd::RecordGuard { command }) = &cli.cmd {
+        return rust::record_guard(command);
+    }
     let mut root = repo_root(&cli)?;
     let hook = match cli.cmd {
         Some(Cmd::Hook { action: a @ (HookAction::Install | HookAction::Uninstall), global, .. }) => {
@@ -515,7 +524,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             };
             return watch::watch(&root, &command, &options);
         }
-        Some(Cmd::RecordOne { .. }) => return Ok(ExitCode::SUCCESS),
+        Some(Cmd::RecordOne { .. } | Cmd::RecordGuard { .. }) => return Ok(ExitCode::SUCCESS),
         Some(Cmd::Init { no_hook }) => {
             init::run(&root, cli.config.as_deref(), cli.json, !no_hook)?;
             return Ok(ExitCode::SUCCESS);

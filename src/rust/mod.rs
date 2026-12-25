@@ -23,7 +23,7 @@ mod workspace;
 
 pub use callers::run as callers;
 pub use changes::{is_app, is_touched};
-pub use record::{Asked as Recording, one_binary as record_one, run as record};
+pub use record::{Asked as Recording, guard as record_guard, one_binary as record_one, run as record};
 pub use work::{INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
 
