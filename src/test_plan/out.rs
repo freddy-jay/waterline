@@ -187,6 +187,7 @@ impl Item {
             println!("    {}", rep.b(&format!("no test uses it directly{at}")));
         }
         self.saves.text(rep, g.node_file[self.node as usize], all);
+        super::saved_by::text(rep, &self.saved_by, all);
         super::merges::text(rep, &self.mixed, all);
         if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
             println!("  {}", rep.b("Integration"));
@@ -292,6 +293,7 @@ impl Item {
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),
             "mixed_by_merge": super::merges::json(rep, &self.mixed),
+            "saved_by": super::saved_by::json(rep, &self.saved_by),
             "returns_unsaved": super::returns::json(rep, &self.returns),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),

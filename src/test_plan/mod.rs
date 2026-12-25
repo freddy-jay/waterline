@@ -2,7 +2,7 @@
 //!
 //! - **Unit**: the ways through each changed declaration (`paths`), and the test cases that already use it (`cases`).
 //!   For a save in several steps, what stays when it stops halfway (`steps`). For an item that keeps its id and is about
-//!   something else now, the merges that match by that id (`merges`).
+//!   something else now, the merges that match by that id (`merges`). For data it returns, what saves it (`saved_by`).
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
@@ -26,11 +26,13 @@ mod packages;
 mod paths;
 mod returns;
 mod risk;
+mod saved_by;
 mod saves;
 mod steps;
 
 use crate::data_view::same;
 pub use risk::{reads, saves_itself};
+pub use saves::{How, may_save, saving};
 
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -40,6 +42,7 @@ use rayon::prelude::*;
 use waterline_core::{INIT, TYPE_ONLY, Tier, Timing};
 
 use crate::actions::Actions;
+use crate::actions::results::kept::Kept;
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::resolve::Resolver;
@@ -133,6 +136,8 @@ pub struct Item {
     pub saves: steps::Saves,
     /// Merges by id that mix what it makes two things.
     pub mixed: Vec<merges::Mixed>,
+    /// What saves the data it returns.
+    pub saved_by: Vec<Kept>,
     /// For a database function: where it returns without saving.
     pub returns: Arc<[returns::Return]>,
 }
@@ -202,13 +207,15 @@ impl Plan {
     }
 }
 
+/// A test file, or any file in a test directory.
+fn in_tests(f: &str) -> bool {
+    crate::config::is_test_file(f) || f.split('/').rev().skip(1).any(|d| matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs" | "__mocks__"))
+}
+
 /// Test code: a test file, or a helper in a test directory that nothing else uses. It needs no tests of its own.
 fn is_support(rep: &Report, n: u32, users: &[Vec<u32>]) -> bool {
     let g = &rep.built.graph;
-    let test = |n: u32| {
-        let f = rep.file(g.node_file[n as usize]);
-        crate::config::is_test_file(f) || f.split('/').rev().skip(1).any(|d| matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs" | "__mocks__"))
-    };
+    let test = |n: u32| in_tests(rep.file(g.node_file[n as usize]));
     test(n) && users[n as usize].iter().all(|&u| test(u)) && !g.screens.iter().any(|s| s.nodes.contains(&n))
 }
 
@@ -311,7 +318,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Vec::new(), returns: Default::default() }
         })
         .collect();
     let helpers = callbacks::find(rep, &items, &calls);
@@ -348,16 +355,17 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
         let risk = risk::find(rep, &mut source, &items, &users, touched);
         let saves = steps::find(rep, &mut source, &items, touched);
         let returns: Vec<_> = items.iter().map(|it| returned(rep, &source, it)).collect();
-        (risk, saves, returns)
+        (risk, saves, returns, source.functions())
     };
-    let ((risk, saves, returns), (mixed, (packages, device, old_copies))) = rayon::join(risks, || {
+    let ((risk, saves, returns, functions), ((mixed, saved_by), (packages, device, old_copies))) = rayon::join(risks, || {
         rayon::join(
-            || merges::find(rep, &items, &users, touched),
+            || rayon::join(|| merges::find(rep, &items, &users, touched), || saved_by::find(rep, &items)),
             || (packages::find(rep, &items, &said), device::find(rep, &items, &said), old_copies::find(rep, &items, &types, touched, diff)),
         )
     });
     items.iter_mut().zip(saves).for_each(|(it, s)| it.saves = s);
     items.iter_mut().zip(mixed).for_each(|(it, m)| it.mixed = m);
+    items.iter_mut().zip(saved_by).for_each(|(it, s)| it.saved_by = saved_by::told(rep, s, &functions));
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     Plan { items, same_data: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }

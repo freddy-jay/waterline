@@ -113,6 +113,11 @@ pub(super) struct Source<'r> {
 }
 
 impl<'r> Source<'r> {
+    /// The database functions by name, with whether they write.
+    pub fn functions(self) -> HashMap<String, bool> {
+        self.functions
+    }
+
     pub fn new(rep: &'r Report<'r>) -> Self {
         let g = &rep.built.graph;
         let mut names: HashMap<u32, String> = HashMap::default();

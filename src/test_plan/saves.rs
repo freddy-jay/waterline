@@ -209,6 +209,35 @@ pub(super) fn how(c: &CallExpression) -> Option<How> {
     (sql && names.len() > 1).then_some(How::Database)
 }
 
+/// Whether a source has the name of some call that `saving` knows, or SQL that saves.
+pub fn may_save(text: &str) -> bool {
+    const CALLS: [&str; 16] = ["insert", "INSERT", "upsert", "update", "UPDATE", "REPLACE", "replace into", "create", "rpc", "invoke", "upload", "method", "setItem", "multi", "writeAsString", "axios"];
+    CALLS.iter().any(|w| text.contains(w)) || [".post(", ".put(", ".patch("].iter().any(|w| text.contains(w))
+}
+
+/// How a call saves what it is given, and how many of its first arguments only say where: the key of `setItem(key, value)`.
+/// None for one that only deletes, or that reads as far as its name tells.
+pub fn saving(c: &CallExpression) -> Option<(How, usize)> {
+    let last = c.callee_name()?;
+    // `db.insert(orders).values(rows)`, `db.update(orders).set(row)`.
+    if matches!(last, "values" | "set") {
+        let Expression::StaticMemberExpression(m) = c.callee.get_inner_expression() else { return None };
+        let Expression::CallExpression(table) = m.object.get_inner_expression() else { return None };
+        return (how(table)? == How::Database).then_some((How::Database, 0));
+    }
+    if ["delete", "remove", "multiRemove"].iter().any(|p| last.starts_with(p)) {
+        return None;
+    }
+    let how = how(c)?;
+    let skip = match &how {
+        How::Rpc(n) | How::Invoke(n) if super::reads(n) => return None,
+        How::Rpc(_) | How::Invoke(_) | How::Send => 1,
+        How::Database => usize::from(!matches!(last, "insert" | "upsert" | "update" | "create" | "createMany" | "updateMany")),
+        How::Device => usize::from(!last.starts_with("multi")),
+    };
+    Some((how, skip))
+}
+
 impl<'a> Visit<'a> for Facts {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let (BindingPattern::BindingIdentifier(id), Some(e)) = (&it.id, &it.init) {
@@ -298,6 +327,33 @@ mod tests {
             assert_eq!(found(t), [], "{t}");
         }
         assert_eq!(found("db.rpc('save_order', { a })"), [How::Rpc("save_order".into())]);
+    }
+
+    #[test]
+    fn what_a_call_saves() {
+        let saving = |text: &str| {
+            let alloc = Allocator::default();
+            let p = Parser::new(&alloc, text, SourceType::ts()).parse().program;
+            let Some(Statement::ExpressionStatement(s)) = p.body.first() else { panic!("{text}") };
+            let Expression::CallExpression(c) = &s.expression else { panic!("{text}") };
+            super::saving(c)
+        };
+        for (t, want) in [
+            ("db.from('orders').upsert(rows)", Some((How::Database, 0))),
+            ("db.insert(orders).values(rows)", Some((How::Database, 0))),
+            ("db.run('INSERT INTO a VALUES (?)', rows)", Some((How::Database, 1))),
+            ("fetch(url, { method: 'POST', body })", Some((How::Send, 1))),
+            ("AsyncStorage.setItem('a', b)", Some((How::Device, 1))),
+            ("AsyncStorage.multiSet(rows)", Some((How::Device, 0))),
+            ("db.rpc('save_order', { a })", Some((How::Rpc("save_order".into()), 1))),
+            ("db.rpc('get_order', { a })", None),
+            ("db.from('orders').delete()", None),
+            ("AsyncStorage.removeItem(a)", None),
+            ("map.set(a, b)", None),
+        ] {
+            assert!(may_save(t) || want.is_none(), "{t}");
+            assert_eq!(saving(t), want, "{t}");
+        }
     }
 
     #[test]

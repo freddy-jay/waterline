@@ -10,6 +10,7 @@ use super::super::carry::{self, Arg, Ask, Carried, Word};
 use super::super::read::{Keys, Member};
 use super::super::state::StateKeys;
 use super::{DEPTH, Results, WIDE};
+use crate::test_plan::How;
 
 /// What one declaration does with the data.
 #[derive(Default)]
@@ -20,6 +21,14 @@ pub struct Filled {
     pub returned: bool,
     /// The functions it calls with the data, each with what stands for the data there. Only those that may write a store.
     pub handed: Vec<(u32, Word)>,
+    /// The same with all the functions, whether they may write a store or not.
+    pub passed: Vec<(u32, Word)>,
+    /// The stores that it puts the data itself in, not only what the data decides: with the action when it is a store.
+    pub sets: Vec<(u32, Option<String>)>,
+    /// The actions it runs with the data itself, as the store and their name.
+    pub runs: Vec<(u32, String)>,
+    /// The calls that save it: how, the line, and the action when the declaration is a store.
+    pub saved: Vec<(How, u32, Option<String>)>,
 }
 
 /// A store that a caller fills with what a function gives it, and how many calls away the caller is. A function that a
@@ -67,7 +76,7 @@ impl Results<'_> {
         }
         let mut ways: Vec<Way> = nodes.iter().map(|&n| Way { seen: HashSet::from_iter([n]), from: vec![n], handed: Vec::new(), given: HashSet::default(), out: Vec::new() }).collect();
         for calls in 1..=DEPTH {
-            let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(w).into_iter().chain(std::mem::take(&mut w.handed)).collect()).collect();
+            let code: Vec<Vec<(u32, Word)>> = ways.iter_mut().map(|w| self.callers(&mut w.seen, std::mem::take(&mut w.from)).into_iter().chain(std::mem::take(&mut w.handed)).collect()).collect();
             let mut filled = self.all_filled(&code.concat()).into_iter();
             for ((way, code), &start) in ways.iter_mut().zip(code).zip(nodes) {
                 for ((c, word), f) in code.into_iter().zip(filled.by_ref()) {
@@ -92,13 +101,13 @@ impl Results<'_> {
         ways.into_iter().map(told).collect()
     }
 
-    /// What calls the functions the search is at, with the name it calls each by.
-    fn callers(&self, way: &mut Way) -> Vec<(u32, Word)> {
+    /// What calls these functions and was not seen, with the name it calls each by.
+    pub(super) fn callers(&self, seen: &mut HashSet<u32>, of: Vec<u32>) -> Vec<(u32, Word)> {
         let mut code: Vec<(u32, Word)> = Vec::new();
-        for f in std::mem::take(&mut way.from) {
+        for f in of {
             let stand = self.fd.stand(f);
             let callers: BTreeSet<u32> = stand.iter().flat_map(|&t| self.fd.users[t as usize].iter().copied()).collect();
-            let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && way.seen.insert(c));
+            let used = callers.into_iter().filter(|&c| !self.rep.built.reexports.contains(&c) && !crate::config::is_test_file(self.fd.file(c)) && seen.insert(c));
             code.extend(used.map(|c| (c, Word::Name(self.fd.name(f).to_string()))));
         }
         code
@@ -143,6 +152,7 @@ impl Results<'_> {
             let mut handed = BTreeSet::new();
             for (m, c) in actions.iter().zip(carry::read(file, &text, &asks).into_iter().flatten()) {
                 handed.extend(c.handed);
+                out.saved.extend(c.saved.into_iter().map(|(how, line)| (how, line, Some(m.path.join(".")))));
                 let mut keys = StateKeys::default();
                 for (store, k) in c.sets {
                     if store.is_none_or(|s| s == name) {
@@ -150,27 +160,39 @@ impl Results<'_> {
                     }
                 }
                 if !keys.is_empty() {
+                    if c.itself.contains("") || c.itself.contains(name) {
+                        out.sets.extend(stores.iter().map(|&s| (s, Some(m.path.join(".")))));
+                    }
                     out.keys.extend(stores.iter().map(|&s| (s, Some(m.path.join(".")), keys.clone())));
                 }
             }
-            out.handed = self.handed(n, handed);
+            out.passed = self.passed(n, handed);
+            out.handed = self.writing(&out.passed);
             return out;
         }
         let Some(c) = c else { return out };
         out.returned = c.returned;
-        out.handed = self.handed(n, c.handed);
+        out.saved = c.saved.into_iter().map(|(how, line)| (how, line, None)).collect();
+        out.passed = self.passed(n, c.handed);
+        out.handed = self.writing(&out.passed);
         if c.sets.is_empty() && c.given.is_empty() {
             return out;
         }
         for s in self.fd.uses(n).into_iter().filter(|u| self.fd.stores.contains(u)).collect::<Vec<_>>() {
             let mut keys = StateKeys::default();
             c.sets.iter().filter(|(store, _)| store.as_deref() == Some(self.fd.name(s))).for_each(|(_, k)| keys.add(k));
+            if !keys.is_empty() && c.itself.contains(self.fd.name(s)) {
+                out.sets.push((s, None));
+            }
             // Reading every use of a store is slow, so only when one of its actions has such a name.
             let named = std::iter::once(s).chain(self.fd.parts(s)).collect::<Vec<_>>().into_iter().any(|p| self.fd.def(p).is_some_and(|d| d.actions().any(|m| m.path.last().is_some_and(|l| c.given.contains(l)))));
             let runs: Vec<String> = if !named { Vec::new() } else { self.uses(s).runs.get(&n).into_iter().flatten().filter(|a| c.given.contains(a.rsplit('.').next().unwrap_or(a))).cloned().collect() };
             for a in runs {
                 let path: Keys = a.split('.').map(String::from).collect();
                 keys.add(&self.fd.action_keys(s, &path));
+                if c.itself.contains(a.rsplit('.').next().unwrap_or(&a)) {
+                    out.runs.push((s, a));
+                }
             }
             if !keys.is_empty() {
                 out.keys.push((s, None, keys));
@@ -179,12 +201,17 @@ impl Results<'_> {
         out
     }
 
-    /// The functions that `n` calls by these names, when they may write a store.
-    fn handed(&mut self, n: u32, names: BTreeSet<(String, Arg)>) -> Vec<(u32, Word)> {
+    /// Those that may write a store.
+    fn writing(&mut self, passed: &[(u32, Word)]) -> Vec<(u32, Word)> {
+        passed.iter().filter(|p| self.may_write(p.0, DEPTH - 2)).cloned().collect()
+    }
+
+    /// The functions that `n` calls by these names.
+    fn passed(&mut self, n: u32, names: BTreeSet<(String, Arg)>) -> Vec<(u32, Word)> {
         let mut out = Vec::new();
         for (name, arg) in names {
             for t in self.fd.called(n, &name) {
-                if self.calls(t) && self.may_write(t, DEPTH - 2) && self.fd.stores_of(t).is_empty() {
+                if self.calls(t) && self.fd.stores_of(t).is_empty() {
                     out.push((t, Word::Given(self.fd.name(t).to_string(), arg.clone())));
                 }
             }
