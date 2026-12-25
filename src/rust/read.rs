@@ -70,6 +70,11 @@ pub struct Decl {
     pub supers: Vec<Written>,
     /// Paths its attributes and derives name, and the types outside its body, each with a line.
     pub mentions: Vec<(Vec<String>, u32)>,
+    /// The macros it calls by name: its attributes, and `name!` for code that a macro makes. A function can share the name:
+    /// `#[test]` below `use crate::audit::test`.
+    pub macros: Vec<(Vec<String>, u32)>,
+    /// A `#[proc_macro]` or `#[proc_macro_attribute]` function, which is called as a macro.
+    pub is_macro: bool,
     /// The names in `#[derive(..)]`: macros, which can share a name with a type here.
     pub derived: Vec<(String, u32)>,
     /// The derive a `#[proc_macro_derive(Name)]` function makes.
@@ -178,6 +183,9 @@ fn plain(tokens: TokenStream, out: &mut String) {
     }
 }
 
+/// Attributes of the language whose words name no code of the repo.
+const BUILT_IN: [&str; 9] = ["allow", "expect", "warn", "deny", "forbid", "should_panic", "deprecated", "repr", "inline"];
+
 /// `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]` and the like.
 fn is_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| a.path().segments.last().is_some_and(|s| matches!(ident(&s.ident).as_str(), "test" | "rstest" | "test_case" | "quickcheck" | "wasm_bindgen_test")))
@@ -203,7 +211,7 @@ impl Reader {
 
     fn decl(&mut self, what: What, name: String, whole: proc_macro2::Span, attrs: &[Attribute], vis: Option<&Visibility>) -> Decl {
         let cfg = self.cfgs.iter().cloned().fold(Cfg::Always, Cfg::and).and(Cfg::of(attrs));
-        let (mut mentions, mut derived) = (Vec::new(), Vec::new());
+        let (mut mentions, mut macros, mut derived) = (Vec::new(), Vec::new(), Vec::new());
         for a in attrs.iter().filter(|a| !a.path().is_ident("doc") && !a.path().is_ident("cfg")) {
             let at = line(a.span());
             if let Meta::List(l) = &a.meta
@@ -214,17 +222,21 @@ impl Reader {
                     Ok(())
                 });
             } else {
-                mentions.push((names(a.path()), at));
+                macros.push((names(a.path()), at));
                 // `#[serde(with = "crate::dates")]`, `#[arg(value_parser = parse_age)]`.
-                if let Meta::List(l) = &a.meta {
-                    mentions.extend(paths_in(l.tokens.clone(), true));
+                if let Meta::List(l) = &a.meta
+                    && !BUILT_IN.iter().any(|b| l.path.is_ident(b))
+                {
+                    // `#[cfg_attr(test, path)]`: a condition, then an attribute.
+                    let skip = if l.path.is_ident("cfg_attr") { l.tokens.clone().into_iter().position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')).unwrap_or(0) } else { 0 };
+                    mentions.extend(paths_in(l.tokens.clone().into_iter().skip(skip).collect(), true));
                 }
             }
         }
         let path = self.within.iter().cloned().chain([name.clone()]).collect::<Vec<_>>().join("::");
         // Doc comments are attributes too: a change to one is no change to the code, but its lines are the item's.
         let first = line(whole);
-        Decl { what: Some(what), within: self.within.clone(), name, path, first, cfg, public: vis.is_some_and(public), test: is_test(attrs), ignored: attrs.iter().any(|a| a.path().is_ident("ignore")), mentions, derived, ..Decl::default() }
+        Decl { what: Some(what), within: self.within.clone(), name, path, first, cfg, public: vis.is_some_and(public), test: is_test(attrs), ignored: attrs.iter().any(|a| a.path().is_ident("ignore")), mentions, macros, is_macro: attrs.iter().any(|a| a.path().is_ident("proc_macro") || a.path().is_ident("proc_macro_attribute")), derived, ..Decl::default() }
     }
 
     fn add(&mut self, d: Decl, body: Option<Body>) -> usize {
@@ -368,7 +380,7 @@ impl Reader {
                     }
                     let called = m.mac.path.segments.last().map(|s| ident(&s.ident)).unwrap_or_default();
                     let mut d = self.decl(What::Made, format!("{called}!@{}", line(span)), span, &m.attrs, None);
-                    d.mentions.push((names(&m.mac.path), line(span)));
+                    d.macros.push((names(&m.mac.path), line(span)));
                     d.test = has_test(&m.mac.tokens);
                     d.makes = match m.mac.tokens.clone().into_iter().next() {
                         Some(TokenTree::Ident(i)) if !d.test => Some(ident(&i)),
