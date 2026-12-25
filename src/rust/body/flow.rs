@@ -30,6 +30,8 @@ pub enum Piece {
     Lit(String),
     /// What the caller gives in this place.
     Param(usize, String),
+    /// What a call of a closure gives in this place: the closure, the place and its name.
+    Own(usize, usize, String),
     /// Only known when it runs: the name the code has for it.
     Hole(String),
     /// What a function of the repo gives back for these arguments (`self` first), and its name.
@@ -49,10 +51,28 @@ impl Text {
         Text(vec![Piece::Hole(s.into())])
     }
 
+    /// Whether a call of one of these closures says more.
+    pub(super) fn has_own(&self, of: impl Fn(usize) -> bool + Copy) -> bool {
+        self.0.iter().any(|p| match p {
+            Piece::Own(id, ..) => of(*id),
+            Piece::Call(_, args, _) => args.iter().any(|t| t.has_own(of)),
+            _ => false,
+        })
+    }
+
+    /// With what a call of the closure gives.
+    pub(super) fn with_own(&self, id: usize, args: &[Text]) -> Text {
+        Text(self.0.iter().flat_map(|p| match p {
+            Piece::Own(of, i, name) if *of == id => args.get(*i).map_or_else(|| vec![Piece::Hole(name.clone())], |t| t.0.clone()),
+            Piece::Call(f, given, name) => vec![Piece::Call(*f, given.iter().map(|t| t.with_own(id, args)).collect(), name.clone())],
+            p => vec![p.clone()],
+        }).collect())
+    }
+
     pub fn show(&self) -> String {
         self.0.iter().map(|p| match p {
             Piece::Lit(s) => s.clone(),
-                        Piece::Param(_, n) | Piece::Hole(n) | Piece::Call(_, _, n) => format!("{{{n}}}"),
+                        Piece::Param(_, n) | Piece::Own(_, _, n) | Piece::Hole(n) | Piece::Call(_, _, n) => format!("{{{n}}}"),
         }).collect()
     }
 }
@@ -100,6 +120,7 @@ pub struct Val {
     pub flag: Vec<String>,
     /// For a `bool`: what it asks of the command line.
     pub ask: Option<Rc<super::Ask>>,
+    pub closure: Option<Rc<super::closures::Closure>>,
 }
 
 /// Calls whose text argument is a query.
@@ -126,7 +147,7 @@ impl Walker<'_> {
             let mut made: Vec<u32> = l.made.iter().chain(v.made.iter()).chain(&self.around).copied().collect();
             made.sort_unstable();
             made.dedup();
-            *l = Val { made: Rc::new(made), text: None, flag: Vec::new(), ask: None };
+            *l = Val { made: Rc::new(made), text: None, flag: Vec::new(), ask: None, closure: None };
         }
     }
 
@@ -150,7 +171,7 @@ impl Walker<'_> {
         if self.nested {
             return Val::default();
         }
-        Val { made: Rc::new(vec![PARAM | i as u32]), text: Some(Text(vec![Piece::Param(i, name.to_string())])), flag: Vec::new(), ask: None }
+        Val { made: Rc::new(vec![PARAM | i as u32]), text: Some(Text(vec![Piece::Param(i, name.to_string())])), flag: Vec::new(), ask: None, closure: None }
     }
 
     /// Runs `f` where what is saved depends on `on` too: what a condition was made from.
@@ -502,6 +523,9 @@ impl Walker<'_> {
             }
             Expr::Call(c) => {
                 let Expr::Path(p) = &*c.func else { return Text::hole("value") };
+                if let Some(t) = self.held_text(&c.func, c.args.iter().map(|a| self.text(a))) {
+                    return t;
+                }
                 let path = names(&p.path);
                 let of = path.len().checked_sub(2).map_or("", |i| path[i].as_str());
                 match (of, path.last().map_or("", String::as_str), c.args.first()) {
