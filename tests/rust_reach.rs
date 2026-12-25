@@ -183,3 +183,33 @@ fn a_test_that_saves_the_file_or_reads_another_is_not_a_reader() {
     assert!(tests.is_empty());
     assert_eq!(line, "no code found that reads it");
 }
+
+#[test]
+fn a_function_named_as_an_attribute_or_a_macro_is_not_called_by_it() {
+    let lib = "pub mod audit {\n    pub fn test() -> bool { true }\n    pub fn matches() -> bool { true }\n    pub fn text() -> bool { true }\n}\n";
+    let tests = r#"use shop::audit::{matches, test, text};
+#[test]
+fn audit_passes() {
+    assert!(test());
+}
+#[test]
+#[should_panic(expected = "text")]
+fn others() {
+    assert!(matches!(1, 2), "text");
+}
+#[cfg_attr(test, allow(unused))]
+fn helper() -> bool {
+    matches() && text()
+}
+"#;
+    let dir = shop("reads-names", "tests/audit.rs", tests);
+    let all = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap() + lib;
+    std::fs::write(dir.join("src/lib.rs"), all).unwrap();
+    let users = |name: &str| {
+        let v = run_in(&dir, &[&format!("shop::audit::{name}")]).0;
+        ids(&v["users"]).into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(users("test"), ["tests/audit.rs:audit_passes"]);
+    assert_eq!(users("matches"), ["tests/audit.rs:helper"]);
+    assert_eq!(users("text"), ["tests/audit.rs:helper"]);
+}

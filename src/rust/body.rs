@@ -127,6 +127,9 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
             }
         }
     }
+    for (p, at) in &d.macros {
+        w.macro_path(p, *at);
+    }
     for (name, at) in &d.derived {
         if let Some(&f) = n.derives.get(name) {
             w.add(f, *at, Sure::Confirmed);
@@ -231,6 +234,23 @@ impl Walker<'_> {
             }
         }
         out
+    }
+
+    /// The name of a macro or an attribute. A function or type of the same name is something else: `test` beside `#[test]`.
+    fn macro_path(&mut self, p: &[String], at: u32) {
+        let is_macro = |n: u32| {
+            let d = self.n.decl(n);
+            d.what == Some(What::Macro) || d.is_macro
+        };
+        let found = self.lookup(p).into_iter().find_map(|f| match f {
+            Found::Decl(n) if is_macro(n) => Some(n),
+            _ => None,
+        });
+        // A macro is in scope by the order of the text.
+        let near = || if let [name] = p { self.n.macros(self.n.modules[self.m].krate, name) } else { None };
+        if let Some(n) = found.or_else(near) {
+            self.add(n, at, Sure::Confirmed);
+        }
     }
 
     /// `Type::name` for a declared type, alias or trait.
@@ -1180,7 +1200,7 @@ impl Walker<'_> {
         let at = line(m.path.span());
         let path = names(&m.path);
         let name = path.last().cloned().unwrap_or_default();
-        self.path(&path, at);
+        self.macro_path(&path, at);
         if let Ok(args) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
             let start = self.seen.len();
             let v = self.all(&args);
