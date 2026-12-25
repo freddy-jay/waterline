@@ -378,6 +378,7 @@ impl Plan {
         super::packages::text(rep, &self.packages, &self.items, few);
         super::device::text(rep, &self.device, few);
         super::old_copies::text(rep, &self.old_copies, few);
+        super::realtime::text(rep, &self.realtime, few);
         if let Some(c) = &self.covered {
             println!("\n{}  {}", rep.b("Coverage"), rep.d(&format!("known for {} of {}", c.files.len(), count(c.files.len() + c.missing.len() + c.stale.len(), "file"))));
             if !c.missing.is_empty() {
@@ -409,6 +410,7 @@ impl Plan {
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),
             "device_checks": self.device.iter().map(|c| c.json(rep)).collect::<Vec<_>>(),
             "old_copies": super::old_copies::json(rep, &self.old_copies),
+            "realtime": super::realtime::json(rep, &self.realtime),
             "skipped": skipped.iter().map(|s| json!({ "file": s.file, "reason": s.reason })).collect::<Vec<_>>(),
             "coverage": self.covered.as_ref().map(|c| json!({ "files": c.files, "missing": c.missing, "stale": c.stale })),
             "guide": self.guide(),

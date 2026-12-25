@@ -1092,6 +1092,18 @@ Here the edges of the range and the empty list are worth a look, and no test run
   A change inside its actions alone says nothing here. So a new shape that only an action writes is not seen.
   A store that the change adds, or starts to keep on the device, has no old copies and is left out too.
 
+  A new column that holds a list or a document (`jsonb`, `text[]`, `bytea`), in a table whose changes the app gets over
+  Supabase Realtime, comes with the [limit of such a message](https://supabase.com/docs/guides/realtime/limits):
+
+  ```text
+    Sent in a realtime message
+      orders.removed (jsonb)  heard at lib/live.ts:12
+      Is it right when the value is large? Over 1 MB, Supabase leaves every value above 64 bytes out of the message
+  ```
+
+  It is read from `.on('postgres_changes', { table: 'orders' }, ...)` with the name written out. Not seen: a new table, a
+  `text` column, and a message that the app or a trigger sends itself (`broadcast`).
+
   It does not say what to try. Large text, a small screen and a refused permission are good places to start.
 
 Take each path at the lowest level that can, and a dependency one level up. A screen test is for what only a whole

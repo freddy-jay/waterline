@@ -445,6 +445,8 @@ With `--compact` the rows have no `chain`.
 - `old_copies[]`: stores that `persist` keeps on the device, where a copy of an older version stays, when the change is to
   their state, their options or a type they are made with, not to actions alone, and an older version kept them: `id` and
   `on_device` (as in [`--data`](#data-waterline---data-name))
+- `realtime[]`: new columns that can grow, in a table whose changes the app gets over Supabase Realtime: `id`, `column`
+  (`orders.removed`), `type` and `heard[]` (`file`, `line`)
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan
