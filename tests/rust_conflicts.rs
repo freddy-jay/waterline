@@ -90,9 +90,10 @@ fn the_same_function_is_named_once_and_comments_are_no_change() {
     edit(&t.1[2], "pricing/src/lib.rs", "/// Used by nothing.", "/// Nothing uses it.");
     let v = t.compare();
     let all = v["conflicts"].as_array().unwrap();
-    assert_eq!(all.len(), 1);
+    assert_eq!(all.len(), 2);
     assert_eq!(all[0]["kind"], "same");
     assert_eq!(all[0]["declarations"][0]["id"], "pricing/src/lib.rs:unused");
+    assert_eq!(clashes(&v), [json!([["one", "two"], ["pricing/src/lib.rs"]])]);
 }
 
 #[test]
@@ -154,4 +155,58 @@ fn the_edit_hook_names_the_worktree_that_changes_the_method() {
     c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
     let out = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
     assert!(out.contains("other also changes Cart::total"), "{out}");
+}
+
+/// The pairs that git cannot merge, each with the files.
+fn clashes(v: &Value) -> Vec<Value> {
+    v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == "merge").map(|c| json!([c["sets"], c["files"]])).collect()
+}
+
+#[test]
+fn files_that_git_cannot_merge_between_worktrees() {
+    let t = Trees::new("rust-files", &["up", "down", "new", "docs"]);
+    // Every worktree starts with this file.
+    std::fs::create_dir(t.0.join("data")).unwrap();
+    std::fs::write(t.0.join("data/prices.csv"), "book,12\npen,3\n").unwrap();
+    std::fs::write(t.0.join("README.md"), "A shop.\n").unwrap();
+    std::fs::write(t.0.join("NOTES.md"), "None.\n").unwrap();
+    git(&t.0, &["add", "-A"]);
+    git(&t.0, &["commit", "-qm", "prices"]);
+    for d in &t.1 {
+        git(d, &["merge", "-q", "--ff-only", "main"]);
+    }
+    // One is committed, one is only edited, and neither is in the graph.
+    edit(&t.1[0], "data/prices.csv", "pen,3", "pen,4");
+    git(&t.1[0], &["commit", "-qam", "up"]);
+    edit(&t.1[1], "data/prices.csv", "pen,3", "pen,2");
+    // A new file clashes with one of the same name.
+    edit(&t.1[2], "NOTES.md", "None", "Two");
+    edit(&t.1[3], "README.md", "shop", "store");
+    std::fs::write(t.1[2].join("data/costs.csv"), "1\n").unwrap();
+    std::fs::write(t.1[3].join("data/costs.csv"), "2\n").unwrap();
+    let before: Vec<String> = t.1.iter().map(|d| status(d)).collect();
+    let v = t.compare();
+    assert_eq!(clashes(&v), [json!([["docs", "new"], ["data/costs.csv"]]), json!([["down", "up"], ["data/prices.csv"]])]);
+    assert_eq!(v["order"]["layers"].as_array().unwrap().len(), 1, "a clash sets no order");
+    // The worktrees are as they were, and nothing is left behind.
+    assert_eq!(t.1.iter().map(|d| status(d)).collect::<Vec<_>>(), before);
+    let left = std::fs::read_dir(t.0.join(".git/worktrees")).unwrap().flat_map(|w| std::fs::read_dir(w.unwrap().path()).unwrap());
+    let left: Vec<_> = left.map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().contains("waterline")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    // Edited again: the lines agree now.
+    edit(&t.1[1], "data/prices.csv", "pen,2", "pen,4");
+    std::fs::remove_file(t.1[2].join("data/costs.csv")).unwrap();
+    let v = t.compare();
+    assert_eq!(clashes(&v), Vec::<Value>::new());
+    // Without a clash, a worktree with nothing in the graph is left out by name.
+    let mut out: Vec<&str> = v["outside"].as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
+    out.sort_unstable();
+    assert_eq!(out, ["docs", "down", "new", "up"]);
+    let text = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--conflicts", "--diff", "main", "--all-worktrees"]).current_dir(&t.0).output().unwrap();
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("Git cannot merge"));
+}
+
+fn status(dir: &Path) -> String {
+    let out = std::process::Command::new("git").args(["status", "--porcelain=v2", "--branch"]).current_dir(dir).output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
 }

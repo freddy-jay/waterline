@@ -1,8 +1,8 @@
-//! With `--prs`: the files git itself cannot merge, in the graph or not (a translation file, a sitemap, a committed
-//! build). Each set is first merged into the base as it is now, then the results with each other: what happens when one
-//! lands and the other follows. Two that are built on the same compared branch are tried as if it had landed first, as
-//! the suggested order has it. An old branch that clashes with the base alone is told apart, so it does not look like
-//! a clash with every newer branch. Commits only: a worktree's uncommitted edits are not in a merge yet.
+//! The files git itself cannot merge, in the graph or not (a translation file, a table of data, a committed build). Two
+//! worktrees are merged with each other as they are on disk. With a pull request in the pair, each side is first merged
+//! into the base as it is now, then the results with each other: what happens when one lands and the other follows. Two
+//! that are built on the same compared branch are tried as if it had landed first, as the suggested order has it. An
+//! old branch that clashes with the base alone is told apart, so it does not look like a clash with every newer branch.
 
 use std::collections::BTreeSet;
 use rustc_hash::FxHashMap as HashMap;
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 
-use super::{Conflict, Repo, pool};
+use super::{Conflict, Repo, pool, snapshot};
 use crate::{cache, diff};
 
 /// A set's commit, and whether it is a pull request.
@@ -22,12 +22,14 @@ pub struct Side<'a> {
     pub pr: bool,
     /// The heads of the other sets that it is built on: they land first.
     pub below: Vec<&'a str>,
+    /// The worktree and its untracked files, when it holds more than its commit.
+    pub disk: Option<(&'a Path, &'a [String])>,
 }
 
 pub struct Found {
-    /// The pairs with a pull request in them that do not merge, in pair order.
+    /// The pairs that do not merge, in pair order.
     pub pairs: Vec<Conflict>,
-    /// The sets that do not merge into the base: each with the files.
+    /// The sets that do not merge into the base, when a pull request is compared: each with the files.
     pub base: Vec<(usize, Vec<String>)>,
 }
 
@@ -38,9 +40,26 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
     fn all<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
         pool(items, |_, x| f(x), |_| {}).into_iter().collect()
     }
-    let files = all(sides, |s| changed(repo, s.head))?;
-    let clash = all(sides, |s| {
-        kept(repo, &[b"merge-base-clash", base.as_bytes(), s.head.as_bytes()], || Ok(merge(&repo.root, base, s.head)?.1))
+    let heads = all(sides, |s| match s.disk {
+        Some((d, new)) => snapshot::take(d, s.head, new),
+        None => Ok(s.head.to_string()),
+    })?;
+    let files = all(&heads, |h| changed(repo, h))?;
+    // A pair with no changed file in common merges: only the others are asked of git.
+    let mut pairs = Vec::new();
+    for (i, a) in sides.iter().enumerate() {
+        for (j, b) in sides.iter().enumerate().skip(i + 1) {
+            if heads[i] != heads[j] && !skip(a.set, b.set) && !files[i].is_disjoint(&files[j]) {
+                pairs.push((i, j));
+            }
+        }
+    }
+    let prs = sides.iter().any(|s| s.pr);
+    let clash = all(&heads, |h| {
+        if !prs {
+            return Ok(Vec::new());
+        }
+        kept(repo, &[b"merge-base-clash", base.as_bytes(), h.as_bytes()], || Ok(merge(&repo.root, base, h)?.1))
     })?;
     // Each side as it would be on the base, made when a pair that is not kept needs it. One that clashes with the base
     // stays as it is.
@@ -49,23 +68,17 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
         if let Some(c) = landed[i].get() {
             return Ok(c);
         }
-        let c = if clash[i].is_empty() { land(&repo.root, base, &sides[i])? } else { sides[i].head.to_string() };
+        let c = if clash[i].is_empty() { land(&repo.root, base, &heads[i], &sides[i].below)? } else { heads[i].clone() };
         Ok(landed[i].get_or_init(|| c))
     };
-    // A pair with no changed file in common merges: only the others are asked of git.
-    let mut pairs = Vec::new();
-    for (i, a) in sides.iter().enumerate() {
-        for (j, b) in sides.iter().enumerate().skip(i + 1) {
-            if (a.pr || b.pr) && a.head != b.head && !skip(a.set, b.set) && !files[i].is_disjoint(&files[j]) {
-                pairs.push((i, j));
-            }
-        }
-    }
     let found = all(&pairs, |&(i, j)| {
+        if !sides[i].pr && !sides[j].pr {
+            return kept(repo, &[b"merge-worktrees", heads[i].as_bytes(), heads[j].as_bytes()], || Ok(merge(&repo.root, &heads[i], &heads[j])?.1));
+        }
         let mut key: Vec<&[u8]> = vec![b"merge-pair", base.as_bytes()];
-        for s in [&sides[i], &sides[j]] {
-            key.extend([b"side", s.head.as_bytes()]);
-            key.extend(s.below.iter().map(|h| h.as_bytes()));
+        for x in [i, j] {
+            key.extend([b"side", heads[x].as_bytes()]);
+            key.extend(sides[x].below.iter().map(|h| h.as_bytes()));
         }
         kept(repo, &key, || {
             let mut out = merge(&repo.root, land(i)?, land(j)?)?.1;
@@ -116,7 +129,7 @@ fn merge(root: &Path, a: &str, b: &str) -> Result<(String, Vec<String>)> {
         .output()?;
     // 0: merges, 1: conflicts.
     if !matches!(out.status.code(), Some(0 | 1)) {
-        bail!("--prs needs git 2.38 or later to check merges: git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("git 2.38 or later is needed to check merges: git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parts = text.split('\0').filter(|f| !f.is_empty()).map(String::from);
@@ -126,22 +139,9 @@ fn merge(root: &Path, a: &str, b: &str) -> Result<(String, Vec<String>)> {
 /// A side merged into the base, as a commit on it that no branch names (git drops it later). What the side is built on
 /// is a parent too: git then compares two sides with the same one below them from the base plus that one. The side's own
 /// head is not, as commits that two sides share without a set of their own land with each of them.
-fn land(root: &Path, base: &str, side: &Side) -> Result<String> {
-    let (tree, _) = merge(root, base, side.head)?;
-    cache::count(&cache::GIT);
-    let mut c = Command::new("git");
-    c.args(["-c", "commit.gpgSign=false", "commit-tree", &tree, "-p", base, "-m", "waterline"]).current_dir(root);
-    c.args(side.below.iter().flat_map(|h| ["-p", h]));
-    // The same commit every time, so a second run adds nothing; and no identity is needed.
-    for who in ["AUTHOR", "COMMITTER"] {
-        c.env(format!("GIT_{who}_NAME"), "waterline").env(format!("GIT_{who}_EMAIL"), "waterline@localhost");
-        c.env(format!("GIT_{who}_DATE"), "2000-01-01T00:00:00Z");
-    }
-    let out = c.output()?;
-    if !out.status.success() {
-        bail!("git commit-tree: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+fn land(root: &Path, base: &str, head: &str, below: &[&str]) -> Result<String> {
+    let (tree, _) = merge(root, base, head)?;
+    snapshot::commit(root, &tree, &[&[base], below].concat())
 }
 
 /// Those of `files` that `.gitattributes` marks `linguist-generated`, as GitHub reads it.
