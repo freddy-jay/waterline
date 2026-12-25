@@ -44,6 +44,8 @@ pub struct Set {
     base_clash: Vec<String>,
     /// Ids of the declarations it changes.
     changed: BTreeSet<String>,
+    /// Those of `changed` that pick a command or a route.
+    picks: BTreeSet<String>,
     /// Ids of declarations it deletes, renames or moves away: gone from its branch, still used elsewhere.
     removed: BTreeSet<String>,
     /// Ids that are no change of their own (`unchanged`): code it moved word for word, where it was and where it is, and
@@ -97,8 +99,11 @@ struct Use {
 /// A use's note. An alias, so serde does not take the `&'static str` for a borrow of its input.
 type Note = Option<&'static str>;
 
+/// Why the same declaration in two sets sets no order.
+const PICKS: &str = "a choice of command or route";
+
 /// The notes a use can carry, kept in the cache by their text.
-const NOTES: [&str; 7] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED];
+const NOTES: [&str; 8] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED, rust::CHOICE];
 
 mod note {
     pub fn serialize<S: serde::Serializer>(n: &Option<&'static str>, s: S) -> Result<S::Ok, S::Error> {
@@ -113,7 +118,8 @@ mod note {
 }
 
 enum Conflict {
-    Same { a: usize, b: usize, ids: Vec<String> },
+    /// `picks`: the ids are lists of commands or routes alone, where each can have added its own.
+    Same { a: usize, b: usize, ids: Vec<String>, picks: bool },
     /// Both change these too, in files that are byte-identical in both worktrees: nothing to coordinate.
     Shared { a: usize, b: usize, ids: Vec<String> },
     /// `set` changes code that uses what `on` changes.
@@ -247,6 +253,8 @@ struct Part {
     /// Set when no graph was needed because nothing changed in it: the changed files git sees (0: none at all).
     outside: Option<usize>,
     changed: BTreeSet<String>,
+    /// Those of `changed` that pick a command or a route.
+    picks: BTreeSet<String>,
     removed: BTreeSet<String>,
     same: BTreeSet<String>,
     files: BTreeSet<String>,
@@ -284,6 +292,7 @@ fn summarize(rep: &report::Report, starts: &[u32], removed: BTreeSet<String>, sa
     Part {
         outside: None,
         changed,
+        picks: BTreeSet::new(),
         removed,
         same,
         files,
@@ -315,6 +324,7 @@ impl Part {
     fn with_rust(mut self, w: rust::Work, size: [usize; 4]) -> Part {
         self.outside = None;
         self.changed.extend(w.changed);
+        self.picks.extend(w.picks);
         self.removed.extend(w.removed);
         self.same.extend(w.same);
         self.files.extend(w.files);
@@ -340,6 +350,7 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, new: Option<Vec<Str
         outside: p.outside,
         base_clash: Vec::new(),
         changed: p.changed,
+        picks: p.picks,
         removed: p.removed,
         same: p.same,
         files: p.files,
@@ -1331,7 +1342,8 @@ fn compare(
             // When all that one set changes is shared, the screens it draws on say nothing more.
             let mut linked = !ids.is_empty() || (!shared.is_empty() && shared.len() == ta.len().min(tb.len()));
             if !ids.is_empty() {
-                out.push(Conflict::Same { a, b, ids });
+                let picks = ids.iter().all(|i| sets[a].picks.contains(i) && sets[b].picks.contains(i));
+                out.push(Conflict::Same { a, b, ids, picks });
             }
             if !shared.is_empty() {
                 out.push(Conflict::Shared { a, b, ids: shared });
@@ -1408,6 +1420,8 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
     let mut before: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n]; // before[x]: sets x waits for
     for c in conflicts {
         match c {
+            // Which entry goes first in a list of commands says nothing of the rest.
+            Conflict::Same { picks: true, .. } => {}
             Conflict::Same { a, b, .. } => {
                 coord.insert(*a);
                 coord.insert(*b);
@@ -1696,9 +1710,10 @@ impl Run {
         }
         println!("\nSame declaration: {}", same.len());
         for c in same {
-            if let Conflict::Same { a, b, ids } = c {
+            if let Conflict::Same { a, b, ids, picks } = c {
                 let shown: Vec<String> = ids.iter().map(|i| self.at(*a, i)).collect();
-                println!("  {} and {}   {}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
+                let note = if *picks { format!("  [{PICKS}]") } else { String::new() };
+                println!("  {} and {}   {}{note}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
             }
         }
         println!("\nBuilds on another set's change: {}", builds.len());
@@ -1754,7 +1769,7 @@ impl Run {
         let mut any = false;
         for c in &self.conflicts {
             match c {
-                Conflict::Same { a, b, ids } => {
+                Conflict::Same { a, b, ids, .. } => {
                     println!("waterline: {} and {} change the same code: {}", self.sets[*a].name, self.sets[*b].name, cut(ids, 3));
                 }
                 Conflict::BuildsOn { set, on, id, note: None, .. } => {
@@ -1795,13 +1810,19 @@ impl Run {
             .conflicts
             .iter()
             .map(|c| match c {
-                Conflict::Same { a, b, ids } | Conflict::Shared { a, b, ids } => {
+                Conflict::Same { a, b, ids, .. } | Conflict::Shared { a, b, ids } => {
                     let decls: Vec<Value> = ids
                         .iter()
                         .map(|i| json!({ "id": i, "lines": { name(a): self.sets[*a].lines.get(i), name(b): self.sets[*b].lines.get(i) } }))
                         .collect();
                     let kind = if matches!(c, Conflict::Shared { .. }) { "shared" } else { "same" };
-                    json!({ "kind": kind, "sets": [name(a), name(b)], "declarations": decls })
+                    {
+                        let mut v = json!({ "kind": kind, "sets": [name(a), name(b)], "declarations": decls });
+                        if matches!(c, Conflict::Same { picks: true, .. }) {
+                            v["note"] = json!(PICKS);
+                        }
+                        v
+                    }
                 }
                 Conflict::BuildsOn { set, on, id, chain, note, more } => json!({
                     "kind": "builds_on", "set": name(set), "on": name(on), "declaration": self.hop(*on, id),

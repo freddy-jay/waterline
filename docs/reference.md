@@ -2354,6 +2354,11 @@ waterline --conflicts --set 'line=pricing/src/lib.rs:Line' --set 'cart=orders/sr
   one, the trait counts as changed, so a branch that gives the trait to another type is told to land after it.
 - **`[inferred]`.** The path goes through a call whose exact target the source does not name, such as a call through a
   trait. It is reported and sets no order.
+- **`[a choice of command or route]`.** Two changes to the same `main` that picks a command, to the same enum or struct
+  of clap, or to the same router can each add an entry of their own. They are listed under "Same declaration" and set no
+  order. When they also change the same lines, Git cannot merge them, and that is listed too.
+- **`[only through a choice of command or route]`.** A changed `main` leads to what its other commands run, and another
+  change is there. It sets no order. What `main` did not use before the change still does, as the new command can need it.
 - **`[through a saved file or table]`.** One change reads a file or table that the other saves, and neither calls the other.
   It sets no order. Only the functions that read and save are compared, not the code they call.
 - Comments, layout and code moved word for word are no change. The files of test fixtures are left out.

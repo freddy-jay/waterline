@@ -24,7 +24,11 @@ struct Trees(PathBuf, Vec<PathBuf>);
 
 impl Trees {
     fn new(tag: &str, names: &[&str]) -> Trees {
-        let main = git_repo("rust", tag);
+        Trees::of("rust", tag, names)
+    }
+
+    fn of(fixture: &str, tag: &str, names: &[&str]) -> Trees {
+        let main = git_repo(fixture, tag);
         let trees = names
             .iter()
             .map(|n| {
@@ -209,4 +213,34 @@ fn files_that_git_cannot_merge_between_worktrees() {
 fn status(dir: &Path) -> String {
     let out = std::process::Command::new("git").args(["status", "--porcelain=v2", "--branch"]).current_dir(dir).output().unwrap();
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn commands_added_to_one_main_set_no_order() {
+    let t = Trees::of("rust-server", "rust-commands", &["bill", "undo", "show"]);
+    let add = |i: usize, name: &str, code: &str| {
+        edit(&t.1[i], "src/main.rs", "    Serve,\n", &format!("    Serve,\n    {name},\n"));
+        edit(&t.1[i], "src/main.rs", "        Some(Cmd::Serve) => {", &format!("        Some(Cmd::{name}) => println!(\"{{:?}}\", {code}),\n        Some(Cmd::Serve) => {{"));
+    };
+    // Two that add a command, and each changes what another command of the same `main` runs.
+    add(0, "Bill", "report::heading(\"May\")");
+    edit(&t.1[0], "src/report.rs", "pub fn heading(month: &str) -> String {", "pub fn heading(month: &str) -> String {\n    let month = month.trim();");
+    add(1, "Undo", "db::open().is_ok()");
+    edit(&t.1[1], "src/db.rs", "pub fn add_order(", "pub fn undo() {}\n\npub fn add_order(");
+    edit(&t.1[1], "src/report.rs", "pub fn load(", "/// Reads it.\npub fn load(");
+    edit(&t.1[1], "src/prices.rs", "pub fn version() -> ", "#[inline]\npub fn version() -> ");
+    let v = t.compare();
+    let of = |v: &Value, kind: &str| v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == kind).cloned().collect::<Vec<_>>();
+    let same = of(&v, "same");
+    assert_eq!(same.len(), 1, "{v}");
+    assert_eq!(same[0]["note"], "a choice of command or route");
+    assert_eq!(same[0]["declarations"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), ["src/main.rs:Cmd", "src/main.rs:main"]);
+    assert_eq!(builds(&v), ["bill > undo: src/prices.rs:version [only through a choice of command or route]", "undo > bill: src/report.rs:heading [only through a choice of command or route]"]);
+    assert_eq!((&v["order"]["coordinate"], &v["order"]["layers"]), (&json!([]), &json!([["bill", "undo"]])));
+    // A command that runs what `main` did not use before builds on it.
+    add(2, "Show", "report::load(\"May\").is_ok()");
+    edit(&t.1[0], "src/report.rs", "pub fn load(", "#[inline]\npub fn load(");
+    let v = t.compare();
+    assert!(builds(&v).contains(&"show > bill: src/report.rs:load [sure]".to_string()), "{:?}", builds(&v));
+    assert_eq!(v["order"]["layers"], json!([["bill", "undo"], ["show"]]));
 }

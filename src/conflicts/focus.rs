@@ -18,6 +18,7 @@ impl Around {
         let mut out = Around::default();
         for c in conflicts {
             match *c {
+                Conflict::Same { picks: true, .. } => {}
                 Conflict::Same { a, b, .. } => {
                     out.with.insert(if a == focus { b } else { a });
                 }

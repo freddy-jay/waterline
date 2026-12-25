@@ -24,7 +24,7 @@ mod workspace;
 pub use callers::run as callers;
 pub use changes::{is_app, is_touched};
 pub use record::{Asked as Recording, guard as record_guard, one_binary as record_one, run as record};
-pub use work::{INFERRED, Reader, STORED, Work};
+pub use work::{CHOICE, INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
 
 /// Whether every target is Rust code: a `.rs` file, `file.rs:name`, or a path as code writes it (`shop::cart::total`).

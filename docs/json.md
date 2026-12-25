@@ -733,13 +733,15 @@ With sets picked:
 - `conflicts`: each has `kind`:
   - `stacked`: `set` holds every commit of `on`.
   - `same`: `sets` (two names) and `declarations`, each `id` and `lines` (the line in each set, keyed by set name).
+    `note`, only for Rust code that picks a command or a route, says why it sets no order.
   - `shared`: the same keys as `same`, for declarations both worktrees change in files that are byte-identical in
     both. It sets no order and never fails `--fail-on`.
   - `merge`: `sets` (two names) and what Git cannot merge when one lands after the other: `files` and
     `generated` (paths marked `linguist-generated`).
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
     from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
-    `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`); `more` counts the other declarations of `on` it also uses.
+    `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`,
+    `only through a choice of command or route`); `more` counts the other declarations of `on` it also uses.
   - `screen`: `sets` and `screens` (ids) that both draw on a platform they share (an iOS-only and a web-only change never meet), with no strong chain between them. `layout` is `null`, or
     `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
     other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.
