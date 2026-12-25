@@ -17,7 +17,7 @@ use super::after::{Flow, names_in, names_set};
 use super::pages;
 use crate::parse::static_string;
 use crate::test_plan::paths::Lines;
-use crate::test_plan::saves::{How, chain, how, writes_sql};
+use crate::test_plan::saves::{How, chain, how, is_sql_template, writes_sql};
 
 /// One save as written: `update` and `orders` for `db.from('orders').update(x)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -956,7 +956,7 @@ impl<'a> Visit<'a> for Reader<'_> {
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         walk::walk_tagged_template_expression(self, it);
-        if let Some(q) = it.quasi.quasis.first().filter(|q| writes_sql(q.value.raw.as_str())) {
+        if let Some(q) = it.quasi.quasis.first().filter(|_| is_sql_template(&it.quasi)) {
             let (verb, target) = sql(q.value.raw.as_str());
             self.step(it.span.start, Act::Save(Write { how: How::Database, verb, target, network: true, gives_error: false }));
         }
