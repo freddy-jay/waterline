@@ -8,7 +8,7 @@ pub mod review;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 use crate::compare::plural;
@@ -17,7 +17,8 @@ use crate::report::{BUILD, SCHEMA, VERSION};
 use crate::graph::Built;
 use crate::{graph, routes};
 use ask::{Asked, Skipped, Why};
-use waterline_core::Engine;
+use rustc_hash::FxHashSet as HashSet;
+use waterline_core::{Engine, Graph};
 
 /// Without --all.
 const SHOWN: usize = 20;
@@ -29,16 +30,29 @@ struct Row {
     screens: u32,
 }
 
-pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Result<()> {
+/// `screen`: only what this screen is built from, by its URL.
+pub fn run(root: &Path, explicit: Option<&Path>, screen: Option<&str>, as_json: bool, all: bool) -> Result<()> {
     let t0 = Instant::now();
     let cfg = Config::load(root, explicit)?;
     let files: Vec<Asked> = graph::source_files(&cfg)?.into_iter().map(|file| Asked { file, before: None }).collect();
     let from = packages(&cfg);
     let adapter = routes::adapter(&cfg)?;
-    let (answers, built) = rayon::join(|| ask::ask(root, &from, &files), || graph::build_app(&cfg, adapter.as_ref()));
+    // The compiler takes most of the time: for one screen it is asked about the files of that screen, once these are known.
+    let (answers, built) = match screen {
+        None => rayon::join(|| ask::ask(root, &from, &files).map(Some), || graph::build_app(&cfg, adapter.as_ref())),
+        Some(_) => (Ok(None), graph::build_app(&cfg, adapter.as_ref())),
+    };
     let (answers, built) = (answers?, built?);
     let g = &built.graph;
     let engine = Engine::new(g);
+    let within = screen.map(|url| part_of(g, &engine, url)).transpose()?;
+    let answers = match (answers, &within) {
+        (Some(a), _) => a,
+        (None, within) => {
+            let used: HashSet<&str> = within.iter().flatten().map(|&n| g.files[g.node_file[n as usize] as usize].as_str()).collect();
+            ask::ask(root, &from, &files.into_iter().filter(|f| used.contains(f.file.as_str())).collect::<Vec<_>>())?
+        }
+    };
     let users = Users::new(&built, &engine);
 
     let (mut rows, mut unread, mut compiled) = (Vec::new(), Vec::new(), 0);
@@ -48,10 +62,16 @@ pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Re
             unread.push((file.clone(), e));
         }
         for skipped in a.skipped {
-            rows.push(users.row(&file, skipped));
+            let row = users.row(&file, skipped);
+            // One the graph does not know is kept: its file is one of the screen's.
+            if within.as_ref().zip(users.node(&row)).is_none_or(|(w, n)| w.contains(&(n as u32))) {
+                rows.push(row);
+            }
         }
     }
-    rows.sort_by(|a, b| a.skipped.told.cmp(&b.skipped.told).then(b.screens.cmp(&a.screens)).then_with(|| (&a.file, a.skipped.line).cmp(&(&b.file, b.skipped.line))));
+    // Of one screen, its own parts say more than those that every screen has.
+    let by_use = |a: &Row, b: &Row| if within.is_some() { a.screens.cmp(&b.screens) } else { b.screens.cmp(&a.screens) };
+    rows.sort_by(|a, b| a.skipped.told.cmp(&b.skipped.told).then_with(|| by_use(a, b)).then_with(|| (&a.file, a.skipped.line).cmp(&(&b.file, b.skipped.line))));
     let used_in = config::used_in(root);
     let ms = t0.elapsed().as_millis();
     if as_json {
@@ -75,12 +95,22 @@ pub fn run(root: &Path, explicit: Option<&Path>, as_json: bool, all: bool) -> Re
     let shown = if all { usize::MAX } else { SHOWN };
     rows.iter().take(shown).for_each(Row::text);
     if rows.len() > shown {
-        println!("\n  {} more: --all", rows.len() - shown);
+        let one = if within.is_none() { ", or --screen URL for those of one screen" } else { "" };
+        println!("\n  {} more: --all{one}", rows.len() - shown);
     }
     for (f, e) in unread.iter().take(shown) {
         println!("\nNot read: {f}: {e}");
     }
     Ok(())
+}
+
+/// The declarations the screens at this URL are built from.
+fn part_of(g: &Graph, engine: &Engine, url: &str) -> Result<HashSet<u32>> {
+    let at: Vec<usize> = (0..g.screens.len()).filter(|&i| g.screens[i].url == url || g.screens[i].id == url).collect();
+    if at.is_empty() {
+        bail!("no screen {url}: see `waterline --doctor` for the screens found");
+    }
+    Ok(at.into_iter().flat_map(|i| engine.built_nodes(i as u32)).collect())
 }
 
 /// How many screens use each declaration.
@@ -101,8 +131,13 @@ impl<'a> Users<'a> {
         // The declaration around it: that of the graph, which also names a default export.
         let around = self.built.ranges.get(file).and_then(|r| r.iter().filter(|(_, from, to)| (*from..=*to).contains(&skipped.line)).min_by_key(|(_, from, to)| to - from));
         let name = around.map(|r| r.0.clone()).or_else(|| skipped.name.clone());
-        let screens = name.as_ref().and_then(|n| self.nodes.get(&(file, n.as_str()))).map_or(0, |i| self.counts[*i]);
-        Row { file: file.to_string(), name, skipped, screens }
+        let mut row = Row { file: file.to_string(), name, skipped, screens: 0 };
+        row.screens = self.node(&row).map_or(0, |i| self.counts[i]);
+        row
+    }
+
+    fn node(&self, row: &Row) -> Option<usize> {
+        self.nodes.get(&(row.file.as_str(), row.name.as_deref()?)).copied()
     }
 }
 
