@@ -387,6 +387,9 @@ With `--compact` the rows have no `chain`.
     `line` (of the call that saves it, or of the action or function when it writes a store), `to` (`database`, `device`,
     `store` or `request`), `store` (its id, else `null`) and `called_from` (what loads the data and hands it on; `null` when
     `id` loads it itself)
+  - `overwrites[]`: saves in it, or in what saves the data it returns, that write over what another device added: `kind` (`missing`:
+    deletes the rows its list lacks, `replaced`: deletes rows and adds its own, `column`: sets a whole list), `of` (the table), `part`
+    (the column, else `null`), `by` (an id) and `line`
   - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in

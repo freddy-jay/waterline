@@ -372,7 +372,7 @@ impl<'a> Lower<'a, '_> {
     }
 }
 
-fn name_of(k: &PropertyKey) -> Option<String> {
+pub fn name_of(k: &PropertyKey) -> Option<String> {
     k.static_name().and_then(|n| n.as_str().map(String::from))
 }
 
