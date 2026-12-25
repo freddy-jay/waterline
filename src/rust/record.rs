@@ -1,6 +1,7 @@
 //! `waterline record`: which functions each Rust test ran, kept beside the repo's git data. `--review` then lists the
 //! tests that run a change from what they did, not from what the source allows. Nothing here runs without a record.
 
+mod guard;
 mod mark;
 mod run;
 
@@ -17,6 +18,7 @@ use super::read::What;
 use super::workspace::Kind;
 use crate::diff;
 
+pub use guard::guard;
 pub use run::{Asked, one_binary, run};
 
 const FORMAT: u32 = 1;

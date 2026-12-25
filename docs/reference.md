@@ -323,7 +323,7 @@ ran no function that has changed since. All others that can run the change by th
 change to code that every test runs, such as `main`, that is the long list again: record again. A constant, a type or a
 `const fn` has no mark of its own, so the functions that use it stand for it.
 
-What it does: it clones the last commit into the temporary directory, writes a mark after the opening brace of every
+Stopping `record` stops cargo and the tests with it. What it does: it clones the last commit into the temporary directory, writes a mark after the opening brace of every
 function there, builds that in `target/waterline`, and runs each test with `cargo test`'s own directory and variables.
 Your files are not touched. The record is in `.git/waterline`, shared by the worktrees of the repository. Files that git
 does not track are not in the copy: a test that needs one fails there and is listed by the source, as are tests marked
