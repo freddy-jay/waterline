@@ -69,6 +69,23 @@ fn heard(text: &str) -> Vec<(String, u32)> {
     out
 }
 
+/// The type of a column that can grow, by its node.
+fn kind_of(rep: &Report, n: u32, key: &str) -> Option<String> {
+    let g = &rep.built.graph;
+    let file = rep.file(g.node_file[n as usize]);
+    let &(_, a, b) = rep.built.ranges.get(file)?.iter().find(|r| r.0 == g.node_name[n as usize])?;
+    let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
+    let lines: Vec<&str> = text.lines().skip(a as usize - 1).take((b - a) as usize + 1).map(|l| l.split("--").next().unwrap_or_default()).collect();
+    growing(&lines.join(" "), key.rsplit('.').next().unwrap_or(key))
+}
+
+/// Whether a column holds a list or a document.
+pub(super) fn grows(rep: &Report, table: &str, column: &str) -> bool {
+    let key = format!("{table}.{column}");
+    let info = rep.built.system.iter().flat_map(|s| &s.info);
+    info.filter(|(_, i)| i.kind == Kind::Column && i.role == Role::Def && i.key == key).any(|(&n, i)| kind_of(rep, n, &i.key).is_some())
+}
+
 pub(super) fn find(rep: &Report, items: &[Item]) -> Vec<Grows> {
     let g = &rep.built.graph;
     let Some(sys) = &rep.built.system else { return Vec::new() };
@@ -76,12 +93,7 @@ pub(super) fn find(rep: &Report, items: &[Item]) -> Vec<Grows> {
     // In a table that is new too, the column is one of many: nothing worked before it.
     for n in items.iter().filter(|it| it.parts_only).flat_map(|it| it.parts.iter().copied()) {
         let Some(i) = sys.info.get(&n).filter(|i| i.kind == Kind::Column && i.role == Role::Def) else { continue };
-        let file = rep.file(g.node_file[n as usize]);
-        let Some(&(_, a, b)) = rep.built.ranges.get(file).and_then(|r| r.iter().find(|r| r.0 == g.node_name[n as usize])) else { continue };
-        let Ok(text) = std::fs::read_to_string(rep.cfg.root.join(file)) else { continue };
-        let lines: Vec<&str> = text.lines().skip(a as usize - 1).take((b - a) as usize + 1).map(|l| l.split("--").next().unwrap_or_default()).collect();
-        let name = i.key.rsplit('.').next().unwrap_or(&i.key);
-        if let Some(kind) = growing(&lines.join(" "), name) {
+        if let Some(kind) = kind_of(rep, n, &i.key) {
             out.push(Grows { node: n, column: i.key.clone(), kind, heard: Vec::new() });
         }
     }

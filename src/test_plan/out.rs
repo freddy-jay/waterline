@@ -188,6 +188,7 @@ impl Item {
         }
         self.saves.text(rep, g.node_file[self.node as usize], all);
         super::saved_by::text(rep, &self.saved_by, all);
+        super::overwrites::text(rep, self.node, &self.overwrites, all);
         super::merges::text(rep, &self.mixed, all);
         if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
             println!("  {}", rep.b("Integration"));
@@ -292,6 +293,7 @@ impl Item {
             "by_position": self.by_position.iter().filter(|p| all || p.changed != Some(false)).map(|p| p.json()).collect::<Vec<_>>(),
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),
+            "overwrites": super::overwrites::json(rep, &self.overwrites),
             "mixed_by_merge": super::merges::json(rep, &self.mixed),
             "saved_by": super::saved_by::json(rep, &self.saved_by),
             "returns_unsaved": super::returns::json(rep, &self.returns),

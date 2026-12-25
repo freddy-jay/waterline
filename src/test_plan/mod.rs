@@ -22,6 +22,7 @@ mod device;
 mod merges;
 mod old_copies;
 mod out;
+mod overwrites;
 mod packages;
 mod paths;
 mod realtime;
@@ -141,6 +142,8 @@ pub struct Item {
     pub mixed: Vec<merges::Mixed>,
     /// What saves the data it returns.
     pub saved_by: Vec<Kept>,
+    /// What it writes over without having seen it, or what saves its data does.
+    pub overwrites: Vec<overwrites::Overwrite>,
     /// For a database function: where it returns without saving.
     pub returns: Arc<[returns::Return]>,
 }
@@ -326,7 +329,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Vec::new(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Vec::new(), overwrites: Vec::new(), returns: Default::default() }
         })
         .collect();
     let helpers = callbacks::find(rep, &items, &calls);
@@ -376,6 +379,8 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     items.iter_mut().zip(saved_by).for_each(|(it, s)| it.saved_by = saved_by::told(rep, s, &functions));
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     let realtime = realtime::find(rep, &items);
+    let over = overwrites::find(rep, &items, touched);
+    items.iter_mut().zip(over).for_each(|(it, o)| it.overwrites = o);
     Plan { items, realtime, same_data: Vec::new(), sent_later: Vec::new(), removed: None, packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 

@@ -1030,6 +1030,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Waits on the device and is sent later** is a save that [arrives late or twice](#a-save-that-waits-for-a-connection).
 - **Removes something** names what can [bring it back](#a-removal-that-comes-back).
+- **Writes over what it may not have seen** is a save that [undoes another device's](#a-save-that-writes-over-another-devices).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1277,6 +1278,27 @@ the tests**:
 - `put back by` is code named after it (`undo`, `restore`, `unarchive`) that saves to the same place, at most two calls
   away. Undo is only asked about when something in the app has that name.
 - Not seen: a removal under another name, such as `update({ hidden: true })` in `saveLine`.
+
+### A save that writes over another device's
+
+A device saves the list it has. When another one added a line since, that list lacks it, and a save that deletes what its
+list lacks deletes the new line. A test with one device cannot show it. The plan says it of the save itself, and of a
+function whose [result such a save gets](#what-saves-the-data-a-function-returns):
+
+```text
+  Writes over what it may not have seen
+    lib/orders.ts:saveLines:4  deletes the rows of lines that its list lacks
+    test: add one on another device, then save here
+```
+
+- Three kinds: it deletes the rows that are not in its list (`not('id', 'in', ...)`, `notInArray`, `notIn`), it deletes
+  rows of a table and then adds its own in the same function, or it sets a whole list or document in one column (`json`,
+  `jsonb`, an array).
+- Supabase, Prisma and Drizzle calls are read, and database functions that are handed a list or a document.
+- Left out: a delete by `id`, and one that also compares a version or a time (`version`, `updated_at`), since it finds out
+  that another save came first.
+- Not seen: rows that are chosen in one function and deleted by id in another, and loaded data that replaces what a store
+  on the device holds.
 
 ### A download that starts over
 
