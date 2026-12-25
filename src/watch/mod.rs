@@ -2,6 +2,7 @@
 //! rest of waterline reads the source; this sees what runs. A small script is loaded into every Node process the command
 //! starts (`assets/watch`), so tests, a server and a one-off script are watched alike, and no file of the repo changes.
 
+mod compare;
 mod compiler;
 mod database;
 mod redraws;
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::report::{BUILD, SCHEMA, VERSION};
 
@@ -86,19 +87,85 @@ struct Process {
     events: Vec<Event>,
 }
 
-/// `named`: the user said which repo it is.
-pub fn watch(root: &Path, named: bool, config: Option<&Path>, command: &[String], as_json: bool, all: bool) -> Result<ExitCode> {
-    let mut reads = crate::config::watch(root, config)?.reads()?;
-    let ran = run::run(root, command, as_json)?;
+/// How to watch, from the command line.
+pub struct Options<'a> {
+    /// The user said which repo it is.
+    pub named: bool,
+    pub config: Option<&'a Path>,
+    pub json: bool,
+    pub all: bool,
+    /// How often to run the command.
+    pub times: usize,
+    pub save: Option<&'a Path>,
+    pub against: Option<&'a Path>,
+}
+
+/// What one run of the command did.
+struct Report {
+    ran: run::Ran,
+    requests: requests::Found,
+    redraws: redraws::Found,
+    notes: BTreeSet<Note>,
+}
+
+pub fn watch(root: &Path, command: &[String], o: &Options) -> Result<ExitCode> {
+    // Read first: a mistake here must not cost the runs.
+    let before = o.against.map(compare::Saved::read).transpose()?;
+    let mut runs = Vec::new();
+    let mut code = 0;
+    let mut last = None;
+    for i in 0..o.times {
+        if o.times > 1 {
+            eprintln!("waterline: run {} of {}", i + 1, o.times);
+        }
+        let r = once(root, command, o)?;
+        runs.push(r.requests.counts().into_iter().chain(r.redraws.counts()).collect());
+        code = if code == 0 { r.ran.code } else { code };
+        last = Some(r);
+    }
+    let last = last.context("--times takes 1 or more")?;
+    let now = compare::Saved::new(command, runs);
+    let compared = before.map(|b| compare::compare(&b, &now));
+    if let Some(path) = o.save {
+        now.write(path)?;
+    }
+    if o.json {
+        let mut v = last.json(command);
+        v["exit"] = json!(code);
+        if let Some(c) = &compared {
+            v["compared"] = c.json();
+        }
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(ExitCode::from(code));
+    }
+    match (&compared, o.against) {
+        (Some(c), Some(path)) => {
+            c.text(path, o.all);
+            last.notes.iter().for_each(|n| println!("\n{}", n.text()));
+        }
+        _ => last.text(o.all),
+    }
+    if let Some(path) = o.save {
+        println!("\nSaved {} to {p}. Compare another version with it: --against {p}", count(o.times, "run"), p = path.display());
+    }
+    if code != 0 && (o.save.is_some() || compared.is_some()) {
+        println!("\nThe command failed (exit code {code}): a run that stops early does less, so do not trust the comparison.");
+    }
+    Ok(ExitCode::from(code))
+}
+
+fn once(root: &Path, command: &[String], o: &Options) -> Result<Report> {
+    let mut reads = crate::config::watch(root, o.config)?.reads()?;
+    let ran = run::run(root, command, o.json)?;
     let mut has_code = names_code(root, &ran.processes);
     // Started outside the app's repo, perhaps in a directory above it: then the repo is the one its processes ran in.
-    let other = if named || (has_code && root.join(".git").exists()) { None } else { ran_in(&ran.processes) };
+    let other = if o.named || (has_code && root.join(".git").exists()) { None } else { ran_in(&ran.processes) };
     if let Some(other) = &other {
         has_code = true;
-        reads = crate::config::watch(other, config)?.reads()?;
+        reads = crate::config::watch(other, o.config)?.reads()?;
     }
     let root = other.as_deref().unwrap_or(root);
-    let database = if requests::asks_database(&ran.processes) { database::Database::read(root, config) } else { None };
+    let database = if requests::asks_database(&ran.processes) { database::Database::read(root, o.config) } else { None };
     let requests = requests::find(root, &ran.processes, &reads, database);
     let events = ran.processes.iter().flat_map(|p| &p.events);
     let mut notes: BTreeSet<Note> = events.filter_map(|e| if let Event::Note { note } = e { Some(*note) } else { None }).collect();
@@ -111,21 +178,24 @@ pub fn watch(root: &Path, named: bool, config: Option<&Path>, command: &[String]
     if !has_code && !told && requests.total + redraws.drew > 0 {
         notes.insert(Note::NoCode);
     }
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&json!({
+    Ok(Report { ran, requests, redraws, notes })
+}
+
+impl Report {
+    fn json(&self, command: &[String]) -> Value {
+        json!({
             "schema": SCHEMA, "waterline": VERSION, "build": BUILD,
-            "command": command, "exit": ran.code, "ms": ran.ms, "processes": ran.processes.len(),
-            "requests": requests.json(), "redraws": redraws.json(), "notes": notes,
-        }))?);
-    } else {
-        println!("\nWatched for {:.1} s: {}, {}", ran.ms as f64 / 1000.0, count(requests.total, "request"), count(redraws.drew, "component redraw"));
-        requests.text(all);
-        redraws.text(all);
-        for n in &notes {
-            println!("\n{}", n.text());
-        }
+            "command": command, "exit": self.ran.code, "ms": self.ran.ms, "processes": self.ran.processes.len(),
+            "requests": self.requests.json(), "redraws": self.redraws.json(), "notes": self.notes,
+        })
     }
-    Ok(ExitCode::from(ran.code))
+
+    fn text(&self, all: bool) {
+        println!("\nWatched for {:.1} s: {}, {}", self.ran.ms as f64 / 1000.0, count(self.requests.total, "request"), count(self.redraws.drew, "component redraw"));
+        self.requests.text(all);
+        self.redraws.text(all);
+        self.notes.iter().for_each(|n| println!("\n{}", n.text()));
+    }
 }
 
 impl Process {

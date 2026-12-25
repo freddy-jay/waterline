@@ -126,3 +126,26 @@ fn a_run_from_another_directory_finds_the_repo() {
     std::fs::remove_dir_all(&repo).unwrap();
     std::fs::remove_dir_all(&elsewhere).unwrap();
 }
+
+#[test]
+fn two_versions_are_compared() {
+    let saved = std::env::temp_dir().join(format!("waterline-watch-saved-{}.json", std::process::id()));
+    let run = |args: &[&str], updates: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["watch", "--times", "3"]).args(args).arg(&saved).arg("--repo").arg(fixture("watch"));
+        c.args(["--", "node", "redraws.js"]).current_dir(fixture("watch")).env("UPDATES", updates).output().unwrap()
+    };
+    assert!(String::from_utf8_lossy(&run(&["--save"], "2").stdout).contains("Saved 3 runs to"));
+    let compared = |updates: &str| -> Value { serde_json::from_slice::<Value>(&run(&["--json", "--against"], updates).stdout).unwrap()["compared"].clone() };
+    let v = compared("3");
+    let list = json!({ "name": "List", "file": "src/List.js", "line": 2 });
+    assert_eq!(v["worse"], json!([{ "what": "idle", "name": "List", "code": list, "before": [91.0, 91.0, 91.0], "after": [122.0, 122.0, 122.0] }]));
+    assert_eq!((&v["better"], &v["runs_before"], &v["same_command"]), (&json!([]), &json!(3), &json!(true)));
+    let v = compared("2");
+    assert_eq!((&v["worse"], &v["better"]), (&json!([]), &json!([])));
+    assert_eq!(compared("1")["better"][0]["name"], "List");
+    let text = run(&["--against"], "3");
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("List  src/List.js:2\n    components drawn for nothing: 91 before, 122 now\n"), "{text}");
+    std::fs::remove_file(&saved).unwrap();
+}
