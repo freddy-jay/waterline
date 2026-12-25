@@ -158,6 +158,10 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                 Some(a) => a.spans.iter().any(|&(x, y)| at.start >= x && at.start < y),
                 None => f.decl_of(n.id()) == decl,
             };
+            // Cheap for an action, and most of the store is outside it.
+            if action.is_some() && !inside() {
+                continue;
+            }
             match n.kind() {
                 AstKind::CallExpression(call) => {
                     let args = || call.arguments.iter().filter(|a| c.carries(a.span()));
