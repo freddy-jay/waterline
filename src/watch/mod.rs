@@ -74,11 +74,11 @@ enum Note {
 impl Note {
     fn text(self) -> &'static str {
         match self {
-            Note::LostMap => "A page's script names a source map that can't be read, so the code behind it is not known: its address is that of a server that does not run, and none is beside the script. Write the map too (`--source-maps` in Expo).",
+            Note::LostMap => "A page's script names a source map that can't be read, so the code behind it is not known: its address is that of a server that does not run, and none is beside the script. Put the map beside the script.",
             Note::NotCompiled => "These redraws are not those of the shipped app: React Compiler builds it, and did not build what ran here.",
             Note::NoCode => "No file of the repository was in what ran, so nothing here has a file and a line. Name the app's repository: waterline watch --repo DIR -- COMMAND",
             Note::Release => "React ran in its build for release: only its development build has the names and files of components.",
-            Note::NoMap => "A page's script has no source map, so the code behind its requests is not known. Build it with source maps.",
+            Note::NoMap => "A page's script has no source map, so the code behind its requests is not known. Build it with source maps (`--source-maps` in Expo).",
             Note::StrictMode => "React's Strict Mode was on. In development it runs the effects of each new component twice, which the shipped app does not: a read sent twice can come from that alone.",
         }
     }
