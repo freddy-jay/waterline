@@ -1,6 +1,7 @@
 //! Walks what a declaration runs and notes what it uses, with the types of its values as far as the source tells them.
 
 mod asks;
+mod closures;
 mod flow;
 mod gates;
 
@@ -111,11 +112,13 @@ pub struct Walker<'n> {
     it: Option<String>,
     set_here: HashSet<String>,
     gives_bool: bool,
+    closures: closures::Closures,
 }
 
 /// Walks one declaration in one module.
 pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
     let d = n.decl(nd);
+    let (ios, givens) = (out.io.len(), out.given.len());
     let mut w = Walker { params: n.scope(nd, m), ..Walker::new(n, out, nd, m) };
     for (p, at) in &d.mentions {
         for f in w.path(p, *at) {
@@ -157,13 +160,14 @@ pub fn walk(n: &Names, out: &mut Out, nd: u32, m: usize, body: Option<&Body>) {
         Some(Body::Tokens(t)) => w.tokens(t.clone(), d.what == Some(What::Macro)),
         None => {}
     }
+    w.drop_called(ios, givens);
     w.arms();
     w.asks();
 }
 
 impl<'n> Walker<'n> {
     fn new(n: &'n Names, out: &'n mut Out, nd: u32, m: usize) -> Walker<'n> {
-        Walker { n, out, nd, m, params: Params::default(), uses: HashMap::default(), locals: vec![HashMap::default()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::default(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::default(), gives_bool: false }
+        Walker { n, out, nd, m, params: Params::default(), uses: HashMap::default(), locals: vec![HashMap::default()], cfg: Cfg::Always, gives: Ty::Unknown, seen: Vec::new(), around: Vec::new(), giving: Val::default(), changing: HashSet::default(), nested: false, under_gate: Rc::default(), touched: Vec::new(), words: false, under_ask: None, when_asked: Vec::new(), it: None, set_here: HashSet::default(), gives_bool: false, closures: closures::Closures::default() }
     }
 }
 
@@ -388,9 +392,14 @@ impl Walker<'_> {
                         w.under(&l.attrs, |w| {
                             let mut v = Val::default();
                             let t = match &l.init {
+                                Some(i) if let Expr::Closure(c) = &*i.expr => {
+                                    let (t, held) = w.held_closure(c);
+                                    v = Val { made: w.kept(start), closure: Some(held), ..Val::default() };
+                                    t
+                                }
                                 Some(i) => {
                                     let t = w.expr(&i.expr);
-                                    v = Val { made: w.kept(start), text: Some(w.text(&i.expr)), flag: w.flags(&i.expr), ask: None };
+                                    v = Val { made: w.kept(start), text: Some(w.text(&i.expr)), flag: w.flags(&i.expr), ask: None, closure: None };
                                     let a = w.question(&i.expr);
                                     v.ask = (!a.is_open()).then(|| Rc::new(a));
                                     if let Some((_, e)) = &i.diverge {
@@ -925,6 +934,7 @@ impl Walker<'_> {
             }
         }
         self.called(&to, start, &parts, false);
+        self.call_held(&c.func, &c.args.iter().collect::<Vec<_>>(), start, c.paren_token.span.open());
         match f {
             Ty::Function(t) => *t,
             _ => {
@@ -1015,14 +1025,14 @@ impl Walker<'_> {
             Expr::Let(l) => {
                 let start = self.seen.len();
                 let t = self.expr(&l.expr);
-                let v = Val { made: self.kept(start), text: Some(self.text(&l.expr)), flag: self.flags(&l.expr), ask: None };
+                let v = Val { made: self.kept(start), text: Some(self.text(&l.expr)), flag: self.flags(&l.expr), ask: None, closure: None };
                 self.give(&l.pat, t, v);
                 Ty::Other
             }
             Expr::Match(m) => {
                 let start = self.seen.len();
                 let on = self.expr(&m.expr);
-                let v = Val { made: self.kept(start), text: Some(self.text(&m.expr)), flag: self.flags(&m.expr), ask: None };
+                let v = Val { made: self.kept(start), text: Some(self.text(&m.expr)), flag: self.flags(&m.expr), ask: None, closure: None };
                 let made = self.made(start);
                 let mut out = Ty::Unknown;
                 for a in &m.arms {
@@ -1148,7 +1158,7 @@ impl Walker<'_> {
                 self.under(&a.attrs, |w| {
                     let start = w.seen.len();
                     let t = w.expr(&a.right);
-                    let v = Val { made: w.kept(start), text: Some(w.text(&a.right)), flag: Vec::new(), ask: None };
+                    let v = Val { made: w.kept(start), text: Some(w.text(&a.right)), flag: Vec::new(), ask: None, closure: None };
                     let had = w.expr(&a.left);
                     w.assigned(&a.left, &v);
                     // `let x; x = Cart::new();`

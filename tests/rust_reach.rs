@@ -213,3 +213,32 @@ fn helper() -> bool {
     assert_eq!(users("matches"), ["tests/audit.rs:helper"]);
     assert_eq!(users("text"), ["tests/audit.rs:helper"]);
 }
+
+#[test]
+fn a_closure_that_reads_what_it_is_told_leads_to_the_test() {
+    let told = r#"#[test]
+fn matches() {
+    let path = |name: &str| format!("{}/data/{name}", env!("CARGO_MANIFEST_DIR"));
+    let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+    let twice = |name| (read(name), read(name));
+    assert_eq!(read("prices.txt"), "7");
+    assert_eq!(read("orders.txt"), "40");
+    twice("bills.txt");
+}
+#[test]
+fn another_file() {
+    let load = |name: &str| std::fs::read_to_string(format!("data/{name}")).unwrap();
+    assert_eq!(load("prices.txt"), "7");
+}
+fn load(name: &str) -> String {
+    std::fs::read_to_string(format!("data/{name}")).unwrap()
+}
+#[test]
+fn hands_it_on() {
+    let both = |name: &str| load(name) + &load("prices.txt");
+    assert_eq!(both("orders.txt"), "407");
+}
+"#;
+    let (_, tests, _) = readers(&shop("reads-closure", "tests/orders.rs", told));
+    assert_eq!(tests, ["tests/orders.rs:matches:7", "tests/orders.rs:hands_it_on:20"]);
+}
