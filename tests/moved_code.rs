@@ -194,13 +194,14 @@ fn no_branch_builds_on_one_that_only_moves_code() {
     // It may be gone from its old place, when the file that imports it follows.
     let cart = CART.replace("orders", "format");
     let gone = [(FORMAT, Some(PRICE)), (LIB, Some(&*rest)), ("app/cart.tsx", Some(&*cart))];
-    assert!(kinds(&gone, &[("app/cart.tsx", Some(&bold))]).is_empty());
+    // The import and the edit are on lines that touch, which git cannot merge.
+    assert_eq!(kinds(&gone, &[("app/cart.tsx", Some(&bold))]), ["merge"]);
     // A new import of the old place would break.
     let total = "import { priceOf } from '../lib/orders'\nexport default function Total() { return <Text>{priceOf(9)}</Text> }\n";
     assert_eq!(kinds(&gone, &[("app/total.tsx", Some(total))]), ["builds_on"]);
-    // Both touch the code that moved.
+    // Both touch the code that moved, and so the same lines.
     let changed = format!("{}{rest}", PRICE.replace("(2)", "(1)"));
-    assert_eq!(kinds(&by_name, &[(LIB, Some(&changed))]), ["same"]);
+    assert_eq!(kinds(&by_name, &[(LIB, Some(&changed))]), ["same", "merge"]);
     for d in [&mover, &other, &dir] {
         let _ = std::fs::remove_dir_all(d);
     }

@@ -20,6 +20,7 @@ use crate::{diff, report, routes, rust};
 mod focus;
 mod merge;
 mod prs;
+mod snapshot;
 
 /// The levels a `--fail-on` can name, weakest last.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,7 +38,7 @@ pub struct Set {
     /// The commit a worktree or pull request is on.
     head: Option<String>,
     pr: Option<PrInfo>,
-    /// With `--prs`: how many files it changes, when none is in the graph.
+    /// How many files it changes, when none is in the graph.
     outside: Option<usize>,
     /// With `--prs`: the files git cannot merge into the base.
     base_clash: Vec<String>,
@@ -62,8 +63,8 @@ pub struct Set {
     layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
     /// For a fork shared with another worktree past the base: what this set changes after it (ids, removed ids too).
     since: HashMap<String, Since>,
-    /// A worktree with nothing uncommitted (no change, no untracked file).
-    clean: bool,
+    /// The untracked files of a worktree with something uncommitted; `None` for a clean one.
+    new: Option<Vec<String>>,
     /// Its summary came from the cache: no graph was built for it in this run.
     cached: bool,
 }
@@ -328,7 +329,7 @@ impl Part {
     }
 }
 
-fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached: bool) -> Set {
+fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, new: Option<Vec<String>>, cached: bool) -> Set {
     Set {
         name: o.name,
         source: o.source,
@@ -348,7 +349,7 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, clean: bool, cached
         screens: p.screens,
         layouts: p.layouts,
         since,
-        clean,
+        new,
         cached,
     }
 }
@@ -406,9 +407,9 @@ impl<'a> Repo<'a> {
     }
 
     /// The parts of the worktree at `disk` (on `head`), or of `head` itself when it is `None`, since each of `froms`, each with whether it came from the
-    /// cache, and whether the worktree is clean. When the first part has no change in the graph, the rest are not
+    /// cache, and the worktree's untracked files, `None` when it is clean. When the first part has no change in the graph, the rest are not
     /// made. A part another process is making is waited for, not made twice.
-    fn parts(&self, disk: Option<&Path>, head: &str, froms: &[String]) -> Result<(Vec<(Part, bool)>, bool)> {
+    fn parts(&self, disk: Option<&Path>, head: &str, froms: &[String]) -> Result<(Vec<(Part, bool)>, Option<Vec<String>>)> {
         use crate::cache;
         // A commit has no uncommitted state: it shares its parts with a clean worktree on it.
         let (dirty, clean, untracked) = match disk {
@@ -497,7 +498,7 @@ impl<'a> Repo<'a> {
             }
             out.push((p, hit));
         }
-        Ok((out, clean))
+        Ok((out, (!clean).then_some(untracked)))
     }
 }
 
@@ -1101,13 +1102,13 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             bail!("no history in common with {base}");
         };
         let froms: Vec<String> = std::iter::once(from).chain(forks[wi].iter().cloned()).collect();
-        let (parts, is_clean) = repo.parts(wroot.as_deref(), head, &froms)?;
+        let (parts, new) = repo.parts(wroot.as_deref(), head, &froms)?;
         let mut parts = parts.into_iter();
         let (first, mut cached) = parts.next().expect("the first part");
         match first.outside {
             Some(0) => return Ok(None),
-            // With `--prs` it stays in: its files can still conflict in a merge.
-            Some(_) if pick.prs.is_some() => {}
+            // Its files can still conflict in a merge.
+            Some(_) if pick.prs.is_some() || pick.focus.is_none() => {}
             Some(files) => return Ok(Some(Left::Outside(files))),
             None => {}
         }
@@ -1121,7 +1122,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
         let (source, path) = if wt.pr.is_some() { ("pr", None) } else { ("worktree", Some(wt.path.display().to_string())) };
         let o = Origin { name: wt.name(), source, branch: wt.branch.clone(), path, head: wt.head.clone(), pr: wt.pr.clone() };
-        let mut set = to_set(o, first, since, is_clean, cached);
+        let mut set = to_set(o, first, since, new, cached);
         set.lines.extend(lines);
         Ok(Some(Left::Set(Box::new(set))))
     };
@@ -1165,7 +1166,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             }
             let head = start.clone().filter(|_| focused);
             let o = Origin { name: name.clone(), source: "declared", branch: None, path: None, head, pr: None };
-            sets.push(to_set(o, part, HashMap::default(), false, false));
+            sets.push(to_set(o, part, HashMap::default(), Some(Vec::new()), false));
         }
     }
     // Names must tell the sets apart. The focused set keeps the name it was asked by.
@@ -1185,7 +1186,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     // With `--mine` and no change of its own in the graph, there is nothing to compare.
     let mut conflicts = if pick.mine && mine.is_none() { Vec::new() } else { compare(root, &sets, &fork_of, &past, mine.or(focus)) };
     // A plan has no text yet, and a stacked pair has one side's commits in the other.
-    if pr_list.is_some() && focus.is_none() && !(pick.mine && mine.is_none()) {
+    if focus.is_none() && !(pick.mine && mine.is_none()) {
         let stacked: HashSet<(usize, usize)> = conflicts
             .iter()
             .filter_map(|c| if let Conflict::Stacked { upper, lower } = c { Some((*upper.min(lower), *upper.max(lower))) } else { None })
@@ -1196,14 +1197,27 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             .iter()
             .enumerate()
             .filter(|(_, s)| s.source != "declared")
-            .filter_map(|(i, s)| s.head.as_ref().map(|head| merge::Side { set: i, head, pr: s.pr.is_some(), below: below(head) }))
+            .filter_map(|(i, s)| {
+                let disk = s.path.as_deref().map(Path::new).zip(s.new.as_deref());
+                s.head.as_ref().map(|head| merge::Side { set: i, head, pr: s.pr.is_some(), below: below(head), disk })
+            })
             .collect();
         let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
-        let found = merge::find(&repo, &sides, skip)?;
-        conflicts.extend(found.pairs);
-        for (i, files) in found.base {
-            sets[i].base_clash = files;
+        match merge::find(&repo, &sides, skip) {
+            Ok(found) => {
+                conflicts.extend(found.pairs);
+                for (i, files) in found.base {
+                    sets[i].base_clash = files;
+                }
+            }
+            // The rest of the comparison still says something.
+            Err(e) if pr_list.is_none() => eprintln!("waterline: files that git cannot merge were not looked for. {e:#}"),
+            Err(e) => return Err(e),
         }
+    }
+    if pr_list.is_none() {
+        let left = leave_out(&mut sets, &mut conflicts, &mut mine);
+        outside.extend(left);
     }
     let (order, coordinate, after) = order(sets.len(), &conflicts);
     let planned = planned.into_iter().map(|(n, _)| n).collect();
@@ -1213,6 +1227,35 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         run.focus_layers(f);
     }
     Ok(run)
+}
+
+/// Takes out the worktrees that change nothing in the graph and that git merges with all others: name, path, files.
+fn leave_out(sets: &mut Vec<Set>, conflicts: &mut Vec<Conflict>, mine: &mut Option<usize>) -> Vec<(String, String, usize)> {
+    let met: HashSet<usize> = conflicts.iter().filter_map(|c| if let Conflict::Merge { a, b, .. } = c { Some([*a, *b]) } else { None }).flatten().collect();
+    let (mut place, mut out, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, s) in std::mem::take(sets).into_iter().enumerate() {
+        match s.outside {
+            Some(files) if !met.contains(&i) => {
+                out.push((s.name, s.path.unwrap_or_default(), files));
+                place.push(None);
+            }
+            _ => {
+                place.push(Some(kept.len()));
+                kept.push(s);
+            }
+        }
+    }
+    *sets = kept;
+    *mine = mine.and_then(|m| place[m]);
+    conflicts.retain_mut(|c| {
+        let of: Vec<&mut usize> = match c {
+            Conflict::Same { a, b, .. } | Conflict::Shared { a, b, .. } | Conflict::Merge { a, b, .. } => vec![a, b],
+            Conflict::BuildsOn { set: a, on: b, .. } | Conflict::Stacked { upper: a, lower: b } => vec![a, b],
+            Conflict::Screen { a, b, layout, .. } => [a, b].into_iter().chain(layout.as_mut().and_then(|l| l.0.as_mut())).collect(),
+        };
+        of.into_iter().all(|i| place[*i].map(|p| *i = p).is_some())
+    });
+    out
 }
 
 /// Compares every pair of sets, or with `only` the pairs with that set. `past` holds each head's commits past the
@@ -1236,7 +1279,7 @@ fn compare(
             }
     };
     // A lower worktree with uncommitted work holds more than its commits: compare it as any other set.
-    let clean = |s: &Set| s.source != "declared" && s.clean;
+    let clean = |s: &Set| s.source != "declared" && s.new.is_none();
     for a in 0..sets.len() {
         for b in a + 1..sets.len() {
             if only.is_some_and(|m| a != m && b != m) {
@@ -1631,8 +1674,8 @@ impl Run {
             }
         }
         let merges: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Merge { .. })).collect();
-        if self.prs.is_some() && self.focus.is_none() {
-            println!("\nGit cannot merge (committed files, in the graph or not): {}", merges.len());
+        if (self.prs.is_some() || !merges.is_empty()) && self.focus.is_none() {
+            println!("\nGit cannot merge (files in the graph or not): {}", merges.len());
             for c in merges {
                 if let Conflict::Merge { a, b, files, generated } = c {
                     println!("  {} and {}", self.sets[*a].name, self.sets[*b].name);

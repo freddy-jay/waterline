@@ -2267,8 +2267,8 @@ screens draw the change. Review and brief modes return before the threshold chec
 `--fail-over` and `--all`.
 
 For conflicts, `--fail-on same` catches changes to the same declaration. `--fail-on builds-on` also catches
-dependencies that imply an order. Both fail on an unreadable worktree and,
-with `--prs`, on files Git cannot merge.
+dependencies that imply an order. Both fail on an unreadable worktree and on
+files Git cannot merge.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -2302,7 +2302,7 @@ waterline --conflicts --prs
 - **`--worktree`** compares changes against the base (`--diff BASE` or the default branch) in that worktree's graph.
   Detached worktrees use the directory name. Deleted, moved and renamed declarations count as `removed` using
   the base version of the file. Code moved word for word and re-exports of the same code are counted apart: they set no
-  order, unless the old place is gone and a file the move did not touch uses it. A worktree with only changes outside the graph is listed as skipped.
+  order, unless the old place is gone and a file the move did not touch uses it. A worktree with only changes outside the graph is listed as left out, unless Git cannot merge it with another one.
 - **`--set NAME=FILE[:SYMBOL]`** uses the current checkout. Repeat a name to add another target to that set.
   Only the first `=` separates the name from the target, so paths with commas work. `--sets FILE` reads them from a
   JSON file ([Measure a plan](#measure-a-plan)).
@@ -2326,7 +2326,7 @@ the base, it compares changes after their fork point.
 | Same declaration | Coordinate edits to that declaration or assign a single owner. |
 | Already in both | Both worktrees change the declaration and its file is byte-identical in both, uncommitted edits included (a commit cherry-picked into a QA branch, say). Nothing to coordinate: `--brief` leaves it out and `--fail-on` ignores it. If the files differ anywhere, it is reported as the same declaration. |
 | Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
-| Git cannot merge | With `--prs` only. The commits clash in these files, in the graph or not. Land one, then rebase the other; build a generated file again instead of merging it. |
+| Git cannot merge | The two clash in these files, in the graph or not: a table of data, a translation, a lock file. Land one, then rebase the other; build a generated file again instead of merging it. Between worktrees, edits and new files that are not committed count (Git 2.38 or later). It sets no order. |
 | Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
@@ -2386,8 +2386,8 @@ waterline --conflicts --prs --fail-on same        # a gate: also fails when Git 
   lands on today's base and the other follows, also outside the graph: translations, sitemaps, committed builds.
   A file that one side moved is listed by its new path.
   Two that are built on the same pull request are compared as if that one had landed, when it is in the comparison too.
-  Files marked `linguist-generated` in `.gitattributes` are listed apart. Only commits are checked, not a worktree's
-  uncommitted edits, and not a `--focus` plan.
+  Files marked `linguist-generated` in `.gitattributes` are listed apart. A worktree is checked with its uncommitted
+  edits, a `--focus` plan is not.
 - **Behind the base.** A pull request that clashes with the base itself is listed apart, and that alone doesn't fail
   `--fail-on`. Rebase it and run again: until then, its clashes with others can come from the base.
 - **The same edit in two pull requests** is listed as already in both when the file is identical in their commits.

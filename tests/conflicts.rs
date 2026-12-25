@@ -629,7 +629,7 @@ fn the_same_edit_in_both_worktrees_is_shared() {
     edit(&qa, CARD, "<div>", "<main>");
     edit(&qa, CARD, "</div>", "</main>");
     let (v, code) = run_in(&main, &args);
-    assert_eq!((code, kinds(&v)), (2, vec!["same".to_string(), "shared".to_string()]), "{v}");
+    assert_eq!((code, kinds(&v)), (2, ["same", "shared", "merge"].map(String::from).to_vec()), "{v}");
     assert_eq!(v["conflicts"][0]["declarations"][0]["id"], format!("{CARD}:Card"));
     git(&qa, &["checkout", "-q", "--", CARD]);
 
