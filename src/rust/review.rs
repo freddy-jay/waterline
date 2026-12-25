@@ -358,8 +358,8 @@ impl Review {
             println!("  {:<17} {}{}  {by}", format!("saves {}", s.what), s.name, unsure(s.sure));
             let read = match &s.read[..] {
                 [] if !s.is_named() => "who reads it is not known: its name is only clear when it runs".to_string(),
-                [] if !s.tests.is_empty() => format!("only tests read it: {}", place(&s.tests)),
-                [] => "no code found that reads it".to_string(),
+                [] if !s.tests.is_empty() => format!("in Rust only tests read it: {}", place(&s.tests)),
+                [] => "no Rust code found that reads it".to_string(),
                 v => format!("read by {}", place(v)),
             };
             println!("  {:<17} {read}", "");
