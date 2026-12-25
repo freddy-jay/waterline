@@ -95,7 +95,8 @@ fn queues(views: &mut Views) -> Vec<Queue> {
     let rep = views.rep;
     let mut out = Vec::new();
     let mut texts: HashMap<&str, bool> = HashMap::default();
-    let stores: Vec<u32> = views.stores().into_iter().filter(|&s| {
+    let all = if crate::persisted::used(rep) { views.stores() } else { Vec::new() };
+    let stores: Vec<u32> = all.into_iter().filter(|&s| {
         let file = views.file(s);
         *texts.entry(file).or_insert_with(|| std::fs::read_to_string(rep.cfg.root.join(file)).is_ok_and(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(says)))
     }).collect();
@@ -124,12 +125,16 @@ fn queues(views: &mut Views) -> Vec<Queue> {
     out
 }
 
-pub(super) fn find(views: &mut Views, changes: &[Change]) -> Vec<Later> {
+/// `saved`: the tables that each change saves.
+pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32, u8>]) -> Vec<Later> {
     let rep = views.rep;
     if changes.is_empty() {
         return Vec::new();
     }
     let queues = queues(views);
+    if queues.is_empty() {
+        return Vec::new();
+    }
     // Who sends from each: it reads the queue and writes it again, itself or in a function it calls.
     let mut from: Vec<Vec<u32>> = Vec::new();
     let mut times: HashMap<u32, usize> = HashMap::default();
@@ -152,7 +157,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change]) -> Vec<Later> {
         from.push(found);
     }
     let is_table = |n: u32| rep.built.system.as_ref().is_some_and(|s| def(s, n) == Some(Kind::Table));
-    let saved: Vec<BTreeSet<u32>> = changes.iter().map(|c| if is_table(c.node) { BTreeSet::from([c.node]) } else { tables::saved(rep, c.node).into_keys().collect() }).collect();
+    let saved: Vec<BTreeSet<u32>> = changes.iter().zip(saved).map(|(c, t)| if is_table(c.node) { BTreeSet::from([c.node]) } else { t.keys().copied().collect() }).collect();
     let mut out = Vec::new();
     for (q, both) in queues.into_iter().zip(from) {
         let mut found = Later { queue: q.data, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new() };

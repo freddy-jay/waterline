@@ -114,10 +114,11 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> (Vec<Same>, Vec<Late
         views.results.read_stores_of(whole());
     });
     // What each change saves: a table with the operations, or a store with its keys.
+    let tables: Vec<BTreeMap<u32, u8>> = changes.iter().map(|c| super::tables::saved(rep, c.node)).collect();
     let mut saved: BTreeMap<Data, Vec<(usize, u8, StateKeys)>> = BTreeMap::new();
     for (i, c) in changes.iter().enumerate() {
         if c.action.is_none() {
-            for (t, ops) in super::tables::saved(rep, c.node) {
+            for (&t, &ops) in &tables[i] {
                 saved.entry(Data::Table(t)).or_default().push((i, ops, StateKeys::default()));
             }
         }
@@ -230,7 +231,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> (Vec<Same>, Vec<Late
             }
         }
     }
-    let later = super::later::find(&mut views, changes);
+    let later = super::later::find(&mut views, changes, &tables);
     (out, later)
 }
 

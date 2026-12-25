@@ -30,10 +30,14 @@ pub struct Kept {
     pub merge: Option<bool>,
 }
 
+/// Whether the app keeps any store on the device. Most do not, and then no source is read.
+pub fn used(rep: &Report) -> bool {
+    rep.built.packages.values().flatten().any(|(spec, name)| is_persist(spec, name))
+}
+
 /// Those of `stores` that are kept on the device.
 pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
-    // Most apps have no such store, and then no source is read.
-    if stores.is_empty() || !rep.built.packages.values().flatten().any(|(spec, name)| is_persist(spec, name)) {
+    if stores.is_empty() || !used(rep) {
         return HashMap::default();
     }
     let g = &rep.built.graph;
