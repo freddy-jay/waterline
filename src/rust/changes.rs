@@ -123,6 +123,10 @@ pub fn is_app(file: &str) -> bool {
 
 /// Whether a Rust file changed since a commit, untracked ones included, or a file whose name a Rust file holds.
 pub fn is_touched(root: &Path, since: &str) -> Result<bool> {
+    // An app without Rust pays only for this: the diff below looks at every file of the checkout.
+    if git(root, &["ls-files", "--cached", "--others", "--exclude-standard", "--", "*.rs"])?.is_empty() && git(root, &["diff", "--name-only", "--no-ext-diff", since, "--", "*.rs"])?.is_empty() {
+        return Ok(false);
+    }
     let changed = git(root, &["diff", "--name-only", "--no-ext-diff", since])?;
     if changed.lines().any(|f| f.ends_with(".rs")) || !git(root, &["ls-files", "--others", "--exclude-standard", "--", "*.rs"])?.is_empty() {
         return Ok(true);

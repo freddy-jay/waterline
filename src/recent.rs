@@ -20,26 +20,35 @@ pub struct Recent {
 }
 
 /// None when it is all that changed since the commit `since`, or when git cannot tell. A last commit that merges
-/// another branch is no edit of its own.
-pub fn find(root: &Path, since: &str) -> Option<Recent> {
-    let names = |rev: &str| git(root, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "--no-ext-diff", rev]).ok();
+/// another branch is no edit of its own. `only`: the files to ask about, so that git need not look at all the others of
+/// a large app. Empty: every file.
+pub fn find(root: &Path, since: &str, only: &[&str]) -> Option<Recent> {
+    // A command line holds so many. The names are no patterns.
+    let only = if only.len() > 500 { &[] } else { only };
+    let ask = |args: &[&str], only: &[&str]| {
+        let v: Vec<&str> = ["--literal-pathspecs", "-c", "core.quotePath=false"].iter().chain(args).chain(["--"].iter().filter(|_| !only.is_empty())).chain(only).copied().collect();
+        git(root, &v).ok()
+    };
+    const NAMES: [&str; 4] = ["diff", "--name-only", "--no-renames", "--no-ext-diff"];
     let set = |t: &str| t.lines().filter(|l| !l.is_empty()).map(String::from).collect::<BTreeSet<_>>();
-    let untracked = || git(root, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]).ok();
     // HEAD, then its parents.
     let parents = || git(root, &["rev-list", "--parents", "-n1", "HEAD"]).ok();
-    let (line, (open, new)) = rayon::join(parents, || rayon::join(|| names("HEAD"), untracked));
+    // Not `diff HEAD -- FILES`: over a large index that takes git seconds. The two halves of it are quick.
+    let edited = || ask(&NAMES, only);
+    let staged = || ask(&[&NAMES[..], &["--cached", "HEAD"]].concat(), &[]);
+    let new = || ask(&["ls-files", "--others", "--exclude-standard"], only);
+    let ((line, edited), (staged, new)) = rayon::join(|| rayon::join(parents, edited), || rayon::join(staged, new));
     let line = line?;
     let commits: Vec<&str> = line.split_whitespace().collect();
     if commits.first() == Some(&since) {
         return None;
     }
-    let mut files = set(&open?);
-    files.extend(set(&new?));
+    let files: BTreeSet<String> = [edited?, staged?, new?].iter().flat_map(|t| set(t)).collect();
     if !files.is_empty() {
         return Some(Recent { rev: "HEAD", files });
     }
     match commits[..] {
-        [_, parent] if parent != since => Some(Recent { rev: "HEAD~1", files: set(&names("HEAD~1")?) }),
+        [_, parent] if parent != since => Some(Recent { rev: "HEAD~1", files: set(&ask(&[&NAMES[..], &["HEAD~1", "HEAD"]].concat(), &[])?) }),
         _ => None,
     }
 }
