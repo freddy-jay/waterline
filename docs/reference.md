@@ -1851,6 +1851,13 @@ app. Both must be installed, also when they only come with Expo or Next. No file
 config count; those in a bundler's config are not read. The compiler takes most of the time, about 70 ms a file, on up to eight
 cores.
 
+A page that people use all day can be far down that list, when no other page shares its parts. `--screen` lists what one
+screen is built from, its own parts first, and asks the compiler about those files alone:
+
+```sh
+waterline compiler --screen /orders
+```
+
 To hear of it when a change makes a component drop out, turn it on for `--review`:
 
 ```toml

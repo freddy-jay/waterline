@@ -805,7 +805,7 @@ With sets picked:
 
 - `compiler`: the version of React Compiler, or null; `used_in`: the config file that names it, or null; `ms`; `screens`: how
   many the app has; `compiled`: how many components and hooks were compiled
-- `skipped[]`: those that were not, the most used first and the ones turned off last: `name`, `file`, `line`, `screens` (how
+- `skipped[]`: those that were not, the most used first (with `--screen` the least used first) and the ones turned off last: `name`, `file`, `line`, `screens` (how
   many use it), `turned_off` (a directive such as `use no memo`), and `why[]`: `line`, `reason` in the compiler's words, `rule`:
   the compiler's name for the kind of reason, both `line` and `rule` null when it names none
 - `unread[]`: files that Babel could not read: `file`, `error`

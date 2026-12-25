@@ -18,6 +18,7 @@ npx playwright test
 (cd / && "$waterline" watch --repo "$OLDPWD" --json -- node "$OLDPWD/node_modules/@playwright/test/cli.js" test --config "$OLDPWD/playwright.config.ts" watch) | node watch/check.mjs
 
 "$waterline" compiler --repo . --config compiler/waterline.toml --json | node compiler/check.mjs
+"$waterline" compiler --repo . --config compiler/waterline.toml --screen compiler/screens/Orders --json | node compiler/check.mjs one-screen
 bash compiler/review.sh "$waterline"
 
 WRONG=true npm run -s build

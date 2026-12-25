@@ -328,6 +328,9 @@ enum Cmd {
         /// List them all, not only the first twenty.
         #[arg(long)]
         all: bool,
+        /// Only what this screen is built from, its own parts first: `--screen /orders`. Faster than the whole app.
+        #[arg(long, value_name = "URL")]
+        screen: Option<String>,
     },
     /// Runs one test program for `record`: cargo starts it.
     #[command(hide = true)]
@@ -487,8 +490,8 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             rust::record(&root, &rust::Recording { jobs, limit, cargo: &cargo, json: cli.json })?;
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Cmd::Compiler { all }) => {
-            compiler::run(&root, cli.config.as_deref(), cli.json, all)?;
+        Some(Cmd::Compiler { all, screen }) => {
+            compiler::run(&root, cli.config.as_deref(), screen.as_deref(), cli.json, all)?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Cmd::Watch { all, command }) => return watch::watch(&root, cli.repo.is_some(), cli.config.as_deref(), &command, cli.json, all),
