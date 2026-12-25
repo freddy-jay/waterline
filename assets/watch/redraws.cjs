@@ -197,4 +197,14 @@ module.exports = ({ say, now, test }, target = globalThis) => {
     } catch {}
     return before?.call(this, id, root, ...rest);
   };
+
+  /** The components around an element of a page, the nearest first. */
+  return (element) => {
+    const out = [];
+    const key = Object.keys(element).find((k) => k.startsWith('__reactFiber$'));
+    for (let f = element[key]; f && out.length < 12; f = f.return) {
+      if (COMPONENT.has(f.tag)) out.push({ name: nameOf(f), inside: place(f).inside });
+    }
+    return out;
+  };
 };

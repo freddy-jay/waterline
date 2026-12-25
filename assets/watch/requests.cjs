@@ -5,7 +5,8 @@
 // What makes the same address another request: who asks, and for what shape or part.
 const HEADERS = ['authorization', 'cookie', 'apikey', 'accept', 'accept-language', 'accept-profile', 'content-profile', 'prefer', 'range'];
 
-module.exports = ({ say, now, hash, test }) => {
+module.exports = ({ say, now, hash, test, sent }) => {
+  const answered = new WeakMap();
   const stack = () => {
     const limit = Error.stackTraceLimit;
     Error.stackTraceLimit = 50;
@@ -18,7 +19,7 @@ module.exports = ({ say, now, hash, test }) => {
     const url = new URL(address, globalThis.location?.href);
     if (!/^https?:$/.test(url.protocol)) return;
     const known = body == null || typeof body === 'string' || body instanceof URLSearchParams;
-    return {
+    const event = {
       kind: 'request',
       method: method.toUpperCase(),
       origin: url.origin,
@@ -33,9 +34,13 @@ module.exports = ({ say, now, hash, test }) => {
       stack: stack(),
       start: now(),
     };
+    answered.set(event, sent?.());
+    return event;
   };
   const end = (event, status) => {
-    if (event) say({ ...event, end: now(), status });
+    if (!event) return;
+    answered.get(event)?.();
+    say({ ...event, end: now(), status });
   };
 
   const real = globalThis.fetch;

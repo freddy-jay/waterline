@@ -1797,7 +1797,8 @@ In total
 
 The same app watched twice does not give the same counts, above all in a browser. So an entry got worse only when each run
 now is above every run before, and by more than 10%. With fewer than three runs on a side there is no range to go by: then it
-takes 30%, and can still be chance. For components a difference below 20 is left out. A component or request is known by
+takes 30%, and can still be chance. For components a difference below 20 is left out.
+For [taps](#from-a-tap-to-its-result) it takes 20% and 50 ms, and only those that both sides have are compared. A component or request is known by
 its name and file, so moving it within a file changes nothing, and moving it to another file lists it as new.
 
 The file holds counts, names and files, and no values. `--save` and `--against` can be given together.
@@ -1853,6 +1854,31 @@ Files and lines come from the source map that the server has beside the bundle: 
 esbuild, `build.sourcemap` in Vite, `--source-maps` in Expo). Without them requests are still listed, by address. The
 components need React's development build. The report says so when either is missing, and when
 the map a bundle names can't be read, as after an Expo export without `--source-maps`. Stacks are read in Chromium: in Firefox and WebKit an entry has no code.
+
+### From a tap to its result
+
+In the pages that Playwright opens, each click, tap or press of a key on a button is timed until the page shows the result:
+
+```text
+From a tap to its result
+  SaveButton <button save>  src/components/SaveButton.tsx:12
+      in OrderForm  src/screens/Order.tsx:31
+    1230 ms, up to 1810 ms, 5 times, the first change after 40 ms
+    900 ms of it waiting for 3 requests
+```
+
+- **The result** is the last change on the page before half a second in which nothing changes and no request sent since the
+  tap is open. The next tap ends it too. A change of `style` alone does not count, so an animation does not make it longer.
+- **The first change** is what tells someone that the tap was seen, such as a spinner.
+- The times are the middle ones, with the longest after them. What takes less than 100 ms seems to come at once and is left
+  out: `--all` lists it. A tap that changes nothing on the page has no result and is not listed.
+- The name is that of the nearest component of the app, with the element and its `data-testid`. Its text is never named.
+
+The times are those of this machine, this server and this build, and React's development build is slower than a release:
+they are best [compared](#compare-two-versions). A release build is timed too, but has only the element and its
+`data-testid`. Not seen: what is drawn on a canvas or in a shadow root, and a tap that opens another document. A page that
+changes by itself, such as a clock, can make a result seem later, and a test that closes the page at once can cut the end
+off.
 
 ## What React Compiler skips
 

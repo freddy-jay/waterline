@@ -10,12 +10,13 @@ use serde_json::json;
 
 use super::{Event, Process};
 
-const SCRIPTS: [(&str, &str); 6] = [
+const SCRIPTS: [(&str, &str); 7] = [
     ("node.cjs", include_str!("../../assets/watch/node.cjs")),
     ("requests.cjs", include_str!("../../assets/watch/requests.cjs")),
     ("http.cjs", include_str!("../../assets/watch/http.cjs")),
     ("pages.cjs", include_str!("../../assets/watch/pages.cjs")),
     ("redraws.cjs", include_str!("../../assets/watch/redraws.cjs")),
+    ("taps.cjs", include_str!("../../assets/watch/taps.cjs")),
     ("xhr.cjs", include_str!("../../assets/watch/xhr.cjs")),
 ];
 
