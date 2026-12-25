@@ -31,8 +31,9 @@ mod saved_by;
 mod saves;
 mod steps;
 
+use crate::data_view::later::Later;
 use crate::data_view::same;
-pub use risk::{reads, saves_itself};
+pub use risk::{is_function, reads, saves_itself, sends_itself};
 pub use saves::{How, may_save, saving};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,6 +172,8 @@ pub struct Plan {
     pub risk: risk::Risk,
     /// What else touches the data the change saves.
     pub same_data: Vec<same::Same>,
+    /// Queues on the device that send the same data later.
+    pub sent_later: Vec<Later>,
     /// What only a phone or tablet can show.
     pub device: Vec<device::Check>,
     /// Stores kept on the device whose saved shape the change may touch.
@@ -276,8 +279,8 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     // The code with the same data takes as long as all the rest, and needs only what the change is.
     let changes: Vec<same::Change> = asks.iter().map(|a| same::Change { node: a.node, action: a.action.clone() }).collect();
     let of = Of { starts, types, asks, users };
-    let (same_data, plan) = rayon::join(|| same::find(rep, &changes, all), || planned(rep, of, actions, touched, diff, guards, all));
-    Plan { same_data, ..plan }
+    let ((same_data, sent_later), plan) = rayon::join(|| same::find(rep, &changes, all), || planned(rep, of, actions, touched, diff, guards, all));
+    Plan { same_data, sent_later, ..plan }
 }
 
 /// What to plan: the changed declarations, and who uses each declaration of the app.
@@ -371,7 +374,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     items.iter_mut().zip(saved_by).for_each(|(it, s)| it.saved_by = saved_by::told(rep, s, &functions));
     items.iter_mut().zip(returns).filter_map(|(it, r)| Some((it, r?))).for_each(|(it, r)| it.returns = r);
     let realtime = realtime::find(rep, &items);
-    Plan { items, realtime, same_data: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    Plan { items, realtime, same_data: Vec::new(), sent_later: Vec::new(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest
@@ -433,7 +436,7 @@ fn tests(rep: &Report, it: &Item, users: &[Vec<u32>], resolver: &Resolver, all: 
 }
 
 /// What a re-export stands for.
-fn named(rep: &Report, n: u32) -> u32 {
+pub(crate) fn named(rep: &Report, n: u32) -> u32 {
     let mut at = n;
     for _ in 0..8 {
         if !rep.built.reexports.contains(&at) {

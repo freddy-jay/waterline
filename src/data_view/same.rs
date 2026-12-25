@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
+use super::later::Later;
 use super::out::{name, on, place, some, urls};
 use super::{Data, Screens, Views};
 use crate::actions::Actions;
@@ -99,7 +100,8 @@ fn runs(rep: &Report, users: &[Vec<u32>], changed: &[u32], wanted: &HashSet<u32>
     tests.into_iter().collect::<Vec<_>>().into_par_iter().map(of).collect()
 }
 
-pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
+/// With the queues of the device that the change has to do with, which `later` reads from the same views.
+pub fn find(rep: &Report, changes: &[Change], all: bool) -> (Vec<Same>, Vec<Later>) {
     let (actions, files) = (Actions::default(), rep.built.graph.files.iter().cloned().collect());
     let mut views = Views::new(rep, &actions, &files);
     let whole = || changes.iter().filter(|c| c.action.is_none()).map(|c| c.node);
@@ -112,10 +114,11 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
         views.results.read_stores_of(whole());
     });
     // What each change saves: a table with the operations, or a store with its keys.
+    let tables: Vec<BTreeMap<u32, u8>> = changes.iter().map(|c| super::tables::saved(rep, c.node)).collect();
     let mut saved: BTreeMap<Data, Vec<(usize, u8, StateKeys)>> = BTreeMap::new();
     for (i, c) in changes.iter().enumerate() {
         if c.action.is_none() {
-            for (t, ops) in super::tables::saved(rep, c.node) {
+            for (&t, &ops) in &tables[i] {
                 saved.entry(Data::Table(t)).or_default().push((i, ops, StateKeys::default()));
             }
         }
@@ -228,7 +231,8 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Vec<Same> {
             }
         }
     }
-    out
+    let later = super::later::find(&mut views, changes, &tables);
+    (out, later)
 }
 
 /// `  on /orders, in 1 shared layout`

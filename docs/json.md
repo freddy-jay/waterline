@@ -441,6 +441,8 @@ With `--compact` the rows have no `chain`.
   - `reaches[]`: `shared state`, `the database`, `an endpoint`, `a shared layout`, `24 screens` (more than 10)
   - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
 - `run_twice[]`: ids of the declarations that save over the network, where a save can succeed while its answer is lost
+- `sent_later[]`: queues on the device that send what the change is about: `kind` (`store` or `device`), `name`, `sent_by[]` (`id`,
+  `line`), `tables[]` (saved by both; empty when the change only sends for the queue or fills it) and `changed[]` (ids)
 - `mocked_packages[]`: npm packages the change uses that at least one of `tests` mocks: `package`, `used_by` (the
   declarations that use it: a changed one, or one at most two steps from it), `mocked` and `unmocked` (the tests that
   run what uses it, by whether it is seen to be replaced for them), and `in_setup` (those of `mocked` where a setup file,

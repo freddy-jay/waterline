@@ -1027,6 +1027,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **matched by position** is a list read with the index of another one, as [below](#two-lists-matched-by-position).
 - **what this returns is saved by** names the code that [saves the data](#what-saves-the-data-a-function-returns) it returns.
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
+- **Waits on the device and is sent later** is a save that [arrives late or twice](#a-save-that-waits-for-a-connection).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1232,6 +1233,25 @@ the next sync may repair it.
 
 **Safe to run twice?**, under **Before you rely on the tests**, names the declarations that save over the network, also with a
 single save. Such a save can succeed while its answer is lost, and the app then tries again.
+
+### A save that waits for a connection
+
+An app that works offline keeps a save on the device and sends it later. Such a save can arrive after someone else closed
+or deleted the row, and it is sent twice when the first answer was lost. When a change is about data that a queue sends,
+the plan names the queue under **Before you rely on the tests**:
+
+```text
+  Waits on the device and is sent later
+    useOrderOutbox  sent by flushOrders (lib/flush.ts:3); saves orders  changed: closeOrder
+    Is it right when it arrives after the row was closed, changed or deleted? When its answer is lost and it is sent again?
+```
+
+- A change counts when it saves a table that the queue also saves, is that table or a database function that saves it,
+  sends for the queue, or puts something in it.
+- A queue is a Zustand store that `persist` keeps, or a key in AsyncStorage or MMKV, that a function reads, sends and
+  writes again. It has to say what it is, in its own name or in the name of what it holds: `outbox`, `queue`, `pending`,
+  `unsent`, `unsynced`, `dirty`, `offline`, `waiting`, `toSend` or `toSync`.
+- Not seen: a queue with another name, and one that a package keeps, such as the paused mutations of React Query.
 
 ### A download that starts over
 
