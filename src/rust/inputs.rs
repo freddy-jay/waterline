@@ -93,6 +93,17 @@ fn same(path: &str, dir: &str, file: &str) -> Option<Is> {
     Some(if known.len() == 1 { Is::Named } else { Is::Read(Sure::Inferred) })
 }
 
+/// Whether a path in the code surely starts in this repo, not in a folder only known when it runs.
+pub fn is_anchored(path: &str) -> bool {
+    let first = path.split('/').next().unwrap_or(path);
+    !first.is_empty() && (!first.starts_with('{') || matches!(first, "{repo}" | "{CARGO_MANIFEST_DIR}"))
+}
+
+/// Whether such a path can be `file`.
+pub fn is_file(path: &str, dir: &str, file: &str) -> bool {
+    matches!(same(path, dir, file), Some(Is::Read(_)))
+}
+
 /// Whether a path says anything about the file: `data/{name}` does, `{name}` does not.
 fn is_told(path: &str) -> bool {
     path.split('/').any(|d| !matches!(d, "" | "." | "..") && !literals(d).concat().is_empty())

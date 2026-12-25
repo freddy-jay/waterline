@@ -80,7 +80,10 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
   - `public[]`: functions that other crates can name: `name` and the same keys
   - `files[]` and `tables[]`: `file` or `table`, `sure`, `saved_by[]`, `read_by[]` and `read_by_tests[]` (the tests that
     read it, looked up only when `read_by` is empty), each `id` and `line`. In a file, `{name}` is a part known only when
-    it runs.
+    it runs. `written_by[]` (not on a table): the commands that write it, `command` (`shop report`) and `run` (`cargo
+    run -- report`)
+- `write_again[]`: what to run before the tests: `command` and `files[]`, the files of the repository, tracked by git,
+  that it writes and that can change
 - `tests`: the tests that can run the change
   - `total`: every test in the repository
   - `recorded`: `null` without a record of [`waterline record`](#record-waterline-record), else its `commit` and

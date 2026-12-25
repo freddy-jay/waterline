@@ -211,7 +211,7 @@ impl Walker<'_> {
     }
 }
 
-pub(super) fn join(a: &[String], b: Vec<String>) -> Vec<String> {
+pub fn join(a: &[String], b: Vec<String>) -> Vec<String> {
     match (a, &b[..]) {
         ([], _) => b,
         (_, []) => a.to_vec(),
