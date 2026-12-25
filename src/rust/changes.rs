@@ -17,6 +17,8 @@ pub struct Changes {
     pub nodes: Vec<u32>,
     /// Those of `nodes` the base does not have.
     pub added: BTreeSet<u32>,
+    /// The code that the others of `nodes` had.
+    pub was: BTreeMap<u32, String>,
     /// Declarations only the base has: (file, path).
     pub removed: Vec<(String, String)>,
     /// Code moved word for word to another file: its id there and here.
@@ -104,7 +106,10 @@ fn compare(g: &Graph, file: &str, was: &Source, is: &Source, out: &mut Changes, 
     }
     for (nd, code, key) in left {
         match old.get_mut(&key).and_then(Vec::pop) {
-            Some(_) => out.nodes.push(nd),
+            Some((code, _)) => {
+                out.nodes.push(nd);
+                out.was.insert(nd, code);
+            }
             None => came.push((nd, code)),
         }
     }

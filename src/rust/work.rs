@@ -17,6 +17,7 @@ use crate::config::Config;
 pub const INFERRED: &str = "inferred";
 pub const TYPES: &str = "types only";
 pub const STORED: &str = "through a saved file or table";
+pub const CHOICE: &str = "only through a choice of command or route";
 
 pub struct Reader<'a> {
     cfg: &'a Config,
@@ -26,6 +27,9 @@ pub struct Reader<'a> {
 #[derive(Default)]
 pub struct Work {
     pub changed: BTreeSet<String>,
+    /// Those that list commands, flags or routes, and pick one: a `main` with a `match`, an enum of clap, a router. Two
+    /// changes to one can each add an entry of their own.
+    pub picks: BTreeSet<String>,
     pub removed: BTreeSet<String>,
     /// Code moved word for word: where it was and where it is.
     pub same: BTreeSet<String>,
@@ -36,6 +40,16 @@ pub struct Work {
     /// The ids it uses directly, and the other files with code that uses it directly.
     pub direct: BTreeSet<String>,
     pub dependents: BTreeSet<String>,
+}
+
+/// What a search over the uses follows, the surest first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    /// What the source names.
+    Named,
+    /// Also what a changed choice of command or route already used.
+    Picked,
+    Rest,
 }
 
 impl Reader<'_> {
@@ -55,7 +69,7 @@ impl Reader<'_> {
         if c.is_empty() && c.moved.is_empty() {
             return Ok(None);
         }
-        let mut w = self.work(&c.nodes);
+        let mut w = self.work(&c.nodes, Some(&c.was));
         // A trait that asks for one more function, or no longer has one, is another trait to every type that has it.
         let names = &self.g.names;
         let mut traits: BTreeSet<u32> = c.added.iter().filter(|&&n| names.decl(n).in_trait.is_some() && !names.decl(n).default).filter_map(|&n| names.trait_with(n)).collect();
@@ -78,11 +92,18 @@ impl Reader<'_> {
 
     /// A planned change to these targets.
     pub fn plan(&self, targets: &[String]) -> Result<Work> {
-        Ok(self.work(&self.g.targets(targets)?))
+        Ok(self.work(&self.g.targets(targets)?, None))
     }
 
-    fn work(&self, starts: &[u32]) -> Work {
+    /// `was`: the code that the starts had before. None for a plan.
+    fn work(&self, starts: &[u32], was: Option<&BTreeMap<u32, String>>) -> Work {
         let g = &self.g;
+        let picks: HashSet<u32> = {
+            let arms: HashSet<u32> = g.arms.iter().filter(|a| !a.under.is_empty()).map(|a| a.from).collect();
+            starts.iter().copied().filter(|n| arms.contains(n) || !g.names.decl(*n).typed.is_empty()).collect()
+        };
+        // What such code used before is there for its other entries. What it uses anew may be for the one that is added.
+        let is_old = |n: u32, to: u32| picks.contains(&n) && was.is_none_or(|w| w.get(&n).is_some_and(|code| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == g.names.decl(to).name)));
         let id = |n: u32| g.names.id(n);
         let own: HashSet<u32> = starts.iter().copied().collect();
         let mut from: BTreeMap<u32, Option<u32>> = starts.iter().map(|&s| (s, None)).collect();
@@ -100,23 +121,30 @@ impl Reader<'_> {
         // Code that names a type is not known to touch what the type holds, or what the types in it hold.
         let is_type = |n: u32| matches!(g.names.decl(n).what, Some(What::Struct | What::Enum | What::Alias | What::Trait)) && !own.contains(&n);
         // Over what the source names first, then over the rest, so that each gets its surest chain.
-        for level in [Sure::Confirmed, Sure::Inferred] {
+        for level in [Level::Named, Level::Picked, Level::Rest] {
             while let Some(n) = now.pop_front() {
                 order.push(n);
-                for u in g.uses_of(n).iter().filter(|u| level == Sure::Inferred || (u.sure == Sure::Confirmed && !is_type(n))) {
+                let named = |u: &super::body::Use| u.sure == Sure::Confirmed && !is_type(n);
+                for u in g.uses_of(n).iter().filter(|u| match level {
+                    Level::Named => named(u) && !is_old(n, u.to),
+                    Level::Picked => named(u),
+                    Level::Rest => true,
+                }) {
                     if let std::collections::btree_map::Entry::Vacant(e) = from.entry(u.to) {
                         e.insert(Some(n));
-                        if level == Sure::Inferred {
-                            let note = weak.get(&n).copied().unwrap_or(if u.sure == Sure::Confirmed && is_type(n) { TYPES } else { INFERRED });
+                        if level != Level::Named {
+                            let note = weak.get(&n).copied().unwrap_or(match level {
+                                Level::Picked => CHOICE,
+                                _ if u.sure == Sure::Confirmed && is_type(n) => TYPES,
+                                _ => INFERRED,
+                            });
                             weak.insert(u.to, note);
                         }
                         now.push_back(u.to);
                     }
                 }
             }
-            if level == Sure::Confirmed {
-                now = order.iter().copied().collect();
-            }
+            now = std::mem::take(&mut order).into();
         }
         for (t, s) in &asked {
             if !own.contains(t) && (!from.contains_key(t) || weak.remove(t).is_some()) {
@@ -130,7 +158,7 @@ impl Reader<'_> {
                 weak.insert(saver, STORED);
             }
         }
-        let mut w = Work { changed: starts.iter().map(|&n| id(n)).collect(), ..Work::default() };
+        let mut w = Work { changed: starts.iter().map(|&n| id(n)).collect(), picks: picks.iter().map(|&n| id(n)).collect(), ..Work::default() };
         let mut best: HashMap<String, (Vec<String>, Option<&'static str>)> = HashMap::default();
         for (&n, _) in from.iter().filter(|(n, _)| !own.contains(n)) {
             let mut chain = vec![id(n)];
