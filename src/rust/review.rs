@@ -8,11 +8,12 @@ use super::callers::{krate, row};
 use super::body::Sure;
 use super::changes::{self, Changes};
 use super::data::{self, Saved};
-use super::entries::{self, Command, Endpoint};
+use super::entries::{self, Command, Endpoint, Programs};
 use super::graph::{self, Graph, Reach};
 use super::inputs::{self, Input};
 use super::proof::{self, Proof};
 use super::record::{self, Known};
+use super::writers::{self, Writer, Writers};
 use crate::config::Config;
 use crate::report::{BUILD, SCHEMA, VERSION};
 
@@ -31,6 +32,7 @@ pub struct Review {
     endpoints: Vec<Endpoint>,
     public: Vec<u32>,
     saved: Vec<Saved>,
+    writers: Writers,
     proof: Proof,
     /// What `waterline record` kept, when it was run.
     known: Option<Known>,
@@ -73,18 +75,17 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     starts.sort_unstable();
     starts.dedup();
     let known = if starts.is_empty() { None } else { Known::read(&cfg.root, &g, &starts, base.as_ref().map(|(_, since)| since.as_str())) };
-    let (skipped, proof) = if starts.is_empty() {
+    let ((skipped, proof), (commands, endpoints, public, saved, writers)) = if starts.is_empty() {
         Default::default()
     } else {
         let usual = Usual::new(&g, &starts);
-        (usual.skipped(&g, &reach), proof::find(&g, &starts, &reach, &usual, known.as_ref()))
+        rayon::join(|| (usual.skipped(&g, &reach), proof::find(&g, &starts, &reach, &usual, known.as_ref())), || {
+            let saved = data::saved(&g, &starts, &reach);
+            let writers = writers::find(&g, &cfg.root, &usual, &saved);
+            (Programs::new(&g).commands(&starts, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), saved, writers)
+        })
     };
-    let (commands, endpoints, public, saved) = if starts.is_empty() {
-        Default::default()
-    } else {
-        (entries::commands(&g, &starts, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), data::saved(&g, &starts, &reach))
-    };
-    Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, proof, known, base }))
+    Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, writers, proof, known, base }))
 }
 
 impl Review {
@@ -134,6 +135,7 @@ impl Review {
                 "may_be_read_by": i.maybe.iter().map(|&(n, line)| json!({ "id": g.names.id(n), "line": line })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "reaches": self.reaches(compact),
+            "write_again": self.writers.again.iter().map(|a| json!({ "command": a.run, "files": a.files })).collect::<Vec<_>>(),
             "tests": self.tests(compact),
             "usual_check": self.usual(),
             "builds_skipped": self.skipped.iter().map(|s| json!({ "command": s.command, "package": s.package, "note": s.note, "holds": s.nodes.iter().map(used).collect::<Vec<_>>() })).collect::<Vec<_>>(),
@@ -156,9 +158,16 @@ impl Review {
             v
         };
         let places = |v: &[(u32, u32)]| v.iter().map(|&(n, line)| json!({ "id": g.names.id(n), "line": line })).collect::<Vec<_>>();
-        let stored = |what: &str| self.saved.iter().filter(|s| s.what == what).map(|s| json!({ what: s.name, "sure": s.sure.word(), "saved_by": places(&s.by), "read_by": places(&s.read), "read_by_tests": places(&s.tests) })).collect::<Vec<_>>();
+        let written = |v: &[Writer]| v.iter().map(|w| json!({ "command": w.name, "run": w.run })).collect::<Value>();
+        let stored = |what: &str| self.saved.iter().zip(&self.writers.of).filter(|(s, _)| s.what == what).map(|(s, w)| {
+            let mut v = json!({ what: s.name, "sure": s.sure.word(), "saved_by": places(&s.by), "read_by": places(&s.read), "read_by_tests": places(&s.tests) });
+            if what == "file" {
+                v["written_by"] = written(w);
+            }
+            v
+        }).collect::<Vec<_>>();
         json!({
-            "commands": self.commands.iter().map(|c| with(at(c.node, c.sure), "command", &c.name)).collect::<Vec<_>>(),
+            "commands": self.commands.iter().map(|c| with(at(c.node, c.sure), "command", &c.name(g))).collect::<Vec<_>>(),
             "endpoints": self.endpoints.iter().map(|e| with(at(e.node, e.sure), "endpoint", &e.route)).collect::<Vec<_>>(),
             "public": self.public.iter().map(|&n| with(at(n, self.reach.sure[&n]), "name", &g.full(n))).collect::<Vec<_>>(),
             "files": stored("file"),
@@ -224,6 +233,7 @@ impl Review {
         self.inputs_text(all);
         if !self.starts.is_empty() {
             self.reaches_text(all);
+            self.again_text(all);
             self.tests_text(all);
             self.builds_text(all);
         }
@@ -288,16 +298,24 @@ impl Review {
             let more = if v.len() > most { format!(", +{} more", v.len() - most) } else { String::new() };
             println!("  {what:<17} {}{more}", v[..v.len().min(most)].join(", "));
         };
-        list("commands", self.commands.iter().map(|c| format!("{}{}", c.name, unsure(c.sure))).collect(), 8);
+        list("commands", self.commands.iter().map(|c| format!("{}{}", c.name(g), unsure(c.sure))).collect(), 8);
         list("endpoints", self.endpoints.iter().map(|e| format!("{}{}", e.route, unsure(e.sure))).collect(), 8);
         list("public functions", self.public.iter().map(|&n| format!("{}{}", g.full(n), unsure(self.reach.sure[&n]))).collect(), 4);
-        for s in self.saved.iter().take(if all { usize::MAX } else { 8 }) {
+        for (s, w) in self.saved.iter().zip(&self.writers.of).take(if all { usize::MAX } else { 8 }) {
             let place = |v: &[(u32, u32)]| {
                 let more = if v.len() > 2 && !all { format!(" +{}", v.len() - 2) } else { String::new() };
                 let shown = v.iter().take(if all { usize::MAX } else { 2 }).map(|&(n, l)| format!("{} ({}:{l})", g.names.decl(n).path, g.names.file(n))).collect::<Vec<_>>().join(", ");
                 shown + &more
             };
-            println!("  {:<17} {}{}  saved by {}", format!("saves {}", s.what), s.name, unsure(s.sure), place(&s.by));
+            let by = match &w[..] {
+                [] => format!("saved by {}", place(&s.by)),
+                v => {
+                    let most = if all { usize::MAX } else { 2 };
+                    let more = if v.len() > most { format!(" +{}", v.len() - most) } else { String::new() };
+                    format!("written by {}{more}, in {}", v.iter().take(most).map(|w| w.name.as_str()).collect::<Vec<_>>().join(", "), place(&s.by))
+                }
+            };
+            println!("  {:<17} {}{}  {by}", format!("saves {}", s.what), s.name, unsure(s.sure));
             let read = match &s.read[..] {
                 [] if !s.is_named() => "who reads it is not known: its name is only clear when it runs".to_string(),
                 [] if !s.tests.is_empty() => format!("only tests read it: {}", place(&s.tests)),
@@ -308,6 +326,24 @@ impl Review {
         }
         if self.saved.len() > 8 && !all {
             println!("  +{} more saved (--all lists them)", self.saved.len() - 8);
+        }
+    }
+
+    /// The commands that write the files of the repo again.
+    fn again_text(&self, all: bool) {
+        let again = &self.writers.again;
+        if again.is_empty() {
+            return;
+        }
+        println!("\nBefore the tests, write again the saved files that can change");
+        let most = if all { usize::MAX } else { 8 };
+        for a in again.iter().take(most) {
+            let shown = if all { usize::MAX } else { SHOWN };
+            let more = if a.files.len() > shown { format!(", +{} more", a.files.len() - shown) } else { String::new() };
+            println!("  {}\n    {}{more}", a.run, a.files.iter().take(shown).map(String::as_str).collect::<Vec<_>>().join(", "));
+        }
+        if again.len() > most {
+            println!("  +{} more commands (--all lists them)", again.len() - most);
         }
     }
 

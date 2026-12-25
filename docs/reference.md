@@ -223,7 +223,7 @@ What it reaches
   commands          shop import, shop report --monthly
   endpoints         GET /price/{cents}
   public functions  pricing::total, orders::cart::Cart::total, orders::invoice
-  saves file        out/sales-{month}.txt  saved by write (orders/src/report.rs:32)
+  saves file        out/sales-{month}.txt  written by shop report --monthly, in write (orders/src/report.rs:32)
                     read by load (orders/src/report.rs:43)
   saves table       orders  saved by add_order (orders/src/db.rs:14)
                     read by recent (orders/src/db.rs:18)
@@ -256,6 +256,19 @@ What it reaches is where the change comes out:
   although it calls nothing that changed. When only tests read it, the line names them: `only tests read it:
   file_matches_the_code (tests/orders.rs:3)`. Files: `std::fs`, `tokio::fs`, `File`, `OpenOptions`, `include_str!`. Tables: SQL
   written in the code (`rusqlite`, `sqlx`, `postgres`, ...), not queries that an ORM builds.
+
+A saved file names the command that writes it, not only the function. When git tracks the file, tests may compare it with
+what the code gives now, so the review also says what to run before them, `cargo run` with the words that the source shows:
+
+```text
+Before the tests, write again the saved files that can change
+  cargo run -- cart
+    data/cart.txt
+```
+
+A file that several commands write is left to the one that runs the least code. Not known: other arguments that the
+command needs, and the order, when one command reads what another writes. A file in a folder that only the run knows is
+left out.
 
 Data kept in a struct's field by one method and saved by another is followed only when the same function holds the value.
 

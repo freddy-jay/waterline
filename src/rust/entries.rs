@@ -12,9 +12,20 @@ use super::workspace::Kind;
 /// A program, or one of its commands, that runs the change. `node`: its `main`.
 #[derive(Debug)]
 pub struct Command {
-    pub name: String,
+    /// What is typed after the program: empty for the program itself.
+    pub words: String,
     pub node: u32,
     pub sure: Sure,
+    pub package: usize,
+    pub target: usize,
+}
+
+impl Command {
+    /// `shop import`
+    pub fn name(&self, g: &Graph) -> String {
+        let t = &g.ws.packages[self.package].targets[self.target];
+        format!("{}{} {}", if t.kind == Kind::Example { "example " } else { "" }, t.name, self.words).trim_end().to_string()
+    }
 }
 
 /// A route, and the function that answers it.
@@ -34,31 +45,42 @@ fn is_route(s: &str) -> bool {
     s.split_once(' ').is_some_and(|(v, p)| p.starts_with('/') && (v == "ANY" || VERBS.contains(&v.to_lowercase().as_str())))
 }
 
-pub fn commands(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Command> {
-    let mut arms: Arms = HashMap::default();
-    for a in g.arms.iter().filter(|a| !is_route(&a.under)) {
-        arms.entry(a.from).or_default().insert((a.to, &a.under));
-    }
-    arms.retain(|_, v| v.iter().any(|(_, u)| !u.is_empty()));
-    // The code on the way from a `main` to a choice between commands.
-    let picks: Vec<u32> = arms.keys().copied().collect();
-    let above = g.reach(&picks).steps;
-    let n = &g.names;
-    let mut out = Vec::new();
-    for k in &n.crates {
-        let p = &g.ws.packages[k.package];
-        let t = &p.targets[k.target];
-        if !matches!(t.kind, Kind::Bin | Kind::Example) {
-            continue;
+/// The choices between commands in the programs of the repo.
+pub struct Programs<'g> {
+    g: &'g Graph,
+    arms: Arms<'g>,
+    /// The code on the way from a `main` to such a choice.
+    above: BTreeMap<u32, Option<super::graph::Step>>,
+}
+
+impl<'g> Programs<'g> {
+    pub fn new(g: &'g Graph) -> Self {
+        let mut arms: Arms = HashMap::default();
+        for a in g.arms.iter().filter(|a| !is_route(&a.under)) {
+            arms.entry(a.from).or_default().insert((a.to, &a.under));
         }
-        let Some(&main) = n.modules[k.root].decls.get("main").and_then(|v| v.iter().find(|m| r.steps.contains_key(m))) else { continue };
-        let mut names = BTreeSet::new();
-        let mut walk = Walk { g, changed, r, arms: &arms, above: &above, seen: HashSet::default(), out: &mut names };
-        walk.from(main, "");
-        let program = if t.kind == Kind::Example { format!("example {}", t.name) } else { t.name.clone() };
-        out.extend(names.into_iter().map(|c| Command { name: format!("{program} {c}").trim_end().to_string(), node: main, sure: r.sure[&main] }));
+        arms.retain(|_, v| v.iter().any(|(_, u)| !u.is_empty()));
+        let picks: Vec<u32> = arms.keys().copied().collect();
+        Programs { g, arms, above: g.reach(&picks).steps }
     }
-    out
+
+    /// The commands that run one of `to`, which `r` was made from.
+    pub fn commands(&self, to: &[u32], r: &Reach) -> Vec<Command> {
+        let n = &self.g.names;
+        let mut out = Vec::new();
+        for k in &n.crates {
+            let t = &self.g.ws.packages[k.package].targets[k.target];
+            if !matches!(t.kind, Kind::Bin | Kind::Example) {
+                continue;
+            }
+            let Some(&main) = n.modules[k.root].decls.get("main").and_then(|v| v.iter().find(|m| r.steps.contains_key(m))) else { continue };
+            let mut names = BTreeSet::new();
+            let mut walk = Walk { g: self.g, changed: to, r, arms: &self.arms, above: &self.above, seen: HashSet::default(), out: &mut names };
+            walk.from(main, "");
+            out.extend(names.into_iter().map(|words| Command { words, node: main, sure: r.sure[&main], package: k.package, target: k.target }));
+        }
+        out
+    }
 }
 
 struct Walk<'a> {

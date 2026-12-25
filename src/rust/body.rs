@@ -22,7 +22,7 @@ use super::read::{Body, What, member, paths_in};
 use super::types::{Written, ident, line, names, params};
 pub use flow::{Given, Io, Piece, Text, Thing, param};
 use flow::{Val, at};
-pub use gates::Arm;
+pub use gates::{Arm, join};
 
 /// How sure a use is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::body::{Given, Io, Piece, Sure, Text, Thing, param};
+use super::body::{Given, Io, Piece, Sure, Text, Thing, join, param};
 use super::cfg::Build;
 use super::graph::{Graph, Reach};
 use super::proof::is_test;
@@ -20,6 +20,15 @@ pub struct Saved {
     /// The tests that read it, looked up only when no other code does.
     pub tests: Vec<(u32, u32)>,
     pub sure: Sure,
+    /// The function that says which file it is, with the commands in it that save it, and the path as the code has it.
+    pub ways: Vec<Way>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Way {
+    pub top: u32,
+    pub under: Vec<String>,
+    pub path: String,
 }
 
 impl Saved {
@@ -104,13 +113,17 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
             continue;
         }
         let sure = from.iter().map(|n| r.sure[n]).min().unwrap_or(Sure::Inferred);
-        let (what, name) = match &f.io.thing {
-            Thing::File(t) => ("file", tidy(&whole(g, t, 0))),
-            Thing::Table(t) => ("table", t.clone()),
+        let (what, name, path) = match &f.io.thing {
+            Thing::File(t) => {
+                let t = whole(g, t, 0);
+                ("file", tidy(&t), t.show())
+            }
+            Thing::Table(t) => ("table", t.clone(), String::new()),
         };
-        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), tests: Vec::new(), sure });
+        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), tests: Vec::new(), sure, ways: Vec::new() });
         s.sure = s.sure.min(sure);
         s.by.push((f.io.from, f.io.line));
+        s.ways.push(Way { top: f.through[f.through.len() - 1], under: f.io.under.clone(), path });
     }
     let mut out: Vec<Saved> = out.into_values().collect();
     for s in &mut out {
@@ -125,6 +138,10 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
     for v in out.iter_mut().flat_map(|s| [&mut s.by, &mut s.read, &mut s.tests]) {
         v.sort_unstable();
         v.dedup();
+    }
+    for s in &mut out {
+        s.ways.sort_unstable();
+        s.ways.dedup();
     }
     out
 }
@@ -187,7 +204,7 @@ fn tests_of(g: &Graph, f: &Full) -> Vec<(u32, u32)> {
 /// A save or read once per way its callers fill it in.
 fn full(io: &Io, calls: &BTreeMap<u32, Vec<&Given>>) -> Vec<Full> {
     let mut out = Vec::new();
-    let mut seen: HashSet<(Thing, Vec<u32>, u32)> = HashSet::default();
+    let mut seen: HashSet<(Thing, Vec<u32>, u32, Vec<String>)> = HashSet::default();
     let mut now = vec![(io.from, Full { io: io.clone(), through: vec![io.from] })];
     for deep in 0..=DEEP {
         let mut next = Vec::new();
@@ -207,9 +224,10 @@ fn full(io: &Io, calls: &BTreeMap<u32, Vec<&Given>>) -> Vec<Full> {
                     None => vec![m],
                 }).chain(c.when.iter().copied()).collect();
                 g.through.push(c.from);
+                g.io.under = join(&c.under, std::mem::take(&mut g.io.under));
                 g.io.of.sort_unstable();
                 g.io.of.dedup();
-                if seen.len() < WAYS && seen.insert((g.io.thing.clone(), g.io.of.clone(), c.from)) {
+                if seen.len() < WAYS && seen.insert((g.io.thing.clone(), g.io.of.clone(), c.from, g.io.under.clone())) {
                     next.push((c.from, g));
                 }
             }

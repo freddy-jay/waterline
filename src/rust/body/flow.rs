@@ -92,6 +92,8 @@ pub struct Io {
     pub thing: Thing,
     /// What the saved data was made from, and what decides whether it is saved: declarations and parameters.
     pub of: Vec<u32>,
+    /// The commands of the function it is under, as in `Arm`. Empty: none.
+    pub under: Vec<String>,
 }
 
 /// A call of a function of the repo: per argument (`self` first) its text and what it was made from.
@@ -109,6 +111,8 @@ pub struct Given {
     /// A list in it has parts that are not written there, or a whole argument may be more words.
     pub more: bool,
     pub loose: bool,
+    /// As in `Io`.
+    pub under: Vec<String>,
 }
 
 /// What a local variable holds.
@@ -244,7 +248,7 @@ impl Walker<'_> {
             }
         }
         for to in fns {
-            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone(), words: words.clone(), list: list.clone(), more, loose });
+            self.out.given.push(Given { from: self.nd, to, args: args.clone(), when: when.clone(), words: words.clone(), list: list.clone(), more, loose, under: self.under_gate.to_vec() });
         }
         // What the function gives back is not the open file.
         let mut i = 0;
@@ -256,7 +260,7 @@ impl Walker<'_> {
 
     fn io(&mut self, save: bool, thing: Thing, of: Vec<u32>, at: u32) {
         let of = if save { of.into_iter().chain(self.around.iter().copied()).collect() } else { Vec::new() };
-        self.out.io.push(Io { from: self.nd, line: at, save, thing, of });
+        self.out.io.push(Io { from: self.nd, line: at, save, thing, of, under: self.under_gate.to_vec() });
     }
 
     /// The file or table just noted is still open: what is written to it later counts too.
