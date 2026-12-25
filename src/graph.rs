@@ -42,6 +42,7 @@ pub struct PackageMock {
 /// The graph plus what the CLI needs beside the engine.
 pub struct Built {
     pub graph: Graph,
+    pub store_defs: crate::actions::Defs,
     /// file -> (declaration, first line, last line), for diff mode.
     pub ranges: HashMap<String, Vec<(String, u32, u32)>>,
     /// file -> the lines of each statement of its top-level code, which `ranges` leaves out. Only files that have some.
@@ -1279,6 +1280,7 @@ pub fn build_app(cfg: &Config, adapter: &dyn Adapter) -> Result<Built> {
         b.res_cache.iter().flat_map(|(from, m)| m.values().map(move |to| (from, to))).filter(|(_, to)| !to.is_empty()).map(|(from, to)| (from.clone(), to.clone())).collect()
     };
     let built = Built {
+        store_defs: Default::default(),
         graph,
         ranges,
         top,

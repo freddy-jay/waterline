@@ -20,6 +20,7 @@ use rustc_hash::FxHashSet;
 use super::read::{File, Member, key_of, with_file};
 use super::state::StateKeys;
 use crate::parse::js_text;
+use crate::test_plan::{How, saving};
 
 /// What stands for the data in the source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,10 +54,14 @@ pub struct Carried {
     pub sets: Vec<(Option<String>, StateKeys)>,
     /// The last names of the functions called with it: `useBag.getState().setOrders(rows)`.
     pub given: BTreeSet<String>,
+    /// Of `sets` and `given`: the names that get the value itself, not only what it decides.
+    pub itself: BTreeSet<String>,
     /// The functions of the code called with it, by the name their file or import has, and the argument that has it.
     pub handed: BTreeSet<(String, Arg)>,
     /// The declaration gives it back.
     pub returned: bool,
+    /// The calls that save or send it, by line: `db.from('orders').upsert(rows)`.
+    pub saved: Vec<(How, u32)>,
 }
 
 /// What a load calls the part that says what went wrong.
@@ -153,6 +158,10 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                 Some(a) => a.spans.iter().any(|&(x, y)| at.start >= x && at.start < y),
                 None => f.decl_of(n.id()) == decl,
             };
+            // Cheap for an action, and most of the store is outside it.
+            if action.is_some() && !inside() {
+                continue;
+            }
             match n.kind() {
                 AstKind::CallExpression(call) => {
                     let args = || call.arguments.iter().filter(|a| c.carries(a.span()));
@@ -175,14 +184,25 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     if args().next().is_none() {
                         continue;
                     }
+                    if let Some(how) = c.saves(call) {
+                        out.saved.push((how, f.line(call.callee.span().end.saturating_sub(1))));
+                    }
                     match (store, call.arguments.first()) {
                         (Some(store), Some(a)) => {
-                            let keys = c.keys(a.span());
+                            let keys = c.keys(a.span(), true);
                             if !keys.is_empty() {
+                                if !c.keys(a.span(), false).is_empty() {
+                                    out.itself.insert(store.clone().unwrap_or_default());
+                                }
                                 out.sets.push((store, keys));
                             }
                         }
-                        _ => out.given.extend(call.callee_name().map(String::from)),
+                        _ => {
+                            if args().any(|a| c.hands(a.span())) {
+                                out.itself.extend(call.callee_name().map(String::from));
+                            }
+                            out.given.extend(call.callee_name().map(String::from));
+                        }
                     }
                 }
                 AstKind::ReturnStatement(r) if action.is_none() && !out.returned => {
@@ -209,6 +229,13 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         let e = call.arguments.first()?.as_expression()?;
         let named = matches!(e.get_inner_expression(), Expression::Identifier(_) | Expression::StaticMemberExpression(_));
         (named && matches!(m.property.name.as_str(), "then" | "forEach" | "map" | "flatMap") && self.hands(m.object.span())).then_some(e)
+    }
+
+    /// How a call saves or sends it. Not when it only says where, or which: `db.from('orders').delete().eq('id', row.id)`.
+    fn saves(&self, call: &CallExpression) -> Option<How> {
+        let (how, skip) = saving(call)?;
+        let says = |k: &Option<String>| matches!(k.as_deref(), Some("where" | "method" | "headers" | "signal" | "select" | "onConflict"));
+        call.arguments.iter().skip(skip).any(|a| self.handed(a).iter().any(|k| !says(k))).then_some(how)
     }
 
     /// The name of a function at the top level of this file or another: `keep`, or `orders.keep` of `import * as orders`.
@@ -368,8 +395,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
     }
 
-    /// The keys of the state in `setState(...)`'s first argument that are made from the word.
-    fn keys(&self, arg: Span) -> StateKeys {
+    /// The keys of the state in `setState(...)`'s first argument that are made from the word. `all`: as in `made`.
+    fn keys(&self, arg: Span, all: bool) -> StateKeys {
         let nodes = self.f.nodes;
         let mut keys = StateKeys::default();
         let mut objects: Vec<Span> = Vec::new();
@@ -381,14 +408,14 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     objects.push(o.span);
                     for p in &o.properties {
                         match p {
-                            ObjectPropertyKind::ObjectProperty(p) if self.carries(p.value.span()) => add(&mut keys, key_of(&p.key)),
-                            ObjectPropertyKind::SpreadProperty(s) if self.carries(s.argument.span()) => keys.any = true,
+                            ObjectPropertyKind::ObjectProperty(p) if self.made(p.value.span(), all) => add(&mut keys, key_of(&p.key)),
+                            ObjectPropertyKind::SpreadProperty(s) if self.made(s.argument.span(), all) => keys.any = true,
                             _ => {}
                         }
                     }
                 }
                 // Immer: `s.orders = rows`.
-                AstKind::AssignmentExpression(a) if self.carries(a.right.span()) => {
+                AstKind::AssignmentExpression(a) if self.made(a.right.span(), all) => {
                     if let Some(m) = a.left.as_member_expression() {
                         let mut path = Vec::new();
                         let mut m = Some(m);
@@ -403,7 +430,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         // `setState(rows)`.
-        keys.any |= objects.is_empty() && keys.is_empty();
+        keys.any |= objects.is_empty() && keys.is_empty() && (all || self.hands(arg));
         keys
     }
 }

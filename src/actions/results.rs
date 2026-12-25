@@ -16,6 +16,7 @@
 //! A changed component gets no answer, since the edit is often to what it draws.
 
 mod fills;
+pub mod kept;
 pub mod main_screens;
 pub mod tables;
 

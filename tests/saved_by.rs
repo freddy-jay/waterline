@@ -1,0 +1,151 @@
+//! `--test-plan` on a function that loads data: the code that saves what it returns.
+
+mod common;
+use common::run_in;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const API: &str = "export const fetchOrders = async (page) => (await fetch('/orders?page=' + page)).json();
+export const fetchPeople = async () => (await fetch('/people')).json();
+export const fetchTeam = async () => (await fetch('/team')).json();
+export const fetchPlan = async () => (await fetch('/plan')).json();
+export const fetchFlag = async () => (await fetch('/flag')).json();
+export const fetchDraft = async () => (await fetch('/draft')).json();
+export const fetchArea = async () => (await fetch('/area')).json();
+export const newId = () => Math.random().toString(36);
+";
+
+const KEEP: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';
+import { db } from './db';
+export async function keepOrders(rows) {
+  const clean = rows.filter((r) => r.id);
+  await db.from('orders').upsert(clean);
+}
+export const keepTeam = ({ team, at }) => AsyncStorage.setItem('team', JSON.stringify({ team, at }));
+export const show = (rows) => rows.length;
+";
+
+const SYNC: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';
+import { fetchOrders, fetchPeople, fetchTeam, fetchPlan, fetchFlag, fetchDraft, fetchArea, newId } from './api';
+import { keepOrders, keepTeam, show } from './keep';
+import { usePeople } from './people';
+import { db } from './db';
+export async function syncOrders() {
+  const pages = [];
+  for (let i = 0; i < 3; i++) pages[i] = await fetchOrders(i);
+  await keepOrders(pages.flat());
+}
+export const syncPeople = async () => {
+  const people = await fetchPeople();
+  usePeople.getState().setPeople(people);
+};
+const loadTeam = async () => ({ team: await fetchTeam() });
+export const syncTeam = async () => {
+  const { team } = await loadTeam();
+  await keepTeam({ team, at: 1 });
+};
+export const syncPlan = async () => {
+  const plan = await fetchPlan();
+  await fetch('/copy', { method: 'POST', body: JSON.stringify(plan) });
+};
+export const syncFlag = async () => {
+  const flag = await fetchFlag();
+  show(flag);
+  if (flag) await AsyncStorage.setItem('seen', '1');
+  await AsyncStorage.setItem(flag.name, '1');
+  await db.from('orders').delete().eq('id', flag.id);
+};
+export const syncDraft = async () => {
+  usePeople.setState({ draft: await fetchDraft() });
+};
+export const syncArea = async () => {
+  const area = await fetchArea();
+  await db.rpc('area_total', { area });
+};
+export const add1 = () => db.from('orders').insert({ id: newId() });
+export const add2 = () => db.from('orders').insert({ id: newId() });
+export const add3 = () => db.from('orders').insert({ id: newId() });
+export const add4 = () => db.from('orders').insert({ id: newId() });
+export const add5 = () => db.from('orders').insert({ id: newId() });
+export const add6 = () => db.from('orders').insert({ id: newId() });
+";
+
+const PEOPLE: &str = "import { create } from 'zustand';
+export const usePeople = create((set) => ({
+  people: [],
+  draft: null,
+  setPeople: (people) => set({ people }),
+}));
+";
+
+const PAGE: &str = "import * as sync from '../lib/sync';
+export default function Page() {
+  return <Button onPress={() => { sync.syncOrders(); sync.syncPeople(); sync.syncTeam(); sync.syncPlan(); sync.syncFlag(); sync.syncDraft(); }} />;
+}
+";
+
+fn app(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-saved-by-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, t) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*"}}"#),
+        ("lib/api.ts", API),
+        ("lib/keep.ts", KEEP),
+        ("lib/sync.ts", SYNC),
+        ("lib/people.ts", PEOPLE),
+        ("lib/db.ts", "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('url', 'key');\n"),
+        ("supabase/migrations/1.sql", "create table orders (id text);\ncreate function area_total(area text) returns bigint language sql as $$ select count(*) from orders $$;\n"),
+        ("app/index.tsx", PAGE),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    }
+    dir
+}
+
+fn saved_by(dir: &Path, name: &str) -> Value {
+    let (v, code) = run_in(dir, &["--test-plan", &format!("lib/api.ts:{name}")]);
+    assert_eq!(code, 0, "{v}");
+    v["plan"][0]["saved_by"].clone()
+}
+
+#[test]
+fn names_what_saves_it_and_what_calls_that() {
+    let dir = app("names");
+    let one = |id: &str, file: &str, line: u32, to: &str, store: Value, from: Value| json!([{ "id": id, "file": file, "line": line, "to": to, "store": store, "called_from": from }]);
+    let null = || Value::Null;
+    assert_eq!(saved_by(&dir, "fetchOrders"), one("lib/keep.ts:keepOrders", "lib/keep.ts", 5, "database", null(), json!("lib/sync.ts:syncOrders")));
+    assert_eq!(saved_by(&dir, "fetchPeople"), one("lib/people.ts:usePeople.setPeople", "lib/people.ts", 5, "store", json!("lib/people.ts:usePeople"), json!("lib/sync.ts:syncPeople")));
+    // Through a function that gives it back.
+    assert_eq!(saved_by(&dir, "fetchTeam"), one("lib/keep.ts:keepTeam", "lib/keep.ts", 7, "device", null(), json!("lib/sync.ts:syncTeam")));
+    // The function that loads it saves it.
+    assert_eq!(saved_by(&dir, "fetchPlan"), one("lib/sync.ts:syncPlan", "lib/sync.ts", 22, "request", null(), null()));
+    assert_eq!(saved_by(&dir, "fetchDraft"), one("lib/sync.ts:syncDraft", "lib/sync.ts", 31, "store", json!("lib/people.ts:usePeople"), null()));
+}
+
+#[test]
+fn says_nothing_when_it_only_decides_or_deletes() {
+    let dir = app("nothing");
+    assert_eq!(saved_by(&dir, "fetchFlag"), json!([]));
+    // A database function that only reads, whatever its name says.
+    assert_eq!(saved_by(&dir, "fetchArea"), json!([]));
+}
+
+#[test]
+fn tells_it_in_one_line() {
+    let dir = app("text");
+    let text = |name: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", &format!("lib/api.ts:{name}")]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let t = text("fetchOrders");
+    assert!(t.contains("    what this returns is saved by lib/keep.ts:keepOrders:5, called from lib/sync.ts:syncOrders  to the database\n"), "{t}");
+    let t = text("fetchPlan");
+    assert!(t.contains("    what this returns is saved by lib/sync.ts:syncPlan:22  with a request\n"), "{t}");
+    // A helper that much code uses is only counted.
+    let t = text("newId");
+    assert!(t.contains("    what this returns is saved in 6 places  --all lists them\n") && !t.contains("add1"), "{t}");
+    assert!(!text("fetchFlag").contains("what this returns"));
+}

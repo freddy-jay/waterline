@@ -230,7 +230,7 @@ pub(super) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
 }
 
 impl<'a, 'b> File<'a, 'b> {
-    fn line(&self, pos: u32) -> u32 {
+    pub(super) fn line(&self, pos: u32) -> u32 {
         self.line_starts.partition_point(|&s| s <= pos) as u32
     }
 

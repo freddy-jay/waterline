@@ -376,6 +376,10 @@ With `--compact` the rows have no `chain`.
   - `mixed_by_merge[]`: merges that mix what the change makes two things: `fields[]` (what it changes while the id stays), `line`,
     `merge` (the declaration), `file`, `merge_line`, `by` (the field that the merge finds the copies by) and `combines[]` (the
     fields it makes from both copies)
+  - `saved_by[]`: other code that saves the data it returns, nearest first: `id` (a function, or an action of a store), `file`,
+    `line` (of the call that saves it, or of the action or function when it writes a store), `to` (`database`, `device`,
+    `store` or `request`), `store` (its id, else `null`) and `called_from` (what loads the data and hands it on; `null` when
+    `id` loads it itself)
   - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in

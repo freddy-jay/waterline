@@ -1005,6 +1005,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
   With a diff, paths that no changed line is in are only counted.
 - **decides when this callback runs** names a helper with its own conditions, as [below](#a-callback-handed-to-a-helper).
 - **matched by position** is a list read with the index of another one, as [below](#two-lists-matched-by-position).
+- **what this returns is saved by** names the code that [saves the data](#what-saves-the-data-a-function-returns) it returns.
 - **Saves in 2 steps** is a function that can [stop with a part saved](#a-save-that-stops-halfway).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
@@ -1130,6 +1131,32 @@ the two lists comes in another order, or misses an item, the notes land on the w
   fills itself, refs, a state without a setter, and code that compares the two at the index.
 - A list from a call at the read (`getNotes()[i]`) is not seen. The order may well be sure to be the same: waterline does
   not know.
+
+### What saves the data a function returns
+
+A function that loads data can be right and tested, and what it returns still be saved wrong by other code:
+
+```ts
+export async function syncOrders() {
+  const pages = [];
+  for (let i = 0; i < 3; i++) pages[i] = await fetchOrders(i);
+  await keepOrders(pages.flat());
+}
+```
+
+The plan of `fetchOrders` then says where its rows end up:
+
+```text
+    what this returns is saved by lib/keep.ts:keepOrders:5, called from lib/sync.ts:syncOrders  to the database
+```
+
+So a test of the two together is worth a look. It counts what goes to the database, the device, a Zustand store, or out with
+a request that sends something. Three are shown, and when there are more than five, as for a helper that makes ids, only their
+number; `--all` lists them.
+
+The data is followed through local names, lists and up to three calls. It is not followed into a method of an object
+(`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. A value that only decides something (`if (flag) save(1)`) or says
+which row to delete does not count. Hooks and components get no such line. Inferred from the source, not proven.
 
 ### A save that stops halfway
 
