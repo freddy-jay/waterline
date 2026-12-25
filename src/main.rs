@@ -327,6 +327,10 @@ enum Cmd {
         /// List only what got worse since the runs in this file, beyond what differs from run to run.
         #[arg(long, value_name = "FILE")]
         against: Option<PathBuf>,
+        /// With --against: the revision the change is on, to mark what the change does not reach. Without it that is the
+        /// commit that ran before, so name it when two builds made earlier are compared.
+        #[arg(long, value_name = "REV", requires = "against")]
+        since: Option<String>,
         /// The command: `waterline watch -- npm test`.
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -512,7 +516,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             compiler::run(&root, cli.config.as_deref(), screen.as_deref(), cli.json, all)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Cmd::Watch { all, times, save, against, command }) => {
+        Some(Cmd::Watch { all, times, save, against, since, command }) => {
             let options = watch::Options {
                 named: cli.repo.is_some(),
                 config: cli.config.as_deref(),
@@ -521,6 +525,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
                 times: times.into(),
                 save: save.as_deref(),
                 against: against.as_deref(),
+                since: since.as_deref(),
             };
             return watch::watch(&root, &command, &options);
         }

@@ -5,6 +5,7 @@
 mod compare;
 mod compiler;
 mod database;
+mod reach;
 mod redraws;
 mod requests;
 mod run;
@@ -100,10 +101,13 @@ pub struct Options<'a> {
     pub times: usize,
     pub save: Option<&'a Path>,
     pub against: Option<&'a Path>,
+    /// The revision the change is on, when it is not the one that ran before.
+    pub since: Option<&'a str>,
 }
 
 /// What one run of the command did.
 struct Report {
+    root: PathBuf,
     ran: run::Ran,
     requests: requests::Found,
     redraws: redraws::Found,
@@ -127,8 +131,19 @@ pub fn watch(root: &Path, command: &[String], o: &Options) -> Result<ExitCode> {
         last = Some(r);
     }
     let last = last.context("--times takes 1 or more")?;
-    let now = compare::Saved::new(command, runs);
-    let compared = before.map(|b| compare::compare(&b, &now));
+    let now = compare::Saved::new(command, reach::commit(&last.root), runs);
+    let compared = before.map(|b| {
+        let mut c = compare::compare(&b, &now);
+        // The runs are done, so what can't be told here is only left out.
+        if let Some(rev) = o.since.or(b.commit()).filter(|_| c.got_worse()) {
+            match reach::Reach::since(&last.root, o.config, rev) {
+                Ok(Some(r)) => c.mark(|f| r.has(f)),
+                Ok(None) => {}
+                Err(e) => eprintln!("waterline: what the change since {rev} reaches is not known: {e:#}"),
+            }
+        }
+        c
+    });
     if let Some(path) = o.save {
         now.write(path)?;
     }
@@ -182,7 +197,7 @@ fn once(root: &Path, command: &[String], o: &Options) -> Result<Report> {
         notes.insert(Note::NoCode);
     }
     let taps = taps::find(root, &ran.processes);
-    Ok(Report { ran, requests, redraws, taps, notes })
+    Ok(Report { root: root.to_path_buf(), ran, requests, redraws, taps, notes })
 }
 
 impl Report {

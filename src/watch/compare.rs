@@ -1,5 +1,6 @@
 //! Two versions of the app, watched the same way: what got worse, beyond what differs from run to run. The same build
-//! watched twice does not give the same counts, so each side can have several runs and their ranges must not overlap.
+//! watched twice does not give the same counts, so each side has several runs and their ranges must not overlap. With three
+//! runs a side that happens by chance for one entry in twenty, with five for one in 250.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,11 +12,12 @@ use serde_json::{Value, json};
 use super::stack::Frame;
 use crate::report::{SCHEMA, VERSION};
 
-/// With this many runs on both sides their ranges tell how much differs by chance, and a small margin is enough.
-const ENOUGH: usize = 3;
+/// With this many runs on both sides it is enough that their ranges do not overlap. With `SOME` the gap between them must be
+/// wider than the ranges are, and with fewer nothing is sure.
+pub const ENOUGH: usize = 5;
+const SOME: usize = 3;
 const MARGIN: f64 = 0.1;
 const MARGIN_OF_TIMES: f64 = 0.2;
-const MARGIN_OF_FEW: f64 = 0.3;
 
 /// What is compared. The number of what was done for nothing, except the totals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,9 +54,8 @@ impl What {
     }
 
     /// A time differs more by chance than a count.
-    fn margin(self, runs: usize) -> f64 {
+    fn margin(self) -> f64 {
         match self {
-            _ if runs < ENOUGH => MARGIN_OF_FEW,
             What::Tap => MARGIN_OF_TIMES,
             _ => MARGIN,
         }
@@ -73,6 +74,9 @@ pub struct Count {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<Frame>,
+    /// `code` is where the component is used: its own file was not seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_at: bool,
     pub n: f64,
 }
 
@@ -84,12 +88,19 @@ pub struct Saved {
     schema: u32,
     waterline: String,
     command: Vec<String>,
+    /// The commit that ran, when it was that alone.
+    #[serde(default)]
+    commit: Option<String>,
     runs: Vec<Run>,
 }
 
 impl Saved {
-    pub fn new(command: &[String], runs: Vec<Run>) -> Self {
-        Saved { schema: SCHEMA, waterline: VERSION.to_string(), command: command.to_vec(), runs }
+    pub fn new(command: &[String], commit: Option<String>, runs: Vec<Run>) -> Self {
+        Saved { schema: SCHEMA, waterline: VERSION.to_string(), command: command.to_vec(), commit, runs }
+    }
+
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
@@ -115,6 +126,8 @@ struct Pair {
     code: Option<Frame>,
     before: Vec<f64>,
     after: Vec<f64>,
+    /// Whether the change has an effect on this code. None: not known.
+    reached: Option<bool>,
 }
 
 pub struct Compared {
@@ -123,24 +136,31 @@ pub struct Compared {
     totals: Vec<Pair>,
     worse: Vec<Pair>,
     better: Vec<Pair>,
+    /// Got worse, and by few runs or a small gap: can be chance.
+    unsure: Vec<Pair>,
 }
 
 pub fn compare(before: &Saved, after: &Saved) -> Compared {
     let mut all: BTreeMap<Key, Pair> = BTreeMap::new();
     let (b, a) = (before.runs.len(), after.runs.len());
+    let own = own_files(before.runs.iter().chain(&after.runs).flatten());
     for (is_after, runs) in [(false, &before.runs), (true, &after.runs)] {
         for (i, run) in runs.iter().enumerate() {
             for c in run {
-                let key = (c.what, c.name.clone(), c.code.as_ref().map(|f| f.file.clone()).unwrap_or_default());
-                let p = all.entry(key).or_insert_with(|| Pair { what: c.what, name: c.name.clone(), code: None, before: vec![0.0; b], after: vec![0.0; a] });
+                let file = c.code.as_ref().map(|f| f.file.as_str()).unwrap_or_default();
+                // Seen only where it is used, which can be another place in another run.
+                let file = if c.used_at { own.get(&(c.what, c.name.as_str())).copied().flatten().unwrap_or_default() } else { file };
+                let p = all.entry((c.what, c.name.clone(), file.to_string())).or_insert_with(|| Pair { what: c.what, name: c.name.clone(), code: None, before: vec![0.0; b], after: vec![0.0; a], reached: None });
                 // The line as it is now.
-                p.code = c.code.clone().or(p.code.take());
+                if p.code.is_none() || !c.used_at {
+                    p.code = c.code.clone().or(p.code.take());
+                }
                 (if is_after { &mut p.after } else { &mut p.before })[i] += c.n;
             }
         }
     }
     let (totals, parts): (Vec<Pair>, Vec<Pair>) = all.into_values().partition(|p| p.what.is_total());
-    let (mut worse, mut better) = (Vec::new(), Vec::new());
+    let (mut worse, mut better, mut unsure) = (Vec::new(), Vec::new(), Vec::new());
     for mut p in parts {
         if p.what == What::Tap {
             // A run where it was not tapped has no time. New ones have nothing to be compared with.
@@ -150,23 +170,61 @@ pub fn compare(before: &Saved, after: &Saved) -> Compared {
                 continue;
             }
         }
-        let margin = p.what.margin(p.before.len().min(p.after.len()));
-        if rose(&p.before, &p.after, p.what.least(), margin) {
-            worse.push(p);
-        } else if rose(&p.after, &p.before, p.what.least(), margin) {
-            better.push(p);
+        match (rose(&p.before, &p.after, p.what), rose(&p.after, &p.before, p.what)) {
+            (Rose::Sure, _) => worse.push(p),
+            (Rose::Unsure, _) => unsure.push(p),
+            (_, Rose::Sure) => better.push(p),
+            _ => {}
         }
     }
-    for v in [&mut worse, &mut better] {
+    for v in [&mut worse, &mut better, &mut unsure] {
         v.sort_by(|a, b| a.what.cmp(&b.what).then(b.change().abs().total_cmp(&a.change().abs())));
     }
-    Compared { runs: (b, a), same_command: before.command == after.command, totals, worse, better }
+    Compared { runs: (b, a), same_command: same_command(&before.command, &after.command), totals, worse, better, unsure }
+}
+
+/// The file of each component that was seen in its own. None: several have this name.
+fn own_files<'a>(counts: impl Iterator<Item = &'a Count>) -> BTreeMap<(What, &'a str), Option<&'a str>> {
+    let mut out = BTreeMap::new();
+    for c in counts.filter(|c| !c.used_at) {
+        let Some(file) = c.code.as_ref().map(|f| f.file.as_str()) else { continue };
+        let known = out.entry((c.what, c.name.as_str())).or_insert(Some(file));
+        if *known != Some(file) {
+            *known = None;
+        }
+    }
+    out
+}
+
+/// Two builds of an app are in two directories, so the command can name another one.
+fn same_command(a: &[String], b: &[String]) -> bool {
+    let words = |c: &[String]| c.iter().flat_map(|w| w.split([' ', '='])).map(str::to_string).collect::<Vec<_>>();
+    let (a, b) = (words(a), words(b));
+    let is_dir = |w: &str| Path::new(w.trim_matches(['"', '\''])).is_dir();
+    a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a == b || is_dir(a) || is_dir(b))
+}
+
+#[derive(PartialEq)]
+enum Rose {
+    Sure,
+    Unsure,
+    No,
 }
 
 /// Whether every run of `b` is above every run of `a`, and by enough.
-fn rose(a: &[f64], b: &[f64], least: f64, margin: f64) -> bool {
+fn rose(a: &[f64], b: &[f64], what: What) -> Rose {
     let by = middle(b) - middle(a);
-    range(b).0 > range(a).1 && by >= least && by > margin * middle(a)
+    let ((low, high), (from, to)) = (range(a), range(b));
+    if from <= high || by < what.least() || by <= what.margin() * middle(a) {
+        return Rose::No;
+    }
+    let wide = from - high > (high - low).max(to - from);
+    match a.len().min(b.len()) {
+        ENOUGH.. => Rose::Sure,
+        // What was never there can be there in some runs only.
+        SOME.. if wide && high > 0.0 => Rose::Sure,
+        _ => Rose::Unsure,
+    }
 }
 
 fn range(v: &[f64]) -> (f64, f64) {
@@ -186,23 +244,48 @@ impl Pair {
     }
 
     fn json(&self) -> Value {
-        json!({ "what": self.what, "name": self.name, "code": self.code.as_ref().map(Frame::json), "before": self.before, "after": self.after })
+        json!({ "what": self.what, "name": self.name, "code": self.code.as_ref().map(Frame::json), "before": self.before, "after": self.after, "reached": self.reached })
+    }
+
+    /// Drawn or sent in some runs only: which data came first can decide that.
+    fn missing(&self) -> String {
+        let not_in = |v: &[f64]| v.iter().filter(|n| **n == 0.0).count();
+        let (b, a) = (not_in(&self.before), not_in(&self.after));
+        let of = |n: usize, all: usize| format!("{} of {all}", all - n);
+        match (b == 0, a == 0) {
+            (true, true) => String::new(),
+            _ if self.what.is_total() => String::new(),
+            _ if b == self.before.len() && a == 0 => ", in no run before".to_string(),
+            _ => format!(", not in every run: in {} before, {} now", of(b, self.before.len()), of(a, self.after.len())),
+        }
     }
 
     /// `120 before, 340 now (118 to 125, 330 to 352)`.
     fn numbers(&self) -> String {
         let (b, a) = (range(&self.before), range(&self.after));
         let ranges = if b.0 == b.1 && a.0 == a.1 { String::new() } else { format!(" ({:.0} to {:.0}, {:.0} to {:.0})", b.0, b.1, a.0, a.1) };
-        format!("{:.0} before, {:.0} now{ranges}", middle(&self.before), middle(&self.after))
+        format!("{:.0} before, {:.0} now{ranges}{}", middle(&self.before), middle(&self.after), self.missing())
     }
 }
 
 impl Compared {
+    /// Says for each entry whether the change has an effect on its code. Those it does not come last.
+    pub fn mark(&mut self, has: impl Fn(&Frame) -> Option<bool>) {
+        for v in [&mut self.worse, &mut self.unsure] {
+            v.iter_mut().for_each(|p| p.reached = p.code.as_ref().and_then(&has));
+            v.sort_by_key(|p| p.reached == Some(false));
+        }
+    }
+
+    pub fn got_worse(&self) -> bool {
+        !self.worse.is_empty() || !self.unsure.is_empty()
+    }
+
     pub fn json(&self) -> Value {
         let list = |v: &[Pair]| v.iter().map(Pair::json).collect::<Vec<_>>();
         json!({
             "runs_before": self.runs.0, "runs_after": self.runs.1, "same_command": self.same_command,
-            "totals": list(&self.totals), "worse": list(&self.worse), "better": list(&self.better),
+            "totals": list(&self.totals), "worse": list(&self.worse), "better": list(&self.better), "unsure": list(&self.unsure),
         })
     }
 
@@ -212,7 +295,7 @@ impl Compared {
         if !self.same_command {
             println!("Careful: the runs before were of another command.");
         }
-        for (title, list) in [("Got worse", &self.worse), ("Got better", &self.better)] {
+        for (title, list) in [("Got worse", &self.worse), ("Higher now, but that can be chance", &self.unsure), ("Got better", &self.better)] {
             // What got better is told in full on request.
             if list.is_empty() || (title == "Got better" && !all) {
                 continue;
@@ -221,12 +304,15 @@ impl Compared {
             for p in list.iter().take(shown) {
                 let place = p.code.as_ref().map(|f| format!("  {}:{}", f.file, f.line)).unwrap_or_default();
                 println!("  {}{place}\n    {}: {}", if p.name.is_empty() { "(unnamed)" } else { &p.name }, p.what.text(), p.numbers());
+                if p.reached == Some(false) {
+                    println!("    neither its code nor what it uses changed: chance, or other data");
+                }
             }
             if list.len() > shown {
                 println!("  {} more: --all", list.len() - shown);
             }
         }
-        if self.worse.is_empty() {
+        if !self.got_worse() {
             println!("\nNothing got worse by more than runs differ by themselves.");
         }
         if !self.better.is_empty() && !all {
@@ -237,7 +323,7 @@ impl Compared {
             println!("  {}: {}", p.what.text(), p.numbers());
         }
         if self.runs.0.min(self.runs.1) < ENOUGH {
-            println!("\nWith fewer than {ENOUGH} runs on each side a difference can be chance: --times {ENOUGH}");
+            println!("\nWith fewer than {ENOUGH} runs on each side, more of what is listed is chance: --times {ENOUGH}");
         }
     }
 }
@@ -247,27 +333,58 @@ mod tests {
     use super::*;
 
     fn saved(runs: &[&[(&str, f64)]]) -> Saved {
-        let count = |&(name, n): &(&str, f64)| Count { what: What::Idle, name: name.into(), code: None, n };
-        Saved::new(&[], runs.iter().map(|r| r.iter().map(count).collect()).collect())
+        let count = |&(name, n): &(&str, f64)| Count { what: What::Idle, name: name.into(), code: None, used_at: false, n };
+        Saved::new(&[], None, runs.iter().map(|r| r.iter().map(count).collect()).collect())
     }
 
-    fn worse(before: &[&[(&str, f64)]], after: &[&[(&str, f64)]]) -> Vec<String> {
-        compare(&saved(before), &saved(after)).worse.into_iter().map(|p| p.name).collect()
+    /// The names in the lists `worse` and `unsure`.
+    fn listed(before: &[&[(&str, f64)]], after: &[&[(&str, f64)]]) -> [Vec<String>; 2] {
+        let c = compare(&saved(before), &saved(after));
+        [c.worse, c.unsure].map(|v| v.into_iter().map(|p| p.name).collect())
     }
 
     #[test]
     fn only_what_is_beyond_chance_got_worse() {
-        // `A` differs by chance, `B` rose, `C` is new, `D` rose by too little.
-        let before: &[&[_]] = &[&[("A", 100.0), ("B", 100.0), ("D", 1000.0)], &[("A", 125.0), ("B", 105.0), ("D", 1001.0)], &[("A", 110.0), ("B", 95.0), ("D", 1002.0)]];
-        let after: &[&[_]] = &[&[("A", 124.0), ("B", 140.0), ("C", 30.0), ("D", 1040.0)], &[("A", 130.0), ("B", 150.0), ("C", 31.0), ("D", 1041.0)], &[("A", 126.0), ("B", 145.0), ("C", 29.0), ("D", 1042.0)]];
-        assert_eq!(worse(before, after), ["B", "C"]);
-        assert_eq!(worse(after, before), Vec::<String>::new());
+        // `A` differs by chance, `B` rose far, `C` is new, `D` rose by too little, `E` rose by less than it differs.
+        let before: &[&[_]] = &[&[("A", 100.0), ("B", 100.0), ("D", 1000.0), ("E", 100.0)], &[("A", 125.0), ("B", 105.0), ("D", 1001.0), ("E", 140.0)], &[("A", 110.0), ("B", 95.0), ("D", 1002.0), ("E", 120.0)]];
+        let after: &[&[_]] = &[&[("A", 124.0), ("B", 140.0), ("C", 30.0), ("D", 1040.0), ("E", 150.0)], &[("A", 130.0), ("B", 150.0), ("C", 31.0), ("D", 1041.0), ("E", 190.0)], &[("A", 126.0), ("B", 145.0), ("C", 29.0), ("D", 1042.0), ("E", 170.0)]];
+        assert_eq!(listed(before, after), [vec!["B"], vec!["E", "C"]]);
+        assert_eq!(listed(after, before), [vec![""; 0], vec![]]);
+        // Five runs on each side are enough.
+        let five = |v: &[&'static [(&'static str, f64)]]| [v[0], v[1], v[2], v[0], v[1]];
+        let before: &[&[_]] = &[&[("E", 100.0)], &[("E", 140.0)], &[("E", 120.0)]];
+        let after: &[&[_]] = &[&[("C", 30.0), ("E", 150.0)], &[("C", 31.0), ("E", 190.0)], &[("C", 29.0), ("E", 170.0)]];
+        assert_eq!(listed(&five(before), &five(after)), [vec!["E", "C"], vec![]]);
+        // One run says little.
+        assert_eq!(listed(&[&[("A", 100.0)]], &[&[("A", 240.0)]]), [vec![], vec!["A"]]);
     }
 
     #[test]
-    fn one_run_needs_more() {
-        assert_eq!(worse(&[&[("A", 100.0)]], &[&[("A", 125.0)]]), Vec::<String>::new());
-        assert_eq!(worse(&[&[("A", 100.0)]], &[&[("A", 140.0)]]), ["A"]);
+    fn a_component_seen_at_its_user_is_the_same() {
+        let at = |file: &str, used_at, n| Count { what: What::Idle, name: "Card".into(), code: Some(Frame { name: String::new(), file: file.into(), line: 1 }), used_at, n };
+        let side = |v: Vec<Count>| Saved::new(&[], None, v.into_iter().map(|c| vec![c]).collect());
+        let own = |n| at("card.tsx", false, n);
+        let c = compare(&side(vec![own(100.0), own(100.0), own(100.0)]), &side(vec![at("home.tsx", true, 100.0), own(100.0), at("list.tsx", true, 100.0)]));
+        assert!(!c.got_worse() && c.better.is_empty());
+        // Its own file is never seen.
+        let used = |f| at(f, true, 100.0);
+        let c = compare(&side(vec![used("a.tsx"); 3]), &side(vec![used("b.tsx"); 3]));
+        assert!(!c.got_worse() && c.better.is_empty());
+    }
+
+    #[test]
+    fn an_entry_says_when_it_is_not_in_every_run() {
+        let pair = |before: &[f64], after: &[f64]| Pair { what: What::Idle, name: String::new(), code: None, before: before.to_vec(), after: after.to_vec(), reached: None }.numbers();
+        assert_eq!(pair(&[0.0, 0.0], &[40.0, 40.0]), "0 before, 40 now, in no run before");
+        assert_eq!(pair(&[0.0, 40.0, 0.0], &[60.0, 60.0, 60.0]), "0 before, 60 now (0 to 40, 60 to 60), not in every run: in 1 of 3 before, 3 of 3 now");
+    }
+
+    #[test]
+    fn another_build_folder_is_the_same_command() {
+        let c = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert!(same_command(&c("node serve.js src"), &c("node serve.js tests")));
+        assert!(same_command(&["DIR=src npm test".into()], &["DIR=gone npm test".into()]));
+        assert!(!same_command(&c("npm test"), &c("npm start")));
     }
 
     #[test]
@@ -285,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_component_that_moved_is_the_same() {
-        let at = |line, n| Saved::new(&[], vec![vec![Count { what: What::Idle, name: "A".into(), code: Some(Frame { name: "A".into(), file: "a.tsx".into(), line }), n }]]);
+        let at = |line, n| Saved::new(&[], None, vec![vec![Count { what: What::Idle, name: "A".into(), used_at: false, code: Some(Frame { name: "A".into(), file: "a.tsx".into(), line }), n }]; 3]);
         let c = compare(&at(3, 100.0), &at(40, 200.0));
         assert_eq!((c.worse.len(), c.worse[0].code.as_ref().unwrap().line), (1, 40));
     }

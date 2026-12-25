@@ -818,10 +818,10 @@ With sets picked:
   not those of the shipped app) and `no_code` (no file of the repository was in what ran: give `--repo`)
 
 With `--times` the lists are those of the last run, and `exit` is the first code that was not 0. With `--against` there is also
-`compared`: `runs_before`, `runs_after`, `same_command` (false: the runs before were of another command), and three lists, `totals[]`,
-`worse[]` and `better[]`. Each entry has `what` (`idle`: components drawn for nothing, `again`: reads that were not needed,
+`compared`: `runs_before`, `runs_after`, `same_command` (false: the runs before were of another command, not only on another directory), and four lists, `totals[]`,
+`worse[]`, `unsure[]` (higher now, by too few runs or too small a gap to be sure) and `better[]`. Each entry has `what` (`idle`: components drawn for nothing, `again`: reads that were not needed,
 `loop`: requests sent one for each item, `tap`: ms from a tap to its result, in the runs that have it, and in the totals `total_idle` and `total_requests`), `name`, `code`, and one number for
-each run in `before[]` and `after[]`.
+each run in `before[]` and `after[]`. `reached` is false when neither its code nor what it uses changed, and null when that is not known.
 
 ## Skipped: `waterline compiler`
 

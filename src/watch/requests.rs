@@ -300,8 +300,8 @@ impl Found {
     }
 
     pub fn counts(&self) -> Vec<Count> {
-        let one = |what, k: &Kind, n: usize| Count { what, name: k.text(), code: k.code.first().cloned(), n: n as f64 };
-        let total = Count { what: What::TotalRequests, name: String::new(), code: None, n: (self.total - self.by_tests) as f64 };
+        let one = |what, k: &Kind, n: usize| Count { what, name: k.text(), code: k.code.first().cloned(), used_at: false, n: n as f64 };
+        let total = Count { what: What::TotalRequests, name: String::new(), code: None, used_at: false, n: (self.total - self.by_tests) as f64 };
         let again = self.again.iter().map(|(k, a)| one(What::Again, k, a.times));
         again.chain(self.loops.iter().map(|(k, l)| one(What::Loop, k, l.sent))).chain([total]).collect()
     }
