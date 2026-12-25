@@ -27,6 +27,12 @@ pub use record::{Asked as Recording, guard as record_guard, one_binary as record
 pub use work::{CHOICE, INFERRED, Reader, STORED, Work};
 pub use review::{Review, find as review};
 
+/// What to ask instead, when a report about an app is asked of Rust code.
+pub fn hint(target: Option<&str>) -> String {
+    let (what, target) = target.map_or(("this repository is Rust alone".to_string(), String::new()), |t| (format!("{t} is Rust code"), format!(" {t}")));
+    format!("{what}, and this report is about the screens of an app. `waterline --review{target}` says what a change to Rust code reaches and which tests run it.")
+}
+
 /// Whether every target is Rust code: a `.rs` file, `file.rs:name`, or a path as code writes it (`shop::cart::total`).
 pub fn is_target(t: &str) -> bool {
     t.ends_with(".rs") || t.contains(".rs:") || (t.contains("::") && !t.contains(['/', '.']))

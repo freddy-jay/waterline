@@ -68,6 +68,21 @@ fn a_whole_file_and_an_unknown_name() {
     assert!(v["error"].as_str().unwrap().contains("no such Rust declaration"), "{v}");
 }
 
+#[test]
+fn a_report_about_screens_points_to_the_review() {
+    for args in [&["--impact", "pricing/src/lib.rs:total"][..], &["--test-plan"], &["--diff", "HEAD"]] {
+        let (v, code) = run_in(&fixture("rust"), args);
+        assert_eq!(code, 1);
+        assert!(v["error"].as_str().unwrap().starts_with("this repository is Rust alone, and this report is about the screens of an app. `waterline --review`"), "{v}");
+    }
+    assert!(run("rust", &["--doctor"])["warnings"][0].as_str().unwrap().contains("`waterline --review`"));
+    // Beside an app, for a target that is Rust code.
+    let (v, code) = run_in(&fixture("expo"), &["--impact", "server/src/lib.rs:total"]);
+    assert_eq!(code, 1);
+    assert!(v["error"].as_str().unwrap().starts_with("server/src/lib.rs:total is Rust code"), "{v}");
+    assert!(v["error"].as_str().unwrap().contains("`waterline --review server/src/lib.rs:total`"), "{v}");
+}
+
 fn builds(v: &Value) -> Vec<String> {
     v["rust"]["builds_skipped"].as_array().unwrap().iter().map(|b| b["command"].as_str().unwrap().to_string()).collect()
 }
