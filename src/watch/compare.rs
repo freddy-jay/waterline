@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::stack::Frame;
 use crate::report::{SCHEMA, VERSION};
 
-/// With this many runs on both sides it is enough that their ranges do not overlap. With `SOME` the gap between them must be
-/// wider than the ranges are, and with fewer nothing is sure.
+/// The gap between the ranges of two sides must be wider than the ranges are, and with fewer runs than `SOME` nothing is sure.
+/// With `ENOUGH`, what was in no run before is taken for new, not for something that comes and goes.
 pub const ENOUGH: usize = 5;
 const SOME: usize = 3;
 const MARGIN: f64 = 0.1;
@@ -220,7 +220,7 @@ fn rose(a: &[f64], b: &[f64], what: What) -> Rose {
     }
     let wide = from - high > (high - low).max(to - from);
     match a.len().min(b.len()) {
-        ENOUGH.. => Rose::Sure,
+        ENOUGH.. if wide => Rose::Sure,
         // What was never there can be there in some runs only.
         SOME.. if wide && high > 0.0 => Rose::Sure,
         _ => Rose::Unsure,
@@ -350,11 +350,11 @@ mod tests {
         let after: &[&[_]] = &[&[("A", 124.0), ("B", 140.0), ("C", 30.0), ("D", 1040.0), ("E", 150.0)], &[("A", 130.0), ("B", 150.0), ("C", 31.0), ("D", 1041.0), ("E", 190.0)], &[("A", 126.0), ("B", 145.0), ("C", 29.0), ("D", 1042.0), ("E", 170.0)]];
         assert_eq!(listed(before, after), [vec!["B"], vec!["E", "C"]]);
         assert_eq!(listed(after, before), [vec![""; 0], vec![]]);
-        // Five runs on each side are enough.
+        // With five runs on each side something new is sure, and a small gap still is not.
         let five = |v: &[&'static [(&'static str, f64)]]| [v[0], v[1], v[2], v[0], v[1]];
         let before: &[&[_]] = &[&[("E", 100.0)], &[("E", 140.0)], &[("E", 120.0)]];
         let after: &[&[_]] = &[&[("C", 30.0), ("E", 150.0)], &[("C", 31.0), ("E", 190.0)], &[("C", 29.0), ("E", 170.0)]];
-        assert_eq!(listed(&five(before), &five(after)), [vec!["E", "C"], vec![]]);
+        assert_eq!(listed(&five(before), &five(after)), [vec!["C"], vec!["E"]]);
         // One run says little.
         assert_eq!(listed(&[&[("A", 100.0)]], &[&[("A", 240.0)]]), [vec![], vec!["A"]]);
     }

@@ -1938,8 +1938,9 @@ In total
 
 The same app watched twice does not give the same counts, above all in a browser. So something got worse only when each run
 now is above every run before, and by more than 10%. With three runs on each side that still happens by chance for one of twenty
-entries that vary, with five for one of 250: use `--times 5`. With three or four runs, those where the gap is smaller than what
-the runs of one side differ, and those that were in no run before, are listed apart as `can be chance`. With one or two runs all are.
+entries that vary, with five for one of 250: use `--times 5`. Those where the gap is smaller than what the runs of one side
+differ are listed apart as `can be chance`. With fewer than five runs so are those that were in no run before, and with one or two
+runs all are.
 
 For components a difference below 20 is left out. For [taps](#from-a-tap-to-its-result) it takes 20% and 50 ms, and only those that both sides have are compared.
 
