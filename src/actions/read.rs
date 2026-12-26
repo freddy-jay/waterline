@@ -12,6 +12,7 @@ use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 
+use super::excerpt::excerpt;
 use crate::parse::{INIT, LATER_CALLS, is_handler_name, js_text, static_string};
 
 /// Why a place that holds the action itself is lost.
@@ -123,10 +124,20 @@ pub(super) struct File<'a, 'b> {
 }
 
 pub(super) fn with_file<R>(path: &str, text: &str, f: impl FnOnce(&File) -> R) -> Option<R> {
+    parsed(path, text, false, f)
+}
+
+/// The same with only the declarations `keep` of it (`excerpt`), or all of it when that is no code that can be read.
+pub(super) fn with_part<R>(path: &str, text: &str, ranges: &[(String, u32, u32)], keep: &[&str], f: impl Fn(&File) -> R) -> Option<R> {
+    let part = excerpt(text, ranges, keep).and_then(|t| parsed(path, &t, true, &f));
+    part.or_else(|| with_file(path, text, f))
+}
+
+fn parsed<R>(path: &str, text: &str, clean: bool, f: impl FnOnce(&File) -> R) -> Option<R> {
     let alloc = Allocator::default();
     let st = SourceType::from_path(Path::new(path)).unwrap_or_default();
     let ret = Parser::new(&alloc, text, st).parse();
-    if ret.fatal_error {
+    if ret.fatal_error || clean && !ret.diagnostics.is_empty() {
         return None;
     }
     let line_starts: Vec<u32> =

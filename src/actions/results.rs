@@ -232,6 +232,9 @@ pub struct Results<'r> {
     actions: &'r Actions,
     fd: Finder<'r>,
     uses: HashMap<u32, Rc<Uses>>,
+    /// The answers of `runs_by`, by store and declaration, and the files that were read for a store.
+    runs: HashMap<(u32, u32), BTreeSet<String>>,
+    runs_read: HashSet<(u32, &'r str)>,
     /// The query cache, when the app has one, and the keys its writes were given.
     cache: Option<QueryCache<'r>>,
     refreshed: HashMap<(Lib, String), Vec<Write>>,
@@ -342,8 +345,30 @@ impl Finder<'_> {
 
     /// Who writes and who reads the state of each store. A file that uses several of them is read once.
     fn uses_of(&self, stores: &[u32]) -> Vec<Uses> {
-        let rep = self.rep;
         let asked: Vec<Asked> = stores.par_iter().map(|&s| self.asked(s)).collect();
+        asked.par_iter().zip(self.read_asked(&asked, true)).map(|(a, read)| self.uses_in(a, read)).collect()
+    }
+
+    /// Only the actions of each store that these files run, by declaration.
+    fn runs_of(&self, stores: &BTreeMap<u32, BTreeSet<&str>>) -> Vec<((u32, u32), String)> {
+        let mut asked: Vec<Asked> = stores.keys().map(|&s| self.asked(s)).collect();
+        asked.iter_mut().zip(stores.values()).for_each(|(a, files)| a.files.retain(|f| files.contains(f)));
+        let runs = |(a, read): (&Asked, Vec<InFile>)| {
+            let of = |f: InFile| f.runs.into_iter().filter_map(|(decl, i)| Some(((a.store, self.named(&f.file, &decl)?), a.paths[i].join(".")))).collect::<Vec<_>>();
+            read.into_iter().flat_map(of).collect::<Vec<_>>()
+        };
+        asked.iter().zip(self.read_asked(&asked, false)).flat_map(runs).collect()
+    }
+
+    /// The declaration of a file with this name.
+    fn named(&self, file: &str, name: &str) -> Option<u32> {
+        let nodes = &self.rep.engine.file_nodes[self.rep.built.file_index[file] as usize];
+        nodes.iter().copied().find(|&n| self.name(n) == name)
+    }
+
+    /// The uses of each store in its files. `state`: also of its state, not only of its actions.
+    fn read_asked(&self, asked: &[Asked], state: bool) -> Vec<Vec<InFile>> {
+        let rep = self.rep;
         let mut files: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, a) in asked.iter().enumerate() {
             for f in &a.files {
@@ -358,7 +383,8 @@ impl Finder<'_> {
                 };
                 let own = (file == self.file(a.store)).then_some(self.name(a.store));
                 let ask = Ask { source: Source::Store, paths: &a.paths, own, import: &import, parts: &[] };
-                let (touches, found) = (state::touches(f, own, &|s, i| !import(s, i).is_empty()), read::uses_in(f, &ask));
+                let touches = if state { state::touches(f, own, &|s, i| !import(s, i).is_empty()) } else { Default::default() };
+                let found = read::uses_in(f, &ask);
                 InFile { file: file.to_string(), touches, runs: found.uses.into_iter().map(|(i, p)| (p.decl, i)).collect() }
             };
             read::with_file(file, &text, |f| of.iter().map(|&i| (i, one(f, &asked[i]))).collect::<Vec<_>>())
@@ -368,7 +394,7 @@ impl Finder<'_> {
         for (i, f) in read.into_iter().flatten() {
             by_store[i].push(f);
         }
-        asked.par_iter().zip(by_store).map(|(a, read)| self.uses_in(a, read)).collect()
+        by_store
     }
 
     /// What to look for to find the uses of a store, and where.
@@ -389,12 +415,10 @@ impl Finder<'_> {
     }
 
     fn uses_in(&self, &Asked { store, ref paths, .. }: &Asked, read: Vec<InFile>) -> Uses {
-        let rep = self.rep;
         let mut out = Uses { actions: paths.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()).collect(), ..Default::default() };
         let mut of_action: HashMap<usize, StateKeys> = HashMap::default();
         for InFile { file, touches, runs } in read {
-            let nodes = &rep.engine.file_nodes[rep.built.file_index[&file] as usize];
-            let named = |name: &str| nodes.iter().copied().find(|&n| rep.built.graph.node_name[n as usize] == name);
+            let named = |name: &str| self.named(&file, name);
             for (decl, keys) in touches.writes {
                 if let Some(n) = named(&decl) {
                     out.writes.entry(n).or_default().add(&keys);
@@ -428,6 +452,8 @@ impl<'r> Results<'r> {
             actions,
             fd: Finder::new(rep, stores),
             uses: HashMap::default(),
+            runs: HashMap::default(),
+            runs_read: HashSet::default(),
             cache: crate::query_cache::used(rep).then(|| QueryCache::new(rep, files)),
             refreshed: HashMap::default(),
             tables: HashMap::default(),
@@ -453,6 +479,30 @@ impl<'r> Results<'r> {
         let new: Vec<u32> = stores.iter().copied().filter(|s| !self.uses.contains_key(s)).collect();
         let read = self.fd.uses_of(&new);
         self.uses.extend(new.into_iter().zip(read.into_iter().map(Rc::new)));
+    }
+
+    /// The actions of a store that a declaration runs. Only its file is read, unless the whole store was.
+    fn runs_by(&mut self, store: u32, n: u32) -> BTreeSet<String> {
+        self.read_runs(&[(store, n)].into());
+        match self.uses.get(&store) {
+            Some(u) => u.runs.get(&n).cloned(),
+            None => self.runs.get(&(store, n)).cloned(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Reads several at the same time, for `runs_by` to answer from.
+    fn read_runs(&mut self, list: &BTreeSet<(u32, u32)>) {
+        let mut new: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+        for &(store, n) in list.iter().filter(|a| !self.uses.contains_key(&a.0)) {
+            let file = self.fd.file(n);
+            if self.runs_read.insert((store, file)) {
+                new.entry(store).or_default().insert(file);
+            }
+        }
+        for (at, action) in self.fd.runs_of(&new) {
+            self.runs.entry(at).or_default().insert(action);
+        }
     }
 
     /// Reads the stores that these declarations use, for `stores_written` to answer from, and `more` of them. All at

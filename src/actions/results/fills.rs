@@ -40,6 +40,13 @@ pub struct Filled {
     pub saved: Vec<(How, u32, Option<String>, bool)>,
 }
 
+impl Filled {
+    /// Whether it saves the data itself.
+    pub fn saves(&self) -> bool {
+        !self.saved.is_empty() || !self.sets.is_empty() || !self.runs.is_empty()
+    }
+}
+
 /// A store that a caller fills with what a function gives it, and how many calls away the caller is. A function that a
 /// caller hands it to is one more call away.
 pub(super) struct Fill {
@@ -136,13 +143,16 @@ impl Results<'_> {
             let read = || {
                 let file = rep.file(file);
                 let text = std::fs::read_to_string(rep.cfg.root.join(file)).ok()?;
-                carry::read(file, &text, &asks)
+                carry::read_part(file, &text, rep.built.ranges.get(file).map_or(&[], Vec::as_slice), &asks)
             };
             let mut read = if asks.is_empty() { None } else { read() }.map(Vec::into_iter);
             asked.into_iter().map(|a| (a, if stores.contains(&a.0) { None } else { read.as_mut().and_then(Iterator::next) })).collect::<Vec<_>>()
         });
-        let read: Vec<Vec<(&(u32, Word), Option<Carried>)>> = read.collect();
-        for (ask, c) in read.into_iter().flatten() {
+        let read: Vec<(&(u32, Word), Option<Carried>)> = read.collect::<Vec<Vec<_>>>().into_iter().flatten().collect();
+        // All at once, so that a file is read once for all of them.
+        let run = read.iter().filter_map(|(ask, c)| Some(self.stores_run(ask.0, c.as_ref()?).into_iter().map(|s| (s, ask.0)))).flatten().collect();
+        self.read_runs(&run);
+        for (ask, c) in read {
             let found = self.filled(ask.0, &ask.1, c);
             self.filled.insert(ask.clone(), Rc::new(found));
         }
@@ -201,9 +211,7 @@ impl Results<'_> {
             if let Some(&more) = c.itself.get(self.fd.name(s)).filter(|_| !keys.is_empty()) {
                 out.sets.push((s, None, more));
             }
-            // Reading every use of a store is slow, so only when one of its actions has such a name.
-            let named = std::iter::once(s).chain(self.fd.parts(s)).collect::<Vec<_>>().into_iter().any(|p| self.fd.def(p).is_some_and(|d| d.actions().any(|m| m.path.last().is_some_and(|l| c.given.contains(l)))));
-            let runs: Vec<String> = if !named { Vec::new() } else { self.uses(s).runs.get(&n).into_iter().flatten().filter(|a| c.given.contains(a.rsplit('.').next().unwrap_or(a))).cloned().collect() };
+            let runs: Vec<String> = if !self.has_action(s, &c.given) { Vec::new() } else { self.runs_by(s, n).into_iter().filter(|a| c.given.contains(a.rsplit('.').next().unwrap_or(a))).collect() };
             for a in runs {
                 let path: Keys = a.split('.').map(String::from).collect();
                 keys.add(&self.fd.action_keys(s, &path));
@@ -216,6 +224,20 @@ impl Results<'_> {
             }
         }
         out
+    }
+
+    /// The stores that `n` uses and may run an action of with the data.
+    fn stores_run(&self, n: u32, c: &Carried) -> Vec<u32> {
+        if c.given.is_empty() {
+            return Vec::new();
+        }
+        self.fd.uses(n).into_iter().filter(|&s| self.fd.stores.contains(&s) && self.has_action(s, &c.given)).collect()
+    }
+
+    /// Whether an action of a store has one of these names. Reading what runs them is slow, so this is asked first.
+    fn has_action(&self, store: u32, names: &BTreeSet<String>) -> bool {
+        let named = |p: u32| self.fd.def(p).is_some_and(|d| d.actions().any(|m| m.path.last().is_some_and(|l| names.contains(l))));
+        !names.is_empty() && std::iter::once(store).chain(self.fd.parts(store)).any(named)
     }
 
     /// Those that may write a store.
@@ -244,19 +266,21 @@ impl Results<'_> {
     }
 
     /// `all_filled`, but the data is not followed through a call that gives nothing of it back: with
-    /// `const same = (order) => all.find((o) => o.id === order.id)`, `keep(same(order))` does not keep `order`.
-    pub fn all_kept(&mut self, list: &[(u32, Word)]) -> Vec<Rc<Filled>> {
+    /// `const same = (order) => all.find((o) => o.id === order.id)`, `keep(same(order))` does not keep `order`. That takes
+    /// two more reads, so only where `counts` says that what was found is used.
+    pub fn all_kept(&mut self, list: &[(u32, Word)], mut counts: impl FnMut(&Self, &(u32, Word), &Filled) -> bool) -> Vec<Rc<Filled>> {
         let mut filled = self.all_filled(list);
         let names = &self.rep.built.graph.node_name;
         let given = |t: u32, arg: &Arg| (t, Word::Given(names[t as usize].clone(), arg.clone()));
-        let asks: BTreeSet<(u32, Word)> = filled.iter().flat_map(|f| &f.through).flat_map(|((_, arg), to)| to.iter().map(|&t| given(t, arg))).collect();
+        let used: Vec<bool> = list.iter().zip(&filled).map(|(a, f)| !f.through.is_empty() && counts(self, a, f)).collect();
+        let asks: BTreeSet<(u32, Word)> = filled.iter().zip(&used).filter(|(_, used)| **used).flat_map(|(f, _)| &f.through).flat_map(|((_, arg), to)| to.iter().map(|&t| given(t, arg))).collect();
         let asks: Vec<(u32, Word)> = asks.into_iter().collect();
         if asks.is_empty() {
             return filled;
         }
         let decides: HashSet<&(u32, Word)> = asks.iter().zip(self.all_filled(&asks)).filter(|(_, f)| f.decides).map(|(a, _)| a).collect();
         let mut again: Vec<(usize, (u32, Word))> = Vec::new();
-        for (i, ((n, word), f)) in list.iter().zip(&filled).enumerate() {
+        for (i, ((n, word), f)) in list.iter().zip(&filled).enumerate().filter(|(i, _)| used[*i]) {
             let past: Vec<_> = f.through.iter().filter(|((_, arg), to)| to.iter().all(|&t| decides.contains(&given(t, arg)))).map(|(c, _)| c.clone()).collect();
             if !past.is_empty() {
                 again.push((i, (*n, Word::Past(Box::new(word.clone()), past))));
