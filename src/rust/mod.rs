@@ -17,6 +17,7 @@ mod proof;
 mod read;
 mod record;
 mod review;
+mod spread;
 mod types;
 mod work;
 mod workspace;

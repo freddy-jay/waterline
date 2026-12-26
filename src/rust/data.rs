@@ -78,7 +78,7 @@ pub fn only_tests(g: &Graph, nd: u32) -> bool {
 }
 
 /// Every save and read outside the tests, with what its callers give.
-fn every(g: &Graph) -> Vec<Full> {
+pub fn every(g: &Graph) -> Vec<Full> {
     let mut calls: BTreeMap<u32, Vec<&Given>> = BTreeMap::new();
     let mut tests: HashMap<u32, bool> = HashMap::default();
     let mut runs = |nd: u32| !*tests.entry(nd).or_insert_with(|| only_tests(g, nd));
@@ -105,8 +105,8 @@ pub fn met(g: &Graph) -> BTreeSet<(u32, u32)> {
     out
 }
 
-pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
-    let all = every(g);
+/// What is saved with data that comes from `changed`, without who reads it. `all`: from `every`.
+pub fn written(g: &Graph, all: &[Full], changed: &[u32], r: &Reach) -> Vec<Saved> {
     let mut out: BTreeMap<(&'static str, String), Saved> = BTreeMap::new();
     for f in all.iter().filter(|f| f.io.save) {
         // A changed function also counts when it saves the file itself or calls what does.
@@ -127,7 +127,11 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
         s.by.push((f.io.from, f.io.line));
         s.ways.push(way(f, path));
     }
-    let mut out: Vec<Saved> = out.into_values().collect();
+    out.into_values().collect()
+}
+
+pub fn saved(g: &Graph, all: &[Full], changed: &[u32], r: &Reach) -> Vec<Saved> {
+    let mut out = written(g, all, changed, r);
     for s in &mut out {
         let reads: Vec<&Full> = all.iter().filter(|f| !f.io.save && is_of(g, f, s)).collect();
         s.read = reads.iter().map(|f| (f.io.from, f.io.line)).collect();
