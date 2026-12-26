@@ -116,7 +116,8 @@ module.exports = ({ say, now, test, who }) => {
     const element = event.composedPath()[0];
     // Never its text: that can be private.
     const marked = element.closest?.('[data-testid]');
-    const name = { tag: element.closest?.('a,button,input,[role]')?.localName ?? element.localName, mark: marked?.getAttribute('data-testid') ?? undefined, owners: who?.(element) ?? [] };
+    const control = element.closest?.('a,button,input,[role]') ?? element;
+    const name = { tag: control.localName, mark: marked?.getAttribute('data-testid') ?? undefined, at: [], owners: [], ...who?.(control) };
     const t = { id: `${test()} ${++count}`, at: zero + event.timeStamp, name, sent: 0, open: 0, waiting: 0, waited: 0, since: 0, beats: new Map() };
     wait(t);
     tap = t;

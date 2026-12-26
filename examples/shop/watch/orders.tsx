@@ -44,6 +44,20 @@ function Save() {
   return <button data-testid="save" onClick={() => void save()}>{text}</button>;
 }
 
+/** The app's own button, which several places use. */
+const Button = ({ label, onPress }: { label: string; onPress: () => void }) => <button onClick={onPress}>{label}</button>;
+
+function Filters() {
+  const [shown, setShown] = useState('all');
+  return (
+    <p>
+      {shown}
+      <Button label="Open" onPress={() => setShown('open')} />
+      <Button label="Paid" onPress={() => setShown('paid')} />
+    </p>
+  );
+}
+
 const Actions = () => <p><Save /></p>;
 
 function Orders() {
@@ -67,4 +81,4 @@ function Orders() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<><Heading title="Orders" /><Orders /><Actions /></>);
+createRoot(document.getElementById('root')!).render(<><Heading title="Orders" /><Orders /><Actions /><Filters /></>);
