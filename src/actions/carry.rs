@@ -44,6 +44,10 @@ impl Word {
     pub fn is_given(&self) -> bool {
         matches!(self, Word::Given(..)) || matches!(self, Word::Past(w, _) if w.is_given())
     }
+
+    fn is_text(&self) -> bool {
+        matches!(self, Word::Text(_)) || matches!(self, Word::Past(w, _) if w.is_text())
+    }
 }
 
 /// One argument of a call.
@@ -153,10 +157,16 @@ pub fn read(path: &str, text: &str, asks: &[Ask]) -> Option<Vec<Carried>> {
 }
 
 /// The same, where only the declarations that are asked for are parsed. `ranges`: the lines of each in the file. Not for the
-/// actions of a store, which may use the whole file.
+/// actions of a store, which may use the whole file. All of it is read for a text of the database too: code without the text
+/// counts only when nothing in the file has it.
 pub fn read_part(path: &str, text: &str, ranges: &[(String, u32, u32)], asks: &[Ask]) -> Option<Vec<Carried>> {
+    if asks.iter().any(|a| a.word.is_text()) {
+        return read(path, text, asks);
+    }
     let keep: Vec<&str> = asks.iter().map(|a| a.decl).collect();
-    with_part(path, text, ranges, &keep, |f| answers(f, asks))
+    let part = with_part(path, text, ranges, &keep, |f| answers(f, asks));
+    debug_assert_eq!(format!("{part:?}"), format!("{:?}", read(path, text, asks)), "a part of {path} says something else than all of it");
+    part
 }
 
 fn answers(f: &File, asks: &[Ask]) -> Vec<Carried> {
@@ -235,8 +245,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                 Some(a) => a.spans.iter().any(|&(x, y)| at.start >= x && at.start < y),
                 None => f.decl_of(n.id()) == decl,
             };
-            // Cheap for an action, and most of the store is outside it.
-            if action.is_some() && !inside() {
+            // Cheap for an action, and most of the store is outside it. What other code does with the word is not told.
+            if (action.is_some() || matches!(n.kind(), AstKind::CallExpression(_))) && !inside() {
                 continue;
             }
             match n.kind() {
@@ -251,11 +261,11 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         _ => None,
                     };
                     // `eachWaiting(send)`.
-                    if c.calls && inside() && matches!(call.callee.get_inner_expression(), Expression::Identifier(_)) && c.carries(call.callee.span()) {
+                    if c.calls && matches!(call.callee.get_inner_expression(), Expression::Identifier(_)) && c.carries(call.callee.span()) {
                         out.given.extend(call.arguments.iter().filter_map(|a| if let Argument::Identifier(i) = a { Some(i.name.to_string()) } else { None }));
                     }
                     let then = c.then(call);
-                    if (then.is_none() && args().next().is_none()) || !inside() {
+                    if then.is_none() && args().next().is_none() {
                         continue;
                     }
                     if let Some(name) = then.and_then(|e| c.function(e, own)) {
@@ -317,7 +327,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
         out.handed_ids = out.handed.difference(&whole).cloned().collect();
         out.through = c.through.take();
-        out.decides = c.from.iter().all(|n| c.decides(n.1));
+        out.decides = ask.word.is_given() && c.from.iter().all(|n| c.decides(n.1));
         out
     }
 
@@ -755,6 +765,25 @@ mod tests {
         ] {
             assert_eq!(read_of(body, Word::Name("load".into())), want, "{body}");
         }
+    }
+
+    #[test]
+    fn a_part_of_a_file_says_the_same_as_all_of_it() {
+        let src = "import { db } from './db';\nconst TABLE = 'orders';\nasync function pull(run) {\n  const rows = await run(db.from('people'));\n  useBag.setState({ people: rows });\n}\nasync function load() {\n  const rows = await db.from('orders').select();\n  return sorted(rows);\n}\nfunction same(all, row) {\n  return all.find((r) => r.id === row.id);\n}\nasync function keep(rows) {\n  const old = same(rows, await load());\n  await db.from('orders').upsert(rows);\n  return old;\n}\n";
+        let ranges = [("TABLE", 2, 2), ("pull", 3, 6), ("load", 7, 10), ("same", 11, 13), ("keep", 14, 18)].map(|(n, a, b)| (n.to_string(), a, b));
+        let given = |f: &str, at| Word::Given(f.into(), Arg { at, key: None });
+        // `pull` names another table, and the file names `orders` elsewhere.
+        let words = [Word::Text("orders".into()), Word::Text("bills".into()), Word::Name("load".into()), Word::Name("same".into()), given("same", 1), given("keep", 0)];
+        for word in &words {
+            // What a function is called with is asked of itself only.
+            for (decl, _, _) in ranges.iter().filter(|r| !matches!(word, Word::Given(f, _) if *f != r.0)) {
+                let ask = [Ask { decl, action: None, word }];
+                assert_eq!(format!("{:?}", read_part("a.ts", src, &ranges, &ask)), format!("{:?}", read("a.ts", src, &ask)), "{decl} {word:?}");
+            }
+        }
+        let sets = |word: Word| !read_part("a.ts", src, &ranges, &[Ask { decl: "pull", action: None, word: &word }]).unwrap()[0].sets.is_empty();
+        assert!(!sets(Word::Text("orders".into())));
+        assert!(sets(Word::Text("bills".into())));
     }
 
     #[test]
