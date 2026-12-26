@@ -16,6 +16,11 @@ npx playwright test
 "$waterline" watch --repo . --json -- npx playwright test watch | node watch/check.mjs
 # The same from another directory: the files a source map names are looked for in the repository.
 (cd / && "$waterline" watch --repo "$OLDPWD" --json -- node "$OLDPWD/node_modules/@playwright/test/cli.js" test --config "$OLDPWD/playwright.config.ts" watch) | node watch/check.mjs
+# From another checkout, with a file of the same name: the named repository comes first.
+other="$(mktemp -d)"
+trap 'rm -rf "$other"' EXIT
+mkdir "$other/watch" && cp watch/orders.tsx "$other/watch/"
+(cd "$other" && "$waterline" watch --repo "$OLDPWD" --json -- node "$OLDPWD/node_modules/@playwright/test/cli.js" test --config "$OLDPWD/playwright.config.ts" watch) | node watch/check.mjs
 
 "$waterline" compiler --repo . --config compiler/waterline.toml --json | node compiler/check.mjs
 "$waterline" compiler --repo . --config compiler/waterline.toml --screen compiler/screens/Orders --json | node compiler/check.mjs one-screen
