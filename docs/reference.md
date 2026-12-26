@@ -1207,10 +1207,13 @@ saves the data itself:
 When a save was found nearer by, or there are more than five of these, only their number is shown. A save further away than
 that is not found, and no line says so.
 
-The data is not followed into a method of an object
-(`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. A value that only decides something (`if (flag) save(1)`,
-`rows.filter(isOpen)`) or says which row to delete does not count, nor does the id that a save gives back
-(`const serverId = await post(order); mark(serverId)`). Hooks and components get no such line. Inferred from the source, not proven.
+The data is not followed into a method of an object (`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. These do not count:
+
+- a value that only decides something: `if (flag) save(1)`, `flag ? 1 : 2`, `rows.filter(isOpen)`
+- what says which row to delete, or which query (`queryKey`)
+- the id that a save gives back: `const serverId = await post(order); mark(serverId)`
+
+Hooks and components get no such line. Inferred from the source, not proven.
 
 ### A save that stops halfway
 
