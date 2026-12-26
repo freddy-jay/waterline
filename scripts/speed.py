@@ -6,6 +6,9 @@ Usage: speed.py OLD NEW [LIMIT]
   OLD, NEW  the binaries to compare
   LIMIT     how much more work is too much, in percent (default 3)
 
+The reports are made for a small change, and two of them for a large one: what is searched only for the functions that
+a change touches hardly shows on a small one.
+
 It counts instructions with valgrind on one thread, not seconds: a busy machine changes the time, not the count. Work
 in a program that waterline starts (git) is not counted, nor is waiting. Exits 1 when a report does more work than the
 limit allows. Needs Linux, git and valgrind.
@@ -19,15 +22,18 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# The arguments, and whether the change is the large one.
 REPORTS = {
-    "--review": ["--review", "--diff", "HEAD^"],
-    "--test-plan": ["--test-plan", "--diff", "HEAD^"],
-    "--impact": ["--impact", "--diff", "HEAD^"],
-    "--data": ["--data"],
-    "--screen": ["--screen", "/page7"],
+    "--review": (["--review", "--diff", "HEAD^"], False),
+    "--test-plan": (["--test-plan", "--diff", "HEAD^"], False),
+    "--impact": (["--impact", "--diff", "HEAD^"], False),
+    "--data": (["--data"], False),
+    "--screen": (["--screen", "/page7"], False),
+    "--review, large change": (["--review", "--diff", "HEAD^"], True),
+    "--test-plan, large change": (["--test-plan", "--diff", "HEAD^"], True),
 }
 
-TABLES, MIGRATIONS, STORES, LIBS, PARTS, PAGES, TESTS = 24, 72, 8, 120, 160, 48, 140
+TABLES, MIGRATIONS, STORES, LIBS, PARTS, PAGES, TESTS, LOADS = 24, 72, 8, 120, 160, 48, 140, 96
 
 
 def app():
@@ -80,6 +86,20 @@ def app():
             f"import {{ db }} from '@/lib/db';\nimport {{ useStore{s} }} from '@/lib/store{s}';\nexport async function flush{s}() {{\n"
             f"  for (const row of useStore{s}.getState().pending) await db.from('t{s * 3 % TABLES}').insert(row);\n  useStore{s}.setState({{ pending: [] }});\n}}\n"
         )
+    # What is loaded goes through helpers, some of which only choose with it, to other files that save it.
+    for i in range(LOADS):
+        j, s = (i * 7 + 1) % LOADS, i % STORES
+        out[f"lib/load{i}.ts"] = (
+            f"import {{ db }} from '@/lib/db';\nimport {{ useStore{s} }} from '@/lib/store{s}';\nimport {{ keep{j}, same{j}, sorted{j} }} from '@/lib/load{j}';\n"
+            f"type Row = {{ id: string; name: string; total: number }};\n"
+            f"export async function load{i}(owner: string): Promise<Row[]> {{\n  const {{ data }} = await db.from('t{i % TABLES}').select('*').eq('owner', owner);\n  return sorted{i}(data ?? []);\n}}\n"
+            f"export function sorted{i}(rows: Row[]) {{\n  return rows.map((r) => ({{ ...r, name: r.name.trim() }})).sort((a, b) => a.total - b.total);\n}}\n"
+            f"export const same{i} = (all: Row[], row: Row) => all.find((r) => r.id === row.id);\n"
+            f"export async function keep{i}(rows: Row[], all: Row[]) {{\n  const known = rows.filter((r) => same{i}(all, r));\n  await db.from('t{(i + 5) % TABLES}').upsert(rows);\n"
+            f"  useStore{s}.setState({{ row{i % 5}: known.length }});\n  return known;\n}}\n"
+            f"export async function pull{i}(owner: string) {{\n  const rows = await load{i}(owner);\n  const first = same{j}(rows, rows[0]);\n  await keep{j}(sorted{j}(rows), first ? [first] : []);\n  return rows;\n}}\n"
+            f"export async function refresh{i}(owner: string) {{\n  const rows = await pull{i}(owner);\n  useStore{s}.getState().save{i % 5}(owner, rows.length);\n  await keep{i}(rows, []);\n}}\n"
+        )
     for c in range(PARTS):
         s, a, f = c % STORES, c % 5, c % (LIBS - 1) + 1
         inner = [k for k in (c * 2 + 1, c * 2 + 2) if k < PARTS]
@@ -115,8 +135,16 @@ EDITS = [
     (f"supabase/migrations/{MIGRATIONS - 1:04}.sql", "'copy'", "'copied'"),
 ]
 
+# A large one: a line in most files of helpers, loads and components.
+LARGE = [
+    *((f"lib/fn{i}.ts", "return n;", "return n + 1;") for i in range(1, LIBS, 2)),
+    *((f"lib/load{i}.ts", "r.name.trim()", "r.name.trim().toLowerCase()") for i in range(LOADS)),
+    *((f"lib/load{i}.ts", ".select('*')", ".select('id, name, total')") for i in range(LOADS)),
+    *((f"components/Part{c}.tsx", f"Save {c}", f"Save now {c}") for c in range(0, PARTS, 2)),
+]
 
-def write(root):
+
+def write(root, edits):
     def git(*args):
         who = ["-c", "user.name=speed", "-c", "user.email=speed@example.com", "-c", "commit.gpgsign=false"]
         subprocess.run(["git", *who, *args], cwd=root, check=True, capture_output=True)
@@ -127,7 +155,7 @@ def write(root):
     git("init", "-q", "-b", "main")
     git("add", "-A")
     git("commit", "-qm", "start")
-    for path, a, b in EDITS:
+    for path, a, b in edits:
         text = (root / path).read_text()
         assert a in text, f"{path} has no {a}"
         (root / path).write_text(text.replace(a, b))
@@ -152,10 +180,11 @@ def main():
     limit = float(sys.argv[3]) if len(sys.argv) == 4 else 3
     slower = []
     with tempfile.TemporaryDirectory(prefix="waterline-speed-") as tmp:
-        root = Path(tmp)
-        write(root)
+        roots = {False: Path(tmp) / "small", True: Path(tmp) / "large"}
+        write(roots[False], EDITS)
+        write(roots[True], LARGE)
         with ThreadPoolExecutor(os.cpu_count()) as pool:
-            runs = {name: [pool.submit(work, b, args, root) for b in binaries] for name, args in REPORTS.items()}
+            runs = {name: [pool.submit(work, b, args, roots[large]) for b in binaries] for name, (args, large) in REPORTS.items()}
             print("| Report | Before | After | Change |\n| --- | ---: | ---: | ---: |")
             for name, pair in runs.items():
                 old, new = (r.result() for r in pair)
