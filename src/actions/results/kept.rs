@@ -53,10 +53,11 @@ pub struct Found {
     pub far: Vec<Kept>,
 }
 
-/// A search for `Kept`s: the declarations and the handed data it saw, the code to read next, and what it found.
+/// A search for `Kept`s: the functions and the handed data it saw, the code to read next, and what it found.
 struct Way {
     start: u32,
-    seen: HashSet<u32>,
+    /// The functions whose callers were read, each with whether it gives back only an id.
+    seen: HashSet<(u32, bool)>,
     given: HashSet<(u32, Word, bool)>,
     code: Vec<At>,
     out: BTreeSet<Kept>,
@@ -65,9 +66,9 @@ struct Way {
 impl<'r> Results<'r> {
     /// What saves the data that each of these functions returns. All are followed at the same time, so that a file on the way of several is read once.
     pub fn kept(&mut self, nodes: &[u32]) -> Vec<Found> {
-        let mut ways: Vec<Way> = nodes.iter().map(|&start| Way { start, seen: HashSet::from_iter([start]), given: HashSet::default(), code: Vec::new(), out: BTreeSet::new() }).collect();
+        let mut ways: Vec<Way> = nodes.iter().map(|&start| Way { start, seen: HashSet::default(), given: HashSet::default(), code: Vec::new(), out: BTreeSet::new() }).collect();
         for w in &mut ways {
-            w.code = self.calling(&mut w.seen, vec![(w.start, false)]);
+            w.code = self.calling(w.start, &mut w.seen, vec![(w.start, false)]);
         }
         let mut files = HashMap::default();
         for calls in 1..=DEPTH {
@@ -109,10 +110,18 @@ impl<'r> Results<'r> {
         self.may_keep(n, files) || self.fd.uses(n).into_iter().any(|u| self.calls(u) && self.may_keep(u, files))
     }
 
-    /// The callers of these functions, each with whether it gives back only an id.
-    fn calling(&self, seen: &mut HashSet<u32>, of: Vec<(u32, bool)>) -> Vec<At> {
-        let one = |(n, only_id)| self.callers(seen, vec![n]).into_iter().map(move |(node, word)| At { node, word, from: None, only_id });
-        of.into_iter().flat_map(one).collect()
+    /// The callers of these functions, each with whether it gives back only an id. One that calls two of them is read for
+    /// both: `list.filter((a) => same(a, row))` keeps nothing of `same`, and may still keep the row.
+    fn calling(&self, start: u32, seen: &mut HashSet<(u32, bool)>, of: Vec<(u32, bool)>) -> Vec<At> {
+        let mut code = Vec::new();
+        for (n, only_id) in of {
+            // With only an id there is nothing to add to the data.
+            if !seen.contains(&(n, false)) && seen.insert((n, only_id)) {
+                let callers = self.callers(&mut HashSet::from_iter([start, n]), vec![n]);
+                code.extend(callers.into_iter().map(|(node, word)| At { node, word, from: None, only_id }));
+            }
+        }
+        code
     }
 
     /// Takes in what its code does with the data, which `filled` says in the same order.
@@ -134,9 +143,9 @@ impl<'r> Results<'r> {
                 back.push((n, only_id || f.returned_id));
             }
         }
-        // The callers that get the data come before those that get an id: one is read once.
+        // Those that give back the data come before those that give an id.
         back.sort_by_key(|b| b.1);
-        next.extend(self.calling(&mut way.seen, back));
+        next.extend(self.calling(way.start, &mut way.seen, back));
         way.code = next;
     }
 

@@ -96,6 +96,7 @@ fn app(tag: &str) -> PathBuf {
         ("lib/people.ts", PEOPLE),
         ("lib/far.ts", FAR),
         ("lib/note.ts", NOTE),
+        ("lib/post.ts", POST),
         ("lib/db.ts", "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('url', 'key');\n"),
         ("supabase/migrations/1.sql", "create table orders (id text);\ncreate function area_total(area text) returns bigint language sql as $$ select count(*) from orders $$;\n"),
         ("app/index.tsx", PAGE),
@@ -133,6 +134,33 @@ export const openTeam = async () => {
 const NOTE: &str = "import { keepTeam } from './far';
 export const note = async (team) => { await keepTeam(team); };
 ";
+
+/// What only comes from the data: the id of a save, and a yes or no.
+const POST: &str = "import { db } from './db';
+export const readForm = (form) => ({ id: form.id, lines: form.lines });
+export const postForm = async (row) => { const { data } = await db.functions.invoke('post', { body: { row } }); return data.id; };
+export const sendForm = async (form) => { const row = readForm(form); const serverId = await postForm(row); await mark(serverId); };
+export const mark = async (serverId) => { await db.from('marks').upsert({ serverId }); };
+export const same = (a, b) => a.size === b.size;
+export const toRow = (raw) => ({ size: raw.size });
+export const drop = async (list, raw) => { const row = toRow(raw); const rest = list.filter((a) => !same(a, row)); await db.from('lists').upsert(rest); };
+export const isNew = (raw) => same(toRow(raw), {});
+export const withTax = (raw) => ({ ...toRow(raw), tax: 1 });
+export const add = async (list, raw) => { const fresh = list.filter((a) => isNew(a)); await db.from('lists').upsert([...fresh, withTax(raw)]); };
+";
+
+#[test]
+fn leaves_out_what_only_comes_from_the_data() {
+    let dir = app("post");
+    let of = |name: &str| {
+        let list = run_in(&dir, &["--test-plan", &format!("lib/post.ts:{name}")]).0["plan"][0]["saved_by"].clone();
+        list.as_array().unwrap().iter().map(|k| k["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(of("readForm"), ["lib/post.ts:postForm"]);
+    assert_eq!(of("same"), [""; 0]);
+    // `add` gets it twice: to choose, through `isNew`, and to save, through `withTax`.
+    assert_eq!(of("toRow"), ["lib/post.ts:add"]);
+}
 
 #[test]
 fn names_what_saves_it_one_call_further() {

@@ -86,6 +86,12 @@ enum Need {
 /// What a load calls the part that says what went wrong.
 const ERROR: &str = "error";
 
+/// Whether what a call is given only says which of a list, or in what order: `rows.filter(isOpen)`.
+fn chooses(c: &CallExpression) -> bool {
+    const BY: [&str; 9] = ["filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "sort", "toSorted"];
+    matches!(c.callee.get_inner_expression(), Expression::StaticMemberExpression(m) if BY.contains(&m.property.name.as_str()))
+}
+
 struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
     /// The word hands on what it holds to the functions that it is called with (`Word::Caller`).
@@ -333,19 +339,23 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
     /// Whether what is written at `span` is made from the word.
     fn made(&self, span: Span, need: Need) -> bool {
         let (all, more) = (need == Need::Any, need == Need::More);
-        let (mut seen, mut todo) = (FxHashSet::default(), vec![span]);
-        while let Some(s) = todo.pop() {
+        let (mut seen, mut todo) = (FxHashSet::default(), vec![(span, false)]);
+        let mut from = Vec::new();
+        // `new_id`: the span gives a name its value that says it is an id.
+        while let Some((s, new_id)) = todo.pop() {
             let first = self.from.partition_point(|p| p.0 < s.start);
-            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !(more && self.takes_id(p.1))) {
+            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !(new_id && self.is_sent(p.1, s)) && !(more && self.takes_id(p.1))) {
                 return true;
             }
             let first = self.names.partition_point(|n| n.0 < s.start);
             for &(_, sym, n) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
-                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
+                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || new_id && self.is_sent(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
                     continue;
                 }
                 if seen.insert(sym) {
-                    self.origins(sym, &mut todo);
+                    self.origins(sym, &mut from);
+                    let id = !from.is_empty() && !all && (is_id(self.f.scoping.symbol_name(sym)) || self.named(sym).is_some_and(|k| is_id(&k)));
+                    todo.extend(from.drain(..).map(|s| (s, id)));
                 }
             }
         }
@@ -354,7 +364,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
 
     /// Whether what is read at `n` may be in the value of the code at `span` around it. Not when it is only used while a
     /// function in there runs: `useSync({ onEnd: () => log(rows) })`, `useCallback(() => { log(rows); return 1; })`. Nor
-    /// when it only chooses: `rows.length ? 1 : 2`.
+    /// when it only chooses: `rows.length ? 1 : 2`, `all.filter((a) => same(a, rows[0]))`.
     fn gives(&self, n: NodeId, span: Span) -> bool {
         let nodes = self.f.nodes;
         let mut returned = false;
@@ -367,6 +377,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             match kind {
                 AstKind::ReturnStatement(_) => returned = true,
                 AstKind::ConditionalExpression(c) if nodes.kind(n).span().start < c.test.span().end => return false,
+                AstKind::CallExpression(c) if chooses(c) && nodes.kind(n).span().start >= c.callee.span().end => return false,
                 AstKind::ArrowFunctionExpression(f) if !std::mem::take(&mut returned) && f.body.as_expression().is_none() => return false,
                 AstKind::Function(_) if !std::mem::take(&mut returned) => return false,
                 AstKind::ObjectProperty(p) if key_of(&p.key).is_some_and(|k| k.strip_prefix("on").is_some_and(|k| k.starts_with(char::is_uppercase))) => return false,
@@ -374,6 +385,26 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         true
+    }
+
+    /// Whether what is read at `n` is an argument of a call that the code at `span` waits for: `await post(order)`. The id
+    /// that comes back is a new one, not one of the data.
+    fn is_sent(&self, n: NodeId, span: Span) -> bool {
+        let nodes = self.f.nodes;
+        let at = nodes.kind(n).span().start;
+        let mut sent = false;
+        for a in nodes.ancestor_kinds(n).take_while(|k| k.span().start >= span.start && k.span().end <= span.end) {
+            match a {
+                AstKind::CallExpression(c) if at >= c.callee.span().end => {
+                    // `await Promise.all([newId(), newId()])`.
+                    let all = matches!(c.callee.get_inner_expression(), Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(o) if o.name == "Promise"));
+                    sent |= !all;
+                }
+                AstKind::AwaitExpression(_) if sent => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Whether only an id is taken from what is read at `n`: `order.id`, `(await load()).data.id`, `rows.map((r) => r.id)`.
@@ -643,6 +674,32 @@ mod tests {
             let c = read("a.ts", &src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap().remove(0);
             assert_eq!(c.itself.get("other"), Some(&more), "{body}");
             assert_eq!(c.handed.iter().any(|h| !c.handed_ids.contains(h)), more, "{body}");
+        }
+    }
+
+    #[test]
+    fn leaves_out_what_only_comes_from_it() {
+        for (body, gets) in [
+            // The id that a save gives back is a new one.
+            ("const row = await load(); const serverId = await post(row); other(serverId);", false),
+            ("const row = await load(); const { id: own } = await post({ row }); other(own);", false),
+            ("const row = await load(); const { data } = await db.from('orders').insert(row).select('id'); other(data);", true),
+            ("const row = await load(); const saved = await post(row); other(saved);", true),
+            ("const rowId = await load(); other(rowId);", true),
+            ("const [aId, bId] = await Promise.all([load(), load()]); other(aId);", true),
+            ("const row = await load(); const key = keyOf(row); other(key);", true),
+            // It says which, or in what order.
+            ("const rest = given.filter((a) => !load(a)); other(rest);", false),
+            ("const rest = given.filter(load); other(rest);", false),
+            ("const at = given.findIndex((a) => { return load(a); }); other({ at });", false),
+            ("const list = [...given].sort((a, b) => load(a) - load(b)); other(list);", false),
+            ("const rows = await load(); other(rows.filter((r) => r.on));", true),
+            ("const rows = given.map((a) => load(a)); other(rows);", true),
+            ("other(load(given) && given);", true),
+        ] {
+            let src = format!("import {{ load, other, post, db }} from './x';\nexport async function f(given) {{ {body} }}\n");
+            let c = read("a.ts", &src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap().remove(0);
+            assert_eq!((c.itself.contains_key("other"), c.handed.iter().any(|h| h.0 == "other")), (gets, gets), "{body}");
         }
     }
 
