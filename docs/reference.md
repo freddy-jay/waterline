@@ -2044,7 +2044,8 @@ From a tap to its result
 
 - **The result** is the last change on the page before half a second in which nothing changes and no request sent since the
   tap is open. The next tap ends it too. A change of `style` alone does not count, so an animation does not make it longer.
-  Nor does what changes in a steady beat, such as a clock, also when the page draws it anew at another place. It takes four
+  Nor does an attribute that is written again as it was.
+  Nor does what changes in a steady beat, such as a clock, also when a tap draws it again or at another place. It takes four
   changes to tell. Of a clock that the tap began only the first tick counts. What stops by itself, such as a progress bar, is
   part of the result.
 - **The first change** is what tells someone that the tap was seen, such as a spinner.

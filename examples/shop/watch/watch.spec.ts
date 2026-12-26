@@ -18,9 +18,13 @@ test('the orders load, count and clear', async ({ page }) => {
   await page.waitForTimeout(400);
 });
 
-/** `Start` begins a clock, and `Add` shows its result after 80 ms and draws the clock anew at another place. */
+/**
+ * `Start` begins a clock. The others show their result after 80 ms: `Add` draws the clock anew at another place, `Lap` where it
+ * is, and `Mark` later writes an attribute again as it was.
+ */
 const timer = `<!doctype html><title>Timer</title>
-<button data-testid="start">Start</button><button data-testid="add">Add</button><p id="top"><b>0:00</b></p><p id="list"></p>
+<button data-testid="start">Start</button><button data-testid="add">Add</button><button data-testid="lap">Lap</button>
+<button data-testid="mark">Mark</button><p id="top"><b>0:00</b></p><p id="list"></p><p id="count" class="plain"></p>
 <script>
   let ticks = 0, added = 0;
   const on = (name, act) => document.querySelector('[data-testid=' + name + ']').addEventListener('click', act);
@@ -30,6 +34,16 @@ const timer = `<!doctype html><title>Timer</title>
     document.querySelector('b').remove();
     document.getElementById('list').innerHTML = '<b>' + clock + '</b> ' + ++added;
   }, 80));
+  const count = document.getElementById('count');
+  const show = () => { count.textContent = ++added; };
+  on('lap', () => setTimeout(() => {
+    show();
+    document.querySelector('b').textContent += '';
+  }, 80));
+  on('mark', () => {
+    setTimeout(show, 80);
+    setTimeout(() => { count.className = 'plain'; }, 400);
+  });
 </script>`;
 
 test('a clock that a tap began is no part of the results after it', async ({ page }) => {
@@ -41,4 +55,10 @@ test('a clock that a tap began is no part of the results after it', async ({ pag
     await page.getByTestId('add').click();
     await page.waitForTimeout(1800);
   }
+  for (let i = 0; i < 4; i++) {
+    await page.getByTestId('lap').click();
+    await page.waitForTimeout(700);
+  }
+  await page.getByTestId('mark').click();
+  await page.waitForTimeout(700);
 });

@@ -19,16 +19,21 @@ class Beat {
   gap = 0;
   /** How many gaps in a row were alike. */
   steady = 0;
+  /** How many changes in a row came too early for a known beat. */
+  early = 0;
 
   /** `tap` is when the last one was: a button that is tapped in a steady beat is no clock. */
   add(at, tap) {
     if (!this.last) this.last = at;
     const gap = at - this.last;
     if (gap < TOGETHER) return;
+    // A tap that draws a clock again does not end its beat: the next tick comes when it was due.
+    if (this.steady >= ALIKE && gap < 0.75 * this.gap && ++this.early < 3) return;
+    this.early = 0;
     const alike = this.gap && Math.max(gap, this.gap) < 2 * Math.min(gap, this.gap);
     if (!alike) this.steady = 0;
     else if (tap < this.last) this.steady++;
-    this.gap = gap;
+    if (!alike || tap < this.last) this.gap = gap;
     this.last = at;
   }
   goesOn(at, gaps) {
@@ -120,6 +125,10 @@ module.exports = ({ say, now, test, who }) => {
     say({ kind: 'tap', id, test: test(), ...name, first: first - at, done: done - at, sent, open, waited });
   };
 
+  /** An attribute or a text can be written again as it was, which changes nothing on the page. */
+  const differs = (m) =>
+    m.type === 'childList' || m.oldValue !== (m.type === 'characterData' ? m.target.data : m.target.getAttributeNS(m.attributeNamespace, m.attributeName));
+
   /** Leaves out what already changed by itself before the tap. */
   const ofTap = (t, list) => {
     const at = now();
@@ -177,8 +186,9 @@ module.exports = ({ say, now, test, who }) => {
     wait(t);
     tap = t;
   };
-  new MutationObserver((all) => {
+  new MutationObserver((written) => {
     try {
+      const all = written.filter(differs);
       const t = tap;
       if (!t) {
         const at = now();
@@ -191,7 +201,7 @@ module.exports = ({ say, now, test, who }) => {
       if (t.clicked) changed(t, list);
       else (t.early ??= []).push(...list);
     } catch {}
-  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, characterDataOldValue: true });
 
   // Some act when the finger lifts, before the click that follows it.
   addEventListener('pointerup', (event) => { try { begin(event); } catch {} }, true);
