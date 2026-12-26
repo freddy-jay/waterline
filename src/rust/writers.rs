@@ -1,17 +1,16 @@
 //! Which command of the repo writes a saved file, and which to run before the tests, so that the files they compare with
 //! are written by the changed code.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::path::Path;
 
 use super::builds::Usual;
 use super::body::join;
 use super::data::{Saved, Way};
-use super::entries::Programs;
+use super::entries::{Command, Programs};
 use super::graph::Graph;
-use super::inputs;
 use super::workspace::Kind;
 
 /// A command that writes a file: `shop cart`, and how to run it here: `cargo run -- cart`.
@@ -25,7 +24,7 @@ pub struct Writer {
 }
 
 /// A command to run before the tests, and the files of the repo that it writes again.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Again {
     pub run: String,
     pub files: Vec<String>,
@@ -38,26 +37,37 @@ pub struct Writers {
     pub again: Vec<Again>,
 }
 
-pub fn find(g: &Graph, root: &Path, usual: &Usual, saved: &[Saved]) -> Writers {
-    let files = || saved.iter().filter(|s| s.what == "file");
-    let tops: BTreeSet<u32> = files().flat_map(|s| s.ways.iter().chain(&s.readers)).map(|w| w.top).collect();
-    if tops.is_empty() {
-        return Writers { of: vec![Vec::new(); saved.len()], again: Vec::new() };
+/// The commands that run a declaration, looked up once for each.
+pub struct Runs<'a> {
+    g: &'a Graph,
+    usual: &'a Usual,
+    pub programs: Programs<'a>,
+    commands: RefCell<HashMap<u32, Vec<Command>>>,
+}
+
+impl<'a> Runs<'a> {
+    pub fn new(g: &'a Graph, usual: &'a Usual, saved: &[Saved]) -> Runs<'a> {
+        let tops: BTreeSet<u32> = saved.iter().filter(|s| s.what == "file").flat_map(|s| s.ways.iter().chain(&s.readers)).map(|w| w.top).collect();
+        let programs = Programs::new(g);
+        let commands = tops.into_par_iter().map(|t| (t, programs.commands(&[t], &g.reach(&[t])))).collect();
+        Runs { g, usual, programs, commands: RefCell::new(commands) }
     }
-    let programs = Programs::new(g);
-    let commands: HashMap<u32, _> = tops.into_par_iter().map(|t| (t, programs.commands(&[t], &g.reach(&[t])))).collect();
-    let writers = |w: &Way| -> Vec<Writer> {
+
+    pub fn of(&self, w: &Way) -> Vec<Writer> {
+        let g = self.g;
+        let mut commands = self.commands.borrow_mut();
+        let commands = commands.entry(w.top).or_insert_with(|| self.programs.commands(&[w.top], &g.reach(&[w.top])));
         let mut out = Vec::new();
-        for c in commands.get(&w.top).into_iter().flatten() {
+        for c in commands.iter() {
             let had: Vec<String> = Some(c.words.clone()).filter(|w| !w.is_empty()).into_iter().collect();
             let words = join(&had, w.under.clone());
             let t = &g.ws.packages[c.package].targets[c.target];
             let mut features: BTreeSet<String> = t.required.iter().cloned().collect();
             // Only another platform has it.
-            let Some(more) = usual.features(g, w.top) else { continue };
+            let Some(more) = self.usual.features(g, w.top) else { continue };
             let from = g.package(w.top).filter(|p| *p != c.package).map_or(String::new(), |p| format!("{}/", g.ws.packages[p].name));
             features.extend(more.iter().map(|f| format!("{from}{f}")));
-            let start = start(g, usual, c.package, c.target, &features);
+            let start = start(g, self.usual, c.package, c.target, &features);
             let program = c.name(g);
             let program = program.strip_suffix(&c.words).unwrap_or(&program).trim_end();
             for words in if words.is_empty() { vec![String::new()] } else { words } {
@@ -66,17 +76,21 @@ pub fn find(g: &Graph, root: &Path, usual: &Usual, saved: &[Saved]) -> Writers {
             }
         }
         out
-    };
-    let ways: Vec<Vec<(&Way, Vec<Writer>)>> = saved.iter().map(|s| s.ways.iter().map(|w| (w, if s.what == "file" { writers(w) } else { Vec::new() })).collect()).collect();
-    let of = ways.iter().map(|v| v.iter().flat_map(|(_, w)| w).cloned().collect::<BTreeSet<_>>().into_iter().collect()).collect();
-    let again = if ways.iter().flatten().any(|(_, w)| !w.is_empty()) { again(g, root, ways.iter().flatten()) } else { Vec::new() };
+    }
+}
+
+/// `again`: the commands to run, in any order.
+pub fn find(runs: &Runs, saved: &[Saved], again: &[Again]) -> Writers {
+    let file = |s: &Saved| s.what == "file";
+    let all = |v: &[Way]| v.iter().flat_map(|w| runs.of(w)).collect::<BTreeSet<Writer>>();
+    let of: Vec<Vec<Writer>> = saved.iter().map(|s| if file(s) { all(&s.ways).into_iter().collect() } else { Vec::new() }).collect();
     if again.len() < 2 {
-        return Writers { of, again };
+        return Writers { of, again: again.to_vec() };
     }
     // Who writes a file, and who reads it.
-    let runs = |v: &[Way]| v.iter().flat_map(&writers).map(|w| w.run).collect::<BTreeSet<String>>();
-    let links: Vec<(BTreeSet<String>, BTreeSet<String>)> = files().filter(|s| !s.readers.is_empty()).map(|s| (runs(&s.ways), runs(&s.readers))).collect();
-    let again = in_order(again, |a, b| links.iter().any(|(write, read)| write.contains(&a.run) && read.contains(&b.run)));
+    let names = |v: BTreeSet<Writer>| v.into_iter().map(|w| w.run).collect::<BTreeSet<String>>();
+    let links: Vec<(BTreeSet<String>, BTreeSet<String>)> = saved.iter().filter(|s| file(s) && !s.readers.is_empty()).map(|s| (names(all(&s.ways)), names(all(&s.readers)))).collect();
+    let again = in_order(again.to_vec(), |a, b| links.iter().any(|(write, read)| write.contains(&a.run) && read.contains(&b.run)));
     Writers { of, again }
 }
 
@@ -90,26 +104,11 @@ fn in_order(mut left: Vec<Again>, before: impl Fn(&Again, &Again) -> bool) -> Ve
     out
 }
 
-/// What writes each file of the repo again. A file that many commands write is left to the one that runs the least code.
-fn again<'a>(g: &Graph, root: &Path, ways: impl Iterator<Item = &'a (&'a Way, Vec<Writer>)>) -> Vec<Again> {
-    let mut paths: BTreeMap<(&str, &str), BTreeSet<&Writer>> = BTreeMap::new();
-    for (way, writers) in ways.filter(|(way, w)| !w.is_empty() && inputs::is_anchored(&way.path)) {
-        let dir = g.package(way.top).map_or("", |p| g.ws.packages[p].dir.as_str());
-        paths.entry((&way.path, dir)).or_default().extend(writers);
-    }
-    if paths.is_empty() {
-        return Vec::new();
-    }
-    let tracked = crate::diff::git(root, &["-c", "core.quotePath=false", "ls-files"]).unwrap_or_default();
-    let mut by: BTreeMap<&str, BTreeSet<&Writer>> = BTreeMap::new();
-    for ((path, dir), writers) in paths {
-        for file in tracked.lines().filter(|f| inputs::is_file(path, dir, f)) {
-            by.entry(file).or_default().extend(&writers);
-        }
-    }
+/// Which commands to run for these files. One that many commands write is left to the one that runs the least code.
+pub fn pick(g: &Graph, by: &BTreeMap<&str, BTreeSet<&Writer>>) -> Vec<Again> {
     // Only a choice needs the sizes.
     let size: BTreeMap<&str, usize> = by.values().filter(|v| v.len() > 1).flatten().map(|w| (w.run.as_str(), w)).collect::<BTreeMap<_, _>>().into_iter().map(|(run, w)| (run, size(g, w))).collect();
-    pick(&by.into_iter().map(|(f, v)| (f, v.into_iter().map(|w| w.run.as_str()).collect())).collect(), &size)
+    smallest(&by.iter().map(|(f, v)| (*f, v.iter().map(|w| w.run.as_str()).collect())).collect(), &size)
 }
 
 /// How many declarations a command uses, on the way down from where its words are asked for.
@@ -126,7 +125,7 @@ fn size(g: &Graph, w: &Writer) -> usize {
     seen.len()
 }
 
-fn pick(by: &BTreeMap<&str, BTreeSet<&str>>, size: &BTreeMap<&str, usize>) -> Vec<Again> {
+fn smallest(by: &BTreeMap<&str, BTreeSet<&str>>, size: &BTreeMap<&str, usize>) -> Vec<Again> {
     let mut out: Vec<Again> = Vec::new();
     // Files that only one command writes first: that command may write others too.
     let mut files: Vec<_> = by.iter().collect();
@@ -172,7 +171,7 @@ mod tests {
     #[test]
     fn a_file_is_left_to_the_command_that_runs_the_least_code() {
         let by = BTreeMap::from([("cart.txt", BTreeSet::from(["all", "cart"])), ("orders.txt", BTreeSet::from(["all", "orders"])), ("stock.txt", BTreeSet::from(["orders"]))]);
-        let runs: Vec<(String, Vec<String>)> = pick(&by, &BTreeMap::from([("all", 9), ("cart", 3), ("orders", 3)])).into_iter().map(|a| (a.run, a.files)).collect();
+        let runs: Vec<(String, Vec<String>)> = smallest(&by, &BTreeMap::from([("all", 9), ("cart", 3), ("orders", 3)])).into_iter().map(|a| (a.run, a.files)).collect();
         assert_eq!(runs, [("cart".to_string(), vec!["cart.txt".to_string()]), ("orders".to_string(), vec!["orders.txt".to_string(), "stock.txt".to_string()])]);
     }
 

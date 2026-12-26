@@ -113,3 +113,49 @@ fn a_command_comes_after_the_one_that_writes_what_it_reads_and_none_is_left_out(
     assert_eq!(runs, carts.iter().map(String::as_str).chain(["orders", "bill"]).collect::<Vec<_>>(), "{text}");
     assert!(text.contains("\n  Only Rust code was searched for who reads these files.\n"), "{text}");
 }
+
+/// Each command is linked to the next by a file alone: `orders`, `bill`, `post`. `refresh` adds to the file it reads,
+/// `total` reads it too, and nothing writes what `note` reads.
+fn chain(tag: &str) -> PathBuf {
+    let dir = shop(tag);
+    let lib = r#"pub fn path(name: &str) -> String { format!("{}/data/{name}", env!("CARGO_MANIFEST_DIR")) }
+pub fn load(name: &str) -> String { std::fs::read_to_string(path(name)).unwrap() }
+pub fn save(name: &str, text: String) { std::fs::write(path(name), text).unwrap() }
+pub mod orders { pub fn text() -> String { "5".into() } pub fn run() { crate::save("orders.txt", text()) } }
+pub mod bill { pub fn text() -> String { crate::load("orders.txt") + "!" } pub fn run() { crate::save("bill.txt", text()) } }
+pub mod post { pub fn text() -> String { crate::load("bill.txt") + "?" } pub fn run() { crate::save("post.txt", text()) } }
+pub mod show { pub fn run() { println!("{}", crate::load("orders.txt")) } }
+pub mod refresh { pub fn text(old: String) -> String { old + "+" } pub fn run() { let old = crate::load("rates.txt"); crate::save("rates.txt", text(old)) } }
+pub mod total { pub fn text() -> String { crate::load("rates.txt").len().to_string() } pub fn run() { crate::save("total.txt", text()) } }
+pub mod draft { pub fn text() -> String { "1".into() } pub fn run() { crate::save("draft.txt", text()) } }
+pub mod note { pub fn text() -> String { crate::load("draft.txt") } pub fn run() { crate::save("note.txt", text()) } }
+"#;
+    let commands = ["orders", "bill", "post", "show", "refresh", "total", "draft", "note"];
+    let arms: String = commands.iter().map(|c| format!("Some(\"{c}\") => shop::{c}::run(),\n")).collect();
+    std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
+    std::fs::write(dir.join("src/main.rs"), format!("fn main() {{ match std::env::args().nth(1).as_deref() {{\n{arms}_ => {{}}\n}} }}\n")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(dir.join("tests/files.rs"), "#[test]\nfn bill() { assert_eq!(shop::load(\"bill.txt\"), shop::bill::text()) }\n#[test]\nfn orders() { assert_eq!(shop::load(\"orders.txt\"), shop::orders::text()) }\n#[test]\nfn note() { assert_eq!(shop::load(\"note.txt\"), shop::note::text()) }\n").unwrap();
+    for f in ["bill", "post", "rates", "total", "note"] {
+        std::fs::write(dir.join(format!("data/{f}.txt")), "1").unwrap();
+    }
+    assert!(Command::new("git").args(["add", "-A", ":!data/draft.txt"]).current_dir(&dir).status().unwrap().success());
+    dir
+}
+
+#[test]
+fn a_command_whose_only_link_to_the_change_is_a_file_is_listed_with_its_tests() {
+    let dir = chain("chain");
+    let of = |target: &str| run_in(&dir, &["--review", target]).0["rust"].clone();
+    let v = of("src/lib.rs:orders::text");
+    assert_eq!(words(&v["write_again"], "command"), ["cargo run -- orders", "cargo run -- bill", "cargo run -- post"]);
+    assert_eq!(words(&v["reaches"]["commands"], "command"), ["shop bill", "shop orders", "shop post", "shop show"]);
+    assert_eq!(v["tests"]["run"][0]["command"], "cargo test --test files -- --exact bill orders");
+    // Only what changed can be without a test.
+    assert_eq!(v["tests"]["untested"], serde_json::json!([]));
+    // It writes its own file: what reads that comes after.
+    assert_eq!(words(&of("src/lib.rs:refresh::text")["write_again"], "command"), ["cargo run -- refresh", "cargo run -- total"]);
+    // Nobody writes again a file that Git does not know, so its readers stay as they are.
+    let v = of("src/lib.rs:draft::text");
+    assert_eq!((words(&v["write_again"], "command"), words(&v["reaches"]["commands"], "command")), (vec![], vec!["shop draft".to_string()]));
+}

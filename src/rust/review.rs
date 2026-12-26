@@ -1,6 +1,7 @@
 //! `waterline --review` for Rust: it compiles, so what is still unproved, and which command proves it.
 
 use anyhow::{Result, bail};
+use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::builds::{Skipped, Usual};
@@ -8,12 +9,13 @@ use super::callers::{krate, row};
 use super::body::Sure;
 use super::changes::{self, Changes};
 use super::data::{self, Saved};
-use super::entries::{self, Command, Endpoint, Programs};
+use super::entries::{self, Command, Endpoint};
 use super::graph::{self, Graph, Reach};
 use super::inputs::{self, Input};
 use super::proof::{self, Proof};
 use super::record::{self, Known};
-use super::writers::{self, Writer, Writers};
+use super::spread::{self, Spread};
+use super::writers::{self, Runs, Writer, Writers};
 use crate::config::Config;
 use crate::recent::{self, Recent};
 use crate::stacked::Stacked;
@@ -25,6 +27,7 @@ pub struct Review {
     /// The changed files that are not Rust code, with who reads each.
     inputs: Vec<Input>,
     /// The changed declarations, and those that read a changed file.
+    /// Not here: those that read a file that a command writes again. `reach` starts from them too.
     starts: Vec<u32>,
     /// No app is beside the Rust code, whose files are for its own review.
     alone: bool,
@@ -76,24 +79,41 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     // Code that reads a changed file does something else, as if it had changed.
     let readers = |sure: Sure| inputs.iter().flat_map(|i| &i.read).filter(move |r| r.2 == sure).map(|r| r.0);
     let mut starts: Vec<u32> = changes.nodes.iter().copied().chain(readers(Sure::Confirmed)).collect();
-    let reach = g.reach_too(&starts, &readers(Sure::Inferred).collect::<Vec<_>>());
+    let mut reach = g.reach_too(&starts, &readers(Sure::Inferred).collect::<Vec<_>>());
     starts.extend(readers(Sure::Inferred));
     starts.sort_unstable();
     starts.dedup();
-    let known = if starts.is_empty() { None } else { Known::read(&cfg.root, &g, &starts, base.as_ref().map(|(_, since)| since.as_str())) };
-    let parts = || if starts.is_empty() {
-        Default::default()
-    } else {
-        let mut usual = Usual::new(&g, &starts);
-        usual.profile = known.as_ref().map(|k| k.profile.clone()).unwrap_or_default();
-        rayon::join(|| (usual.skipped(&g, &reach), proof::find(&g, &starts, &reach, &usual, known.as_ref())), || {
-            let saved = data::saved(&g, &starts, &reach);
-            let writers = writers::find(&g, &cfg.root, &usual, &saved);
-            (Programs::new(&g).commands(&starts, &reach), entries::endpoints(&g, &reach), entries::public(&g, &reach), saved, writers)
+    let known = |starts: &[u32]| if starts.is_empty() { None } else { Known::read(&cfg.root, &g, starts, base.as_ref().map(|(_, since)| since.as_str())) };
+    let mut kept = known(&starts);
+    let mut usual = Usual::new(&g, &starts);
+    usual.profile = kept.as_ref().map(|k| k.profile.clone()).unwrap_or_default();
+    let all = |starts: &[u32], reach: &Reach, known: Option<&Known>, spread: Option<Spread>| {
+        rayon::join(|| (usual.skipped(&g, reach), proof::find(&g, starts, reach, &usual, known)), || {
+            let every = data::every(&g);
+            let saved = data::saved(&g, &every, starts, reach);
+            let runs = Runs::new(&g, &usual, &saved);
+            let spread = spread.unwrap_or_else(|| spread::find(&g, &cfg.root, &runs, &every, &saved, &changes.nodes, &inputs));
+            let writers = writers::find(&runs, &saved, &spread.again);
+            ((runs.programs.commands(starts, reach), entries::endpoints(&g, reach), entries::public(&g, reach), saved, writers), spread)
         })
     };
+    let parts = || if starts.is_empty() { Default::default() } else { all(&starts, &reach, kept.as_ref(), None) };
     let new = || base.as_ref().and_then(|(_, since)| newest(cfg, &g, &changes, since));
-    let (((skipped, proof), (commands, endpoints, public, saved, writers)), recent) = rayon::join(parts, new);
+    let ((mut proof, (mut out, spread)), recent) = rayon::join(parts, new);
+    // The code that reads a file written again does something else too, so once more with it.
+    if spread.readers.iter().any(|(n, _)| !starts.contains(n)) {
+        let of = |sure: Sure| spread.readers.iter().filter(move |r| r.1 == sure).map(|r| r.0);
+        let sure: Vec<u32> = starts.iter().copied().filter(|n| reach.sure[n] == Sure::Confirmed).chain(of(Sure::Confirmed)).collect();
+        let maybe: Vec<u32> = starts.iter().copied().filter(|n| reach.sure[n] == Sure::Inferred).chain(of(Sure::Inferred)).collect();
+        reach = g.reach_too(&sure, &maybe);
+        let more: Vec<u32> = sure.into_iter().chain(maybe).collect::<BTreeSet<_>>().into_iter().collect();
+        kept = known(&more);
+        (proof, (out, _)) = all(&more, &reach, kept.as_ref(), Some(spread));
+        // These did not change: no test for them is no news.
+        proof.1.untested.retain(|n| starts.contains(n));
+    }
+    let ((skipped, proof), (commands, endpoints, public, saved, writers)) = (proof, out);
+    let known = kept;
     Ok(Some(Review { alone: super::is_all(cfg), g, changes, inputs, starts, reach, skipped, commands, endpoints, public, saved, writers, proof, known, base, stacked: None, recent }))
 }
 
