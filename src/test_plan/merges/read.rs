@@ -101,7 +101,7 @@ pub struct Facts {
 }
 
 /// A field that says which thing this is, or which other thing it is about.
-pub fn is_id(field: &str) -> bool {
+pub(crate) fn is_id(field: &str) -> bool {
     matches!(field, "id" | "_id" | "uuid" | "guid" | "uid" | "key") || ["Id", "ID", "_id", "Uuid", "_uuid"].iter().any(|e| field.ends_with(e))
 }
 

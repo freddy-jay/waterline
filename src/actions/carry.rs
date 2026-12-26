@@ -8,7 +8,7 @@
 //! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
 //! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use oxc_ast::AstKind;
@@ -20,7 +20,7 @@ use rustc_hash::FxHashSet;
 use super::read::{File, Member, key_of, with_file};
 use super::state::StateKeys;
 use crate::parse::js_text;
-use crate::test_plan::{How, saving};
+use crate::test_plan::{How, is_id, saving};
 
 /// What stands for the data in the source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,13 +55,30 @@ pub struct Carried {
     /// The last names of the functions called with it: `useBag.getState().setOrders(rows)`.
     pub given: BTreeSet<String>,
     /// Of `sets` and `given`: the names that get the value itself, not only what it decides.
-    pub itself: BTreeSet<String>,
+    /// Each with whether it gets more than an id of it.
+    pub itself: BTreeMap<String, bool>,
     /// The functions of the code called with it, by the name their file or import has, and the argument that has it.
     pub handed: BTreeSet<(String, Arg)>,
+    /// Those of `handed` that get only an id of it: `keep(order.id)`.
+    pub handed_ids: BTreeSet<(String, Arg)>,
     /// The declaration gives it back.
     pub returned: bool,
-    /// The calls that save or send it, by line: `db.from('orders').upsert(rows)`.
-    pub saved: Vec<(How, u32)>,
+    /// Only an id of it.
+    pub returned_id: bool,
+    /// The calls that save or send it, by line, and whether they get more than an id: `db.from('orders').upsert(rows)`.
+    pub saved: Vec<(How, u32, bool)>,
+}
+
+/// What of the data has to be in a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// Also when it is only the error of it, when it only chooses (`same(a, b) ? a : b`), or when a function that is
+    /// written there uses it.
+    Any,
+    /// The data, or a part of it.
+    Itself,
+    /// The same, and more than an id: not `row.id`.
+    More,
 }
 
 /// What a load calls the part that says what went wrong.
@@ -152,6 +169,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
         let functions = |n: NodeId| f.nodes.ancestor_kinds(n).filter(|k| matches!(k, AstKind::Function(_) | AstKind::ArrowFunctionExpression(_))).count();
         let set: HashSet<NodeId> = action.and_then(|_| f.creator(decl)).iter().flat_map(|r| &r.set).flat_map(|&s| f.refs(s)).collect();
+        // What gets more than an id of it.
+        let mut whole: BTreeSet<(String, Arg)> = BTreeSet::new();
         for n in f.nodes.iter() {
             let at = n.kind().span();
             let inside = || match action {
@@ -177,29 +196,39 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     if (then.is_none() && args().next().is_none()) || !inside() {
                         continue;
                     }
-                    out.handed.extend(then.and_then(|e| c.function(e, own)).map(|name| (name, Arg { at: 0, key: None })));
+                    if let Some(name) = then.and_then(|e| c.function(e, own)) {
+                        whole.insert((name.clone(), Arg { at: 0, key: None }));
+                        out.handed.insert((name, Arg { at: 0, key: None }));
+                    }
                     if let Some(name) = c.function(&call.callee, own) {
-                        out.handed.extend(call.arguments.iter().enumerate().flat_map(|(at, a)| c.handed(a).into_iter().map(move |key| Arg { at, key })).map(|a| (name.clone(), a)));
+                        for (at, a) in call.arguments.iter().enumerate() {
+                            let keys = c.handed(a, Need::Itself);
+                            if !keys.is_empty() {
+                                whole.extend(c.handed(a, Need::More).into_iter().map(|key| (name.clone(), Arg { at, key })));
+                            }
+                            out.handed.extend(keys.into_iter().map(|key| (name.clone(), Arg { at, key })));
+                        }
                     }
                     if args().next().is_none() {
                         continue;
                     }
-                    if let Some(how) = c.saves(call) {
-                        out.saved.push((how, f.line(call.callee.span().end.saturating_sub(1))));
+                    if let Some((how, more)) = c.saves(call) {
+                        out.saved.push((how, f.line(call.callee.span().end.saturating_sub(1)), more));
                     }
                     match (store, call.arguments.first()) {
                         (Some(store), Some(a)) => {
-                            let keys = c.keys(a.span(), true);
+                            let keys = c.keys(a.span(), Need::Any);
                             if !keys.is_empty() {
-                                if !c.keys(a.span(), false).is_empty() {
-                                    out.itself.insert(store.clone().unwrap_or_default());
+                                if !c.keys(a.span(), Need::Itself).is_empty() {
+                                    *out.itself.entry(store.clone().unwrap_or_default()).or_default() |= !c.keys(a.span(), Need::More).is_empty();
                                 }
                                 out.sets.push((store, keys));
                             }
                         }
                         _ => {
                             if args().any(|a| c.hands(a.span())) {
-                                out.itself.extend(call.callee_name().map(String::from));
+                                let more = args().any(|a| c.made(a.span(), Need::More));
+                                call.callee_name().into_iter().for_each(|n| *out.itself.entry(n.to_string()).or_default() |= more);
                             }
                             out.given.extend(call.callee_name().map(String::from));
                         }
@@ -207,6 +236,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                 }
                 AstKind::ReturnStatement(r) if action.is_none() && !out.returned => {
                     out.returned = functions(n.id()) == 1 && r.argument.as_ref().is_some_and(|a| c.carries(a.span())) && inside();
+                    out.returned_id = out.returned && r.argument.as_ref().is_some_and(|a| c.is_id(a.span()));
                 }
                 // `(id) => load(id)`, and a value that is no function: all of it.
                 AstKind::VariableDeclarator(d) if action.is_none() && !out.returned && d.id.get_binding_identifier().is_some_and(|i| i.name == decl) && functions(n.id()) == 0 => {
@@ -216,10 +246,12 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         e => Some(e.span()),
                     });
                     out.returned = value.is_some_and(|s| c.carries(s));
+                    out.returned_id = out.returned && value.is_some_and(|s| c.is_id(s));
                 }
                 _ => {}
             }
         }
+        out.handed_ids = out.handed.difference(&whole).cloned().collect();
         out
     }
 
@@ -232,10 +264,12 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
     }
 
     /// How a call saves or sends it. Not when it only says where, or which: `db.from('orders').delete().eq('id', row.id)`.
-    fn saves(&self, call: &CallExpression) -> Option<How> {
+    /// And whether it gets more than an id of it.
+    fn saves(&self, call: &CallExpression) -> Option<(How, bool)> {
         let (how, skip) = saving(call)?;
         let says = |k: &Option<String>| matches!(k.as_deref(), Some("where" | "method" | "headers" | "signal" | "select" | "onConflict"));
-        call.arguments.iter().skip(skip).any(|a| self.handed(a).iter().any(|k| !says(k))).then_some(how)
+        let gets = |need| call.arguments.iter().skip(skip).any(|a| self.handed(a, need).iter().any(|k| !says(k)));
+        gets(Need::Itself).then(|| (how, gets(Need::More)))
     }
 
     /// The name of a function at the top level of this file or another: `keep`, or `orders.keep` of `import * as orders`.
@@ -256,45 +290,50 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
     }
 
     /// What of an argument is made from the word: some keys of an object, or all of it (None).
-    fn handed(&self, a: &Argument) -> Vec<Option<String>> {
+    fn handed(&self, a: &Argument, need: Need) -> Vec<Option<String>> {
         match a.as_expression().map(|e| e.get_inner_expression()) {
             Some(Expression::ObjectExpression(o)) => {
                 let part = |p: &ObjectPropertyKind| match p {
-                    ObjectPropertyKind::ObjectProperty(p) => self.hands(p.value.span()).then(|| key_of(&p.key)),
-                    ObjectPropertyKind::SpreadProperty(s) => self.hands(s.argument.span()).then_some(None),
+                    ObjectPropertyKind::ObjectProperty(p) => self.made(p.value.span(), need).then(|| key_of(&p.key)),
+                    ObjectPropertyKind::SpreadProperty(s) => self.made(s.argument.span(), need).then_some(None),
                     ObjectPropertyKind::MethodProperty(_) => None,
                 };
                 o.properties.iter().filter_map(part).collect()
             }
             // A function it is not called with: `later(() => keep(rows))`.
             Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) => Vec::new(),
-            _ if self.hands(a.span()) => vec![None],
+            _ if self.made(a.span(), need) => vec![None],
             _ => Vec::new(),
         }
     }
 
     /// Whether what is written at `span` is made from the word.
     fn carries(&self, span: Span) -> bool {
-        self.made(span, true)
+        self.made(span, Need::Any)
     }
 
     /// The same, to be handed on: it is in the value itself, and more than what went wrong.
     fn hands(&self, span: Span) -> bool {
-        self.made(span, false)
+        self.made(span, Need::Itself)
     }
 
-    /// Whether what is written at `span` is made from the word. `all`: also when it is only the error of it, when it
-    /// only chooses (`same(a, b) ? a : b`), or when a function that is written there uses it.
-    fn made(&self, span: Span, all: bool) -> bool {
+    /// Whether it is only an id of the word that is there.
+    fn is_id(&self, span: Span) -> bool {
+        self.made(span, Need::Itself) && !self.made(span, Need::More)
+    }
+
+    /// Whether what is written at `span` is made from the word.
+    fn made(&self, span: Span, need: Need) -> bool {
+        let (all, more) = (need == Need::Any, need == Need::More);
         let (mut seen, mut todo) = (FxHashSet::default(), vec![span]);
         while let Some(s) = todo.pop() {
             let first = self.from.partition_point(|p| p.0 < s.start);
-            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s)) {
+            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !(more && self.takes_id(p.1))) {
                 return true;
             }
             let first = self.names.partition_point(|n| n.0 < s.start);
             for &(_, sym, n) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
-                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s))) {
+                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
                     continue;
                 }
                 if seen.insert(sym) {
@@ -327,6 +366,45 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         true
+    }
+
+    /// Whether only an id is taken from what is read at `n`: `order.id`, `(await load()).data.id`, `rows.map((r) => r.id)`.
+    fn takes_id(&self, n: NodeId) -> bool {
+        let nodes = self.f.nodes;
+        let mut at = nodes.kind(n).span();
+        for a in nodes.ancestor_ids(n) {
+            match nodes.kind(a) {
+                AstKind::StaticMemberExpression(m) if m.object.span() == at => {
+                    if is_id(m.property.name.as_str()) {
+                        return true;
+                    }
+                    if matches!(m.property.name.as_str(), "map" | "flatMap")
+                        && let AstKind::CallExpression(c) = nodes.parent_kind(a)
+                        && let Some(Expression::ArrowFunctionExpression(f)) = c.arguments.first().and_then(|a| a.as_expression()).map(|e| e.get_inner_expression())
+                        && let Some(Expression::StaticMemberExpression(m)) = f.body.as_expression().map(|e| e.get_inner_expression())
+                    {
+                        return is_id(m.property.name.as_str());
+                    }
+                }
+                AstKind::ComputedMemberExpression(m) if m.object.span() == at => {}
+                AstKind::CallExpression(c) if c.callee.span() == at => {}
+                AstKind::AwaitExpression(_) | AstKind::ParenthesizedExpression(_) | AstKind::ChainExpression(_) | AstKind::TSNonNullExpression(_) | AstKind::TSAsExpression(_) => {}
+                _ => return false,
+            }
+            at = nodes.kind(a).span();
+        }
+        false
+    }
+
+    /// The key that a local name takes: `id` for `const { id: own } = await load()`.
+    fn named(&self, sym: SymbolId) -> Option<String> {
+        let o = match self.f.nodes.kind(self.f.scoping.symbol_declaration(sym)) {
+            AstKind::VariableDeclarator(d) => &d.id,
+            AstKind::FormalParameter(p) => &p.pattern,
+            _ => return None,
+        };
+        let BindingPattern::ObjectPattern(o) = o else { return None };
+        o.properties.iter().find(|p| p.value.get_binding_identifiers().iter().any(|i| i.symbol_id() == sym)).and_then(|p| key_of(&p.key))
     }
 
     /// `result.error`, `const { error } = await load()`.
@@ -395,8 +473,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
     }
 
-    /// The keys of the state in `setState(...)`'s first argument that are made from the word. `all`: as in `made`.
-    fn keys(&self, arg: Span, all: bool) -> StateKeys {
+    /// The keys of the state in `setState(...)`'s first argument that are made from the word.
+    fn keys(&self, arg: Span, need: Need) -> StateKeys {
         let nodes = self.f.nodes;
         let mut keys = StateKeys::default();
         let mut objects: Vec<Span> = Vec::new();
@@ -408,14 +486,14 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     objects.push(o.span);
                     for p in &o.properties {
                         match p {
-                            ObjectPropertyKind::ObjectProperty(p) if self.made(p.value.span(), all) => add(&mut keys, key_of(&p.key)),
-                            ObjectPropertyKind::SpreadProperty(s) if self.made(s.argument.span(), all) => keys.any = true,
+                            ObjectPropertyKind::ObjectProperty(p) if self.made(p.value.span(), need) => add(&mut keys, key_of(&p.key)),
+                            ObjectPropertyKind::SpreadProperty(s) if self.made(s.argument.span(), need) => keys.any = true,
                             _ => {}
                         }
                     }
                 }
                 // Immer: `s.orders = rows`.
-                AstKind::AssignmentExpression(a) if self.made(a.right.span(), all) => {
+                AstKind::AssignmentExpression(a) if self.made(a.right.span(), need) => {
                     if let Some(m) = a.left.as_member_expression() {
                         let mut path = Vec::new();
                         let mut m = Some(m);
@@ -430,7 +508,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         // `setState(rows)`.
-        keys.any |= objects.is_empty() && keys.is_empty() && (all || self.hands(arg));
+        keys.any |= objects.is_empty() && keys.is_empty() && self.made(arg, need);
         keys
     }
 }
@@ -533,6 +611,28 @@ mod tests {
         assert!(back("export const f = queryOptions({ queryFn: () => load() });"));
         assert!(back("export const f = async () => { const { data } = await load(); return data; };"));
         assert!(!back("export const f = () => other(); export const g = () => load();"));
+    }
+
+    #[test]
+    fn tells_an_id_from_the_rest() {
+        for (body, more) in [
+            ("const row = await load(); other(row.id);", false),
+            ("const { id: own } = await load(); other(own);", false),
+            ("const { data } = await load(); other(data.owner.userId);", false),
+            ("const rows = await load(); other(rows.filter((r) => r.on).map((r) => r.id));", false),
+            ("const id = (await load()).id; other({ rowId: id });", false),
+            ("other(`row:${(await load())[0].id}`);", false),
+            ("const row = await load(); other(row);", true),
+            ("const row = await load(); other({ id: row.id, total: row.total });", true),
+            ("const rows = await load(); other(rows.map((r) => r.total));", true),
+            ("const rows = await load(); other(rows.map((r) => ({ id: r.id, total: r.total })));", true),
+            ("const { id, ...rest } = await load(); other({ ...rest, id });", true),
+        ] {
+            let src = format!("import {{ load, other }} from './x';\nexport async function f() {{ {body} }}\n");
+            let c = read("a.ts", &src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap().remove(0);
+            assert_eq!(c.itself.get("other"), Some(&more), "{body}");
+            assert_eq!(c.handed.iter().any(|h| !c.handed_ids.contains(h)), more, "{body}");
+        }
     }
 
     #[test]

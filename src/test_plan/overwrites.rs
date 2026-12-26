@@ -284,7 +284,7 @@ pub(super) fn find(rep: &Report, items: &[Item], touched: Option<&Touched>) -> V
             }
             let changed = touched.and_then(|t| t.get(file(it.node))).and_then(|l| l.as_deref()).map(<[u32]>::to_vec);
             let own = Look { node: it.node, action: it.action.clone(), ranges: it.ranges.clone(), touched: changed };
-            let handed = it.saved_by.iter().map(|k| {
+            let handed = it.saved_by.list.iter().map(|k| {
                 let node = if let To::Call(How::Rpc(n)) = &k.to { function(&sql::norm(n)).unwrap_or(k.by) } else { k.by };
                 // An action has its line, and the store many: only that function counts.
                 let touched = k.action.as_ref().and(k.line).map(|l| vec![l]);
