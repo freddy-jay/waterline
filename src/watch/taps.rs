@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,6 +13,8 @@ use super::{Event, Process, count};
 
 /// A result that comes sooner seems to come at once.
 const AT_ONCE: f64 = 100.0;
+/// Used at this many places: a component that others are made of.
+const SHARED: usize = 2;
 
 /// The page writes it again each time more of the result shows: the last one counts.
 #[derive(Deserialize)]
@@ -20,6 +23,8 @@ pub struct Tap {
     /// The element, and the nearest `data-testid`.
     tag: String,
     mark: Option<String>,
+    /// Where the element is written.
+    at: Vec<String>,
     /// The components around it, the nearest first.
     owners: Vec<Owner>,
     first: f64,
@@ -34,11 +39,13 @@ pub struct Tap {
 struct Owner {
     name: String,
     inside: Vec<String>,
+    /// Where it is used.
+    outside: Vec<String>,
 }
 
 impl Tap {
     pub fn stacks(&self) -> impl Iterator<Item = &[String]> {
-        self.owners.iter().map(|o| &o.inside[..])
+        self.owners.iter().flat_map(|o| [&o.inside[..], &o.outside]).chain([&self.at[..]])
     }
 }
 
@@ -68,17 +75,51 @@ pub fn find(root: &Path, processes: &[Process]) -> Found {
             last.insert(&t.id, t);
         }
     }
+    let taps: Vec<(&Tap, Vec<Around>)> = last.into_values().map(|t| (t, around(root, t))).collect();
+    // A button or a text that several places use says little about what was tapped: the place does.
+    let mut used: HashMap<&Frame, HashSet<&Frame>> = HashMap::default();
+    for a in taps.iter().flat_map(|(_, all)| all) {
+        used.entry(&a.own).or_default().extend(&a.used_at);
+    }
     let mut by: BTreeMap<Target, Vec<Time>> = BTreeMap::new();
-    for t in last.into_values() {
-        // The component's own name, at a line of its code.
-        let mut code: Vec<Frame> = t.owners.iter().filter_map(|o| Some(Frame { name: o.name.clone(), ..stack::app(root, &o.inside)?.into_iter().next()? })).collect();
-        code.truncate(3);
+    for (t, all) in &taps {
+        let is_shared = |a: &Around| used[&a.own].len() >= SHARED;
+        // What a shared component is itself made of is shared with it.
+        let part_of_shared = |i: usize| all.get(i + 1).is_some_and(|up| is_shared(up) && all[i].used_at.as_ref().is_some_and(|u| u.file == up.own.file));
+        let first = (0..all.len()).find(|&i| !is_shared(&all[i]) && !part_of_shared(i));
+        // The last shared one before it, at its place in the code that uses it.
+        let shared = match first {
+            Some(i) => i.checked_sub(1),
+            None => all.len().checked_sub(1),
+        };
+        let shared = shared.map(|i| &all[i]).map(|a| Frame { name: a.own.name.clone(), ..a.used_at.clone().unwrap_or_else(|| a.own.clone()) });
+        // A plain button of the component itself: its line, since the component can have others.
+        let line = place(root, &t.at).filter(|at| first == Some(0) && at.file == all[0].own.file).map(|at| at.line);
+        let code: Vec<Frame> = shared.into_iter().chain(all[first.unwrap_or(all.len())..].iter().map(|a| a.own.clone())).take(3).collect();
+        let code = code.into_iter().enumerate().map(|(i, f)| Frame { line: line.filter(|_| i == 0).unwrap_or(f.line), ..f }).collect();
         let target = Target { mark: t.mark.clone(), tag: t.tag.clone(), code };
         by.entry(target).or_default().push(Time { first: t.first, done: t.done, waited: t.waited.min(t.done), sent: t.sent, open: t.open > 0 });
     }
     let mut all: Vec<(Target, Vec<Time>)> = by.into_iter().collect();
     all.sort_by(|a, b| of(&b.1, |t| t.done).total_cmp(&of(&a.1, |t| t.done)));
     Found(all)
+}
+
+/// A component around what was tapped: its own code, and where it is used.
+struct Around {
+    own: Frame,
+    used_at: Option<Frame>,
+}
+
+/// The components of the app around it, the nearest first.
+fn around(root: &Path, t: &Tap) -> Vec<Around> {
+    // The component's own name, at a line of its code.
+    let one = |o: &Owner| Some(Around { own: Frame { name: o.name.clone(), ..place(root, &o.inside)? }, used_at: place(root, &o.outside) });
+    t.owners.iter().filter_map(one).collect()
+}
+
+fn place(root: &Path, stack: &[String]) -> Option<Frame> {
+    stack::app(root, stack)?.into_iter().next()
 }
 
 /// The middle one of these.
@@ -99,7 +140,13 @@ impl Found {
     }
 
     pub fn counts(&self) -> Vec<Count> {
-        self.0.iter().map(|(k, t)| Count { what: What::Tap, name: k.name(), code: k.code.first().cloned(), used_at: false, n: of(t, |t| t.done) }).collect()
+        // The line moves from one version to the next, so buttons alike in one file are compared as one.
+        let mut by: BTreeMap<(String, Option<&str>), (Option<&Frame>, Vec<f64>)> = BTreeMap::new();
+        for (k, t) in &self.0 {
+            let code = k.code.first();
+            by.entry((k.name(), code.map(|f| f.file.as_str()))).or_insert((code, vec![])).1.extend(t.iter().map(|t| t.done));
+        }
+        by.into_iter().map(|((name, _), (code, ms))| Count { what: What::Tap, name, code: code.cloned(), used_at: false, n: middle(&ms) }).collect()
     }
 
     pub fn json(&self) -> Value {
@@ -146,7 +193,26 @@ mod tests {
     use super::*;
 
     fn tap(id: &str, done: f64, open: usize) -> Event {
-        Event::Tap(Tap { id: id.into(), tag: "button".into(), mark: Some("save".into()), owners: vec![], first: 10.0, done, sent: 1, open, waited: done * 2.0 })
+        Event::Tap(Tap { id: id.into(), tag: "button".into(), mark: Some("save".into()), at: vec![], owners: vec![], first: 10.0, done, sent: 1, open, waited: done * 2.0 })
+    }
+
+    #[test]
+    fn a_shared_button_is_named_by_its_place() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let at = |line: u32| vec![format!("at x ({}/src/main.rs:{line}:1)", root.display())];
+        let owner = |name: &str, own, used| Owner { name: name.into(), inside: at(own), outside: at(used) };
+        // `Text` in `Button`, which `Cart` uses at two places and `Row` at one, ten times.
+        let tapped = |id: usize, used, page: &str, own| {
+            let owners = vec![owner("Text", 1, 12), owner("Button", 11, used), Owner { outside: vec![], ..owner(page, own, 0) }];
+            Event::Tap(Tap { id: id.to_string(), tag: "button".into(), mark: None, at: vec![], owners, first: 1.0, done: used as f64, sent: 0, open: 0, waited: 0.0 })
+        };
+        let events = [tapped(0, 21, "Cart", 20), tapped(1, 25, "Cart", 20)].into_iter().chain((2..12).map(|i| tapped(i, 31, "Row", 30))).collect();
+        let found = find(root, &[Process { events }]);
+        let names: Vec<_> = found.0.iter().map(|(k, t)| (k.code.iter().map(|f| format!("{}:{}", f.name, f.line)).collect::<Vec<_>>().join(" in "), t.len())).collect();
+        assert_eq!(names, [("Button:31 in Row:30".to_string(), 10), ("Button:25 in Cart:20".to_string(), 1), ("Button:21 in Cart:20".to_string(), 1)]);
+        // Used at one place alone, its own name says it.
+        let found = find(root, &[Process { events: vec![tapped(0, 21, "Cart", 20)] }]);
+        assert_eq!(found.0[0].0.code[0].name, "Text");
     }
 
     #[test]

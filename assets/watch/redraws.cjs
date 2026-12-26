@@ -199,13 +199,13 @@ module.exports = ({ say, now, test }, target = globalThis) => {
     return before?.call(this, id, root, ...rest);
   };
 
-  /** The components around an element of a page, the nearest first. */
+  /** Where an element of a page is written, and the components around it, the nearest first. */
   return (element) => {
-    const out = [];
+    const owners = [];
     const key = Object.keys(element).find((k) => k.startsWith('__reactFiber$'));
-    for (let f = element[key]; f && out.length < 12; f = f.return) {
-      if (COMPONENT.has(f.tag)) out.push({ name: nameOf(f), inside: place(f).inside });
+    for (let f = element[key]; f && owners.length < 12; f = f.return) {
+      if (COMPONENT.has(f.tag)) owners.push({ name: nameOf(f), inside: place(f).inside, outside: lines(f) });
     }
-    return out;
+    return { at: element[key] ? lines(element[key]) : [], owners };
   };
 };

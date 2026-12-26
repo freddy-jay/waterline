@@ -17,11 +17,16 @@ assert.deepEqual(redraws.much_for_little.map((r) => [r.name, r.idle, r.along.nam
 assert.deepEqual([redraws.compiler.state, redraws.compiler.compiled], ['compiled', 1]);
 assert.ok(redraws.much_for_little.every((r) => r.compiled === false));
 // `Clear` changes nothing, so it has no result. `Save` answers at once and waits for two requests of 200 ms.
-const [save, count] = taps;
-assert.deepEqual(taps.map((t) => [t.element, t.test_id, t.code.map((c) => c.name), t.times, t.requests, t.unfinished]), [
-  ['button', 'save', ['Save', 'Actions'], 1, 2, 0],
-  ['button', null, ['Orders'], 1, 0, 0],
+// `Open` and `Paid` are one component at two places.
+const [save, ...quick] = taps;
+const shown = (t) => [t.element, t.test_id, t.code.map((c) => c.name).join(' in '), t.times, t.requests, t.unfinished];
+assert.deepEqual(shown(save), ['button', 'save', 'Save in Actions', 1, 2, 0]);
+assert.deepEqual(quick.map(shown).sort(), [
+  ['button', null, 'Button in Filters', 1, 0, 0],
+  ['button', null, 'Button in Filters', 1, 0, 0],
+  ['button', null, 'Orders', 1, 0, 0],
 ]);
+assert.equal(new Set(taps.map((t) => t.code[0].line)).size, 4);
 assert.ok(save.ms >= 400 && save.waited >= 380 && save.waited <= save.ms && save.ms < save.waited + 200 && save.first < 200, JSON.stringify(save));
-assert.ok(count.ms < 200 && count.ms === count.first, JSON.stringify(count));
+assert.ok(quick.every((t) => t.ms < 200 && t.ms === t.first), JSON.stringify(quick));
 console.log('waterline watch saw the loop and the needless redraws in the page');

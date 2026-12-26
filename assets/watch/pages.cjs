@@ -98,7 +98,8 @@ module.exports = ({ say, fetch }) => {
   /** Each stack of an event, wherever it is. */
   const stacks = function* (event) {
     if (event.stack) yield [event, 'stack'];
-    for (const owner of event.owners ?? []) yield [owner, 'inside'];
+    if (event.kind === 'tap') yield [event, 'at'];
+    for (const owner of event.owners ?? []) yield* [[owner, 'inside'], [owner, 'outside']];
     for (const top of event.tops ?? []) for (const of of [top, ...top.parts]) yield* [[of, 'inside'], [of, 'outside']];
   };
   const waiting = new Set();

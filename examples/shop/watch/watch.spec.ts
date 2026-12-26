@@ -12,6 +12,8 @@ test('the orders load, count and clear', async ({ page }) => {
   await page.getByRole('button', { name: 'Clear' }).click();
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('button', { name: 'Saved' })).toBeVisible();
+  await page.getByRole('button', { name: 'Open' }).click();
+  await page.getByRole('button', { name: 'Paid' }).click();
   // As someone who looks at the result. A page that closes at once can miss the end of it.
   await page.waitForTimeout(400);
 });

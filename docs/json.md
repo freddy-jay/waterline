@@ -826,7 +826,7 @@ With sets picked:
     same component ran both ways, `unknown`), `compiled` of how many `components` of the app, and `used_in`: the config file
     that names React Compiler, or null
 - `taps[]`: from a tap to its visible result in the pages Playwright opened, the slowest first: `element` (its tag), `test_id` (or
-  null), `code[]` (the components of the app around it, the nearest first), `times`, `ms` (the middle one), `most`, `first`
+  null), `code[]` (the components of the app around it, the nearest first; one that several places use has the line that uses it), `times`, `ms` (the middle one), `most`, `first`
   (until the first change), `waited` (of `ms`, with a request open), `requests`, and `unfinished` (times the page was left before
   the last answer)
 - `notes[]`: what to know about the run: `release` (React ran in its build for release), `no_map` (a page's

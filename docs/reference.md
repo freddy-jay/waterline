@@ -2024,7 +2024,10 @@ From a tap to its result
 - **The first change** is what tells someone that the tap was seen, such as a spinner.
 - The times are the middle ones, with the longest after them. What takes less than 100 ms seems to come at once and is left
   out: `--all` lists it. A tap that changes nothing on the page has no result and is not listed.
-- The name is that of the nearest component of the app, with the element and its `data-testid`. Its text is never named.
+- The name is that of the nearest component of the app, with the element and its `data-testid`. A component that several places
+  use, such as a button of your own, is listed once for each place, with the line that uses it. The text on it is never
+  named. A [comparison](#compare-two-versions) takes the buttons alike in one file together, as lines move: give them a `data-testid` to
+  compare each by itself.
 
 The times are those of this machine, this server and this build, and React's development build is slower than a release:
 they are best [compared](#compare-two-versions). A release build is timed too, but has only the element and its
