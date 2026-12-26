@@ -139,8 +139,13 @@ export const note = async (team) => { await keepTeam(team); };
 const POST: &str = "import { db } from './db';
 export const readForm = (form) => ({ id: form.id, lines: form.lines });
 export const postForm = async (row) => { const { data } = await db.functions.invoke('post', { body: { row } }); return data.id; };
-export const sendForm = async (form) => { const row = readForm(form); const serverId = await postForm(row); await mark(serverId); };
+export const sendForm = async (form) => { const row = readForm(form); const serverId = await postForm(row); await mark(serverId); const answer = await postForm(row); await markLate(answer); };
 export const mark = async (serverId) => { await db.from('marks').upsert({ serverId }); };
+export const findForm = async (row) => null;
+export const inTime = async (work) => Promise.race([work, new Promise((done) => setTimeout(done, 99))]);
+export const sendAgain = async (row) => { const id = await findForm(row).then((x) => x ?? postForm(row)); await mark(id); };
+export const sendInTime = async (row) => { const id = await inTime(postForm(row)); await markLate(id); };
+export const markLate = async (id) => { await db.from('late').upsert({ id }); };
 export const isPhone = () => window.innerWidth < 400;
 export const layout = () => (isPhone() ? 'list' : 'grid');
 export const keepLayout = async () => { await db.from('views').upsert({ layout: layout() }); };
@@ -154,7 +159,7 @@ export const toRow = (raw) => ({ size: raw.size });
 export const drop = async (list, raw) => { const row = toRow(raw); const rest = list.filter((a) => !same(a, row)); await db.from('lists').upsert(rest); };
 export const isNew = (raw) => same(toRow(raw), {});
 export const withTax = (raw) => ({ ...toRow(raw), tax: 1 });
-export const add = async (list, raw) => { const fresh = list.filter((a) => isNew(a)); await db.from('lists').upsert([...fresh, withTax(raw)]); };
+export const add = async (list, raw) => { const fresh = list.filter((a) => isNew(a)); await db.from('lists').upsert([...fresh, { ...withTax(raw), ...(same(raw, {}) && { again: true }) }]); };
 ";
 
 #[test]
@@ -165,6 +170,7 @@ fn leaves_out_what_only_comes_from_the_data() {
         list.as_array().unwrap().iter().map(|k| k["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
     assert_eq!(of("readForm"), ["lib/post.ts:postForm"]);
+    assert_eq!(of("postForm"), ["lib/post.ts:mark", "lib/post.ts:markLate"]);
     assert_eq!(of("same"), [""; 0]);
     assert_eq!(of("layout"), ["lib/post.ts:keepLayout"]);
     assert_eq!(of("isPhone"), [""; 0]);
