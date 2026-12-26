@@ -74,18 +74,18 @@ impl<'r> Results<'r> {
         for calls in 1..=DEPTH {
             // Only the callers of the last ones are not read any more.
             if calls == DEPTH {
-                ways.iter_mut().for_each(|w| w.code.retain(|c| self.leads(c.node, &mut files) || !c.word.is_given() && self.calls(c.node)));
+                ways.iter_mut().for_each(|w| w.code.retain(|c| self.is_read(c.node, &c.word, calls, &mut files)));
             }
             let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
-            let mut filled = self.all_kept(&asks).into_iter();
+            let mut filled = self.all_kept(&asks, |r, a, f| f.saves() || r.goes_on(a, f, calls + 1, &mut files)).into_iter();
             for way in &mut ways {
                 self.follow(way, calls, &mut filled);
             }
         }
         // What comes after that is read too, but only for what it saves itself.
-        ways.iter_mut().for_each(|w| w.code.retain(|c| !c.only_id && self.may_keep(c.node, &mut files)));
+        ways.iter_mut().for_each(|w| w.code.retain(|c| !c.only_id && self.is_read(c.node, &c.word, DEPTH + 1, &mut files)));
         let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
-        let mut filled = self.all_kept(&asks).into_iter();
+        let mut filled = self.all_kept(&asks, |_, _, f| f.saves()).into_iter();
         let mut last = |w: Way| {
             let mut far = BTreeSet::new();
             for (at, f) in w.code.iter().zip(&mut filled) {
@@ -108,6 +108,22 @@ impl<'r> Results<'r> {
     /// The same for it and for what it calls.
     fn leads(&self, n: u32, files: &mut HashMap<&'r str, bool>) -> bool {
         self.may_keep(n, files) || self.fd.uses(n).into_iter().any(|u| self.calls(u) && self.may_keep(u, files))
+    }
+
+    /// Whether code that has the data is read, `calls` calls away.
+    fn is_read(&self, n: u32, word: &Word, calls: u32, files: &mut HashMap<&'r str, bool>) -> bool {
+        match calls {
+            ..DEPTH => true,
+            DEPTH => self.leads(n, files) || !word.is_given() && self.calls(n),
+            _ => self.may_keep(n, files),
+        }
+    }
+
+    /// Whether any code that this hands the data to, or gives it back to, is read. `calls`: how many calls away that is.
+    fn goes_on(&self, (n, word): &(u32, Word), f: &Filled, calls: u32, files: &mut HashMap<&'r str, bool>) -> bool {
+        let mut read = |(n, word): (u32, &Word)| self.is_read(n, word, calls, files);
+        f.passed.iter().any(|p| read((p.0, &p.1)))
+            || f.gives && !word.is_given() && self.calls(*n) && self.callers(&mut HashSet::from_iter([*n]), vec![*n]).iter().any(|(c, w)| read((*c, w)))
     }
 
     /// The callers of these functions, each with whether it gives back only an id. One that calls two of them is read for

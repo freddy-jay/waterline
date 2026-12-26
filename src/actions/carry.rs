@@ -18,7 +18,7 @@ use oxc_semantic::{NodeId, SymbolId};
 use oxc_span::{GetSpan, Span};
 use rustc_hash::FxHashSet;
 
-use super::read::{File, Member, key_of, with_file};
+use super::read::{File, Member, key_of, with_file, with_part};
 use super::state::StateKeys;
 use crate::parse::js_text;
 use crate::test_plan::{How, is_id, saving};
@@ -149,16 +149,25 @@ pub struct Ask<'q> {
 
 /// The answer to each of `asks` about one file, which is parsed once. None when it cannot be read.
 pub fn read(path: &str, text: &str, asks: &[Ask]) -> Option<Vec<Carried>> {
-    with_file(path, text, |f| {
-        let mut own: HashMap<&str, String> = HashMap::default();
-        for s in f.program.body.iter().filter_map(|s| if let Statement::ImportDeclaration(d) = s { Some(d) } else { None }).flat_map(|d| d.specifiers.iter().flatten()) {
-            if let ImportDeclarationSpecifier::ImportSpecifier(s) = s {
-                own.insert(s.local.name.as_str(), s.imported.name().to_string());
-            }
+    with_file(path, text, |f| answers(f, asks))
+}
+
+/// The same, where only the declarations that are asked for are parsed. `ranges`: the lines of each in the file. Not for the
+/// actions of a store, which may use the whole file.
+pub fn read_part(path: &str, text: &str, ranges: &[(String, u32, u32)], asks: &[Ask]) -> Option<Vec<Carried>> {
+    let keep: Vec<&str> = asks.iter().map(|a| a.decl).collect();
+    with_part(path, text, ranges, &keep, |f| answers(f, asks))
+}
+
+fn answers(f: &File, asks: &[Ask]) -> Vec<Carried> {
+    let mut own: HashMap<&str, String> = HashMap::default();
+    for s in f.program.body.iter().filter_map(|s| if let Statement::ImportDeclaration(d) = s { Some(d) } else { None }).flat_map(|d| d.specifiers.iter().flatten()) {
+        if let ImportDeclarationSpecifier::ImportSpecifier(s) = s {
+            own.insert(s.local.name.as_str(), s.imported.name().to_string());
         }
-        let mut words: HashMap<&Word, Carry> = HashMap::default();
-        asks.iter().map(|a| words.entry(a.word).or_insert_with(|| Carry::new(f, a.word, &own)).read(a, &own)).collect()
-    })
+    }
+    let mut words: HashMap<&Word, Carry> = HashMap::default();
+    asks.iter().map(|a| words.entry(a.word).or_insert_with(|| Carry::new(f, a.word, &own)).read(a, &own)).collect()
 }
 
 trait NodeOf {
