@@ -263,13 +263,16 @@ what the code gives now, so the review also says what to run before them, `cargo
 
 ```text
 Before the tests, write again the saved files that can change
-  cargo run -- cart
-    data/cart.txt
+  cargo run -- orders
+    data/orders.txt
+  cargo run -- bill
+    data/bill.txt
 ```
 
-A file that several commands write is left to the one that runs the least code. Not known: other arguments that the
-command needs, and the order, when one command reads what another writes. A file in a folder that only the run knows is
-left out.
+They are in the order to run them: `bill` reads what `orders` writes. The list is never cut short. A file that several
+commands write is left to the one that runs the least code. After `waterline record -- --release`, these commands and
+those for the tests have `--release` too (or `--profile NAME`). Not known: other arguments that a command needs. A file in
+a folder that only the run knows is left out.
 
 Data kept in a struct's field by one method and saved by another is followed only when the same function holds the value.
 

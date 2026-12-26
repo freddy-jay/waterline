@@ -84,7 +84,8 @@ pub fn find(cfg: &Config, targets: &[String], base: Option<(String, String)>) ->
     let parts = || if starts.is_empty() {
         Default::default()
     } else {
-        let usual = Usual::new(&g, &starts);
+        let mut usual = Usual::new(&g, &starts);
+        usual.profile = known.as_ref().map(|k| k.profile.clone()).unwrap_or_default();
         rayon::join(|| (usual.skipped(&g, &reach), proof::find(&g, &starts, &reach, &usual, known.as_ref())), || {
             let saved = data::saved(&g, &starts, &reach);
             let writers = writers::find(&g, &cfg.root, &usual, &saved);
@@ -367,23 +368,23 @@ impl Review {
         if self.saved.len() > 8 && !all {
             println!("  +{} more saved (--all lists them)", self.saved.len() - 8);
         }
+        if self.saved.iter().any(|s| s.what == "file") {
+            println!("  Only Rust code was searched for who reads these files.");
+        }
     }
 
-    /// The commands that write the files of the repo again.
+    /// The commands that write the files of the repo again, in the order to run them.
     fn again_text(&self, all: bool) {
         let again = &self.writers.again;
         if again.is_empty() {
             return;
         }
         println!("\nBefore the tests, write again the saved files that can change");
-        let most = if all { usize::MAX } else { 8 };
-        for a in again.iter().take(most) {
+        // Never cut short: a command left out leaves a file as the old code wrote it.
+        for a in again {
             let shown = if all { usize::MAX } else { SHOWN };
             let more = if a.files.len() > shown { format!(", +{} more", a.files.len() - shown) } else { String::new() };
             println!("  {}\n    {}{more}", a.run, a.files.iter().take(shown).map(String::as_str).collect::<Vec<_>>().join(", "));
-        }
-        if again.len() > most {
-            println!("  +{} more commands (--all lists them)", again.len() - most);
         }
     }
 

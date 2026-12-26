@@ -138,3 +138,21 @@ fn what_changed_since_the_record_is_asked_of_the_source() {
     assert!(text.contains("  1 more can run it: "), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_commands_use_the_profile_of_the_record() {
+    let dir = repo("record-profile");
+    let file = dir.join(".git/waterline/rust-tests.json");
+    let mut rec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(rec["cargo"], json!([]));
+    let command = || run_in(&dir, &["--review", "src/lib.rs:twice"]).0["rust"]["tests"]["run"][0]["command"].as_str().unwrap().to_string();
+    assert!(command().starts_with("cargo test --lib "), "{}", command());
+    // As `waterline record -- --release` keeps it, without the time that such a build takes.
+    rec["cargo"] = json!(["--release"]);
+    std::fs::write(&file, rec.to_string()).unwrap();
+    assert!(command().starts_with("cargo test --release --lib "), "{}", command());
+    // A record of an older waterline does not say.
+    rec.as_object_mut().unwrap().remove("cargo");
+    std::fs::write(&file, rec.to_string()).unwrap();
+    assert!(command().starts_with("cargo test --lib "), "{}", command());
+}

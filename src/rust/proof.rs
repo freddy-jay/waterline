@@ -254,7 +254,7 @@ fn place(g: &Graph, n: u32, usual: &Usual) -> Option<Place> {
 
 fn command(g: &Graph, usual: &Usual, p: &Place, tests: &[Test], size: usize, most: usize) -> String {
     let pkg = &g.ws.packages[p.package];
-    let mut c = "cargo test".to_string();
+    let mut c = format!("cargo test{}", usual.profile);
     let from = if usual.dir.is_empty() || pkg.workspace != usual.dir { &pkg.workspace } else { &usual.dir };
     if !from.is_empty() {
         c += &format!(" --manifest-path {from}/Cargo.toml");

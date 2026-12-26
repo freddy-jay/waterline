@@ -94,7 +94,7 @@ pub fn run(root: &Path, asked: &Asked) -> Result<()> {
         }
     }
     let ran = |f: &str| std::fs::read(hits.join(f)).map(|b| b.as_chunks().0.iter().map(|c| u32::from_le_bytes(*c)).filter(|&n| (n as usize) < marked.functions.len()).collect::<BTreeSet<_>>()).unwrap_or_default();
-    let mut rec = Record { format: FORMAT, commit, functions: marked.functions.clone(), lost: ran(LOST).into_iter().collect(), tests: BTreeMap::new() };
+    let mut rec = Record { format: FORMAT, commit, cargo: asked.cargo.to_vec(), functions: marked.functions.clone(), lost: ran(LOST).into_iter().collect(), tests: BTreeMap::new() };
     let mut ends: BTreeMap<&str, Vec<&str>> = ["failed", "slow", "ignored", "unseen"].map(|k| (k, Vec::new())).into();
     for (key, t) in &tests {
         let v = ran(&t.hits);

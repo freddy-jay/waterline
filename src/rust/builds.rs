@@ -15,6 +15,8 @@ pub struct Usual {
     used: BTreeSet<usize>,
     /// By package.
     features: Vec<BTreeSet<String>>,
+    /// The profile that the tests were recorded with, as cargo takes it: ` --release`. Empty: cargo's own.
+    pub profile: String,
 }
 
 /// One command that builds what the usual one skips.
@@ -64,7 +66,7 @@ impl Usual {
                 }
             }
         }
-        Usual { dir, built, used, features }
+        Usual { dir, built, used, features, profile: String::new() }
     }
 
     /// What must change for a build to hold `nd`, one entry per crate that has it. Empty: the usual build has it.

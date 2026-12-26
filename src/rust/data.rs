@@ -22,6 +22,8 @@ pub struct Saved {
     pub sure: Sure,
     /// The function that says which file it is, with the commands in it that save it, and the path as the code has it.
     pub ways: Vec<Way>,
+    /// The same for the code that reads it.
+    pub readers: Vec<Way>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,14 +122,16 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
             }
             Thing::Table(t) => ("table", t.clone(), String::new()),
         };
-        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), tests: Vec::new(), sure, ways: Vec::new() });
+        let s = out.entry((what, name.clone())).or_insert_with(|| Saved { what, name, by: Vec::new(), read: Vec::new(), tests: Vec::new(), sure, ways: Vec::new(), readers: Vec::new() });
         s.sure = s.sure.min(sure);
         s.by.push((f.io.from, f.io.line));
-        s.ways.push(Way { top: f.through[f.through.len() - 1], under: f.io.under.clone(), path });
+        s.ways.push(way(f, path));
     }
     let mut out: Vec<Saved> = out.into_values().collect();
     for s in &mut out {
-        s.read = all.iter().filter(|f| !f.io.save && is_of(g, f, s)).map(|f| (f.io.from, f.io.line)).collect();
+        let reads: Vec<&Full> = all.iter().filter(|f| !f.io.save && is_of(g, f, s)).collect();
+        s.read = reads.iter().map(|f| (f.io.from, f.io.line)).collect();
+        s.readers = reads.iter().map(|f| way(f, String::new())).collect();
     }
     if out.iter().any(|s| s.read.is_empty() && s.is_named()) {
         let reads = test_reads(g);
@@ -139,11 +143,15 @@ pub fn saved(g: &Graph, changed: &[u32], r: &Reach) -> Vec<Saved> {
         v.sort_unstable();
         v.dedup();
     }
-    for s in &mut out {
-        s.ways.sort_unstable();
-        s.ways.dedup();
+    for v in out.iter_mut().flat_map(|s| [&mut s.ways, &mut s.readers]) {
+        v.sort_unstable();
+        v.dedup();
     }
     out
+}
+
+fn way(f: &Full, path: String) -> Way {
+    Way { top: f.through[f.through.len() - 1], under: f.io.under.clone(), path }
 }
 
 /// Whether a read is of this file or table.
