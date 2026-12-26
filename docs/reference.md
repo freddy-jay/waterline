@@ -1188,9 +1188,20 @@ The plan of `fetchOrders` then says where its rows end up:
 
 So a test of the two together is worth a look. It counts what goes to the database, the device, a Zustand store, or out with
 a request that sends something. Three are shown, and when there are more than five, as for a helper that makes ids, only their
-number; `--all` lists them.
+number; `--all` lists them. A function that gets no more than an id of it (`logOrder(order.id)`) comes last, and its line starts with
+"only an id of what this returns".
 
-The data is followed through local names, lists and up to three calls. It is not followed into a method of an object
+The data is followed through local names, lists and up to three calls. When it goes on after that, to code that may save
+it, the plan says where it stopped:
+
+```text
+    what this returns is followed for three calls, so not into lib/cart.ts:keepCart  a save there is not named
+```
+
+Point `--test-plan` at that function, or at one on the way, to see more. When a save was found nearer by, or there are
+more than five of these functions, only their number is shown.
+
+The data is not followed into a method of an object
 (`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. A value that only decides something (`if (flag) save(1)`) or says
 which row to delete does not count. Hooks and components get no such line. Inferred from the source, not proven.
 

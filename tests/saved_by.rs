@@ -94,6 +94,8 @@ fn app(tag: &str) -> PathBuf {
         ("lib/keep.ts", KEEP),
         ("lib/sync.ts", SYNC),
         ("lib/people.ts", PEOPLE),
+        ("lib/far.ts", FAR),
+        ("lib/note.ts", NOTE),
         ("lib/db.ts", "import { createClient } from '@supabase/supabase-js';\nexport const db = createClient('url', 'key');\n"),
         ("supabase/migrations/1.sql", "create table orders (id text);\ncreate function area_total(area text) returns bigint language sql as $$ select count(*) from orders $$;\n"),
         ("app/index.tsx", PAGE),
@@ -105,6 +107,61 @@ fn app(tag: &str) -> PathBuf {
     dir
 }
 
+/// Four calls to the save, and what gets only an id.
+const FAR: &str = "import { db } from './db';
+import { note } from './note';
+export const fetchCart = async () => (await fetch('/cart')).json();
+export const fetchTeam = async () => (await fetch('/team')).json();
+export const syncCart = async () => { const cart = await fetchCart(); await checkCart(cart); };
+export const fetchBasket = async () => (await fetch('/basket')).json();
+export const syncBasket = async () => { const basket = await fetchBasket(); await db.from('baskets').insert(basket); await checkCart(basket); };
+export const checkCart = async (cart) => { if (cart.lines) await cleanCart(cart); };
+export const cleanCart = async (cart) => { await keepCart({ ...cart, clean: true }); };
+export const keepCart = async (cart) => { await db.from('carts').upsert(cart); };
+export const logTeam = async (teamId) => { await db.from('visits').insert({ teamId }); };
+export const keepTeam = async (team) => { await db.from('teams').upsert(team); };
+export const openTeam = async () => {
+  const team = await fetchTeam();
+  await db.from('visits').insert({ teamId: team.id });
+  await logTeam(team.id);
+  await note(team);
+};
+";
+
+const NOTE: &str = "import { keepTeam } from './far';
+export const note = async (team) => { await keepTeam(team); };
+";
+
+#[test]
+fn says_where_it_stopped() {
+    let dir = app("far");
+    let plan = |name: &str| run_in(&dir, &["--test-plan", &format!("lib/far.ts:{name}")]).0["plan"][0].clone();
+    let p = plan("fetchCart");
+    assert_eq!((&p["saved_by"], &p["saved_by_stopped"]), (&json!([]), &json!(["lib/far.ts:keepCart"])));
+    let print = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).arg("--test-plan").args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = print(&["lib/far.ts:fetchCart"]);
+    assert!(text.contains("    what this returns is followed for three calls, so not into lib/far.ts:keepCart  a save there is not named\n"), "{text}");
+    // One call nearer it is found, and nothing is left.
+    let p = plan("syncCart");
+    assert_eq!((&p["saved_by"], &p["saved_by_stopped"]), (&json!([]), &json!([])));
+    // With a save nearer by, the rest is only counted.
+    let text = print(&["lib/far.ts:fetchBasket"]);
+    assert!(text.contains("lib/far.ts:syncBasket") && text.contains("    followed for three calls: 1 function gets it after that (--all names them)\n"), "{text}");
+    let text = print(&["lib/far.ts:fetchBasket", "--all"]);
+    assert!(text.contains("so not into lib/far.ts:keepCart  a save there is not named\n"), "{text}");
+}
+
+#[test]
+fn what_gets_only_an_id_comes_last() {
+    let dir = app("ids");
+    let list = run_in(&dir, &["--test-plan", "lib/far.ts:fetchTeam"]).0["plan"][0]["saved_by"].clone();
+    let got: Vec<(&str, bool)> = list.as_array().unwrap().iter().map(|k| (k["id"].as_str().unwrap(), k["only_id"].as_bool().unwrap())).collect();
+    assert_eq!(got, [("lib/far.ts:keepTeam", false), ("lib/far.ts:openTeam", true), ("lib/far.ts:logTeam", true)]);
+}
+
 fn saved_by(dir: &Path, name: &str) -> Value {
     let (v, code) = run_in(dir, &["--test-plan", &format!("lib/api.ts:{name}")]);
     assert_eq!(code, 0, "{v}");
@@ -114,7 +171,7 @@ fn saved_by(dir: &Path, name: &str) -> Value {
 #[test]
 fn names_what_saves_it_and_what_calls_that() {
     let dir = app("names");
-    let one = |id: &str, file: &str, line: u32, to: &str, store: Value, from: Value| json!([{ "id": id, "file": file, "line": line, "to": to, "store": store, "called_from": from }]);
+    let one = |id: &str, file: &str, line: u32, to: &str, store: Value, from: Value| json!([{ "id": id, "file": file, "line": line, "to": to, "only_id": false, "store": store, "called_from": from }]);
     let null = || Value::Null;
     assert_eq!(saved_by(&dir, "fetchOrders"), one("lib/keep.ts:keepOrders", "lib/keep.ts", 5, "database", null(), json!("lib/sync.ts:syncOrders")));
     assert_eq!(saved_by(&dir, "fetchPeople"), one("lib/people.ts:usePeople.setPeople", "lib/people.ts", 5, "store", json!("lib/people.ts:usePeople"), json!("lib/sync.ts:syncPeople")));

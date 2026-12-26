@@ -35,6 +35,7 @@ mod steps;
 use crate::data_view::later::Later;
 use crate::data_view::removed::Removals;
 use crate::data_view::same;
+pub(crate) use merges::is_id;
 pub use risk::{is_function, reads, saves_itself, sends_itself};
 pub use saves::{How, may_save, saving};
 
@@ -46,7 +47,7 @@ use rayon::prelude::*;
 use waterline_core::{INIT, TYPE_ONLY, Tier, Timing};
 
 use crate::actions::Actions;
-use crate::actions::results::kept::Kept;
+use crate::actions::results::kept::Found;
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::resolve::Resolver;
@@ -141,7 +142,7 @@ pub struct Item {
     /// Merges by id that mix what it makes two things.
     pub mixed: Vec<merges::Mixed>,
     /// What saves the data it returns.
-    pub saved_by: Vec<Kept>,
+    pub saved_by: Found,
     /// What it writes over without having seen it, or what saves its data does.
     pub overwrites: Vec<overwrites::Overwrite>,
     /// For a database function: where it returns without saving.
@@ -329,7 +330,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Vec::new(), overwrites: Vec::new(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Default::default(), overwrites: Vec::new(), returns: Default::default() }
         })
         .collect();
     let helpers = callbacks::find(rep, &items, &calls);

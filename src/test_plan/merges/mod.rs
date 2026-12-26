@@ -23,7 +23,8 @@ use crate::actions::results::Results;
 use crate::actions::{Actions, makes_store};
 use crate::diff::Touched;
 use crate::report::Report;
-use read::{Arg, Change, Facts, List, Merge, is_id, read};
+pub(crate) use read::is_id;
+use read::{Arg, Change, Facts, List, Merge, read};
 
 /// How often what a call hands over is followed into the function it calls.
 const ROUNDS: usize = 5;

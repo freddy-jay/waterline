@@ -295,7 +295,8 @@ impl Item {
             "downloads": self.saves.downloads_json(),
             "overwrites": super::overwrites::json(rep, &self.overwrites),
             "mixed_by_merge": super::merges::json(rep, &self.mixed),
-            "saved_by": super::saved_by::json(rep, &self.saved_by),
+            "saved_by": super::saved_by::json(rep, &self.saved_by.list),
+            "saved_by_stopped": self.saved_by.stopped.iter().map(|&n| rep.decl_id(n)).collect::<Vec<_>>(),
             "returns_unsaved": super::returns::json(rep, &self.returns),
             "tests": self.tests.iter().map(|t| json!({
                 "file": rep.file(t.file),
