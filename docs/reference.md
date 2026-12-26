@@ -1209,7 +1209,8 @@ that is not found, and no line says so.
 
 The data is not followed into a method of an object (`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. These do not count:
 
-- a value that only decides something: `if (flag) save(1)`, `flag ? 1 : 2`, `rows.filter(isOpen)`
+- a value that only decides something: `if (flag) save(1)`, `flag ? 1 : 2`, `rows.filter(isOpen)`, or `nearest(price)` when that function
+  only looks something up with it
 - what says which row to delete, or which query (`queryKey`)
 - the id that a save gives back: `const serverId = await post(order); mark(serverId)`
 

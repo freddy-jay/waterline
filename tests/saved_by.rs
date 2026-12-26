@@ -144,6 +144,11 @@ export const mark = async (serverId) => { await db.from('marks').upsert({ server
 export const isPhone = () => window.innerWidth < 400;
 export const layout = () => (isPhone() ? 'list' : 'grid');
 export const keepLayout = async () => { await db.from('views').upsert({ layout: layout() }); };
+export const readPrice = async () => (await fetch('/price')).json();
+export const nearest = (price, all) => all.find((p) => p.total >= price.total);
+export const rounded = (price) => { if (!price) return null; const out = {}; out.total = Math.round(price.total); return out; };
+export const pickOffer = async (offers) => { const price = await readPrice(); const offer = nearest(price, offers); await db.from('offers').upsert(offer); };
+export const keepPrice = async () => { const price = await readPrice(); await db.from('prices').upsert(rounded(price)); };
 export const same = (a, b) => a.size === b.size;
 export const toRow = (raw) => ({ size: raw.size });
 export const drop = async (list, raw) => { const row = toRow(raw); const rest = list.filter((a) => !same(a, row)); await db.from('lists').upsert(rest); };
@@ -163,6 +168,8 @@ fn leaves_out_what_only_comes_from_the_data() {
     assert_eq!(of("same"), [""; 0]);
     assert_eq!(of("layout"), ["lib/post.ts:keepLayout"]);
     assert_eq!(of("isPhone"), [""; 0]);
+    // `nearest` only chooses with it, and `rounded` also does something else.
+    assert_eq!(of("readPrice"), ["lib/post.ts:keepPrice"]);
     // `add` gets it twice: to choose, through `isNew`, and to save, through `withTax`.
     assert_eq!(of("toRow"), ["lib/post.ts:add"]);
 }
