@@ -2051,7 +2051,8 @@ From a tap to its result
   tap is open. The next tap ends it too. A change of `style` alone does not count, so an animation does not make it longer.
   Nor does an attribute that is written again as it was.
   Nor does what changes in a steady beat, such as a clock, also when a tap draws it again or at another place. It takes four
-  changes to tell. Of a clock that the tap began only the first tick counts. What stops by itself, such as a progress bar, is
+  changes to tell, which can also come after the next tap. Of a clock that the tap began only the first tick counts, and of
+  one that ran before only a jump, such as back to zero. What stops by itself, such as a progress bar, is
   part of the result.
 - **The first change** is what tells someone that the tap was seen, such as a spinner.
 - The times are the middle ones, with the longest after them. What takes less than 100 ms seems to come at once and is left
@@ -2064,7 +2065,8 @@ From a tap to its result
 The times are those of this machine, this server and this build, and React's development build is slower than a release:
 they are best [compared](#compare-two-versions). A release build is timed too, but has only the element and its
 `data-testid`. Not seen: what is drawn on a canvas or in a shadow root, and a tap that opens another document. A clock that
-had not ticked four times when the next tap came can make a result seem later, and a test that closes the page at once can cut the
+never ticks four times, or that each quick tap draws again, can make a result seem later, and a tap whose only result is on
+something without a number that keeps a beat, such as a ring, is not listed. A test that closes the page at once can cut the
 end off.
 
 ## What React Compiler skips

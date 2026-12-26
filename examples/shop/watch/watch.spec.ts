@@ -20,11 +20,11 @@ test('the orders load, count and clear', async ({ page }) => {
 
 /**
  * `Start` begins a clock. The others show their result after 80 ms: `Add` draws the clock anew at another place, `Lap` where it
- * is, and `Mark` later writes an attribute again as it was.
+ * is, and `Mark` later writes an attribute again as it was. `Reset` changes nothing but the clock.
  */
 const timer = `<!doctype html><title>Timer</title>
 <button data-testid="start">Start</button><button data-testid="add">Add</button><button data-testid="lap">Lap</button>
-<button data-testid="mark">Mark</button><p id="top"><b>0:00</b></p><p id="list"></p><p id="count" class="plain"></p>
+<button data-testid="mark">Mark</button><button data-testid="reset">Reset</button><p id="top"><b>0:00</b></p><p id="list"></p><p id="count" class="plain"></p>
 <script>
   let ticks = 0, added = 0;
   const on = (name, act) => document.querySelector('[data-testid=' + name + ']').addEventListener('click', act);
@@ -40,6 +40,10 @@ const timer = `<!doctype html><title>Timer</title>
     show();
     document.querySelector('b').textContent += '';
   }, 80));
+  on('reset', () => {
+    ticks = 0;
+    document.querySelector('b').textContent = '0:00';
+  });
   on('mark', () => {
     setTimeout(show, 80);
     setTimeout(() => { count.className = 'plain'; }, 400);
@@ -61,4 +65,29 @@ test('a clock that a tap began is no part of the results after it', async ({ pag
   }
   await page.getByTestId('mark').click();
   await page.waitForTimeout(700);
+  await page.getByTestId('reset').click();
+  await page.waitForTimeout(700);
+});
+
+/** `Race` begins three clocks, the last after half a second. */
+const race = `<!doctype html><title>Race</title>
+<button data-testid="race">Race</button><button data-testid="look">Look</button><p>-</p><p>-</p><p>-</p><i></i>
+<script>
+  document.querySelector('[data-testid=race]').addEventListener('click', () => {
+    document.querySelectorAll('p').forEach((lane, i) => setTimeout(() => {
+      let ticks = 0;
+      lane.textContent = '0';
+      setInterval(() => { lane.textContent = String(++ticks); }, 600);
+    }, 100 + 200 * i));
+  });
+  document.querySelector('[data-testid=look]').addEventListener('click', () => { document.querySelector('i').textContent = 'seen'; });
+</script>`;
+
+test('the clocks that a tap began are known when the next tap comes soon', async ({ page }) => {
+  await page.route('/race', (route) => route.fulfill({ contentType: 'text/html', body: race }));
+  await page.goto('/race');
+  await page.getByTestId('race').click();
+  await page.waitForTimeout(1600);
+  await page.getByTestId('look').click();
+  await page.waitForTimeout(2600);
 });

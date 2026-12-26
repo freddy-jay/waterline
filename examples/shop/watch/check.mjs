@@ -18,7 +18,7 @@ assert.deepEqual([redraws.compiler.state, redraws.compiler.compiled], ['compiled
 assert.ok(redraws.much_for_little.every((r) => r.compiled === false));
 // `Clear` changes nothing, so it has no result. `Save` answers at once and waits for two requests of 200 ms.
 // `Open` and `Paid` are one component at two places.
-const ofTimer = (t) => ['start', 'add', 'lap', 'mark'].includes(t.test_id);
+const ofTimer = (t) => ['start', 'add', 'lap', 'mark', 'reset', 'race', 'look'].includes(t.test_id);
 const [save, ...quick] = taps.filter((t) => !ofTimer(t));
 const shown = (t) => [t.element, t.test_id, t.code.map((c) => c.name).join(' in '), t.times, t.requests, t.unfinished];
 assert.deepEqual(shown(save), ['button', 'save', 'Save in Actions', 1, 2, 0]);
@@ -30,8 +30,10 @@ assert.deepEqual(quick.map(shown).sort(), [
 assert.equal(new Set([save, ...quick].map((t) => t.code[0].line)).size, 4);
 assert.ok(save.ms >= 400 && save.waited >= 380 && save.waited <= save.ms && save.ms < save.waited + 200 && save.first < 200, JSON.stringify(save));
 assert.ok(quick.every((t) => t.ms < 200 && t.ms === t.first), JSON.stringify(quick));
-// The clock ticks every 300 ms until the page closes: only its first tick is a result, that of `Start`.
+// The result of `Race` is its third clock, first drawn after 500 ms.
+// The clock of the others ticks every 300 ms until the page closes: only its first tick is a result, that of `Start`.
 const timer = Object.fromEntries(taps.filter(ofTimer).map((t) => [t.test_id, t]));
 assert.ok(timer.start.most < 600 && timer.add.times === 2 && timer.lap.times === 4, JSON.stringify(timer));
-assert.ok([timer.add, timer.lap, timer.mark].every((t) => t.most < 280), JSON.stringify(timer));
+assert.ok([timer.add, timer.lap, timer.mark, timer.reset, timer.look].every((t) => t?.most < 280), JSON.stringify(timer));
+assert.ok(timer.race.most >= 480 && timer.race.most < 700, JSON.stringify(timer.race));
 console.log('waterline watch saw the loop and the needless redraws in the page');
