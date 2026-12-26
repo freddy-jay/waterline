@@ -168,7 +168,8 @@ def main():
     binary = os.path.abspath(a.waterline)
     config = os.path.abspath(a.config) if a.config else None
     found, checked = Counter(), 0
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
+    # Each waterline uses many threads and starts git: one per core would leave no room for anything else.
+    with ThreadPoolExecutor(max(2, (os.cpu_count() or 1) // 4)) as pool:
         for repo in map(os.path.abspath, a.repo):
             for name, what, which in data_disagreements(binary, repo, config, pool, a.sample):
                 found[what] += 1
