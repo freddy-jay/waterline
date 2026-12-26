@@ -77,7 +77,7 @@ impl<'r> Results<'r> {
                 ways.iter_mut().for_each(|w| w.code.retain(|c| self.leads(c.node, &mut files) || !c.word.is_given() && self.calls(c.node)));
             }
             let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
-            let mut filled = self.all_filled(&asks).into_iter();
+            let mut filled = self.all_kept(&asks).into_iter();
             for way in &mut ways {
                 self.follow(way, calls, &mut filled);
             }
@@ -85,7 +85,7 @@ impl<'r> Results<'r> {
         // What comes after that is read too, but only for what it saves itself.
         ways.iter_mut().for_each(|w| w.code.retain(|c| !c.only_id && self.may_keep(c.node, &mut files)));
         let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
-        let mut filled = self.all_filled(&asks).into_iter();
+        let mut filled = self.all_kept(&asks).into_iter();
         let mut last = |w: Way| {
             let mut far = BTreeSet::new();
             for (at, f) in w.code.iter().zip(&mut filled) {

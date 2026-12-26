@@ -8,6 +8,7 @@
 //! A function of the code that is called with it is read next, from the parameter that gets it (`Word::Given`). What a
 //! load says went wrong (`const { data, error } = await load()`) is not handed on: `report(error)` keeps no data.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -33,11 +34,13 @@ pub enum Word {
     Text(String),
     /// What the function of this name is called with.
     Given(String, Arg),
+    /// The word, but not through the result of these calls: what they are given only decides what they give back.
+    Past(Box<Word>, Vec<(String, Arg)>),
 }
 
 impl Word {
     pub fn is_given(&self) -> bool {
-        matches!(self, Word::Given(..))
+        matches!(self, Word::Given(..)) || matches!(self, Word::Past(w, _) if w.is_given())
     }
 }
 
@@ -65,6 +68,10 @@ pub struct Carried {
     pub handed_ids: BTreeSet<(String, Arg)>,
     /// The declaration gives it back, or what it chooses.
     pub returned: bool,
+    /// The functions of the code that it may go through on the way: `keep(sorted(rows))`.
+    pub through: BTreeSet<(String, Arg)>,
+    /// Of `Word::Given`: all it does with it is to decide, `all.find((o) => o.id === given.id)`.
+    pub decides: bool,
     /// The declaration gives the data itself back: not only `load() ? 1 : 2`.
     pub gives: bool,
     /// Only an id of it.
@@ -114,6 +121,10 @@ struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
     /// The word hands on what it holds to the functions that it is called with (`Word::Caller`).
     calls: bool,
+    /// The calls it is not followed through (`Word::Past`), and those that it was.
+    past: &'f [(String, Arg)],
+    through: RefCell<BTreeSet<(String, Arg)>>,
+    own: &'f HashMap<&'a str, String>,
     /// Where the word is.
     from: Vec<(u32, NodeId)>,
     /// The local names, where they are read.
@@ -152,7 +163,8 @@ impl NodeOf for Expression<'_> {
 }
 
 impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
-    fn new(f: &'f File<'a, 'b>, word: &Word, own: &HashMap<&str, String>) -> Self {
+    fn new(f: &'f File<'a, 'b>, word: &'f Word, own: &'f HashMap<&'a str, String>) -> Self {
+        let (word, past) = if let Word::Past(w, calls) = word { (&**w, &calls[..]) } else { (word, &[][..]) };
         let (mut from, mut names, mut calls) = (Vec::new(), Vec::new(), Vec::new());
         let part = |c: char| c.is_alphanumeric() || c == '_';
         let has = |text: &str, w: &str| text.match_indices(w).any(|(i, _)| !text[..i].ends_with(part) && !text[i + w.len()..].starts_with(part));
@@ -185,7 +197,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
         from.sort_unstable_by_key(|n| n.0);
         names.sort_unstable_by_key(|n| n.0);
-        Carry { f, calls: matches!(word, Word::Caller(_)), from, names }
+        Carry { f, calls: matches!(word, Word::Caller(_)), past, through: RefCell::default(), own, from, names }
     }
 
     /// What the declaration, or its action, does with the word.
@@ -286,6 +298,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         out.handed_ids = out.handed.difference(&whole).cloned().collect();
+        out.through = c.through.take();
+        out.decides = c.from.iter().all(|n| c.decides(n.1));
         out
     }
 
@@ -364,12 +378,12 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         // `new_id`: the span gives a name its value that says it is an id.
         while let Some((s, new_id)) = todo.pop() {
             let first = self.from.partition_point(|p| p.0 < s.start);
-            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !(new_id && self.is_sent(p.1, s)) && !(more && self.takes_id(p.1))) {
+            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !self.is_past(p.1, s) && !(new_id && self.is_sent(p.1, s)) && !(more && self.takes_id(p.1))) {
                 return true;
             }
             let first = self.names.partition_point(|n| n.0 < s.start);
             for &(_, sym, n) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
-                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || new_id && self.is_sent(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
+                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || self.is_past(n, s) || new_id && self.is_sent(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
                     continue;
                 }
                 if seen.insert(sym) {
@@ -406,6 +420,41 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             }
         }
         true
+    }
+
+    /// Whether what is read at `n` is in the code at `span` only as an argument of a call that gives nothing of it back.
+    fn is_past(&self, n: NodeId, span: Span) -> bool {
+        let nodes = self.f.nodes;
+        let at = nodes.kind(n).span();
+        let within = |s: Span| at.start >= s.start && at.end <= s.end;
+        for a in nodes.ancestor_kinds(n).take_while(|k| k.span().start >= span.start && k.span().end <= span.end) {
+            let AstKind::CallExpression(c) = a else { continue };
+            let Some((i, arg)) = c.arguments.iter().enumerate().find(|(_, a)| within(a.span())) else { continue };
+            let Some(name) = self.function(&c.callee, self.own) else { continue };
+            let key = match arg.as_expression().map(|e| e.get_inner_expression()) {
+                Some(Expression::ObjectExpression(o)) => o.properties.iter().find_map(|p| if let ObjectPropertyKind::ObjectProperty(p) = p && within(p.span) { key_of(&p.key) } else { None }),
+                _ => None,
+            };
+            let call = (name, Arg { at: i, key });
+            if self.past.contains(&call) {
+                return true;
+            }
+            self.through.borrow_mut().insert(call);
+        }
+        false
+    }
+
+    /// Whether what is read at `n` only decides something: `if (n)`, `n ? 1 : 2`, `rows.find((r) => r.id === n)`.
+    fn decides(&self, n: NodeId) -> bool {
+        let nodes = self.f.nodes;
+        let at = nodes.kind(n).span();
+        let within = |s: Span| at.start >= s.start && at.end <= s.end;
+        nodes.ancestor_kinds(n).any(|k| match k {
+            AstKind::ConditionalExpression(c) => within(c.test.span()),
+            AstKind::IfStatement(i) => within(i.test.span()),
+            AstKind::CallExpression(c) => chooses(c) && c.arguments.iter().any(|a| within(a.span())),
+            _ => false,
+        })
     }
 
     /// Whether what is read at `n` is an argument of a call that the code at `span` waits for: `await post(order)`. The id
@@ -740,6 +789,33 @@ mod tests {
             let c = read("a.ts", &src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap().remove(0);
             assert_eq!((c.itself.contains_key("other"), c.handed.iter().any(|h| h.0 == "other")), (gets, gets), "{body}");
         }
+    }
+
+    #[test]
+    fn knows_a_function_that_only_decides_with_it() {
+        let decides = |src: &str| {
+            let word = Word::Given("f".into(), Arg { at: 0, key: None });
+            read("a.ts", src, &[Ask { decl: "f", action: None, word: &word }]).unwrap()[0].decides
+        };
+        assert!(decides("export const f = (a, all) => all.find((x) => x.id === a.id);"));
+        assert!(decides("export function f(a) { if (!a.on) return 1; return a.total > 3 ? 2 : 3; }"));
+        assert!(!decides("export function f(a) { const out = {}; if (a.on) out.on = a.on; return out; }"));
+        assert!(!decides("export const f = (a) => a.on;"));
+        // Not known.
+        assert!(!decides("export const f = later((a) => a.on);"));
+        assert!(!decides("export const f = other;"));
+    }
+
+    #[test]
+    fn is_not_followed_through_a_call_that_only_decides() {
+        let src = "import { load, pick, keep } from './x';\nexport async function f(all) { const row = await load(); keep(pick(row, all)); }\n";
+        let kept = |word: &Word| read("a.ts", src, &[Ask { decl: "f", action: None, word }]).unwrap().remove(0);
+        let load = Word::Name("load".into());
+        let c = kept(&load);
+        assert!(c.itself.contains_key("keep"));
+        let pick = ("pick".to_string(), Arg { at: 0, key: None });
+        assert!(c.through.contains(&pick));
+        assert!(!kept(&Word::Past(Box::new(load), vec![pick])).itself.contains_key("keep"));
     }
 
     #[test]

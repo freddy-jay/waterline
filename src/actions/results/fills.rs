@@ -23,6 +23,10 @@ pub struct Filled {
     pub gives: bool,
     /// Only an id of it.
     pub returned_id: bool,
+    /// The calls that the data goes through on the way, with the functions they may be.
+    pub through: Vec<((String, Arg), Vec<u32>)>,
+    /// Of a function that is handed it: it only decides something there.
+    pub decides: bool,
     /// The functions it calls with the data, each with what stands for the data there. Only those that may write a store.
     pub handed: Vec<(u32, Word)>,
     /// The same with all the functions, whether they may write a store or not, and whether each gets more than an id.
@@ -155,10 +159,12 @@ impl Results<'_> {
             let actions: Vec<&Member> = def.actions().collect();
             let asks: Vec<Ask> = actions.iter().map(|&m| Ask { decl: name, action: Some(m), word }).collect();
             let (mut handed, mut ids) = (BTreeSet::new(), BTreeSet::new());
+            let mut through = BTreeSet::new();
             for (m, c) in actions.iter().zip(carry::read(file, &text, &asks).into_iter().flatten()) {
                 ids.retain(|h| c.handed_ids.contains(h) || !c.handed.contains(h));
                 ids.extend(c.handed_ids.into_iter().filter(|h| !handed.contains(h)));
                 handed.extend(c.handed);
+                through.extend(c.through);
                 out.saved.extend(c.saved.into_iter().map(|(how, line, more)| (how, line, Some(m.path.join(".")), more)));
                 let mut keys = StateKeys::default();
                 for (store, k) in c.sets {
@@ -175,11 +181,14 @@ impl Results<'_> {
                 }
             }
             out.passed = self.passed(n, handed, &ids);
+            out.through = self.through(n, through);
             out.handed = self.writing(&out.passed);
             return out;
         }
         let Some(c) = c else { return out };
         (out.returned, out.gives, out.returned_id) = (c.returned, c.gives, c.returned_id);
+        out.decides = c.decides;
+        out.through = self.through(n, c.through);
         out.saved = c.saved.into_iter().map(|(how, line, more)| (how, line, None, more)).collect();
         out.passed = self.passed(n, c.handed, &c.handed_ids);
         out.handed = self.writing(&out.passed);
@@ -227,6 +236,37 @@ impl Results<'_> {
             }
         }
         out
+    }
+
+    fn through(&self, n: u32, calls: BTreeSet<(String, Arg)>) -> Vec<((String, Arg), Vec<u32>)> {
+        let of = |c: (String, Arg)| (self.fd.called(n, &c.0), c);
+        calls.into_iter().map(of).filter(|(to, _)| !to.is_empty()).map(|(to, c)| (c, to.into_iter().collect())).collect()
+    }
+
+    /// `all_filled`, but the data is not followed through a call that gives nothing of it back: with
+    /// `const same = (order) => all.find((o) => o.id === order.id)`, `keep(same(order))` does not keep `order`.
+    pub fn all_kept(&mut self, list: &[(u32, Word)]) -> Vec<Rc<Filled>> {
+        let mut filled = self.all_filled(list);
+        let names = &self.rep.built.graph.node_name;
+        let given = |t: u32, arg: &Arg| (t, Word::Given(names[t as usize].clone(), arg.clone()));
+        let asks: BTreeSet<(u32, Word)> = filled.iter().flat_map(|f| &f.through).flat_map(|((_, arg), to)| to.iter().map(|&t| given(t, arg))).collect();
+        let asks: Vec<(u32, Word)> = asks.into_iter().collect();
+        if asks.is_empty() {
+            return filled;
+        }
+        let decides: HashSet<&(u32, Word)> = asks.iter().zip(self.all_filled(&asks)).filter(|(_, f)| f.decides).map(|(a, _)| a).collect();
+        let mut again: Vec<(usize, (u32, Word))> = Vec::new();
+        for (i, ((n, word), f)) in list.iter().zip(&filled).enumerate() {
+            let past: Vec<_> = f.through.iter().filter(|((_, arg), to)| to.iter().all(|&t| decides.contains(&given(t, arg)))).map(|(c, _)| c.clone()).collect();
+            if !past.is_empty() {
+                again.push((i, (*n, Word::Past(Box::new(word.clone()), past))));
+            }
+        }
+        let (at, asks): (Vec<usize>, Vec<(u32, Word)>) = again.into_iter().unzip();
+        for (i, f) in at.into_iter().zip(self.all_filled(&asks)) {
+            filled[i] = f;
+        }
+        filled
     }
 
     /// Whether a function uses a store, itself or in a function at most `more` calls away: only then its file is read.
