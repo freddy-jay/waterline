@@ -10,24 +10,29 @@ const LONG = 10_000;
 /** Changes closer together than this are one. */
 const TOGETHER = 30;
 
+/** So many alike gaps make a beat. */
+const ALIKE = 2;
+
 /** The changes of one element, to tell a clock or a poll, which changes it by itself in a steady beat. */
 class Beat {
-  first = 0;
   last = 0;
   gap = 0;
   /** How many gaps in a row were alike. */
   steady = 0;
 
-  add(at) {
-    if (!this.first) this.first = this.last = at;
+  /** `tap` is when the last one was: a button that is tapped in a steady beat is no clock. */
+  add(at, tap) {
+    if (!this.last) this.last = at;
     const gap = at - this.last;
     if (gap < TOGETHER) return;
-    this.steady = this.gap && Math.max(gap, this.gap) < 2 * Math.min(gap, this.gap) ? this.steady + 1 : 0;
+    const alike = this.gap && Math.max(gap, this.gap) < 2 * Math.min(gap, this.gap);
+    if (!alike) this.steady = 0;
+    else if (tap < this.last) this.steady++;
     this.gap = gap;
     this.last = at;
   }
-  goesOn(at, alike) {
-    return this.steady >= alike && at - this.last < 2.5 * this.gap;
+  goesOn(at, gaps) {
+    return this.steady >= ALIKE && at - this.last < gaps * this.gap;
   }
 }
 
@@ -35,53 +40,103 @@ module.exports = ({ say, now, test, who }) => {
   // A test can put a clock of its own in the page.
   const later = setTimeout.bind(globalThis), cancel = clearTimeout.bind(globalThis), frame = requestAnimationFrame.bind(globalThis);
   const zero = performance.timeOrigin;
-  let tap, count = 0;
-  /** What changes while no tap waits for its result. */
+  let tap, count = 0, tapped = 0;
   const beats = new WeakMap();
-  const beatOf = (map, element) => map.get(element) ?? map.set(element, new Beat()).get(element);
+  /** The elements that kept a beat, with the form of their text: a page can draw its clock anew somewhere else. */
+  const clocks = new Map();
   const elementOf = (m) => (m.type === 'characterData' ? m.target.parentNode : undefined) ?? m.target;
+  /** `0:00` for `1:59`. Nothing for what holds more than a number. */
+  const formOf = (element) => {
+    if (element.childElementCount) return;
+    const text = element.textContent;
+    return text.length < 20 && /\d/.test(text) ? text.replace(/\d+/g, '0') : undefined;
+  };
+  const beatOf = (element, at) => {
+    const known = beats.get(element);
+    if (known) return known;
+    let beat;
+    const form = clocks.size ? formOf(element) : undefined;
+    for (const [old, was] of clocks) {
+      if (old.isConnected) continue;
+      const its = beats.get(old);
+      const over = !its.goesOn(at, 2.5);
+      if (!over && form && form === was) beat = its;
+      if (over || beat) clocks.delete(old);
+      if (beat) {
+        clocks.set(element, form);
+        break;
+      }
+    }
+    beat ??= new Beat();
+    beats.set(element, beat);
+    return beat;
+  };
+  const ticked = (element, beat, at) => {
+    beat.add(at, tapped);
+    if (beat.steady === ALIKE && !clocks.has(element)) clocks.set(element, formOf(element));
+  };
 
   const stop = () => {
     cancel(tap?.timer);
     tap = undefined;
   };
+  /** The tap is over: what still keeps a beat now is a clock, what stopped was part of the result. */
+  const finish = () => {
+    const t = tap;
+    stop();
+    if (t?.done && resultOf(t).at !== t.done) write(t);
+  };
   /** Waits for quiet, again after each change and answer. */
   const wait = (t) => {
     cancel(t.timer);
-    if (now() - t.at > LONG) {
-      settle(t);
-      stop();
-    } else t.timer = later(() => (t.open ? wait(t) : stop()), QUIET);
+    if (now() - t.at > LONG) finish();
+    else t.timer = later(() => (t.open ? wait(t) : finish()), QUIET);
   };
-  const write = ({ id, at, name, first, done, sent, open, waited }) => say({ kind: 'tap', id, test: test(), ...name, first: first - at, done: done - at, sent, open, waited });
+  /**
+   * The last change before the page came to rest. A clock that began too late to be known before the tap keeps the page
+   * from resting, so only its first change counts, and what comes after a rest without it does not.
+   */
+  const resultOf = (t) => {
+    const at = now();
+    const clock = new Set([...t.beats.keys()].filter((beat) => beat.goesOn(at, 1.5)));
+    let result = { at: t.first, waited: t.firstWaited }, rest = t.at, open = 0;
+    for (const e of t.log) {
+      if (e.open) {
+        if (!open && e.from - rest > QUIET) break;
+        open += e.open;
+        rest = e.from;
+      } else if (!e.beats.length || e.beats.some((beat) => !clock.has(beat) || t.beats.get(beat) >= e.from)) {
+        if (!open && e.from - rest > QUIET) break;
+        rest = e.at;
+        result = e;
+      }
+    }
+    return result;
+  };
+  const write = (t) => {
+    const { at: done, waited } = resultOf(t);
+    t.done = done;
+    const { id, at, name, first, sent, open } = t;
+    say({ kind: 'tap', id, test: test(), ...name, first: first - at, done: done - at, sent, open, waited });
+  };
 
-  /** It never came to rest: what then kept a steady beat was a clock that began too late to be known before the tap. */
-  const settle = (t) => {
-    t.settled = true;
-    if (!t.first) return;
-    let done = t.first;
-    for (const [element, beat] of t.beats) {
-      const clock = beat.goesOn(now(), 3);
-      if (clock) beats.set(element, beat);
-      done = Math.max(done, clock ? beat.first : beat.last);
-    }
-    if (done < t.done) {
-      t.done = done;
-      write(t);
-    }
-  };
   /** Leaves out what already changed by itself before the tap. */
   const ofTap = (t, list) => {
     const at = now();
+    const own = new Map();
     return list.filter((m) => {
       const element = elementOf(m);
-      const before = beats.get(element);
-      if (before?.goesOn(at, 2)) {
-        before.add(at);
-        return false;
+      if (!counts(m)) return own.get(element) ?? !beats.get(element)?.goesOn(at, 2.5);
+      if (!own.has(element)) {
+        const beat = beatOf(element, at);
+        own.set(element, t.beats.has(beat) || !beat.goesOn(at, 2.5));
+        ticked(element, beat, at);
+        if (own.get(element)) {
+          if (!t.beats.has(beat)) t.beats.set(beat, at);
+          t.fresh.set(beat, Math.min(at, t.fresh.get(beat) ?? at));
+        }
       }
-      if (counts(m)) beatOf(t.beats, element).add(at);
-      return true;
+      return own.get(element);
     });
   };
 
@@ -91,7 +146,6 @@ module.exports = ({ say, now, test, who }) => {
     const more = list.some(counts);
     if (!more && t.first) return;
     if (more) wait(t);
-    if (t.settled) return;
     if (t.drawing) {
       t.more ||= more;
       return;
@@ -101,24 +155,25 @@ module.exports = ({ say, now, test, who }) => {
     // After the frame that shows it.
     frame(() => later(() => {
       t.drawing = false;
-      if (t.settled) return;
       // The clock of an event can be a little ahead.
-      const seen = Math.max(now(), t.at);
-      t.first ??= seen;
-      if (t.more || !t.done) t.done = seen;
-      t.waited = t.waiting + (t.open ? seen - t.since : 0);
+      const at = Math.max(now(), t.at);
+      const waited = t.waiting + (t.open ? at - t.since : 0);
+      if (!t.first) [t.first, t.firstWaited] = [at, waited];
+      if (t.more) t.log.push({ from: Math.min(at, ...t.fresh.values()), at, beats: [...t.fresh.keys()], waited });
+      t.fresh.clear();
       write(t);
     }));
   };
 
   const begin = (event) => {
-    stop();
+    finish();
+    tapped = now();
     const element = event.composedPath()[0];
     // Never its text: that can be private.
     const marked = element.closest?.('[data-testid]');
     const control = element.closest?.('a,button,input,[role]') ?? element;
     const name = { tag: control.localName, mark: marked?.getAttribute('data-testid') ?? undefined, at: [], owners: [], ...who?.(control) };
-    const t = { id: `${test()} ${++count}`, at: zero + event.timeStamp, name, sent: 0, open: 0, waiting: 0, waited: 0, since: 0, beats: new Map() };
+    const t = { id: `${test()} ${++count}`, at: zero + event.timeStamp, name, sent: 0, open: 0, waiting: 0, since: 0, log: [], beats: new Map(), fresh: new Map() };
     wait(t);
     tap = t;
   };
@@ -127,7 +182,7 @@ module.exports = ({ say, now, test, who }) => {
       const t = tap;
       if (!t) {
         const at = now();
-        for (const m of all) if (counts(m)) beatOf(beats, elementOf(m)).add(at);
+        for (const m of all) if (counts(m)) ticked(elementOf(m), beatOf(elementOf(m), at), at);
         return;
       }
       const list = ofTap(t, all);
@@ -158,7 +213,9 @@ module.exports = ({ say, now, test, who }) => {
       if (!t) return;
       if (!t.open++) t.since = now();
       t.sent++;
+      t.log.push({ from: now(), open: 1 });
       return () => {
+        t.log.push({ from: now(), open: -1 });
         if (!--t.open) t.waiting += now() - t.since;
         if (t === tap) wait(t);
       };
