@@ -116,12 +116,14 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
     let mut views = Views::new(rep, &actions, &files);
     let whole = || changes.iter().filter(|c| c.action.is_none()).map(|c| c.node);
     let on_device = crate::device_storage::may_save(rep, whole());
+    let queues = if changes.is_empty() { Vec::new() } else { super::later::stores(&mut views) };
+    let any_device = on_device || !changes.is_empty() && super::later::has_storage(rep);
     let mut device = Vec::new();
     rayon::in_place_scope(|s| {
-        if on_device {
+        if any_device {
             s.spawn(|_| device = crate::device_storage::uses(rep));
         }
-        views.results.read_stores_of(whole());
+        views.results.read_stores_of(whole(), &queues);
     });
     // What each change saves: a table with the operations, or a store with its keys.
     let tables: Vec<BTreeMap<u32, u8>> = changes.iter().map(|c| super::tables::saved(rep, c.node)).collect();
@@ -136,8 +138,10 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
             saved.entry(Data::Store(s)).or_default().push((i, 0, keys));
         }
     }
-    if on_device {
+    if any_device {
         views.keep_device(device);
+    }
+    if on_device {
         for u in views.device().iter().filter(|u| u.does != Does::Read) {
             for i in changes.iter().enumerate().filter(|(_, c)| c.action.is_none() && c.node == u.node).map(|c| c.0) {
                 let by = saved.entry(Data::Device(u.shelf, u.key.clone())).or_default();
@@ -241,7 +245,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
             }
         }
     }
-    let later = super::later::find(&mut views, changes, &tables);
+    let later = super::later::find(&mut views, changes, &tables, &queues);
     let removed = super::removed::find(&mut views, changes, &tables);
     Around { same: out, later, removed }
 }

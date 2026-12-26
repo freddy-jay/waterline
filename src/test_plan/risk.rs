@@ -8,7 +8,7 @@
 //! Each changed declaration is judged alone, and the change is as risky as the worst one.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
@@ -90,23 +90,31 @@ pub fn reads(name: &str) -> bool {
 
 /// Whether a declaration saves, sends or deletes data itself, as far as its calls tell.
 pub fn saves_itself(rep: &Report, node: u32) -> bool {
-    saves_so(rep, node, |_| true)
+    facts(rep, node).is_some_and(|f| saves_so(rep, &f, node, |_| true))
 }
 
-/// The same, over the network: not on the device.
-pub fn sends_itself(rep: &Report, node: u32) -> bool {
-    saves_so(rep, node, |h| *h != How::Device)
+/// The same, over the network and not on the device, for each of `nodes`. A file with several of them is read once.
+pub fn send_themselves(rep: &Report, nodes: &[u32]) -> Vec<(u32, bool)> {
+    let mut files: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    nodes.iter().for_each(|&n| files.entry(rep.built.graph.node_file[n as usize]).or_default().push(n));
+    let of = |nodes: Vec<u32>| {
+        let facts = facts(rep, nodes[0]);
+        nodes.into_iter().map(|n| (n, facts.as_ref().is_some_and(|f| saves_so(rep, f, n, |h| *h != How::Device)))).collect::<Vec<_>>()
+    };
+    files.into_values().collect::<Vec<_>>().into_par_iter().flat_map_iter(of).collect()
 }
 
-fn saves_so(rep: &Report, node: u32, counts: impl Fn(&How) -> bool) -> bool {
+/// What the file of a declaration saves.
+fn facts(rep: &Report, node: u32) -> Option<Facts> {
     let path = rep.file(rep.built.graph.node_file[node as usize]);
+    std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| saves::read(path, &t))
+}
+
+fn saves_so(rep: &Report, facts: &Facts, node: u32, counts: impl Fn(&How) -> bool) -> bool {
     let lines = super::ask(rep, node).ranges.into_iter().flat_map(|(a, b)| a..=b).collect();
-    let facts = std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| saves::read(path, &t));
-    facts.is_some_and(|f| {
-        f.saves(&lines).any(|s| counts(&s.how) && match &s.how {
-            How::Rpc(n) | How::Invoke(n) => !reads(n),
-            _ => true,
-        })
+    facts.saves(&lines).any(|s| counts(&s.how) && match &s.how {
+        How::Rpc(n) | How::Invoke(n) => !reads(n),
+        _ => true,
     })
 }
 

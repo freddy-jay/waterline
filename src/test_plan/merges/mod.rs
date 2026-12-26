@@ -405,7 +405,7 @@ impl Repo<'_> {
         let (rep, g) = (self.rep, &self.rep.built.graph);
         let from = self.callers(change, CHANGED_BY);
         let (own, code): (Vec<u32>, Vec<u32>) = from.into_iter().partition(|&n| makes_store(rep, n));
-        results.read_stores_of(code.iter().copied());
+        results.read_stores_of(code.iter().copied(), &[]);
         let mut stores: BTreeSet<u32> = code.into_iter().flat_map(|n| results.stores_written(n, None)).map(|s| s.0).chain(own).collect();
         stores.retain(|&s| {
             let words = super::words(rep, rep.file(g.node_file[s as usize]), &super::ask(rep, s).ranges);
