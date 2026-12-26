@@ -1197,15 +1197,15 @@ a request that sends something. Three are shown, and when there are more than fi
 number; `--all` lists them. A function that gets no more than an id of it (`logOrder(order.id)`) comes last, and its line starts with
 "only an id of what this returns".
 
-The data is followed through local names, lists and up to three calls. When it goes on after that, to code that may save
-it, the plan says where it stopped:
+The data is followed through local names, lists and up to three calls. Code that gets it one call later is named when it
+saves the data itself:
 
 ```text
-    what this returns is followed for three calls, so not into lib/cart.ts:keepCart  a save there is not named
+    what this returns is saved four calls away, by lib/cart.ts:keepCart  not followed further
 ```
 
-Point `--test-plan` at that function, or at one on the way, to see more. When a save was found nearer by, or there are
-more than five of these functions, only their number is shown.
+When a save was found nearer by, or there are more than five of these, only their number is shown. A save further away than
+that is not found, and no line says so.
 
 The data is not followed into a method of an object
 (`repo.keep(rows)`), a mutation (`mutate(rows)`) or a class. A value that only decides something (`if (flag) save(1)`) or says

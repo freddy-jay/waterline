@@ -387,8 +387,8 @@ With `--compact` the rows have no `chain`.
     `line` (of the call that saves it, or of the action or function when it writes a store), `to` (`database`, `device`,
     `store` or `request`), `store` (its id, else `null`) and `called_from` (what loads the data and hands it on; `null` when
     `id` loads it itself)
-  - `saved_by_stopped[]`: ids of code that gets the data after the three calls that are followed, and that may save it,
-    itself or further on. The likeliest first
+  - `saved_by_stopped[]`: ids of code that saves the data itself, one call after the three that are followed. What this
+    code hands the data to is not read
   - `overwrites[]`: saves in it, or in what saves the data it returns, that write over what another device added: `kind` (`missing`:
     deletes the rows its list lacks, `replaced`: deletes rows and adds its own, `column`: sets a whole list), `of` (the table), `part`
     (the column, else `null`), `by` (an id) and `line`

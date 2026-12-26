@@ -1,7 +1,7 @@
 //! What saves the data that a function returns: `const rows = await fetchOrders(); await saveOrders(rows)`. Followed as
 //! in `fills`, but to every place that keeps data, not only to a store.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -49,8 +49,8 @@ struct At {
 #[derive(Default)]
 pub struct Found {
     pub list: Vec<Kept>,
-    /// What gets the data after the last call that is read, and may save it, itself or further on. The likeliest first.
-    pub stopped: Vec<u32>,
+    /// The same one call after the last that is followed. What it hands the data to is not read.
+    pub far: Vec<Kept>,
 }
 
 /// A search for `Kept`s: the declarations and the handed data it saw, the code to read next, and what it found.
@@ -69,11 +69,11 @@ impl<'r> Results<'r> {
         for w in &mut ways {
             w.code = self.calling(&mut w.seen, vec![(w.start, false)]);
         }
-        let (mut files, mut leads) = (HashMap::default(), HashMap::default());
+        let mut files = HashMap::default();
         for calls in 1..=DEPTH {
             // Only the callers of the last ones are not read any more.
             if calls == DEPTH {
-                ways.iter_mut().for_each(|w| w.code.retain(|c| self.leads(c.node, DEPTH, &mut files, &mut leads) || !c.word.is_given() && self.calls(c.node)));
+                ways.iter_mut().for_each(|w| w.code.retain(|c| self.leads(c.node, &mut files) || !c.word.is_given() && self.calls(c.node)));
             }
             let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
             let mut filled = self.all_filled(&asks).into_iter();
@@ -81,19 +81,18 @@ impl<'r> Results<'r> {
                 self.follow(way, calls, &mut filled);
             }
         }
+        // What comes after that is read too, but only for what it saves itself.
+        ways.iter_mut().for_each(|w| w.code.retain(|c| !c.only_id && self.may_keep(c.node, &mut files)));
+        let asks: Vec<(u32, Word)> = ways.iter().flat_map(|w| &w.code).map(|c| (c.node, c.word.clone())).collect();
+        let mut filled = self.all_filled(&asks).into_iter();
         let mut last = |w: Way| {
-            // First what is handed the data, and what may save it itself.
-            let mut near = |c: &At| (!c.word.is_given(), !self.may_keep(c.node, &mut files), c.node);
-            let mut stopped: BTreeMap<u32, (bool, bool, u32)> = BTreeMap::new();
-            for c in w.code.iter().filter(|c| !c.only_id) {
-                let at = near(c);
-                stopped.entry(c.node).and_modify(|k| *k = at.min(*k)).or_insert(at);
+            let mut far = BTreeSet::new();
+            for (at, f) in w.code.iter().zip(&mut filled) {
+                self.saves_itself(at, &f, DEPTH + 1, &mut far);
             }
             // One that saves it nearer by is told already.
-            let told: HashSet<u32> = w.out.iter().map(|k| k.by).collect();
-            let mut stopped: Vec<_> = stopped.into_values().filter(|k| !told.contains(&k.2) && self.leads(k.2, DEPTH, &mut files, &mut leads)).collect();
-            stopped.sort_unstable();
-            Found { list: w.out.into_iter().collect(), stopped: stopped.into_iter().map(|k| k.2).collect() }
+            let told: HashSet<_> = w.out.iter().filter(|k| !k.only_id).map(|k| (k.by, k.action.clone())).collect();
+            Found { list: w.out.into_iter().collect(), far: far.into_iter().filter(|k| !k.only_id && !told.contains(&(k.by, k.action.clone()))).collect() }
         };
         ways.into_iter().map(&mut last).collect()
     }
@@ -105,14 +104,9 @@ impl<'r> Results<'r> {
         self.fd.uses(n).iter().any(store) || !self.fd.stores_of(n).is_empty() || *files.entry(file).or_insert_with(|| self.fd.text(file).is_some_and(|t| crate::test_plan::may_save(&t)))
     }
 
-    /// The same for what it uses, so many calls further. `known`: the answers.
-    fn leads(&self, n: u32, more: u32, files: &mut HashMap<&'r str, bool>, known: &mut HashMap<(u32, u32), bool>) -> bool {
-        if let Some(&k) = known.get(&(n, more)) {
-            return k;
-        }
-        let found = self.may_keep(n, files) || more > 0 && self.fd.uses(n).into_iter().any(|u| self.calls(u) && self.leads(u, more - 1, files, known));
-        known.insert((n, more), found);
-        found
+    /// The same for it and for what it calls.
+    fn leads(&self, n: u32, files: &mut HashMap<&'r str, bool>) -> bool {
+        self.may_keep(n, files) || self.fd.uses(n).into_iter().any(|u| self.calls(u) && self.may_keep(u, files))
     }
 
     /// The callers of these functions, each with whether it gives back only an id.
@@ -124,14 +118,9 @@ impl<'r> Results<'r> {
     /// Takes in what its code does with the data, which `filled` says in the same order.
     fn follow(&self, way: &mut Way, calls: u32, filled: &mut impl Iterator<Item = Rc<Filled>>) {
         let (mut back, mut next): (Vec<(u32, bool)>, Vec<At>) = Default::default();
-        for (At { node: n, word, from, only_id }, f) in std::mem::take(&mut way.code).into_iter().zip(filled) {
-            let one = |by, action: Option<String>, to, line, from, more: bool| Kept { only_id: only_id || !more, calls, to, by, action, line, from };
-            way.out.extend(f.saved.iter().map(|(how, line, action, more)| one(n, action.clone(), To::Call(how.clone()), Some(*line), from, *more)));
-            way.out.extend(f.sets.iter().map(|(store, action, more)| one(n, action.clone(), To::Store(*store), None, from, *more)));
-            for (store, action, more) in &f.runs {
-                let (holder, line) = self.holder(*store, action);
-                way.out.insert(one(holder, Some(action.clone()), To::Store(*store), line, from.or(Some(n)), *more));
-            }
+        for (at, f) in std::mem::take(&mut way.code).into_iter().zip(filled) {
+            self.saves_itself(&at, &f, calls, &mut way.out);
+            let At { node: n, word, from, only_id } = at;
             for (node, word, more) in &f.passed {
                 let only_id = only_id || !more;
                 // What got the data already has nothing to add with only an id.
@@ -149,6 +138,17 @@ impl<'r> Results<'r> {
         back.sort_by_key(|b| b.1);
         next.extend(self.calling(&mut way.seen, back));
         way.code = next;
+    }
+
+    /// Where a declaration saves the data itself.
+    fn saves_itself(&self, &At { node: n, from, only_id, .. }: &At, f: &Filled, calls: u32, out: &mut BTreeSet<Kept>) {
+        let one = |by, action: Option<String>, to, line, from, more: bool| Kept { only_id: only_id || !more, calls, to, by, action, line, from };
+        out.extend(f.saved.iter().map(|(how, line, action, more)| one(n, action.clone(), To::Call(how.clone()), Some(*line), from, *more)));
+        out.extend(f.sets.iter().map(|(store, action, more)| one(n, action.clone(), To::Store(*store), None, from, *more)));
+        for (store, action, more) in &f.runs {
+            let (holder, line) = self.holder(*store, action);
+            out.insert(one(holder, Some(action.clone()), To::Store(*store), line, from.or(Some(n)), *more));
+        }
     }
 
     /// The declaration that an action of a store is written in, the store or a slice of it, and its line.

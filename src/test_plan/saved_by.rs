@@ -29,12 +29,13 @@ pub(super) fn find(rep: &Report, items: &[Item]) -> Vec<Found> {
 /// One for each function: not test code, and not for a call to a database function that only reads.
 pub(super) fn told(rep: &Report, mut found: Found, functions: &HashMap<String, bool>) -> Found {
     let test = |n: u32| super::in_tests(rep.file(rep.built.graph.node_file[n as usize]));
-    found.stopped.retain(|&n| !test(n));
-    let mut seen = HashSet::default();
-    found.list.retain(|k| {
-        let reads = matches!(&k.to, To::Call(How::Rpc(name)) if functions.get(&norm(name)) == Some(&false));
-        !reads && !test(k.by) && !k.from.is_some_and(test) && seen.insert((k.by, k.action.clone()))
-    });
+    for list in [&mut found.list, &mut found.far] {
+        let mut seen = HashSet::default();
+        list.retain(|k| {
+            let reads = matches!(&k.to, To::Call(How::Rpc(name)) if functions.get(&norm(name)) == Some(&false));
+            !reads && !test(k.by) && !k.from.is_some_and(test) && seen.insert((k.by, k.action.clone()))
+        });
+    }
     found
 }
 
@@ -51,7 +52,7 @@ fn line(rep: &Report, k: &Kept) -> Option<u32> {
     k.line.or_else(|| super::ask(rep, k.by).line)
 }
 
-fn id(rep: &Report, k: &Kept) -> String {
+pub(super) fn id(rep: &Report, k: &Kept) -> String {
     format!("{}{}", rep.decl_id(k.by), k.action.as_ref().map_or(String::new(), |a| format!(".{a}")))
 }
 
@@ -67,7 +68,7 @@ pub fn text(rep: &Report, found: &Found, all: bool) {
             _ => format!("what this returns is saved in {own} places, and only an id of it in {ids} more"),
         };
         println!("    {places}  {}", rep.d("--all lists them"));
-        return stopped(rep, found, few);
+        return far(rep, found, few);
     }
     for k in list.iter().take(few) {
         let to = match &k.to {
@@ -87,22 +88,22 @@ pub fn text(rep: &Report, found: &Found, all: bool) {
     if list.len() > few {
         println!("    {}", rep.d(&format!("+{} more that save what this returns (--all lists them)", list.len() - few)));
     }
-    stopped(rep, found, few);
+    far(rep, found, few);
 }
 
-/// The code that the search did not reach. Only counted when a save was found nearer by, or when it is used by many.
-fn stopped(rep: &Report, found: &Found, few: usize) {
-    if found.stopped.is_empty() {
+/// What saves it after the calls that are followed. Only counted when a save was found nearer by, or for a helper.
+fn far(rep: &Report, found: &Found, few: usize) {
+    let n = found.far.len();
+    if n == 0 {
         return;
     }
-    let n = found.stopped.len();
     if few != usize::MAX && (n > MANY || found.list.iter().any(|k| !k.only_id)) {
-        let gets = if n == 1 { "function gets" } else { "functions get" };
-        println!("    {}", rep.d(&format!("followed for three calls: {n} {gets} it after that (--all names them)")));
+        let save = if n == 1 { "function saves" } else { "functions save" };
+        println!("    {}", rep.d(&format!("{n} more {save} it, four calls away (--all names them)")));
         return;
     }
-    let at: Vec<String> = found.stopped.iter().map(|&n| rep.decl_id(n)).collect();
-    println!("    what this returns is followed for three calls, so not into {}  {}", super::out::some(&at, few), rep.d("a save there is not named"));
+    let at: Vec<String> = found.far.iter().map(|k| id(rep, k)).collect();
+    println!("    what this returns is saved four calls away, by {}  {}", super::out::some(&at, few), rep.d("not followed further"));
 }
 
 pub fn json(rep: &Report, list: &[Kept]) -> Value {
