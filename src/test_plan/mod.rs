@@ -36,7 +36,7 @@ use crate::data_view::later::Later;
 use crate::data_view::removed::Removals;
 use crate::data_view::same;
 pub(crate) use merges::is_id;
-pub use risk::{is_function, reads, saves_itself, sends_itself};
+pub use risk::{is_function, reads, saves_itself, send_themselves};
 pub use saves::{How, may_save, saving};
 
 use std::collections::{BTreeMap, BTreeSet};

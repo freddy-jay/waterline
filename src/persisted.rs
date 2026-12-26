@@ -6,6 +6,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use rayon::prelude::*;
 use serde_json::{Value as Json, json};
 
 use crate::device_storage::Shelf;
@@ -47,7 +48,7 @@ pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
         let store = Value::new(Expr::Name(g.node_name[n as usize].clone()), rep.file(g.node_file[n as usize]));
         Some((n, read(&values, &options(&values, &store, DEPTH)?)))
     };
-    stores.iter().filter_map(one).collect()
+    stores.par_iter().filter_map(one).collect()
 }
 
 fn is_persist(spec: &str, name: &str) -> bool {

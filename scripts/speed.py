@@ -72,8 +72,13 @@ def app():
         imports = "".join(f"import {{ fn{s * 5 + a + 1} }} from '@/lib/fn{s * 5 + a + 1}';\n" for a in range(5))
         rows = "".join(f"  row{a}: 0,\n" for a in range(5))
         out[f"lib/store{s}.ts"] = (
-            f"import {{ create }} from 'zustand';\nimport {{ db }} from '@/lib/db';\n{imports}"
-            f"export const useStore{s} = create((set, get) => ({{\n{rows}{actions}}}));\n"
+            f"import {{ create }} from 'zustand';\nimport {{ persist }} from 'zustand/middleware';\nimport {{ db }} from '@/lib/db';\n{imports}"
+            f"export const useStore{s} = create(persist((set, get) => ({{\n{rows}  pending: [],\n{actions}}}), {{ name: 'store{s}' }}));\n"
+        )
+        # What was saved without a connection waits in the store, and is sent later.
+        out[f"lib/flush{s}.ts"] = (
+            f"import {{ db }} from '@/lib/db';\nimport {{ useStore{s} }} from '@/lib/store{s}';\nexport async function flush{s}() {{\n"
+            f"  for (const row of useStore{s}.getState().pending) await db.from('t{s * 3 % TABLES}').insert(row);\n  useStore{s}.setState({{ pending: [] }});\n}}\n"
         )
     for c in range(PARTS):
         s, a, f = c % STORES, c % 5, c % (LIBS - 1) + 1
