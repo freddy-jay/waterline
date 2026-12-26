@@ -1266,9 +1266,14 @@ the plan names the queue under **Before you rely on the tests**:
 - A change counts when it saves a table that the queue also saves, is that table or a database function that saves it,
   sends for the queue, or puts something in it.
 - A queue is a Zustand store that `persist` keeps, or a key in AsyncStorage or MMKV, that a function reads, sends and
-  writes again. It has to say what it is, in its own name or in the name of what it holds: `outbox`, `queue`, `pending`,
-  `unsent`, `unsynced`, `dirty`, `offline`, `waiting`, `toSend` or `toSync`.
-- Not seen: a queue with another name, and one that a package keeps, such as the paused mutations of React Query.
+  writes again. Something has to say what it is: its own name, the name of what it holds, or that of the function that
+  sends from it. The words are `outbox`, `queue`, `pending`, `unsent`, `unsynced`, `dirty`, `offline`, `waiting`,
+  `toSend` or `toSync`, and for a function also `flush`, `drain` and `resend`.
+- Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
+  order later.
+- A screen or a hook that adds to the queue is left out: it does much else.
+- Not seen: a queue without such a name, one that a class or a SQLite table keeps, and one that a package keeps, such as
+  the paused mutations of React Query.
 
 ### A removal that comes back
 

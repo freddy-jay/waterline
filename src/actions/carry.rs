@@ -27,6 +27,8 @@ use crate::test_plan::{How, is_id, saving};
 pub enum Word {
     /// A function or a constant of the code.
     Name(String),
+    /// The same, and what a function of this name hands to a function it is given: `eachWaiting((order) => send(order))`.
+    Caller(String),
     /// A table or a function of the database: a text that has it, or, when no text does, any call to the database.
     Text(String),
     /// What the function of this name is called with.
@@ -86,6 +88,8 @@ const ERROR: &str = "error";
 
 struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
+    /// The word hands on what it holds to the functions that it is called with (`Word::Caller`).
+    calls: bool,
     /// Where the word is.
     from: Vec<(u32, NodeId)>,
     /// The local names, where they are read.
@@ -138,11 +142,11 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     let sym = f.scoping.get_reference(id.reference_id()).symbol_id();
                     if let Some(s) = sym.filter(|&s| f.scoping.symbol_scope_id(s) != f.scoping.root_scope_id()) {
                         names.push((at, s, n.id()));
-                    } else if matches!(w, Word::Name(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
+                    } else if matches!(w, Word::Name(w) | Word::Caller(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
                         from.push((at, n.id()));
                     }
                 }
-                (AstKind::StaticMemberExpression(m), Word::Name(w)) if m.property.name == w.as_str() => from.push((m.property.span.start, n.id())),
+                (AstKind::StaticMemberExpression(m), Word::Name(w) | Word::Caller(w)) if m.property.name == w.as_str() => from.push((m.property.span.start, n.id())),
                 (AstKind::StaticMemberExpression(m), Word::Text(_)) if matches!(m.property.name.as_str(), "from" | "rpc") => {
                     if matches!(f.nodes.parent_kind(n.id()), AstKind::CallExpression(c) if c.callee.span() == m.span) {
                         calls.push((m.property.span.start, n.id()));
@@ -157,7 +161,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
         from.sort_unstable_by_key(|n| n.0);
         names.sort_unstable_by_key(|n| n.0);
-        Carry { f, from, names }
+        Carry { f, calls: matches!(word, Word::Caller(_)), from, names }
     }
 
     /// What the declaration, or its action, does with the word.
@@ -192,6 +196,10 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         },
                         _ => None,
                     };
+                    // `eachWaiting(send)`.
+                    if c.calls && inside() && matches!(call.callee.get_inner_expression(), Expression::Identifier(_)) && c.carries(call.callee.span()) {
+                        out.given.extend(call.arguments.iter().filter_map(|a| if let Argument::Identifier(i) = a { Some(i.name.to_string()) } else { None }));
+                    }
                     let then = c.then(call);
                     if (then.is_none() && args().next().is_none()) || !inside() {
                         continue;
@@ -434,9 +442,12 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             AstKind::FormalParameter(_) => {
                 let function = nodes.ancestor_ids(decl).find(|&a| matches!(nodes.kind(a), AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)));
                 if let Some(AstKind::CallExpression(c)) = function.map(|f| nodes.parent_kind(f))
-                    && let Expression::StaticMemberExpression(m) = c.callee.get_inner_expression()
                 {
-                    out.push(m.object.span());
+                    match c.callee.get_inner_expression() {
+                        Expression::StaticMemberExpression(m) => out.push(m.object.span()),
+                        e if self.calls => out.push(e.span()),
+                        _ => {}
+                    }
                 }
             }
             AstKind::Function(f) => out.push(f.span),
