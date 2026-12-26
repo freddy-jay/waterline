@@ -85,3 +85,31 @@ fn the_files_of_the_repo_are_written_again_before_the_tests() {
     assert!(text.contains("data/orders.txt  written by shop all, shop orders, in save (src/lib.rs:2)\n"), "{text}");
     assert!(text.contains("\nBefore the tests, write again the saved files that can change\n  cargo run -- orders\n    data/orders.txt\n"), "{text}");
 }
+
+/// `price` ends up in the files of eleven commands, and `bill` reads what `orders` writes.
+fn many(tag: &str) -> PathBuf {
+    let dir = shop(tag);
+    let carts: String = (1..10).map(|i| format!("pub fn cart{i}() {{ save(\"cart{i}.txt\", price({i}).to_string()) }}\n")).collect();
+    let load = "pub fn load(name: &str) -> String { std::fs::read_to_string(format!(\"{}/data/{name}\", env!(\"CARGO_MANIFEST_DIR\"))).unwrap() }\n";
+    let bill = "pub fn orders() { save(\"orders.txt\", price(5).to_string()) }\npub fn bill() { let all = load(\"orders.txt\"); save(\"bill.txt\", format!(\"{all} {}\", price(1))) }\n";
+    let two: String = LIB.lines().take(2).map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.join("src/lib.rs"), format!("{two}{load}{bill}{carts}")).unwrap();
+    let arms: String = (1..10).map(|i| format!("cart{i}")).chain(["orders".into(), "bill".into()]).map(|c| format!("Some(\"{c}\") => shop::{c}(),\n")).collect();
+    std::fs::write(dir.join("src/main.rs"), format!("fn main() {{ match std::env::args().nth(1).as_deref() {{\n{arms}_ => {{}}\n}} }}\n")).unwrap();
+    for f in (1..10).map(|i| format!("cart{i}")).chain(["bill".into()]) {
+        std::fs::write(dir.join(format!("data/{f}.txt")), "1").unwrap();
+    }
+    assert!(Command::new("git").args(["add", "-A"]).current_dir(&dir).status().unwrap().success());
+    dir
+}
+
+#[test]
+fn a_command_comes_after_the_one_that_writes_what_it_reads_and_none_is_left_out() {
+    let dir = many("order");
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--review", "src/lib.rs:price"]).current_dir(&dir).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let runs: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("  cargo run -- ")).collect();
+    let carts: Vec<String> = (1..10).map(|i| format!("cart{i}")).collect();
+    assert_eq!(runs, carts.iter().map(String::as_str).chain(["orders", "bill"]).collect::<Vec<_>>(), "{text}");
+    assert!(text.contains("\n  Only Rust code was searched for who reads these files.\n"), "{text}");
+}

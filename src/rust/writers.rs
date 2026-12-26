@@ -38,11 +38,9 @@ pub struct Writers {
     pub again: Vec<Again>,
 }
 
-/// Functions followed up to a command. Above that, the list is too long to read anyway.
-const TOPS: usize = 60;
-
 pub fn find(g: &Graph, root: &Path, usual: &Usual, saved: &[Saved]) -> Writers {
-    let tops: BTreeSet<u32> = saved.iter().filter(|s| s.what == "file").flat_map(|s| &s.ways).map(|w| w.top).take(TOPS).collect();
+    let files = || saved.iter().filter(|s| s.what == "file");
+    let tops: BTreeSet<u32> = files().flat_map(|s| s.ways.iter().chain(&s.readers)).map(|w| w.top).collect();
     if tops.is_empty() {
         return Writers { of: vec![Vec::new(); saved.len()], again: Vec::new() };
     }
@@ -72,7 +70,24 @@ pub fn find(g: &Graph, root: &Path, usual: &Usual, saved: &[Saved]) -> Writers {
     let ways: Vec<Vec<(&Way, Vec<Writer>)>> = saved.iter().map(|s| s.ways.iter().map(|w| (w, if s.what == "file" { writers(w) } else { Vec::new() })).collect()).collect();
     let of = ways.iter().map(|v| v.iter().flat_map(|(_, w)| w).cloned().collect::<BTreeSet<_>>().into_iter().collect()).collect();
     let again = if ways.iter().flatten().any(|(_, w)| !w.is_empty()) { again(g, root, ways.iter().flatten()) } else { Vec::new() };
+    if again.len() < 2 {
+        return Writers { of, again };
+    }
+    // Who writes a file, and who reads it.
+    let runs = |v: &[Way]| v.iter().flat_map(&writers).map(|w| w.run).collect::<BTreeSet<String>>();
+    let links: Vec<(BTreeSet<String>, BTreeSet<String>)> = files().filter(|s| !s.readers.is_empty()).map(|s| (runs(&s.ways), runs(&s.readers))).collect();
+    let again = in_order(again, |a, b| links.iter().any(|(write, read)| write.contains(&a.run) && read.contains(&b.run)));
     Writers { of, again }
+}
+
+/// Each command after those that write what it reads: `before(a, b)`. Two that read from each other stay as they came.
+fn in_order(mut left: Vec<Again>, before: impl Fn(&Again, &Again) -> bool) -> Vec<Again> {
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let next = (0..left.len()).find(|&i| !(0..left.len()).any(|j| j != i && before(&left[j], &left[i]))).unwrap_or(0);
+        out.push(left.remove(next));
+    }
+    out
 }
 
 /// What writes each file of the repo again. A file that many commands write is left to the one that runs the least code.
@@ -132,7 +147,7 @@ fn pick(by: &BTreeMap<&str, BTreeSet<&str>>, size: &BTreeMap<&str, usize>) -> Ve
 fn start(g: &Graph, usual: &Usual, package: usize, target: usize, features: &BTreeSet<String>) -> String {
     let (p, ws) = (&g.ws.packages[package], &g.ws.packages);
     let t = &p.targets[target];
-    let mut c = "cargo run".to_string();
+    let mut c = format!("cargo run{}", usual.profile);
     if !p.workspace.is_empty() && p.workspace != usual.dir {
         c += &format!(" --manifest-path {}/Cargo.toml", p.workspace);
     }
@@ -159,5 +174,17 @@ mod tests {
         let by = BTreeMap::from([("cart.txt", BTreeSet::from(["all", "cart"])), ("orders.txt", BTreeSet::from(["all", "orders"])), ("stock.txt", BTreeSet::from(["orders"]))]);
         let runs: Vec<(String, Vec<String>)> = pick(&by, &BTreeMap::from([("all", 9), ("cart", 3), ("orders", 3)])).into_iter().map(|a| (a.run, a.files)).collect();
         assert_eq!(runs, [("cart".to_string(), vec!["cart.txt".to_string()]), ("orders".to_string(), vec!["orders.txt".to_string(), "stock.txt".to_string()])]);
+    }
+
+    #[test]
+    fn a_command_comes_after_those_that_write_what_it_reads() {
+        let order = |links: &[(&str, &str)]| {
+            let v = ["bill", "cart", "orders", "stock"].map(|r| Again { run: r.into(), files: Vec::new() }).into();
+            in_order(v, |a, b| links.contains(&(&a.run, &b.run))).into_iter().map(|a| a.run).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order(&[]), "bill cart orders stock");
+        assert_eq!(order(&[("orders", "bill"), ("stock", "orders")]), "cart stock orders bill");
+        // No order is right for these two.
+        assert_eq!(order(&[("orders", "bill"), ("bill", "orders")]), "cart stock bill orders");
     }
 }

@@ -28,6 +28,9 @@ struct Record {
     format: u32,
     /// The commit whose tests ran.
     commit: String,
+    /// What cargo was given besides. An older record does not say.
+    #[serde(default)]
+    cargo: Vec<String>,
     /// The functions that were marked, as ids.
     functions: Vec<String>,
     /// Those that a program ran without saying for which test: an index in `functions`.
@@ -52,6 +55,8 @@ fn place(root: &Path) -> Result<(PathBuf, String)> {
 /// What a record says about one review.
 pub struct Known {
     pub commit: String,
+    /// The profile it was built with: ` --release`. Empty: cargo's own.
+    pub profile: String,
     /// How many commits HEAD has since. None: the record is of another branch.
     pub behind: Option<usize>,
     /// By test in the record: whether it ran a changed declaration.
@@ -131,7 +136,7 @@ impl Known {
             }
         }
         let idle = told.into_iter().filter(|(n, v)| g.names.decl(*n).what == Some(What::Fn) && !v.iter().any(|&i| any[i as usize])).map(|(n, _)| n).collect();
-        Known { commit: rec.commit, behind, ran, unsure, open, idle }
+        Known { profile: profile(&rec.cargo), commit: rec.commit, behind, ran, unsure, open, idle }
     }
 
     /// The test ran a changed declaration.
@@ -149,6 +154,20 @@ impl Known {
     pub fn is_unsure(&self, test: u32) -> bool {
         self.unsure.contains(&test) || !self.ran.contains_key(&test)
     }
+}
+
+/// The profile among arguments for cargo, with a space before it.
+fn profile(cargo: &[String]) -> String {
+    let mut args = cargo.iter().take_while(|a| *a != "--");
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-r" | "--release" => return " --release".into(),
+            "--profile" => return args.next().map(|p| format!(" --profile {p}")).unwrap_or_default(),
+            _ if a.starts_with("--profile=") => return format!(" {}", a.replacen('=', " ", 1)),
+            _ => {}
+        }
+    }
+    String::new()
 }
 
 pub fn short(commit: &str) -> &str {
@@ -207,4 +226,19 @@ fn test_key(g: &Graph, n: u32) -> Option<String> {
         Kind::Bench | Kind::Build => return None,
     };
     Some(key(&p.dir, &target, &super::proof::name(g, n)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile;
+
+    #[test]
+    fn the_profile_among_the_arguments_for_cargo() {
+        let of = |args: &str| profile(&args.split_whitespace().map(String::from).collect::<Vec<_>>());
+        assert_eq!(of("--features export"), "");
+        assert_eq!(of("--features export -r"), " --release");
+        assert_eq!(of("--release -p shop"), " --release");
+        assert_eq!([of("--profile fast"), of("--profile=fast")], [" --profile fast", " --profile fast"]);
+        assert_eq!(of("-- --release"), "");
+    }
 }
