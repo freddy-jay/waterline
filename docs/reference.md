@@ -1310,9 +1310,11 @@ function whose [result such a save gets](#what-saves-the-data-a-function-returns
     test: add one on another device, then save here
 ```
 
-- Three kinds: it deletes the rows that are not in its list (`not('id', 'in', ...)`, `notInArray`, `notIn`), it deletes
-  rows of a table and then adds its own in the same function, or it sets a whole list or document in one column (`json`,
-  `jsonb`, an array).
+- Three kinds: it deletes the rows that are not in its list (`not('id', 'in', ...)`, `notInArray`, `notIn`, or
+  `old.filter((l) => !ids.has(l.id))`), it deletes the old rows of a table and adds its own, or it sets a whole list or
+  document in one column (`json`, `jsonb`, an array).
+- The new rows may go in first, and through a function that it calls, when the old ones are then deleted by the ids that
+  it read before.
 - Supabase, Prisma and Drizzle calls are read, and database functions that are handed a list or a document.
 - Left out: a delete by `id`, and one that also compares a version or a time (`version`, `updated_at`), since it finds out
   that another save came first.

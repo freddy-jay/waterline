@@ -15,6 +15,16 @@ export async function replaceLines(order, lines) {
   await db.from('lines').delete().eq('order_id', order);
   await db.from('lines').insert(lines);
 }
+const addLines = (lines) => db.from('lines').insert(lines);
+export async function swapLines(order, lines) {
+  const { data: old } = await db.from('lines').select('id').eq('order_id', order);
+  await addLines(lines);
+  await db.from('lines').delete().in('id', old.map((l) => l.id));
+}
+export async function dropLines(order) {
+  const { data: old } = await db.from('lines').select('id').eq('order_id', order);
+  await db.from('lines').delete().in('id', old.map((l) => l.id));
+}
 export const saveTags = (order, tags) => db.from('orders').update({ tags, open: true }).eq('id', order);
 export const saveNote = (order, note) => db.from('orders').update({ note }).eq('id', order);
 export const saveTagsOnce = (order, tags, version) => db.from('orders').update({ tags }).eq('id', order).eq('version', version);
@@ -64,9 +74,11 @@ fn in_the_change() {
     let own = |name: &str| overwrites(&dir, &format!("lib/orders.ts:{name}"));
     assert_eq!(own("saveLines"), one("missing", "lines", Value::Null, "lib/orders.ts:saveLines", 4));
     assert_eq!(own("replaceLines"), one("replaced", "lines", Value::Null, "lib/orders.ts:replaceLines", 7));
-    assert_eq!(own("saveTags"), one("column", "orders", json!("tags"), "lib/orders.ts:saveTags", 10));
-    // A plain column, a save that compares the version, and one row.
-    for name in ["saveNote", "saveTagsOnce", "removeLine"] {
+    assert_eq!(own("saveTags"), one("column", "orders", json!("tags"), "lib/orders.ts:saveTags", 20));
+    // The new rows first, by a function that it calls.
+    assert_eq!(own("swapLines"), one("replaced", "lines", Value::Null, "lib/orders.ts:swapLines", 14));
+    // A plain column, a delete that adds nothing, a save that compares the version, and one row.
+    for name in ["saveNote", "dropLines", "saveTagsOnce", "removeLine"] {
         assert_eq!(own(name), json!([]), "{name}");
     }
     let sql = "supabase/migrations/1.sql";

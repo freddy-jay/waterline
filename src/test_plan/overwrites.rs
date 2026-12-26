@@ -20,6 +20,7 @@ use super::paths::{Form, Lines};
 use super::saves::{How, chain, how};
 use super::{Item, realtime};
 use crate::actions::results::kept::To;
+use crate::actions::results::tables;
 use crate::diff::Touched;
 use crate::parse::static_string;
 use crate::report::Report;
@@ -51,6 +52,8 @@ struct Found {
     what: What,
     line: u32,
     around: Lines,
+    /// It adds no rows itself: one of these functions that it calls has to.
+    adds: Option<HashSet<String>>,
 }
 
 /// A name of what tells an old copy from a new one: a save that compares it is safe.
@@ -75,6 +78,51 @@ struct Scope {
     lines: Lines,
     /// Tables that rows were deleted from, with the line.
     deleted: HashMap<String, u32>,
+    /// The names that hold rows it read, or their ids, with the table.
+    rows: HashMap<String, String>,
+    /// Of those, the ones that stand for one row after the other in a loop.
+    each: HashSet<String>,
+    /// And the ones that hold only what its own list lacks: `old.filter((l) => !ids.has(l.id))`.
+    lacks: HashSet<String>,
+    /// Rows that it read and then deletes, by line.
+    replaced: Vec<(What, u32)>,
+    /// The tables that it adds rows to, and the functions it calls.
+    added: HashSet<String>,
+    called: HashSet<String>,
+}
+
+/// The local names in an expression.
+#[derive(Default)]
+struct Names(Vec<String>);
+
+impl<'a> Visit<'a> for Names {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.0.push(it.name.to_string());
+    }
+}
+
+/// The table that `await db.from('lines').select('id')`, `db.select().from(lines)` or `prisma.line.findMany()` reads.
+fn read_from(e: &Expression) -> Option<String> {
+    let e = match e.get_inner_expression() {
+        Expression::AwaitExpression(a) => a.argument.get_inner_expression(),
+        e => e,
+    };
+    let Expression::CallExpression(c) = e else { return None };
+    let mut list = Vec::new();
+    calls(c, &mut list);
+    if list.iter().any(|l| matches!(l.0, "insert" | "upsert" | "update" | "delete")) {
+        return None;
+    }
+    let mut path = Vec::new();
+    chain(&c.callee, &mut path);
+    if path.last().is_some_and(|l| l == "findMany") && path.len() > 2 {
+        return path.get(path.len() - 2).cloned();
+    }
+    let from = list.iter().find(|l| l.0 == "from").filter(|_| list.iter().any(|l| l.0 == "select"))?.1;
+    match from.arguments.first().and_then(|a| a.as_expression())? {
+        Expression::Identifier(i) => Some(i.name.to_string()),
+        e => static_string(e),
+    }
 }
 
 /// The calls of a chain, the first one first: `from`, `delete`, `eq`.
@@ -98,11 +146,20 @@ impl Reader<'_> {
 
     fn found(&mut self, what: What, line: u32) {
         let around = self.functions.last().map_or((line, line), |f| f.lines);
-        self.out.push(Found { what, line, around });
+        self.out.push(Found { what, line, around, adds: None });
     }
 
     fn enter(&mut self, span: Span) {
         self.functions.push(Scope { lines: (self.line(span.start), self.line(span.end)), ..Default::default() });
+    }
+
+    /// The new rows may go in before the old ones go, so this is known at the end.
+    fn leave(&mut self) {
+        let Some(f) = self.functions.pop() else { return };
+        for (what, line) in f.replaced {
+            let adds = matches!(&what, What::Missing(t) | What::Replaced(t) if !f.added.contains(t)).then(|| f.called.clone());
+            self.out.push(Found { what, line, around: f.lines, adds });
+        }
     }
 
     /// `db.from('lines').delete().eq('order_id', id)`, `prisma.line.deleteMany(...)`, `db.delete(lines)`.
@@ -135,12 +192,23 @@ impl Reader<'_> {
                 let lacks = filters.iter().any(|(n, _, c)| *n == "notIn" || matches!(*n, "not" | "filter") && second(c).is_some_and(|o| o == "in" || o == "not.in"));
                 if lacks || text.contains("notInArray(") || text.contains("notIn:") {
                     self.found(What::Missing(table), line);
-                } else if !filters.iter().any(|f| f.1.as_deref() == Some("id")) && !text.contains("id:") && let Some(f) = self.functions.last_mut() {
-                    f.deleted.insert(table, line);
+                } else if let Some(f) = self.functions.last_mut() {
+                    // `delete().in('id', old.map((l) => l.id))`, or one by one in a loop.
+                    let mut names = Names::default();
+                    names.visit_call_expression(whole);
+                    let list = text.contains(".in(") || text.contains("inArray(") || text.contains("in:");
+                    if let Some(n) = names.0.iter().find(|n| f.rows.get(*n) == Some(&table) && (list || f.each.contains(*n))) {
+                        let what = if f.lacks.contains(n) { What::Missing(table) } else { What::Replaced(table) };
+                        f.replaced.push((what, line));
+                    } else if !filters.iter().any(|f| f.1.as_deref() == Some("id")) && !text.contains("id:") {
+                        f.deleted.insert(table, line);
+                    }
                 }
             }
             "insert" | "upsert" | "createMany" => {
-                if let Some(at) = self.functions.last_mut().and_then(|f| f.deleted.remove(&table)) {
+                let Some(f) = self.functions.last_mut() else { return };
+                f.added.insert(table.clone());
+                if let Some(at) = f.deleted.remove(&table) {
                     self.found(What::Replaced(table), at);
                 }
             }
@@ -160,10 +228,56 @@ impl Reader<'_> {
 }
 
 impl<'a> Visit<'a> for Reader<'_> {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (Some(init), Some(f)) = (&it.init, self.functions.last_mut()) {
+            let inner = init.get_inner_expression();
+            let table = read_from(init).or_else(|| {
+                // `const ids = old.map((l) => l.id)`. What a call answers is something else.
+                if matches!(inner, Expression::AwaitExpression(_) | Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)) {
+                    return None;
+                }
+                let mut names = Names::default();
+                names.visit_expression(init);
+                names.0.iter().find_map(|n| f.rows.get(n).cloned())
+            });
+            if let Some(t) = table {
+                let mut names = Names::default();
+                names.visit_expression(init);
+                let text = &self.text[init.span().start as usize..init.span().end as usize];
+                let lacks = text.split_once(".filter(").is_some_and(|(_, t)| t.contains('!')) || names.0.iter().any(|n| f.lacks.contains(n));
+                for i in it.id.get_binding_identifiers() {
+                    if lacks {
+                        f.lacks.insert(i.name.to_string());
+                    }
+                    f.rows.insert(i.name.to_string(), t.clone());
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        if let (ForStatementLeft::VariableDeclaration(d), Some(f)) = (&it.left, self.functions.last_mut()) {
+            let mut names = Names::default();
+            names.visit_expression(&it.right);
+            if let Some(t) = names.0.iter().find_map(|n| f.rows.get(n).cloned()) {
+                let lacks = names.0.iter().any(|n| f.lacks.contains(n));
+                for i in d.declarations.iter().flat_map(|d| d.id.get_binding_identifiers()) {
+                    if lacks {
+                        f.lacks.insert(i.name.to_string());
+                    }
+                    f.rows.insert(i.name.to_string(), t.clone());
+                    f.each.insert(i.name.to_string());
+                }
+            }
+        }
+        walk::walk_for_of_statement(self, it);
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         self.enter(it.span);
         walk::walk_function(self, it, flags);
-        self.functions.pop();
+        self.leave();
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -173,10 +287,13 @@ impl<'a> Visit<'a> for Reader<'_> {
         }
         self.enter(it.span);
         walk::walk_arrow_function_expression(self, it);
-        self.functions.pop();
+        self.leave();
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let (Expression::Identifier(i), Some(f)) = (it.callee.get_inner_expression(), self.functions.last_mut()) {
+            f.called.insert(i.name.to_string());
+        }
         if self.read.insert(it.span.start) {
             self.save(it);
         }
@@ -228,27 +345,45 @@ fn read_sql(t: &[Token], given: Handed) -> Vec<(What, u32)> {
     if given == Handed::Nothing || !t.windows(2).any(|w| matches!(&w[0].tok, Tok::Ident(n) if list(n)) && w[1].tok == Tok::Punct('(')) {
         return Vec::new();
     }
+    let punct = |i: usize, c: char| t.get(i).is_some_and(|x| x.tok == Tok::Punct(c));
+    // The variables that hold rows or ids read before: `select array_agg(id) into old from lines`, `old := array(select ...)`.
+    let mut held: Vec<(&str, String)> = Vec::new();
+    for s in t.split(|x| x.tok == Tok::Punct(';')) {
+        let into = (1..s.len()).find(|&i| word(s, i - 1) == "into" && (i < 2 || !matches!(word(s, i - 2), "insert" | "merge")));
+        let set = (1..s.len()).find(|&i| s[i].tok == Tok::Punct(':') && s.get(i + 1).is_some_and(|x| x.tok == Tok::Punct('='))).map(|i| i - 1);
+        let writes = (0..s.len()).any(|k| sql::save_at(s, k).is_some());
+        let table = (1..s.len()).find(|&i| word(s, i - 1) == "from" && !word(s, i).is_empty() && word(s, i) != "unnest").map(|i| sql::norm(word(s, i)));
+        if let (Some(v), Some(t), false) = (into.or(set), table, writes) {
+            held.push((word(s, v), t));
+        }
+    }
     let mut out = Vec::new();
     let mut deleted: HashMap<String, u32> = HashMap::default();
+    // The old rows, by ids read before: they may go after the new ones are in.
+    let (mut old, mut added): (Vec<(String, u32)>, HashSet<String>) = Default::default();
     for k in 0..t.len() {
         let Tok::Ident(name) = &t[k].tok else { continue };
         let table = sql::norm(name);
         match sql::save_at(t, k) {
             Some(op::DELETE) if k > 1 && word(t, k - 1) == "from" => {
                 let end = (k..t.len()).find(|&i| t[i].tok == Tok::Punct(';')).unwrap_or(t.len());
-                let punct = |i: usize, c: char| t.get(i).is_some_and(|x| x.tok == Tok::Punct(c));
                 let column = |i: usize| word(t, i).rsplit('.').next().unwrap_or_default().to_string();
                 if (k..end).any(|i| is_guard(&column(i))) {
                     continue;
                 }
                 let lacks = (k..end).any(|i| word(t, i) == "not" && word(t, i + 1) == "in" || punct(i, '<') && punct(i + 1, '>') && word(t, i + 2) == "all");
+                // `not (id = any(ids))`.
+                let lacks = lacks || (k..end).any(|i| word(t, i) == "not" && (i..(i + 6).min(end)).any(|j| word(t, j) == "any"));
                 if lacks {
                     out.push((What::Missing(table), t[k].line));
                 } else if !(k..end).any(|i| column(i) == "id" && punct(i + 1, '=')) {
                     deleted.insert(table, t[k].line);
+                } else if held.iter().any(|(v, of)| *of == table && (k..end).any(|i| word(t, i) == *v)) && (k..end).any(|i| matches!(word(t, i), "any" | "in")) {
+                    old.push((table, t[k].line));
                 }
             }
             Some(op::INSERT) => {
+                added.insert(table.clone());
                 // One that is handed ids works the rows out from other tables.
                 if let (Some(line), Handed::Rows) = (deleted.remove(&table), given) {
                     out.push((What::Replaced(table), line));
@@ -256,6 +391,9 @@ fn read_sql(t: &[Token], given: Handed) -> Vec<(What, u32)> {
             }
             _ => {}
         }
+    }
+    if given == Handed::Rows {
+        out.extend(old.into_iter().filter(|o| added.contains(&o.0)).map(|(table, line)| (What::Replaced(table), line)));
     }
     out
 }
@@ -312,7 +450,18 @@ pub(super) fn find(rep: &Report, items: &[Item], touched: Option<&Touched>) -> V
         }
         let here = texts.get(file(l.node)).into_iter().flatten().filter(|f| inside(f.line));
         let here = here.filter(|f| l.touched.as_ref().is_none_or(|t| t.iter().any(|x| f.around.0 <= *x && *x <= f.around.1)));
+        // Through a function that it calls: `await addLines(order, lines)`.
+        let adds = |names: &HashSet<String>, table: &str| {
+            let sys = rep.built.system.as_ref();
+            let of = |n: u32| tables::saved(rep, n).into_iter().any(|(t, ops)| ops & op::INSERT != 0 && sys.and_then(|s| s.info.get(&t)).is_some_and(|i| i.key == table || i.key.rsplit('.').next() == Some(table)));
+            rep.engine.deps(l.node).map(|d| super::named(rep, d.0)).any(|d| names.contains(g.node_name[d as usize].as_str()) && of(d))
+        };
         here.filter_map(|f| {
+            if let (Some(names), What::Replaced(t) | What::Missing(t)) = (&f.adds, &f.what)
+                && !adds(names, t)
+            {
+                return None;
+            }
             let what = match &f.what {
                 What::Column(t, c) if !realtime::grows(rep, t, c) => return None,
                 w => w.clone(),
@@ -401,6 +550,18 @@ mod tests {
         }
         assert_eq!(found("async function f(o, l) {\n await db.from('lines').delete().eq('order_id', o);\n await db.from('lines').insert(l);\n}"), [What::Replaced(lines())]);
         assert_eq!(found("const f = (o, l) => db.transaction(async (tx) => { await tx.delete(lines); await tx.insert(lines); });"), [What::Replaced(lines())]);
+        // The old ones by the ids it read, after the new ones: in one go, and one by one.
+        let old = "const { data: old } = await db.from('lines').select('id').eq('order_id', o);";
+        let add = "await db.from('lines').insert(l);";
+        for t in ["await db.from('lines').delete().in('id', old.map((x) => x.id));", "const ids = old.map((x) => x.id); await db.from('lines').delete().in('id', ids);", "for (const x of old) await db.from('lines').delete().eq('id', x.id);"] {
+            assert_eq!(found(&format!("async function f(o, l) {{ {old} {add} {t} }}")), [What::Replaced(lines())], "{t}");
+        }
+        assert_eq!(found("async function f(o, l) { const old = await tx.select().from(lines).where(eq(lines.order, o)); await tx.insert(lines).values(l); await tx.delete(lines).where(inArray(lines.id, old.map((x) => x.id))); }"), [What::Replaced(lines())]);
+        // Only those that its list lacks.
+        assert_eq!(found(&format!("async function f(o, l) {{ {old} const gone = old.filter((x) => !l.some((y) => y.id === x.id)); {add} await db.from('lines').delete().in('id', gone.map((x) => x.id)); }}")), [What::Missing(lines())]);
+        // What it added itself, taken back, and rows of another table.
+        assert!(found("async function f(l) { const { data: added } = await db.from('lines').insert(l).select('id'); await db.from('lines').delete().in('id', added.map((x) => x.id)); }").is_empty());
+        assert!(found("async function f(o, l) { const { data: old } = await db.from('orders').select('id'); await db.from('lines').insert(l); await db.from('lines').delete().in('id', old.map((x) => x.id)); }").is_empty());
         // One row, two functions, and a save that compares the version.
         assert!(found("async function f(o, l) { await db.from('lines').delete().eq('id', o); await db.from('lines').insert(l); }").is_empty());
         assert!(found("const f = (o) => db.from('lines').delete().eq('order_id', o);\nconst g = (l) => db.from('lines').insert(l);").is_empty());
@@ -415,6 +576,10 @@ mod tests {
         assert_eq!(of("begin delete from lines l where l.order_id = o and l.id <> all(ids); end"), [What::Missing("lines".into())]);
         assert_eq!(of("begin delete from lines where order_id = o; insert into lines select * from jsonb_to_recordset(l); end"), [What::Replaced("lines".into())]);
         assert!(of("begin delete from lines where order_id = o; insert into lines select * from old; end").is_empty());
+        for read in ["select array_agg(id) into old from lines where order_id = o", "old := array(select id from public.lines where order_id = o)"] {
+            assert_eq!(of(&format!("begin {read}; insert into lines select * from jsonb_to_recordset(l); delete from lines where id = any(old); end")), [What::Replaced("lines".into())], "{read}");
+        }
+        assert_eq!(of("begin insert into lines select * from jsonb_to_recordset(l); delete from lines where order_id = o and not (id = any(ids)); end"), [What::Missing("lines".into())]);
         assert!(of("begin delete from lines where id = l; insert into lines values (l); end").is_empty());
         // Handed ids, or nothing.
         let ids = "begin delete from facts where order_id = any(ids); insert into facts select * from orders; end";
