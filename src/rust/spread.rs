@@ -69,15 +69,19 @@ pub fn find(g: &Graph, root: &Path, runs: &Runs, all: &[Full], saved: &[Saved], 
         }
     }
     let starts: Vec<From> = std::iter::once(None).chain(changed.keys().cloned().map(Some)).collect();
-    let mut by: BTreeMap<&str, BTreeSet<&Writer>> = BTreeMap::new();
-    for f in reached(&gives, &starts, None) {
-        // Not a command that writes the file only because the file itself is new: it reads what another writes first.
-        let w = writers(&gives, &starts, f);
-        let w = if w.is_empty() && changed.contains_key(f) { gives.values().filter_map(|v| v.get(f)).flat_map(|(w, _)| w).collect() } else { w };
-        if !w.is_empty() {
-            by.insert(f, w);
+    // A command that writes a changed file only because that file changed, such as one that adds to it, would write over
+    // the change. So it is not run at all, not even for the other files it writes.
+    let over: BTreeSet<String> = changed.keys().filter(|f| writers(&gives, &starts, f).is_empty()).flat_map(|f| gives.values().filter_map(move |v| v.get(f))).flat_map(|(w, _)| w).map(|w| w.run.clone()).collect();
+    if !over.is_empty() {
+        for files in gives.values_mut() {
+            files.retain(|_, (w, _)| {
+                w.retain(|w| !over.contains(&w.run));
+                !w.is_empty()
+            });
         }
     }
+    // Not by a command that is only here because the file itself is new: it reads what another writes first.
+    let by: BTreeMap<&str, BTreeSet<&Writer>> = reached(&gives, &starts, None).into_iter().map(|f| (f, writers(&gives, &starts, f))).filter(|(_, w)| !w.is_empty()).collect();
     let mut out: BTreeMap<u32, Sure> = BTreeMap::new();
     for &(n, sure) in by.keys().filter(|f| !changed.contains_key(**f)).flat_map(|f| &readers[*f]) {
         let s = out.entry(n).or_insert(sure);

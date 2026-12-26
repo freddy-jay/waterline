@@ -271,8 +271,9 @@ Before the tests, write again the saved files that can change
 
 They are in the order to run them: `bill` reads what `orders` writes. When that file is its only link to the change, `bill`
 is listed all the same: the review goes on from the code that reads a file written again as if that code had changed, so
-its commands, files and tests are listed too. The list is never cut short. A file that several
-commands write is left to the one that runs the least code. After `waterline record -- --release`, these commands and
+its commands, files and tests are listed too. The list is never cut short. A file that several commands write is left to
+the one that runs the least code. When only a file changed, a command that reads it and writes it back is not in the
+list, as it would write over the change. After `waterline record -- --release`, these commands and
 those for the tests have `--release` too (or `--profile NAME`). Not known: other arguments that a command needs. A file in
 a folder that only the run knows is left out.
 
