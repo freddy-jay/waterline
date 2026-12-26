@@ -63,12 +63,25 @@ pub struct Carried {
     pub handed: BTreeSet<(String, Arg)>,
     /// Those of `handed` that get only an id of it: `keep(order.id)`.
     pub handed_ids: BTreeSet<(String, Arg)>,
-    /// The declaration gives it back.
+    /// The declaration gives it back, or what it chooses.
     pub returned: bool,
+    /// The declaration gives the data itself back: not only `load() ? 1 : 2`.
+    pub gives: bool,
     /// Only an id of it.
     pub returned_id: bool,
     /// The calls that save or send it, by line, and whether they get more than an id: `db.from('orders').upsert(rows)`.
     pub saved: Vec<(How, u32, bool)>,
+}
+
+impl Carried {
+    /// Takes in one value at `span` that the declaration gives back.
+    fn gives_back(&mut self, c: &Carry, span: Span) {
+        self.returned = true;
+        if c.hands(span) {
+            self.returned_id = c.is_id(span) && (self.returned_id || !self.gives);
+            self.gives = true;
+        }
+    }
 }
 
 /// What of the data has to be in a value.
@@ -85,6 +98,11 @@ enum Need {
 
 /// What a load calls the part that says what went wrong.
 const ERROR: &str = "error";
+
+/// `onEnd`: what is in it is used when something happens.
+fn runs_later(key: &str) -> bool {
+    key.strip_prefix("on").is_some_and(|k| k.starts_with(char::is_uppercase))
+}
 
 /// Whether what a call is given only says which of a list, or in what order: `rows.filter(isOpen)`.
 fn chooses(c: &CallExpression) -> bool {
@@ -248,9 +266,10 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         }
                     }
                 }
-                AstKind::ReturnStatement(r) if action.is_none() && !out.returned => {
-                    out.returned = functions(n.id()) == 1 && r.argument.as_ref().is_some_and(|a| c.carries(a.span())) && inside();
-                    out.returned_id = out.returned && r.argument.as_ref().is_some_and(|a| c.is_id(a.span()));
+                AstKind::ReturnStatement(r) if action.is_none() && !(out.gives && !out.returned_id) => {
+                    if let Some(a) = r.argument.as_ref().filter(|a| functions(n.id()) == 1 && c.carries(a.span()) && inside()) {
+                        out.gives_back(c, a.span());
+                    }
                 }
                 // `(id) => load(id)`, and a value that is no function: all of it.
                 AstKind::VariableDeclarator(d) if action.is_none() && !out.returned && d.id.get_binding_identifier().is_some_and(|i| i.name == decl) && functions(n.id()) == 0 => {
@@ -259,8 +278,9 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                         Expression::FunctionExpression(_) => None,
                         e => Some(e.span()),
                     });
-                    out.returned = value.is_some_and(|s| c.carries(s));
-                    out.returned_id = out.returned && value.is_some_and(|s| c.is_id(s));
+                    if let Some(s) = value.filter(|&s| c.carries(s)) {
+                        out.gives_back(c, s);
+                    }
                 }
                 _ => {}
             }
@@ -364,7 +384,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
 
     /// Whether what is read at `n` may be in the value of the code at `span` around it. Not when it is only used while a
     /// function in there runs: `useSync({ onEnd: () => log(rows) })`, `useCallback(() => { log(rows); return 1; })`. Nor
-    /// when it only chooses: `rows.length ? 1 : 2`, `all.filter((a) => same(a, rows[0]))`.
+    /// when it only chooses: `rows.length ? 1 : 2`, `all.filter((a) => same(a, rows[0]))`,
+    /// `useQuery({ queryKey: keys.of(rows[0].id) })`.
     fn gives(&self, n: NodeId, span: Span) -> bool {
         let nodes = self.f.nodes;
         let mut returned = false;
@@ -380,7 +401,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                 AstKind::CallExpression(c) if chooses(c) && nodes.kind(n).span().start >= c.callee.span().end => return false,
                 AstKind::ArrowFunctionExpression(f) if !std::mem::take(&mut returned) && f.body.as_expression().is_none() => return false,
                 AstKind::Function(_) if !std::mem::take(&mut returned) => return false,
-                AstKind::ObjectProperty(p) if key_of(&p.key).is_some_and(|k| k.strip_prefix("on").is_some_and(|k| k.starts_with(char::is_uppercase))) => return false,
+                AstKind::ObjectProperty(p) if key_of(&p.key).is_some_and(|k| runs_later(&k) || matches!(k.as_str(), "queryKey" | "mutationKey")) => return false,
                 _ => {}
             }
         }
@@ -653,6 +674,24 @@ mod tests {
         assert!(back("export const f = queryOptions({ queryFn: () => load() });"));
         assert!(back("export const f = async () => { const { data } = await load(); return data; };"));
         assert!(!back("export const f = () => other(); export const g = () => load();"));
+    }
+
+    #[test]
+    fn tells_what_it_gives_back_from_what_it_chooses() {
+        let gives = |src: &str| {
+            let c = read("a.ts", src, &[Ask { decl: "f", action: None, word: &Word::Name("load".into()) }]).unwrap().remove(0);
+            (c.returned, c.gives, c.returned_id)
+        };
+        assert_eq!(gives("export const f = () => load() ? 1 : 2;"), (true, false, false));
+        assert_eq!(gives("export function f(rows) { return rows.find((r) => load(r)); }"), (true, false, false));
+        assert_eq!(gives("export function f() { if (load()) return 1; return 2; }"), (false, false, false));
+        assert_eq!(gives("export function f(on) { if (on) return load() ? 1 : 2; return load(); }"), (true, true, false));
+        assert_eq!(gives("export function f(on) { if (on) return load().id; return load(); }"), (true, true, false));
+        assert_eq!(gives("export function f(on) { if (on) return load(); return load().id; }"), (true, true, false));
+        assert_eq!(gives("export const f = () => load().id;"), (true, true, true));
+        // The key of a query only says which.
+        assert_eq!(gives("export const f = (id) => useQuery({ queryKey: load(id), queryFn: () => get(id) });"), (true, false, false));
+        assert_eq!(gives("export const f = (id) => useQuery({ queryKey: ['a', id], queryFn: () => load(id) });"), (true, true, false));
     }
 
     #[test]

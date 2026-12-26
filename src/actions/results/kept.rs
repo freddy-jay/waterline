@@ -139,7 +139,7 @@ impl<'r> Results<'r> {
                 }
             }
             // What is handed the data has other callers, with other data.
-            if f.returned && !word.is_given() && self.calls(n) {
+            if f.gives && !word.is_given() && self.calls(n) {
                 back.push((n, only_id || f.returned_id));
             }
         }

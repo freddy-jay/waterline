@@ -17,8 +17,10 @@ use crate::test_plan::How;
 pub struct Filled {
     /// The store, its action when the declaration is the store itself, and the keys.
     pub keys: Vec<(u32, Option<String>, StateKeys)>,
-    /// It gives the data back to what calls it.
+    /// It gives the data back to what calls it, or what the data chooses.
     pub returned: bool,
+    /// It gives the data itself back.
+    pub gives: bool,
     /// Only an id of it.
     pub returned_id: bool,
     /// The functions it calls with the data, each with what stands for the data there. Only those that may write a store.
@@ -177,7 +179,7 @@ impl Results<'_> {
             return out;
         }
         let Some(c) = c else { return out };
-        (out.returned, out.returned_id) = (c.returned, c.returned_id);
+        (out.returned, out.gives, out.returned_id) = (c.returned, c.gives, c.returned_id);
         out.saved = c.saved.into_iter().map(|(how, line, more)| (how, line, None, more)).collect();
         out.passed = self.passed(n, c.handed, &c.handed_ids);
         out.handed = self.writing(&out.passed);
