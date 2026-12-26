@@ -22,6 +22,6 @@ assert.deepEqual(taps.map((t) => [t.element, t.test_id, t.code.map((c) => c.name
   ['button', 'save', ['Save', 'Actions'], 1, 2, 0],
   ['button', null, ['Orders'], 1, 0, 0],
 ]);
-assert.ok(save.ms >= 400 && save.waited >= 380 && save.waited <= save.ms && save.first < 200, JSON.stringify(save));
+assert.ok(save.ms >= 400 && save.waited >= 380 && save.waited <= save.ms && save.ms < save.waited + 200 && save.first < 200, JSON.stringify(save));
 assert.ok(count.ms < 200 && count.ms === count.first, JSON.stringify(count));
 console.log('waterline watch saw the loop and the needless redraws in the page');

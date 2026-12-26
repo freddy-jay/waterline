@@ -1,4 +1,10 @@
 <!doctype html>
 <title>Orders</title>
+<!-- Ticks faster than a result needs to come to rest. -->
+<p id="clock"></p>
+<script>
+  let ticks = 0;
+  setInterval(() => { document.getElementById('clock').textContent = ++ticks; }, 100);
+</script>
 <div id="root"></div>
 <script src="/orders.js"></script>
