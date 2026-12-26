@@ -2019,6 +2019,7 @@ From a tap to its result
 
 - **The result** is the last change on the page before half a second in which nothing changes and no request sent since the
   tap is open. The next tap ends it too. A change of `style` alone does not count, so an animation does not make it longer.
+  Nor does what already changed in a steady beat before the tap, such as a clock: it takes three changes to tell.
 - **The first change** is what tells someone that the tap was seen, such as a spinner.
 - The times are the middle ones, with the longest after them. What takes less than 100 ms seems to come at once and is left
   out: `--all` lists it. A tap that changes nothing on the page has no result and is not listed.
@@ -2026,9 +2027,9 @@ From a tap to its result
 
 The times are those of this machine, this server and this build, and React's development build is slower than a release:
 they are best [compared](#compare-two-versions). A release build is timed too, but has only the element and its
-`data-testid`. Not seen: what is drawn on a canvas or in a shadow root, and a tap that opens another document. A page that
-changes by itself, such as a clock, can make a result seem later, and a test that closes the page at once can cut the end
-off.
+`data-testid`. Not seen: what is drawn on a canvas or in a shadow root, and a tap that opens another document. A clock that
+had not ticked three times before the tap can make a result seem later, and a test that closes the page at once can cut the
+end off.
 
 ## What React Compiler skips
 
