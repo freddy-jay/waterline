@@ -107,7 +107,7 @@ fn app(tag: &str) -> PathBuf {
     dir
 }
 
-/// Four calls to the save, and what gets only an id.
+/// Four calls to the save, beside helpers in its file that save nothing, and what gets only an id.
 const FAR: &str = "import { db } from './db';
 import { note } from './note';
 export const fetchCart = async () => (await fetch('/cart')).json();
@@ -116,7 +116,9 @@ export const syncCart = async () => { const cart = await fetchCart(); await chec
 export const fetchBasket = async () => (await fetch('/basket')).json();
 export const syncBasket = async () => { const basket = await fetchBasket(); await db.from('baskets').insert(basket); await checkCart(basket); };
 export const checkCart = async (cart) => { if (cart.lines) await cleanCart(cart); };
-export const cleanCart = async (cart) => { await keepCart({ ...cart, clean: true }); };
+export const cleanCart = async (cart) => { label(cart); await keepCart(sorted({ ...cart, clean: true })); };
+export const label = (cart) => `${cart.lines.length} lines`;
+export const sorted = (cart) => ({ ...cart, lines: [...cart.lines].sort() });
 export const keepCart = async (cart) => { await db.from('carts').upsert(cart); };
 export const logTeam = async (teamId) => { await db.from('visits').insert({ teamId }); };
 export const keepTeam = async (team) => { await db.from('teams').upsert(team); };
@@ -133,7 +135,7 @@ export const note = async (team) => { await keepTeam(team); };
 ";
 
 #[test]
-fn says_where_it_stopped() {
+fn names_what_saves_it_one_call_further() {
     let dir = app("far");
     let plan = |name: &str| run_in(&dir, &["--test-plan", &format!("lib/far.ts:{name}")]).0["plan"][0].clone();
     let p = plan("fetchCart");
@@ -143,15 +145,15 @@ fn says_where_it_stopped() {
         String::from_utf8(out.stdout).unwrap()
     };
     let text = print(&["lib/far.ts:fetchCart"]);
-    assert!(text.contains("    what this returns is followed for three calls, so not into lib/far.ts:keepCart  a save there is not named\n"), "{text}");
+    assert!(text.contains("    what this returns is saved four calls away, by lib/far.ts:keepCart  not followed further\n"), "{text}");
     // One call nearer it is found, and nothing is left.
     let p = plan("syncCart");
     assert_eq!((&p["saved_by"], &p["saved_by_stopped"]), (&json!([]), &json!([])));
     // With a save nearer by, the rest is only counted.
     let text = print(&["lib/far.ts:fetchBasket"]);
-    assert!(text.contains("lib/far.ts:syncBasket") && text.contains("    followed for three calls: 1 function gets it after that (--all names them)\n"), "{text}");
+    assert!(text.contains("lib/far.ts:syncBasket") && text.contains("    1 more function saves it, four calls away (--all names them)\n"), "{text}");
     let text = print(&["lib/far.ts:fetchBasket", "--all"]);
-    assert!(text.contains("so not into lib/far.ts:keepCart  a save there is not named\n"), "{text}");
+    assert!(text.contains("saved four calls away, by lib/far.ts:keepCart  not followed further\n"), "{text}");
 }
 
 #[test]
