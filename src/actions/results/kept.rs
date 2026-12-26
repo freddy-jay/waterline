@@ -118,10 +118,22 @@ impl<'r> Results<'r> {
             // With only an id there is nothing to add to the data.
             if !seen.contains(&(n, false)) && seen.insert((n, only_id)) {
                 let callers = self.callers(&mut HashSet::from_iter([start, n]), vec![n]);
-                code.extend(callers.into_iter().map(|(node, word)| At { node, word, from: None, only_id }));
+                let promise = self.is_async(n);
+                let word = |w: Word| if let (Word::Name(f), true) = (&w, promise) { Word::Promise(f.clone()) } else { w };
+                code.extend(callers.into_iter().map(|(node, w)| (node, word(w))).map(|(node, word)| At { node, word, from: None, only_id }));
             }
         }
         code
+    }
+
+    /// Whether a function is written as `async function load`, or `load = async`.
+    fn is_async(&self, n: u32) -> bool {
+        let name = self.fd.name(n);
+        let after = |t: &str| t.match_indices(name).any(|(i, _)| {
+            let next = t[i + name.len()..].trim_start();
+            t[..i].ends_with("async function ") || next.strip_prefix('=').is_some_and(|v| v.trim_start().starts_with("async"))
+        });
+        self.fd.text(self.fd.file(n)).is_some_and(|t| after(&t))
     }
 
     /// Takes in what its code does with the data, which `filled` says in the same order.

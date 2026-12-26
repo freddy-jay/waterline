@@ -1212,7 +1212,8 @@ The data is not followed into a method of an object (`repo.keep(rows)`), a mutat
 - a value that only decides something: `if (flag) save(1)`, `flag ? 1 : 2`, `rows.filter(isOpen)`, or `nearest(price)` when that function
   only looks something up with it
 - what says which row to delete, or which query (`queryKey`)
-- the id that a save gives back: `const serverId = await post(order); mark(serverId)`
+- what a save or a request answers: `const { data } = await db.from('orders').insert(order).select()`, or
+  `const serverId = await post(order)`. It does count for `post`, which gives it back
 
 Hooks and components get no such line. Inferred from the source, not proven.
 

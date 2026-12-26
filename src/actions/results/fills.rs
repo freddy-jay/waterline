@@ -25,7 +25,7 @@ pub struct Filled {
     pub returned_id: bool,
     /// The calls that the data goes through on the way, with the functions they may be.
     pub through: Vec<((String, Arg), Vec<u32>)>,
-    /// Of a function that is handed it: it only decides something there.
+    /// Of a function that is handed it: it only decides something there, or is sent.
     pub decides: bool,
     /// The functions it calls with the data, each with what stands for the data there. Only those that may write a store.
     pub handed: Vec<(u32, Word)>,

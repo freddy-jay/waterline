@@ -28,6 +28,8 @@ use crate::test_plan::{How, is_id, saving};
 pub enum Word {
     /// A function or a constant of the code.
     Name(String),
+    /// The same, of an async function: `withTimeout(load())` is given a promise, and what comes back is what it gives.
+    Promise(String),
     /// The same, and what a function of this name hands to a function it is given: `eachWaiting((order) => send(order))`.
     Caller(String),
     /// A table or a function of the database: a text that has it, or, when no text does, any call to the database.
@@ -70,7 +72,7 @@ pub struct Carried {
     pub returned: bool,
     /// The functions of the code that it may go through on the way: `keep(sorted(rows))`.
     pub through: BTreeSet<(String, Arg)>,
-    /// Of `Word::Given`: all it does with it is to decide, `all.find((o) => o.id === given.id)`.
+    /// Of `Word::Given`: all it does with it is to decide, `all.find((o) => o.id === given.id)`, or to send it.
     pub decides: bool,
     /// The declaration gives the data itself back: not only `load() ? 1 : 2`.
     pub gives: bool,
@@ -117,10 +119,17 @@ fn chooses(c: &CallExpression) -> bool {
     matches!(c.callee.get_inner_expression(), Expression::StaticMemberExpression(m) if BY.contains(&m.property.name.as_str()))
 }
 
+/// Whether a call saves in a database or sends what it is given.
+fn sends(c: &CallExpression) -> bool {
+    saving(c).is_some_and(|(how, _)| how != How::Device)
+}
+
 struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
     /// The word hands on what it holds to the functions that it is called with (`Word::Caller`).
     calls: bool,
+    /// The word is an async function (`Word::Promise`).
+    promise: bool,
     /// The calls it is not followed through (`Word::Past`), and those that it was.
     past: &'f [(String, Arg)],
     through: RefCell<BTreeSet<(String, Arg)>>,
@@ -178,11 +187,11 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
                     let sym = f.scoping.get_reference(id.reference_id()).symbol_id();
                     if let Some(s) = sym.filter(|&s| f.scoping.symbol_scope_id(s) != f.scoping.root_scope_id()) {
                         names.push((at, s, n.id()));
-                    } else if matches!(w, Word::Name(w) | Word::Caller(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
+                    } else if matches!(w, Word::Name(w) | Word::Promise(w) | Word::Caller(w) if own.get(id.name.as_str()).map_or(id.name.as_str(), String::as_str) == w) {
                         from.push((at, n.id()));
                     }
                 }
-                (AstKind::StaticMemberExpression(m), Word::Name(w) | Word::Caller(w)) if m.property.name == w.as_str() => from.push((m.property.span.start, n.id())),
+                (AstKind::StaticMemberExpression(m), Word::Name(w) | Word::Promise(w) | Word::Caller(w)) if m.property.name == w.as_str() => from.push((m.property.span.start, n.id())),
                 (AstKind::StaticMemberExpression(m), Word::Text(_)) if matches!(m.property.name.as_str(), "from" | "rpc") => {
                     if matches!(f.nodes.parent_kind(n.id()), AstKind::CallExpression(c) if c.callee.span() == m.span) {
                         calls.push((m.property.span.start, n.id()));
@@ -197,7 +206,7 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         }
         from.sort_unstable_by_key(|n| n.0);
         names.sort_unstable_by_key(|n| n.0);
-        Carry { f, calls: matches!(word, Word::Caller(_)), past, through: RefCell::default(), own, from, names }
+        Carry { f, calls: matches!(word, Word::Caller(_)), promise: matches!(word, Word::Promise(_)), past, through: RefCell::default(), own, from, names }
     }
 
     /// What the declaration, or its action, does with the word.
@@ -373,23 +382,25 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
     /// Whether what is written at `span` is made from the word.
     fn made(&self, span: Span, need: Need) -> bool {
         let (all, more) = (need == Need::Any, need == Need::More);
-        let (mut seen, mut todo) = (FxHashSet::default(), vec![(span, false)]);
+        let (mut seen, mut todo) = (FxHashSet::default(), vec![(span, None)]);
         let mut from = Vec::new();
-        // `new_id`: the span gives a name its value that says it is an id.
+        // `new_id`: the span gives a name its value that says it is an id. Whether it is known to be waited for.
         while let Some((s, new_id)) = todo.pop() {
             let first = self.from.partition_point(|p| p.0 < s.start);
-            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !self.is_past(p.1, s) && !(new_id && self.is_sent(p.1, s)) && !(more && self.takes_id(p.1))) {
+            if self.from[first..].iter().take_while(|p| p.0 < s.end).any(|p| all || self.gives(p.1, s) && !self.is_past(p.1, s) && !(new_id.is_some_and(|w| self.is_sent(p.1, s, w))) && !(more && self.takes_id(p.1))) {
                 return true;
             }
             let first = self.names.partition_point(|n| n.0 < s.start);
             for &(_, sym, n) in self.names[first..].iter().take_while(|n| n.0 < s.end) {
-                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || self.is_past(n, s) || new_id && self.is_sent(n, s) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
+                if seen.contains(&sym) || (!all && (self.is_error(n, sym) || !self.gives(n, s) || self.is_past(n, s) || new_id.is_some_and(|w| self.is_sent(n, s, w)) || more && (self.takes_id(n) || self.named(sym).is_some_and(|k| is_id(&k))))) {
                     continue;
                 }
                 if seen.insert(sym) {
                     self.origins(sym, &mut from);
                     let id = !from.is_empty() && !all && (is_id(self.f.scoping.symbol_name(sym)) || self.named(sym).is_some_and(|k| is_id(&k)));
-                    todo.extend(from.drain(..).map(|s| (s, id)));
+                    // `find(order).then((x) => x)`: what `x` is, was waited for.
+                    let answer = new_id.is_some() && matches!(self.f.nodes.kind(self.f.scoping.symbol_declaration(sym)), AstKind::FormalParameter(_));
+                    todo.extend(from.drain(..).map(|s| (s, (id || answer).then_some(answer))));
                 }
             }
         }
@@ -412,6 +423,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
             match kind {
                 AstKind::ReturnStatement(_) => returned = true,
                 AstKind::ConditionalExpression(c) if nodes.kind(n).span().start < c.test.span().end => return false,
+                // `{ ...(rows[0] && { some: true }) }`.
+                AstKind::LogicalExpression(l) if l.operator.is_and() && nodes.kind(n).span().start < l.left.span().end && self.is_spread(a) => return false,
                 AstKind::CallExpression(c) if chooses(c) && nodes.kind(n).span().start >= c.callee.span().end => return false,
                 AstKind::ArrowFunctionExpression(f) if !std::mem::take(&mut returned) && f.body.as_expression().is_none() => return false,
                 AstKind::Function(_) if !std::mem::take(&mut returned) => return false,
@@ -422,7 +435,13 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         true
     }
 
-    /// Whether what is read at `n` is in the code at `span` only as an argument of a call that gives nothing of it back.
+    /// Whether the code of `n` is what an object spreads: `{ ...(n) }`.
+    fn is_spread(&self, n: NodeId) -> bool {
+        self.f.nodes.ancestor_kinds(n).find(|k| !matches!(k, AstKind::ParenthesizedExpression(_))).is_some_and(|k| matches!(k, AstKind::SpreadElement(_)))
+    }
+
+    /// Whether what is read at `n` is in the code at `span` only as an argument of a call that gives nothing of it back: one
+    /// that saves or sends it, or one of `past`.
     fn is_past(&self, n: NodeId, span: Span) -> bool {
         let nodes = self.f.nodes;
         let at = nodes.kind(n).span();
@@ -430,6 +449,10 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         for a in nodes.ancestor_kinds(n).take_while(|k| k.span().start >= span.start && k.span().end <= span.end) {
             let AstKind::CallExpression(c) = a else { continue };
             let Some((i, arg)) = c.arguments.iter().enumerate().find(|(_, a)| within(a.span())) else { continue };
+            // What a server answers is not what it was sent: `const { data } = await db.rpc('save', { order })`.
+            if sends(c) {
+                return true;
+            }
             let Some(name) = self.function(&c.callee, self.own) else { continue };
             let key = match arg.as_expression().map(|e| e.get_inner_expression()) {
                 Some(Expression::ObjectExpression(o)) => o.properties.iter().find_map(|p| if let ObjectPropertyKind::ObjectProperty(p) = p && within(p.span) { key_of(&p.key) } else { None }),
@@ -444,7 +467,8 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         false
     }
 
-    /// Whether what is read at `n` only decides something: `if (n)`, `n ? 1 : 2`, `rows.find((r) => r.id === n)`.
+    /// Whether what is read at `n` only decides something, `if (n)`, `n ? 1 : 2`, `rows.find((r) => r.id === n)`, or is only
+    /// sent: `await db.from('orders').insert(n)`.
     fn decides(&self, n: NodeId) -> bool {
         let nodes = self.f.nodes;
         let at = nodes.kind(n).span();
@@ -452,29 +476,37 @@ impl<'f, 'a, 'b> Carry<'f, 'a, 'b> {
         nodes.ancestor_kinds(n).any(|k| match k {
             AstKind::ConditionalExpression(c) => within(c.test.span()),
             AstKind::IfStatement(i) => within(i.test.span()),
-            AstKind::CallExpression(c) => chooses(c) && c.arguments.iter().any(|a| within(a.span())),
+            AstKind::CallExpression(c) => (chooses(c) || sends(c)) && c.arguments.iter().any(|a| within(a.span())),
             _ => false,
         })
     }
 
     /// Whether what is read at `n` is an argument of a call that the code at `span` waits for: `await post(order)`. The id
-    /// that comes back is a new one, not one of the data.
-    fn is_sent(&self, n: NodeId, span: Span) -> bool {
+    /// that comes back is a new one, not one of the data. `waited`: the whole code is waited for.
+    fn is_sent(&self, n: NodeId, span: Span, waited: bool) -> bool {
         let nodes = self.f.nodes;
         let at = nodes.kind(n).span().start;
+        // A promise is not sent: what is given it waits for it.
+        if self.promise && matches!(nodes.kind(n), AstKind::IdentifierReference(_)) && self.from.iter().any(|f| f.1 == n)
+            && matches!(nodes.parent_kind(n), AstKind::CallExpression(c) if c.callee.span().start == at)
+            && !matches!(nodes.parent_kind(nodes.parent_id(n)), AstKind::AwaitExpression(_))
+        {
+            return false;
+        }
         let mut sent = false;
         for a in nodes.ancestor_kinds(n).take_while(|k| k.span().start >= span.start && k.span().end <= span.end) {
             match a {
                 AstKind::CallExpression(c) if at >= c.callee.span().end => {
-                    // `await Promise.all([newId(), newId()])`.
-                    let all = matches!(c.callee.get_inner_expression(), Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(o) if o.name == "Promise"));
-                    sent |= !all;
+                    // `await Promise.all([newId(), newId()])`, `await find(order).then((id) => id ?? newId())`.
+                    let same = matches!(c.callee.get_inner_expression(), Expression::StaticMemberExpression(m)
+                        if matches!(m.property.name.as_str(), "then" | "catch" | "finally") || matches!(&m.object, Expression::Identifier(o) if o.name == "Promise"));
+                    sent |= !same;
                 }
                 AstKind::AwaitExpression(_) if sent => return true,
                 _ => {}
             }
         }
-        false
+        waited && sent
     }
 
     /// Whether only an id is taken from what is read at `n`: `order.id`, `(await load()).data.id`, `rows.map((r) => r.id)`.
@@ -771,9 +803,13 @@ mod tests {
             // The id that a save gives back is a new one.
             ("const row = await load(); const serverId = await post(row); other(serverId);", false),
             ("const row = await load(); const { id: own } = await post({ row }); other(own);", false),
-            ("const row = await load(); const { data } = await db.from('orders').insert(row).select('id'); other(data);", true),
+            ("const row = await load(); const { data } = await db.from('orders').insert(row).select('id'); other(data);", false),
             ("const row = await load(); const saved = await post(row); other(saved);", true),
             ("const rowId = await load(); other(rowId);", true),
+            ("const id = await find(given).then((x) => x ?? load(given)); other(id);", true),
+            ("const row = await load(); const id = await find(row).then((x) => x ?? post(row)); other(id);", false),
+            ("other({ ...(load(given) && { n: 0 }) });", false),
+            ("other({ ...(given && load(given)) });", true),
             ("const [aId, bId] = await Promise.all([load(), load()]); other(aId);", true),
             ("const row = await load(); const key = keyOf(row); other(key);", true),
             // It says which, or in what order.
@@ -792,6 +828,19 @@ mod tests {
     }
 
     #[test]
+    fn a_promise_is_not_sent() {
+        let gets = |word: Word, body: &str| {
+            let src = format!("import {{ load, other, send }} from './x';\nexport async function f() {{ {body} }}\n");
+            read("a.ts", &src, &[Ask { decl: "f", action: None, word: &word }]).unwrap()[0].itself.contains_key("other")
+        };
+        let (name, promise) = (|| Word::Name("load".into()), || Word::Promise("load".into()));
+        assert!(gets(promise(), "const id = await send(load()); other(id);"));
+        assert!(!gets(name(), "const id = await send(load()); other(id);"));
+        assert!(!gets(promise(), "const id = await send(await load()); other(id);"));
+        assert!(!gets(promise(), "const row = await load(); const id = await send(row); other(id);"));
+    }
+
+    #[test]
     fn knows_a_function_that_only_decides_with_it() {
         let decides = |src: &str| {
             let word = Word::Given("f".into(), Arg { at: 0, key: None });
@@ -799,6 +848,8 @@ mod tests {
         };
         assert!(decides("export const f = (a, all) => all.find((x) => x.id === a.id);"));
         assert!(decides("export function f(a) { if (!a.on) return 1; return a.total > 3 ? 2 : 3; }"));
+        assert!(decides("export async function f(a) { const { data } = await db.from('orders').insert(a).select('id'); return data.id; }"));
+        assert!(!decides("export async function f(a) { await db.from('orders').insert(a); return a; }"));
         assert!(!decides("export function f(a) { const out = {}; if (a.on) out.on = a.on; return out; }"));
         assert!(!decides("export const f = (a) => a.on;"));
         // Not known.
