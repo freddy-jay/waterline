@@ -155,6 +155,12 @@ fn a_command_whose_only_link_to_the_change_is_a_file_is_listed_with_its_tests() 
     assert_eq!(v["tests"]["untested"], serde_json::json!([]));
     // It writes its own file: what reads that comes after.
     assert_eq!(words(&of("src/lib.rs:refresh::text")["write_again"], "command"), ["cargo run -- refresh", "cargo run -- total"]);
+    // The changed file itself is not written over, unless the code that writes it changed too.
+    assert_eq!(words(&of("data/rates.txt")["write_again"], "command"), ["cargo run -- total"]);
+    let v = run_in(&dir, &["--review", "data/rates.txt", "src/lib.rs:refresh::text"]).0;
+    assert_eq!(words(&v["rust"]["write_again"], "command"), ["cargo run -- refresh", "cargo run -- total"]);
+    // A changed file that no command writes back leads on like any other.
+    assert_eq!(words(&of("data/orders.txt")["write_again"], "command"), ["cargo run -- bill", "cargo run -- post"]);
     // Nobody writes again a file that Git does not know, so its readers stay as they are.
     let v = of("src/lib.rs:draft::text");
     assert_eq!((words(&v["write_again"], "command"), words(&v["reaches"]["commands"], "command")), (vec![], vec!["shop draft".to_string()]));
