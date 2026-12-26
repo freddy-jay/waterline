@@ -15,6 +15,7 @@ use waterline_core::TYPE_ONLY;
 use super::out::{name, place, some};
 use super::same::Change;
 use super::{Data, Does, Views, def};
+use crate::actions::carry::{self, Ask, Word};
 use crate::actions::results::tables;
 use crate::report::Report;
 use crate::system::sql::Kind;
@@ -22,6 +23,8 @@ use crate::test_plan;
 
 /// Names of what waits to be sent.
 const WORDS: [&str; 10] = ["outbox", "queue", "pending", "unsent", "unsynced", "dirty", "offline", "waiting", "tosend", "tosync"];
+/// Names of a function that sends what waits, with those: `flushOrders`, `sendQueuedOrders`.
+const SENDS: [&str; 3] = ["flush", "drain", "resend"];
 /// A function that sends from more queues than this only starts the ones that do.
 const MANY_QUEUES: usize = 3;
 /// What more functions call than this is a log or a client: it says nothing about what waits.
@@ -41,9 +44,13 @@ pub struct Later {
 
 /// Whether a name has one of `WORDS` in it, at the start of a word: `retryQueue`, `useOutbox`, not `spending`.
 fn says(name: &str) -> bool {
+    has(name, &WORDS)
+}
+
+fn has(name: &str, words: &[&str]) -> bool {
     let low = name.to_ascii_lowercase();
     let starts = |i: usize| i == 0 || !name.as_bytes()[i - 1].is_ascii_alphanumeric() || name.as_bytes()[i].is_ascii_uppercase();
-    WORDS.iter().any(|w| low.match_indices(w).any(|(i, _)| starts(i)))
+    words.iter().any(|w| low.match_indices(w).any(|(i, _)| starts(i)))
 }
 
 struct Sender {
@@ -60,15 +67,49 @@ fn calls(views: &Views, n: u32) -> Vec<u32> {
     of.filter(|&d| d != n && !views.is_sql(d) && test_plan::is_function(views.name(d)) && !views.results.is_store(d)).collect()
 }
 
-/// Finds which of `starts`, and of what they call, send themselves, for `sender` to answer from.
-fn read_ahead(views: &Views, starts: &BTreeSet<u32>, network: &mut HashMap<u32, bool>) {
-    let near = starts.iter().flat_map(|&f| calls(views, f)).filter(|&f| views.users[f as usize].len() <= MANY_USERS);
-    let all: BTreeSet<u32> = starts.iter().copied().chain(near).filter(|f| !network.contains_key(f) && tables::saved(views.rep, *f).is_empty()).collect();
-    network.extend(test_plan::send_themselves(views.rep, &all.into_iter().collect::<Vec<_>>()));
+/// What a function does with what it reads from a queue.
+struct Handed {
+    /// The names of what it is given to.
+    to: BTreeSet<String>,
+    /// It saves or sends it itself, as far as its calls tell.
+    saved: bool,
 }
 
-/// What `n` sends over the network. None: nothing.
-fn sender(views: &Views, n: u32, network: &mut HashMap<u32, bool>) -> Option<Sender> {
+/// Follows what each function reads from its queue: `of` has the queue, by its place in `queues`, and the function. A
+/// function that queues a photo and also saves the order sends no order from the queue.
+fn follow(views: &Views, queues: &[Queue], of: &BTreeSet<(usize, u32)>) -> HashMap<(usize, u32), Handed> {
+    let mut files: BTreeMap<u32, Vec<(usize, u32, Vec<Word>)>> = BTreeMap::new();
+    for &(q, n) in of {
+        let queue = &queues[q];
+        let mut words: Vec<Word> = calls(views, n).into_iter().filter(|c| queue.readers.contains(c)).map(|c| Word::Caller(views.name(c).to_string())).collect();
+        match queue.data {
+            Data::Store(s) => words.push(Word::Name(views.name(s).to_string())),
+            _ if queue.readers.contains(&n) || queue.named.contains(&n) => words.extend(DEVICE_READS.map(|w| Word::Name(w.to_string()))),
+            _ => {}
+        }
+        files.entry(views.rep.built.graph.node_file[n as usize]).or_default().push((q, n, words));
+    }
+    let rep = views.rep;
+    let read = |(file, of): (u32, Vec<(usize, u32, Vec<Word>)>)| {
+        let path = rep.file(file);
+        let asks: Vec<Ask> = of.iter().flat_map(|(_, n, words)| words.iter().map(|word| Ask { decl: &rep.built.graph.node_name[*n as usize], action: None, word })).collect();
+        let found = std::fs::read_to_string(rep.cfg.root.join(path)).ok().and_then(|t| carry::read(path, &t, &asks));
+        let mut found = found.unwrap_or_default().into_iter();
+        let one = |(q, n, words): &(usize, u32, Vec<Word>)| {
+            let mut out = Handed { to: BTreeSet::new(), saved: false };
+            for c in found.by_ref().take(words.len()) {
+                out.saved |= !c.saved.is_empty() || c.given.iter().any(|g| PICKS.contains(&g.as_str()));
+                out.to.extend(c.given);
+            }
+            ((*q, *n), out)
+        };
+        of.iter().map(one).collect::<Vec<_>>()
+    };
+    files.into_iter().collect::<Vec<_>>().into_par_iter().flat_map_iter(read).collect()
+}
+
+/// What `n` sends of what it is handed from the queue. None: nothing.
+fn sender(views: &Views, n: u32, handed: &Handed, network: &HashMap<u32, bool>) -> Option<Sender> {
     let mut out = Sender { tables: BTreeSet::new(), sends: BTreeSet::new() };
     let mut at = vec![n];
     for depth in 0..3 {
@@ -76,29 +117,58 @@ fn sender(views: &Views, n: u32, network: &mut HashMap<u32, bool>) -> Option<Sen
             break;
         }
         for &f in &at {
-            if depth > 0 && views.users[f as usize].len() > MANY_USERS {
+            if depth == 0 && !handed.saved || depth > 0 && views.users[f as usize].len() > MANY_USERS {
                 continue;
             }
             let saved = tables::saved(views.rep, f);
-            if !saved.is_empty() || *network.entry(f).or_insert_with(|| test_plan::send_themselves(views.rep, &[f])[0].1) {
+            if !saved.is_empty() || network.get(&f).copied().unwrap_or_else(|| test_plan::send_themselves(views.rep, &[f])[0].1) {
                 out.sends.insert(f);
                 out.tables.extend(saved.into_keys());
             }
         }
-        at = at.iter().flat_map(|&f| calls(views, f)).collect::<BTreeSet<_>>().into_iter().collect();
+        at = at.iter().flat_map(|&f| calls(views, f)).filter(|&f| depth > 0 || handed.to.contains(views.name(f))).collect::<BTreeSet<_>>().into_iter().collect();
     }
     (!out.sends.is_empty()).then_some(out)
+}
+
+/// The senders among `of`, by queue and function.
+fn senders(views: &Views, queues: &[Queue], of: &BTreeSet<(usize, u32)>) -> HashMap<(usize, u32), Sender> {
+    let handed = follow(views, queues, of);
+    // What may send, all read at once.
+    let near = handed.iter().flat_map(|(&(_, n), h)| calls(views, n).into_iter().filter(|&f| h.to.contains(views.name(f)) && views.users[f as usize].len() <= MANY_USERS).chain(h.saved.then_some(n)));
+    let near: BTreeSet<u32> = near.filter(|&f| tables::saved(views.rep, f).is_empty()).collect();
+    let network = test_plan::send_themselves(views.rep, &near.into_iter().collect::<Vec<_>>()).into_iter().collect();
+    handed.iter().filter_map(|(&at, h)| Some((at, sender(views, at.1, h, &network)?))).collect()
 }
 
 struct Queue {
     data: Data,
     /// Its own name says so, not only that of a part.
     whole: bool,
-    reads: BTreeSet<u32>,
-    writes: BTreeSet<u32>,
+    /// The functions that read it, and the ones that write it.
+    readers: BTreeSet<u32>,
+    writers: BTreeSet<u32>,
+    /// It has no such name, and these functions do: they read it and write it again.
+    named: BTreeSet<u32>,
 }
 
-/// The stores that may be a queue: kept on the device, in a file with such a name in it. The uses of each are slow to
+/// How a key on the device is read.
+const DEVICE_READS: [&str; 5] = ["getItem", "getItemAsync", "multiGet", "getString", "getObject"];
+/// Calls that say which rows a save is about: `delete().in('id', ids)`.
+const PICKS: [&str; 5] = ["in", "eq", "match", "where", "rpc"];
+
+/// Whether a function says by its name that it sends what waits.
+fn sends_waiting(views: &Views, n: u32) -> bool {
+    let name = views.name(n);
+    (says(name) || has(name, &SENDS)) && follows(views, n)
+}
+
+/// A function of the app that may send.
+fn follows(views: &Views, n: u32) -> bool {
+    !test_plan::in_tests(views.file(n)) && !views.is_sql(n) && test_plan::is_function(views.name(n)) && !views.results.is_store(n)
+}
+
+/// The stores that may be a queue: kept on the device, in a file with such a name in it or used by a function with one. The uses of each are slow to
 /// read, so the caller reads them all at once.
 pub(super) fn stores(views: &mut Views) -> Vec<u32> {
     let rep = views.rep;
@@ -109,7 +179,8 @@ pub(super) fn stores(views: &mut Views) -> Vec<u32> {
     let files: Vec<&str> = all.iter().map(|&s| views.file(s)).collect::<BTreeSet<_>>().into_iter().collect();
     let named = |f: &&str| std::fs::read_to_string(rep.cfg.root.join(f)).is_ok_and(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(says));
     let named: BTreeSet<&str> = files.into_par_iter().filter(named).collect();
-    all.into_iter().filter(|&s| named.contains(views.file(s)) && views.kept(s).is_some()).collect()
+    let sent: BTreeSet<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| sends_waiting(views, n)).flat_map(|n| rep.engine.deps(n).map(|d| test_plan::named(rep, d.0)).collect::<Vec<_>>()).collect();
+    all.into_iter().filter(|&s| (named.contains(views.file(s)) || sent.contains(&s)) && views.kept(s).is_some()).collect()
 }
 
 /// The keys on the device are read from every file, so only in an app that has such a storage.
@@ -124,19 +195,31 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
         let u = views.results.of_store(s);
         let whole = says(views.name(s));
         let ok = |k: &crate::actions::state::StateKeys| if whole { !k.is_empty() } else { k.named.iter().any(|k| says(k)) };
-        let reads = u.reads.iter().filter(|r| !r.live && r.node != s && ok(&r.keys)).map(|r| r.node).collect();
-        let writes = u.writes.iter().filter(|w| w.node != s && ok(&w.keys)).map(|w| w.node).collect();
-        out.push(Queue { data: Data::Store(s), whole, reads, writes });
+        let live = |r: &&crate::actions::results::StoreRead| !r.live && r.node != s;
+        let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| ok(&r.keys)).map(|r| r.node).collect();
+        let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && ok(&w.keys)).map(|w| w.node).collect();
+        if !readers.is_empty() && !writers.is_empty() {
+            out.push(Queue { data: Data::Store(s), whole, readers, writers, named: BTreeSet::new() });
+            continue;
+        }
+        let writes: BTreeSet<u32> = u.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect();
+        let named = u.reads.iter().filter(live).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
+        out.push(Queue { data: Data::Store(s), whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), named });
     }
     if views.device.is_some() {
         let mut keys: BTreeMap<_, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
-        for u in views.device().iter().filter(|u| says(&u.key.to_string())) {
+        for u in views.device().iter() {
             let e = keys.entry((u.shelf, u.key.clone())).or_default();
             if u.does == Does::Read { e.0.insert(u.node) } else { e.1.insert(u.node) };
         }
-        out.extend(keys.into_iter().map(|((s, k), (reads, writes))| Queue { data: Data::Device(s, k), whole: true, reads, writes }));
+        for ((s, k), (readers, writers)) in keys {
+            let whole = says(&k.to_string());
+            let named = readers.intersection(&writers).copied().filter(|&n| !whole && sends_waiting(views, n)).collect();
+            let (readers, writers) = if whole { (readers, writers) } else { Default::default() };
+            out.push(Queue { data: Data::Device(s, k), whole, readers, writers, named });
+        }
     }
-    out.retain(|q| !q.reads.is_empty() && !q.writes.is_empty());
+    out.retain(|q| !q.readers.is_empty() && !q.writers.is_empty() || !q.named.is_empty());
     out
 }
 
@@ -150,31 +233,27 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     if queues.is_empty() {
         return Vec::new();
     }
-    // Who sends from each: it reads the queue and writes it again, itself or in a function it calls.
-    let mut from: Vec<Vec<u32>> = Vec::new();
-    let mut times: HashMap<u32, usize> = HashMap::default();
-    let mut network: HashMap<u32, bool> = HashMap::default();
-    let mut senders: HashMap<u32, Option<Sender>> = HashMap::default();
+    // Who sends from each. One that reads it and writes it again itself, before one that only calls what does: a tap may
+    // add to the queue and start it.
     let views = &*views;
-    let follow = |n: &u32| !test_plan::in_tests(views.file(*n)) && test_plan::is_function(views.name(*n)) && !views.results.is_store(*n);
-    read_ahead(views, &queues.iter().flat_map(|q| q.reads.intersection(&q.writes)).copied().filter(follow).collect(), &mut network);
-    for Queue { whole, reads, writes, .. } in &queues {
-        // One that does both itself, before one that only calls what does: a tap may add to the queue and start it.
-        let mut sending = |of: BTreeSet<u32>| -> Vec<u32> {
-            read_ahead(views, &of, &mut network);
-            of.into_iter().filter(|&n| senders.entry(n).or_insert_with(|| sender(views, n, &mut network)).is_some()).collect()
+    let both = |(i, q): (usize, &Queue)| q.readers.intersection(&q.writers).chain(&q.named).filter(|&&n| follows(views, n)).map(|&n| (i, n)).collect::<Vec<_>>();
+    let mut senders = senders(views, &queues, &queues.iter().enumerate().flat_map(both).collect());
+    let found: BTreeSet<usize> = senders.keys().map(|k| k.0).collect();
+    // A store with many parts: calling something that uses it says too little about this one.
+    let around = |(i, q): (usize, &Queue)| {
+        let near = |of: &BTreeSet<u32>| -> BTreeSet<u32> {
+            let up = of.iter().flat_map(|&n| views.users[n as usize].iter().copied()).filter(|&u| calls(views, u).iter().any(|c| of.contains(c)));
+            of.iter().copied().chain(up.collect::<Vec<_>>()).collect()
         };
-        let mut found = sending(reads.intersection(writes).copied().filter(follow).collect());
-        // A store with many parts: calling something that uses it says too little about this one.
-        if found.is_empty() && *whole {
-            let around = |of: &BTreeSet<u32>| -> BTreeSet<u32> {
-                let up = of.iter().flat_map(|&n| views.users[n as usize].iter().copied()).filter(|&u| calls(views, u).iter().any(|c| of.contains(c)));
-                of.iter().copied().chain(up.collect::<Vec<_>>()).collect()
-            };
-            found = sending(around(reads).intersection(&around(writes)).copied().filter(follow).collect());
-        }
-        found.iter().for_each(|&n| *times.entry(n).or_default() += 1);
-        from.push(found);
+        near(&q.readers).intersection(&near(&q.writers)).filter(|&&n| follows(views, n)).map(|&n| (i, n)).collect::<Vec<_>>()
+    };
+    let rest = queues.iter().enumerate().filter(|(i, q)| q.whole && !found.contains(i)).flat_map(around).collect();
+    senders.extend(self::senders(views, &queues, &rest));
+    let mut times: HashMap<u32, usize> = HashMap::default();
+    let mut from: Vec<BTreeMap<u32, Sender>> = queues.iter().map(|_| BTreeMap::new()).collect();
+    for ((i, n), s) in senders {
+        *times.entry(n).or_default() += 1;
+        from[i].insert(n, s);
     }
     let is_table = |n: u32| rep.built.system.as_ref().is_some_and(|s| def(s, n) == Some(Kind::Table));
     let saved: Vec<BTreeSet<u32>> = changes.iter().zip(saved).map(|(c, t)| if is_table(c.node) { BTreeSet::from([c.node]) } else { t.keys().copied().collect() }).collect();
@@ -183,13 +262,13 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         let mut found = Later { queue: q.data, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new() };
         // The ones that send the change itself first, then those that save the most of the same tables.
         let mut by: Vec<(std::cmp::Reverse<usize>, u32)> = Vec::new();
-        for f in both.into_iter().filter(|f| times[f] <= MANY_QUEUES) {
-            let Some(Some(sender)) = senders.get(&f) else { continue };
+        for (f, sender) in both.into_iter().filter(|s| times[&s.0] <= MANY_QUEUES) {
             let mut near = None;
             for (c, saved) in changes.iter().zip(&saved) {
                 let shared: Vec<u32> = saved.intersection(&sender.tables).copied().collect();
                 let sends = c.node == f || sender.sends.contains(&c.node);
-                let fills = q.writes.contains(&c.node) || matches!(found.queue, Data::Store(s) if s == c.node);
+                // A screen or a hook that adds to it does much else.
+                let fills = q.writers.contains(&c.node) && test_plan::is_function(views.name(c.node)) || matches!(found.queue, Data::Store(s) if s == c.node && q.named.is_empty());
                 if shared.is_empty() && !fills && !sends {
                     continue;
                 }

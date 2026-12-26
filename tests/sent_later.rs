@@ -50,19 +50,55 @@ export async function sendWaitingNotes() {
 }
 ";
 
+// Its name says nothing, and that of the function that sends from it does. It hands each order to a callback.
+const BASKET: &str = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+export const useBasket = create(persist(() => ({ held: [] }), { name: 'basket' }));
+export async function sendQueuedBaskets() {
+  for (const b of useBasket.getState().held) await db.from('baskets').insert(b);
+  useBasket.setState({ held: [] });
+}
+export const holdBasket = (b) => useBasket.setState((s) => ({ held: [...s.held, b] }));
+";
+
+// `finishVisit` adds a photo to the queue and saves the visit: only the photo is sent from the queue.
+const PHOTOS: &str = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+export const usePhotoQueue = create(persist(() => ({ photos: [] }), { name: 'photos' }));
+const savePhoto = (p) => db.from('photos').insert(p);
+const saveVisit = (v) => db.from('visits').upsert(v);
+async function eachPhoto(send) {
+  for (const p of usePhotoQueue.getState().photos) await send(p);
+  usePhotoQueue.setState({ photos: [] });
+}
+export const uploadPhotos = () => eachPhoto(async (p) => { await savePhoto(p); });
+export async function finishVisit(visit, photo) {
+  const { photos } = usePhotoQueue.getState();
+  if (photos.length < 9) usePhotoQueue.setState({ photos: [...photos, photo] });
+  await saveVisit(visit);
+}
+export const renameVisit = (id, name) => db.from('visits').update({ name }).eq('id', id);
+export const hidePhoto = (id) => db.from('photos').update({ hidden: true }).eq('id', id);
+";
+
 fn app(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("waterline-later-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (f, t) in [
         ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*"}}"#),
         ("waterline.toml", "adapter = \"expo-router\"\n[system]\nmigrations = [\"supabase/migrations\"]\n"),
-        ("supabase/migrations/1.sql", "create table public.orders (id uuid primary key, closed boolean);\ncreate table public.shops (name text, rows jsonb);\n"),
+        ("supabase/migrations/1.sql", "create table public.orders (id uuid primary key, closed boolean);\ncreate table public.shops (name text, rows jsonb);\ncreate table public.baskets (id uuid);\ncreate table public.photos (id uuid, hidden boolean);\ncreate table public.visits (id uuid, name text);\n"),
         ("lib/db.ts", "export const db = createClient('u', 'k');\n"),
         ("lib/outbox.ts", OUTBOX),
         ("lib/flush.ts", FLUSH),
         ("lib/orders.ts", ORDERS),
         ("lib/spending.ts", DRAFT),
         ("lib/notes.ts", NOTES),
+        ("lib/basket.ts", BASKET),
+        ("lib/photos.ts", PHOTOS),
+        ("lib/baskets.ts", "import { db } from './db';\nexport const closeBasket = (id) => db.from('baskets').update({ closed: true }).eq('id', id);\n"),
         ("lib/sendNote.ts", "export const sendNote = (n) => fetch('/api/notes', { method: 'POST', body: n });\n"),
         ("lib/__tests__/helper.ts", "import { waiting, dropOrder } from '../outbox';\nimport { sendOrder } from '../orders';\nexport const flushAll = () => waiting().map((o) => { sendOrder(o); dropOrder(o.id); });\n"),
         ("app/index.tsx", "import { flushOrders } from '../lib/flush';\nexport default function Page() { useEffect(() => { flushOrders(); }, []); return <Text>x</Text>; }\n"),
@@ -112,5 +148,22 @@ fn a_key_on_the_device() {
 fn a_store_that_is_no_queue() {
     let dir = app("none");
     assert_eq!(later(&dir, "lib/orders.ts:renameShop"), json!([]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_queue_named_by_what_sends_it() {
+    let dir = app("sender");
+    let v = later(&dir, "lib/baskets.ts:closeBasket");
+    assert_eq!((&v[0]["name"], &v[0]["sent_by"][0]["id"], &v[0]["tables"]), (&json!("useBasket"), &json!("lib/basket.ts:sendQueuedBaskets"), &json!(["baskets"])), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_what_is_sent_from_the_queue() {
+    let dir = app("photos");
+    assert_eq!(later(&dir, "lib/photos.ts:renameVisit"), json!([]));
+    let v = later(&dir, "lib/photos.ts:hidePhoto");
+    assert_eq!((&v[0]["name"], &v[0]["sent_by"], &v[0]["tables"]), (&json!("usePhotoQueue"), &json!([{ "id": "lib/photos.ts:uploadPhotos", "line": 11 }]), &json!(["photos"])), "{v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
