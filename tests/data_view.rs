@@ -133,7 +133,7 @@ fn a_store_and_its_actions() {
     let v = &app.view("useCart")["data"][0];
     assert_eq!(v["id"], "store/cart.ts:useCart");
     // `checkout` writes nothing in the store, so its button is not a save of it.
-    assert_eq!(savers(v), ["Cart write: control Button Empty the cart /cart"]);
+    assert_eq!(savers(v), ["Cart empty: control Button Empty the cart /cart"]);
     assert_eq!(readers(v), ["app/cart.tsx:Cart /cart", "app/stats.tsx:Stats /stats"]);
     assert_eq!((v["read_by"][0]["live"].as_bool(), v["read_by"][1]["live"].as_bool()), (Some(true), Some(false)));
     assert_eq!(app.view("store/cart.ts:useCart")["data"][0], *v);

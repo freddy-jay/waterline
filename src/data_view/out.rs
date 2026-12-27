@@ -137,7 +137,7 @@ impl Start {
 impl Saver {
     fn text(&self, rep: &Report, locale: Option<&Value>, all: bool) {
         let first = |n: usize| if all { usize::MAX } else { n };
-        let does: Vec<String> = self.does.iter().map(|d| format!("{d}{}", if d.ends_with("sh") { "es" } else { "s" })).collect();
+        let does: Vec<String> = self.does.iter().map(|d| if *d == "empty" { "empties".into() } else { format!("{d}{}", if d.ends_with("sh") { "es" } else { "s" }) }).collect();
         let keys = if self.keys.is_empty() { String::new() } else { format!(" {}", some(self.keys.iter().cloned().collect(), first(FIRST_URLS))) };
         println!("    {}  {}{keys}  {}", rep.b(name(rep, self.node)), does.join(", "), rep.d(&place(rep, self.node, rep.line_of(self.node))));
         for s in self.starts.iter().take(first(FIRST)) {

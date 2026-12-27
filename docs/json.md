@@ -649,8 +649,8 @@ written, `null` when not known), `migrate` and `merge` (whether there is one, `n
 With a name: `data[]`, one for each kind that has it:
 
 - `kind` (`table`, `store`, `context`, `query` or `device`), `name`, `id`, `line`
-- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `write` for a store, `refresh` for a query, `give` for the provider of a context,
-  `write` and `remove` for a key on the device),
+- `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `add`, `change`, `remove`, `empty` or `write` for a store, `refresh` for a query, `give` for the provider of a context,
+  `add`, `change`, `remove`, `empty` and `write` for a key on the device),
   `keys[]` (of the store, `*` for any, or of the query cache; empty for a table), `started_by[]`
 - `started_by[]`: `kind` (`control`, `effect`, `entry`, `load` for code that runs when its file loads, `unknown` when no
   control was found), `id`, `line`, `element`, `prop`, `label` and `key` (as in the `trigger` of an edge), `entry`

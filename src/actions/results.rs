@@ -220,6 +220,7 @@ pub struct StoreRead {
     pub live: bool,
 }
 
+#[derive(Clone)]
 pub struct StoreWrite {
     pub node: u32,
     pub keys: StateKeys,

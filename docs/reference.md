@@ -1769,6 +1769,23 @@ function, a trigger or a policy does, such as a lock that is checked before a sa
 A store is read by a hook (`useCart((s) => s.items)`), or once by code that calls `getState()`, which is marked "once,
 when it runs". Code that only takes an action from the store does not count as a reader.
 
+For a list in a store or under a key on the device, it says what each save does to it:
+
+```text
+store useOutbox  store/outbox.ts:3
+  Saved by 3 declarations
+    signOut  empties items  lib/auth.ts:8
+    OrderForm  adds items  app/new.tsx:4
+    OrderRow  changes, removes items  components/OrderRow.tsx:6
+```
+
+- The action or the function is followed through the source with three items in the list; nothing is run. One that takes
+  out old items, or those of one user, `removes`; `empties` is said when all go, whatever they are.
+- `writes` is the rest: other data in its place, something that is no list, or code that could not be followed.
+- For a key on the device, a function that saves through another one is listed too: `addOrder` adds, through
+  `writeOrders(list)`. What a component does with a key on a press is not followed.
+- Not seen: a limit that drops the oldest ones (`list.slice(-50)`), and `AsyncStorage.clear()`.
+
 A store that `persist` keeps on the device says so, in the list and on its own:
 
 ```text
