@@ -590,7 +590,7 @@ impl<'a> Play<'a, '_, '_> {
                 if inside { (*a == 200).then_some(true) } else { Some(false) }
             }
             (Val::Term(a), Val::Term(b)) if a.item == b.item => (a.made == b.made || a.id && b.id).then_some(true),
-            (Val::Term(a), Val::Term(b)) => (a.made == b.made && (a.id || b.id)).then_some(false),
+            (Val::Term(a), Val::Term(b)) => (a.id && b.id || a.made == b.made && (a.id || b.id)).then_some(false),
             (Val::Term(t), v) | (v, Val::Term(t)) if item(v).is_some() => t.id.then(|| item(v) == Some(t.item)),
             (Val::Obj(x), Val::Obj(y)) => Some(x == y || item(a).is_some() && item(a) == item(b)),
             // The row is there already: that is no failure.

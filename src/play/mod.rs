@@ -29,6 +29,8 @@ use value::*;
 const WAYS: usize = 96;
 const CONTEXTS: u8 = 2;
 const STEPS: usize = 12_000;
+/// How much is played of one call of `leaves`, all ways together: a long function that writes many things has too many.
+const BUDGET: usize = 60_000;
 /// How many calls deep, and how many times around a loop that says no end.
 const DEPTH: usize = 24;
 const ROUNDS: usize = 24;
@@ -84,6 +86,8 @@ pub struct Choice {
     pub took: bool,
     /// It has to do with the failure.
     after: bool,
+    /// It has to do with an item of the queue.
+    of_item: bool,
 }
 
 /// One send of what is in the queue.
@@ -121,6 +125,10 @@ impl Choice {
     /// It has to do with the failure, or comes after it.
     pub fn is_after(&self) -> bool {
         self.after
+    }
+
+    pub fn is_of_item(&self) -> bool {
+        self.of_item
     }
 }
 
@@ -178,6 +186,8 @@ struct Play<'a, 'c, 'r> {
     sent: u8,
     sends: Vec<Send>,
     failed: Option<Send>,
+    /// No send is played: a test of an item in the queue goes both ways too.
+    asks: bool,
     unsure: bool,
     /// The item was given to something this does not play, after its send failed.
     handed: bool,
@@ -194,35 +204,94 @@ struct Play<'a, 'c, 'r> {
 pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode: Mode, fails: Option<&Send>, slot: &Slot) -> (Played, Vec<Send>) {
     let mut out = Played { start: [BEFORE, FAILS, AFTER].map(|_| State::Unsure), ends: Vec::new(), cut: false };
     let mut sends: Vec<Send> = Vec::new();
+    out.cut = each_way(|trace| {
+        let mut p = Play::new(code, place, slot, mode, fails, trace);
+        p.fill();
+        out.start = p.states();
+        out.ends.extend(p.once(file, name));
+        for s in p.sends {
+            if !sends.contains(&s) {
+                sends.push(s);
+            }
+        }
+        p.choices
+    });
+    (out, sends)
+}
+
+/// What is called: a function of a file, or an action of the store.
+#[derive(Clone, Copy)]
+pub enum Call<'x> {
+    Function { file: &'x str, name: &'x str },
+    Action(&'x str),
+}
+
+/// What one way through a function did to what waits.
+pub struct Left {
+    /// Where each item was, and where it is now.
+    pub before: [State; 3],
+    pub after: [State; 3],
+    /// How many there are now. None when it does not tell.
+    pub count: Option<usize>,
+    /// Something was put in.
+    pub grew: bool,
+    /// The line that wrote it last.
+    pub line: Option<u32>,
+    pub choices: Vec<Choice>,
+    pub unsure: bool,
+}
+
+/// Calls something that writes to the queue, and says what it leaves. Its first argument is the second item, or its id, or
+/// with `new` something that is not in the queue.
+pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, new: bool) -> Vec<Left> {
+    let mut out = Vec::new();
+    let mut steps = 0;
+    each_way(|trace| {
+        if steps > BUDGET {
+            return Vec::new();
+        }
+        let mut p = Play::new(code, place, slot, Mode::Well, None, trace);
+        p.fill();
+        let (before, many) = (p.states(), p.count());
+        p.asks = true;
+        let Some(unsure) = p.call_it(call, new) else { return Vec::new() };
+        steps += p.steps;
+        let (after, now) = (p.states(), p.count());
+        out.push(Left { before, after, count: now, grew: now > many, line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
+        p.choices
+    });
+    out
+}
+
+/// Plays each unknown condition both ways. `one` plays with the first conditions told, and gives all it met. Says
+/// whether some were left out.
+fn each_way(mut one: impl FnMut(Vec<bool>) -> Vec<Choice>) -> bool {
     let mut known: HashMap<(Choice, bool), u8> = HashMap::default();
     let mut left: Vec<Vec<bool>> = vec![Vec::new()];
     let mut ways = 0;
     while let Some(trace) = left.pop() {
         ways += 1;
         if ways > WAYS {
-            out.cut = true;
-            break;
+            return true;
         }
         let told = trace.len();
-        let mut p = Play::new(code, place, slot, mode, fails, trace);
-        p.fill();
-        out.start = p.states();
-        let end = p.once(file, name);
-        for s in p.sends {
-            if !sends.contains(&s) {
-                sends.push(s);
-            }
-        }
-        for (i, c) in p.choices.iter().enumerate().skip(told) {
+        let choices = one(trace);
+        for (i, c) in choices.iter().enumerate().skip(told) {
             let times = known.entry((c.clone(), !c.took)).or_default();
             *times += 1;
             if *times <= CONTEXTS {
-                left.push(p.choices[..i].iter().map(|c| c.took).chain([!c.took]).collect());
+                left.push(choices[..i].iter().map(|c| c.took).chain([!c.took]).collect());
             }
         }
-        out.ends.extend(end);
     }
-    (out, sends)
+    false
+}
+
+impl Slot {
+    /// It holds a list, or may.
+    pub fn is_list(&self) -> bool {
+        !self.single
+    }
 }
 
 /// The parts of the queue that may hold what waits.
@@ -266,6 +335,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             sent: 0,
             sends: Vec::new(),
             failed: None,
+            asks: false,
             unsure: false,
             handed: false,
             moved: None,
@@ -275,8 +345,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         }
     }
 
-    /// None when nothing of the queue was sent on this way.
-    fn once(&mut self, file: &str, name: &str) -> Option<End> {
+    /// The function `name`, as the one that is played.
+    fn function_of(&mut self, file: &str, name: &str) -> Option<Val<'a>> {
         let m = self.enter(self.code.module(file));
         let span = match self.modules[m].tops.get(name)? {
             Top::Function(f) => f.span,
@@ -287,11 +357,38 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         };
         self.own = (m, span);
         self.at = self.modules[m].line(span.start);
-        let f = self.top(m, name);
-        let out = match f {
-            Val::Func(_) => self.apply(&f, vec![], None),
-            _ => return None,
+        Some(self.top(m, name)).filter(|f| matches!(f, Val::Func(_)))
+    }
+
+    /// Calls it with something given. Says whether it is unsure what it did; None when there is no such function.
+    fn call_it(&mut self, call: Call, new: bool) -> Option<bool> {
+        let f = match call {
+            Call::Function { file, name } => self.function_of(file, name)?,
+            Call::Action(name) => {
+                let Some(Val::Obj(at)) = self.state else { return None };
+                let f = self.heap[at].get(name).filter(|f| matches!(f, Val::Func(_)))?.clone();
+                if let (Place::Store { file, .. }, Val::Func(f)) = (self.place, &f) {
+                    let m = self.enter(self.code.module(file));
+                    let end = match f.body {
+                        Body::Block(b) => b.last().map(|s| s.span().end),
+                        Body::Expr(e) => Some(e.span().end),
+                        Body::None => None,
+                    };
+                    self.own = (m, Span::new(f.params.span.start, end.unwrap_or(f.params.span.end)));
+                    self.at = self.modules[m].line(f.params.span.start);
+                }
+                f
+            }
         };
+        let given = if new { self.put(Obj { open: Some(Stain::default()), ..Obj::new(Kind::Plain) }) } else { Val::Term(Rc::new(Term { item: FAILS, made: "given".into(), id: true })) };
+        let out = self.apply(&f, vec![given, Val::unknown(), Val::unknown(), Val::unknown()], None);
+        Some(matches!(out, Err(Stop::Abort)) || self.unsure)
+    }
+
+    /// None when nothing of the queue was sent on this way.
+    fn once(&mut self, file: &str, name: &str) -> Option<End> {
+        let f = self.function_of(file, name)?;
+        let out = self.apply(&f, vec![], None);
         let stopped = matches!(out, Err(Stop::Abort));
         let (states, states_sure) = (self.states(), !stopped);
         let lines = [0, 1, 2].map(|i| self.history.iter().rev().take_while(|h| h.1[i] == states[i]).last().map(|h| h.0));
@@ -503,7 +600,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         }
         let took = self.trace.get(self.choices.len()).copied().unwrap_or(true);
         self.chosen.insert(key, took);
-        self.choices.push(Choice { file: m.path.clone(), line: m.line(span.start), text, took, after: after || self.failed.is_some() });
+        self.choices.push(Choice { file: m.path.clone(), line: m.line(span.start), text, took, after: after || self.failed.is_some(), of_item: s.items != 0 });
         took
     }
 
@@ -602,6 +699,43 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 other.map_or(State::Gone, |(k, _)| State::Moved(k.to_string()))
             }
             s => s,
+        }
+    }
+
+    /// How many things wait. None when that is not known.
+    fn count(&self) -> Option<usize> {
+        let state = self.state.as_ref()?;
+        let v = match (self.place, &self.slot.key, state) {
+            (Place::Store { .. }, Some(key), Val::Obj(at)) => self.heap[*at].get(key)?,
+            (Place::Store { .. }, ..) => return None,
+            _ => state,
+        };
+        self.held(v, 4)
+    }
+
+    fn held(&self, v: &Val<'a>, left: u8) -> Option<usize> {
+        match v {
+            Val::Undef | Val::Null => Some(0),
+            Val::Str(s) if s.is_empty() => Some(0),
+            Val::Unknown(_) => None,
+            Val::Obj(at) => {
+                let o = &self.heap[*at];
+                if o.item.is_some() || left == 0 {
+                    return Some(1);
+                }
+                if o.open.is_some() {
+                    return None;
+                }
+                // `{ ...session, open }`: one thing with fields, not many things.
+                if o.kind == Kind::Kept && !o.props.is_empty() {
+                    return None;
+                }
+                if o.holds_many() {
+                    return Some(o.list.len());
+                }
+                o.list.iter().chain(o.props.iter().map(|p| &p.1)).map(|v| self.held(v, left - 1)).sum()
+            }
+            _ => Some(1),
         }
     }
 

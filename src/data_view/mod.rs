@@ -6,6 +6,7 @@
 
 mod after_failure;
 mod control;
+mod effects;
 mod out;
 pub mod later;
 pub mod named_queues;
@@ -483,12 +484,11 @@ impl<'r> Views<'r> {
             &Data::Store(s) => {
                 let used = self.results.of_store(s);
                 let any = |k: &crate::actions::state::StateKeys| if k.any { BTreeSet::from(["*".to_string()]) } else { k.named.clone() };
-                for w in used.writes.iter().filter(|w| !w.keys.is_empty()) {
-                    if self.is_test(w.node) {
-                        continue;
-                    }
+                let writes: Vec<StoreWrite> = used.writes.iter().filter(|w| !w.keys.is_empty() && !self.is_test(w.node)).cloned().collect();
+                let found = effects::on_store(self.rep, s, &writes);
+                for w in &writes {
                     let starts = self.store_starts(s, w, false);
-                    savers.push(Saver { node: w.node, does: vec!["write"], keys: any(&w.keys), starts });
+                    savers.push(Saver { node: w.node, does: effects::words(found.get(&w.node), &BTreeSet::from([Does::Write])), keys: any(&w.keys), starts });
                 }
                 for r in used.reads.iter().filter(|r| !self.is_test(r.node)) {
                     let e = reads.entry(r.node).or_default();
@@ -506,8 +506,13 @@ impl<'r> Views<'r> {
                 for u in self.device_uses(*shelf, key, true) {
                     by.entry(u.node).or_default().push(u);
                 }
+                let callers = |n: u32| self.users[n as usize].iter().copied().filter(|&u| !self.is_test(u)).collect();
+                let found = effects::on_device(self.rep, &data, &by.keys().copied().collect(), self.device.as_ref().map_or(&[], |d| &d[..]), callers);
+                for n in found.keys() {
+                    by.entry(*n).or_default();
+                }
                 for (node, uses) in by {
-                    let does = uses.iter().map(|u| u.does).collect::<BTreeSet<_>>().into_iter().map(Does::word).collect();
+                    let does = effects::words(found.get(&node), &uses.iter().map(|u| u.does).collect());
                     let keys = uses.iter().map(|u| u.key.to_string()).filter(|k| *k != key.to_string()).collect();
                     let starts = self.starts(node, Words { at: uses.iter().map(|u| u.at.1).collect(), ..Default::default() });
                     savers.push(Saver { node, does, keys, starts });

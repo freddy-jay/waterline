@@ -24,15 +24,15 @@ impl<'a> Play<'a, '_, '_> {
         Ok(match self.truth(&out) {
             Ok(b) => b,
             Err(o) => {
-                if self.failed.is_none() {
+                if self.failed.is_none() && !self.asks {
                     true
-                } else if s.has(FAILS) {
+                } else if s.has(FAILS) || self.asks {
                     // The callback says where; a method given by its name has no place of its own.
                     let (span, env) = match f {
                         Val::Func(f) => (self.span_of(f), f.env),
                         _ => return Ok(true),
                     };
-                    self.choose(span, env, Stain { failed: true, ..o })
+                    self.choose(span, env, Stain { failed: !self.asks, ..o })
                 } else {
                     true
                 }

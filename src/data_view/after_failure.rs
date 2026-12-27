@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use super::out::{name, place};
-use super::Data;
+use super::{Data, effects};
 use crate::device_storage::Use;
 use crate::play::{self, Choice, Code, Mode, Place, State};
 use crate::report::Report;
@@ -48,13 +48,7 @@ pub struct After {
 
 /// What `by` leave in the queue. `uses`: every use of a key on the device.
 pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[u32], uses: &[Use]) -> Vec<After> {
-    let g = &rep.built.graph;
-    let file = |n: u32| rep.file(g.node_file[n as usize]).to_string();
-    let at = match queue {
-        Data::Store(s) => Place::Store { file: file(*s), name: g.node_name[*s as usize].clone(), part: part.map(String::from) },
-        Data::Device(shelf, key) => Place::Device { key: key.clone(), uses: uses.iter().filter(|u| u.shelf == *shelf && u.key == *key).map(|u| (file(u.node), u.at.1)).collect() },
-        _ => return Vec::new(),
-    };
+    let Some(at) = effects::place_of(rep, queue, part, uses) else { return Vec::new() };
     by.par_iter().take(SENDERS).flat_map_iter(|&n| of_sender(rep, &at, n)).collect()
 }
 
