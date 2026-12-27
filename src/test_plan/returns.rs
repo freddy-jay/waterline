@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 
+use super::why::{Facts, Why};
 use crate::report::Report;
 use crate::system::sql::{Tok, Token, is_keyword, save_at, tokens, word};
 
@@ -16,6 +17,7 @@ const MAX: usize = 120;
 pub struct Return {
     /// What must hold for it, as written.
     pub when: String,
+    pub why: Why,
     pub file: u32,
     pub line: u32,
 }
@@ -24,18 +26,58 @@ impl Return {
     /// `own`: the file the plan is on.
     pub fn text(&self, rep: &Report, own: u32) -> String {
         let at = if self.file == own { format!(":{}", self.line) } else { format!("{}:{}", rep.file(self.file), self.line) };
-        format!("returns without saving when {} ({at})", self.when)
+        let why = match self.why {
+            Why::Unsaid => "",
+            Why::Told => ", tells the caller",
+            Why::Done => ", done already",
+            Why::Nothing => ", given nothing",
+        };
+        format!("returns without saving when {} ({at}){why}", self.when)
     }
 }
 
+/// The ones that nothing explains, and how many there are of the others.
+pub fn lines<'r>(rep: &Report, own: u32, list: impl Iterator<Item = &'r Return>, few: usize, all: bool) -> Vec<String> {
+    let mut seen: Vec<&Return> = Vec::new();
+    for r in list {
+        if !seen.contains(&r) {
+            seen.push(r);
+        }
+    }
+    let (first, rest): (Vec<&Return>, Vec<&Return>) = seen.into_iter().partition(|r| all || r.why == Why::Unsaid);
+    let mut out: Vec<String> = first.iter().take(few).map(|r| r.text(rep, own)).collect();
+    if first.len() > few {
+        out.push(format!("+{} more returns without saving (--all lists them)", first.len() - few));
+    }
+    let more = if first.is_empty() { "" } else { "more " };
+    if let [r] = rest.as_slice() {
+        let why = match r.why {
+            Why::Told => "tells the caller",
+            Why::Done => "done already",
+            _ => "given nothing",
+        };
+        out.push(format!("1 {more}return without saving: {why} (--all lists it)"));
+    } else if !rest.is_empty() {
+        let of = |(why, said): &(Why, &str)| match rest.iter().filter(|r| r.why == *why).count() {
+            0 => None,
+            1 => Some(format!("1 {}", said.replace("tell ", "tells "))),
+            n if n == rest.len() => Some(format!("all {said}")),
+            n => Some(format!("{n} {said}")),
+        };
+        let said: Vec<String> = [(Why::Told, "tell the caller"), (Why::Done, "done already"), (Why::Nothing, "given nothing")].iter().filter_map(of).collect();
+        out.push(format!("{} {more}returns without saving: {} (--all lists them)", rest.len(), said.join(", ")));
+    }
+    out
+}
+
 pub fn json(rep: &Report, list: &[Return]) -> Value {
-    json!(list.iter().map(|r| json!({ "when": r.when, "file": rep.file(r.file), "line": r.line })).collect::<Vec<_>>())
+    json!(list.iter().map(|r| json!({ "when": r.when, "why": r.why.word(), "file": rep.file(r.file), "line": r.line })).collect::<Vec<_>>())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Body {
-    /// Condition and line.
-    pub returns: Vec<(String, u32)>,
+    /// Condition, line, and why it does.
+    pub returns: Vec<(String, u32, Why)>,
     /// Functions that save, whose answer it returns before it saved anything itself: their returns are its own.
     pub hands_to: Vec<String>,
 }
@@ -46,7 +88,7 @@ pub fn read(text: &str, first_line: u32, writes: &dyn Fn(&str) -> bool) -> Body 
     if !matches!(word(&t, 0), "declare" | "begin") && t.first().is_none_or(|x| x.tok != Tok::Punct('<')) {
         return Body::default();
     }
-    let mut r = Reader { t: &t, text, writes, i: 0, unsaved: true, when: Vec::new(), saves: 0, out: Body::default() };
+    let mut r = Reader { t: &t, text, writes, i: 0, unsaved: true, when: Vec::new(), saves: 0, facts: Facts::of(&t), made: Vec::new(), out: Body::default() };
     while r.i < t.len() {
         r.statement();
     }
@@ -63,6 +105,9 @@ struct Reader<'a> {
     /// The conditions around this place.
     when: Vec<String>,
     saves: usize,
+    facts: Facts,
+    /// What was set so far, `v := false`, and the rows given back with `return next`; without a name for those.
+    made: Vec<(String, Part)>,
     out: Body,
 }
 
@@ -120,6 +165,12 @@ impl Reader<'_> {
 
     /// Code that runs and goes on.
     fn runs(&mut self, part: Part) {
+        let t = &self.t[part.0..part.1.min(self.t.len()).max(part.0)];
+        self.facts.reads(t);
+        if [1, 2].iter().any(|&i| t.get(i).is_some_and(|x| x.tok == Tok::Punct('='))) || word(t, 0) == "return" {
+            let name = if word(t, 0) == "return" { "" } else { word(t, 0) };
+            self.made.push((name.to_string(), (part.0 + 1, part.1)));
+        }
         let (calls, own) = self.saving(part);
         if own || !calls.is_empty() {
             self.saves += 1;
@@ -138,7 +189,9 @@ impl Reader<'_> {
     fn side(&mut self, when: String, unsaved: bool, ends: &[&str]) -> bool {
         self.unsaved = unsaved;
         self.when.push(when);
+        let made = self.made.len();
         self.block(ends);
+        self.made.truncate(made);
         self.when.pop();
         self.unsaved
     }
@@ -275,6 +328,18 @@ impl Reader<'_> {
         self.until(";");
     }
 
+    fn why(&self, (from, to): Part) -> Why {
+        let of = |p: Part| &self.t[p.0..p.1.min(self.t.len()).max(p.0)];
+        let mut answers = vec![of((from + 1, to))];
+        match answers[0] {
+            // `return;` gives back the rows and the `out` parameters.
+            [] => answers.extend(self.made.iter().filter(|(n, _)| !self.facts.is_declared(n)).map(|m| of(m.1))),
+            [_] => answers.extend(self.made.iter().rev().find(|(n, _)| n == word(answers[0], 0)).map(|m| of(m.1))),
+            _ => {}
+        }
+        self.facts.why(&self.when, &answers)
+    }
+
     fn leaves(&mut self) {
         let part = self.until(";");
         // These add rows to the answer, and go on.
@@ -286,9 +351,10 @@ impl Reader<'_> {
         if self.unsaved && !own {
             match calls.as_slice() {
                 [] if !self.when.is_empty() => {
+                    let why = self.why(part);
                     let when = self.when.join(" and ");
                     let when = if when.chars().count() <= MAX { when } else { when.chars().take(MAX - 1).chain(['…']).collect() };
-                    self.out.returns.push((when, self.t[part.0].line));
+                    self.out.returns.push((when, self.t[part.0].line, why));
                 }
                 [one] => self.out.hands_to.push(one.clone()),
                 _ => {}
@@ -307,7 +373,7 @@ mod tests {
     }
 
     fn returns(body: &str) -> Vec<String> {
-        all(&format!("declare v orders;\nbegin\n{body}\nend")).returns.into_iter().map(|(w, l)| format!("{} {w}", l - 2)).collect()
+        all(&format!("declare v orders;\nbegin\n{body}\nend")).returns.into_iter().map(|(w, l, _)| format!("{} {w}", l - 2)).collect()
     }
 
     const SAVE: &str = "insert into lines (id) values (p);";
@@ -326,6 +392,50 @@ mod tests {
         assert_eq!(returns(&format!("begin\n{SAVE}\nexception when unique_violation then\nreturn null;\nend;\nreturn 1;")), ["4 unique_violation is raised"]);
         assert_eq!(returns(&format!("for r in select 1 loop if r.a then return 1; end if; end loop;\n<<l>>\nloop exit l when b; end loop l;\n{SAVE}")), ["1 r.a"]);
         assert_eq!(returns(&format!("if a then raise notice 'x'; return 1; end if;\n{SAVE}")), ["1 a"]);
+    }
+
+    #[test]
+    fn why_it_returns() {
+        let why = |body: &str| all(&format!("declare v orders; n int;\nbegin\n{body}\n{SAVE}\nend")).returns.into_iter().map(|r| r.2).collect::<Vec<_>>();
+        for body in [
+            "if a then return false; end if;",
+            "if a then return 'closed'; end if;",
+            "if a then return 0; end if;",
+            "if a then return jsonb_build_object('id', p, 'reason', v.state); end if;",
+            "if a then return '{\"ok\": false}'::jsonb; end if;",
+            "if a then v := jsonb_build_object('ok', false); return v; end if;",
+            "if a then return query select false, 'closed'; return; end if;",
+            "if a then ok := false; return; end if;",
+        ] {
+            assert_eq!(why(body), [Why::Told], "{body}");
+        }
+        for body in [
+            "select * into v from lines where id = p; if found then return v.id; end if;",
+            "select id into v from lines where id = p; if v is not null then return v; end if;",
+            "select count(*) into n from lines; if n > 0 then return; end if;",
+            "if exists (select 1 from lines where id = p) then return; end if;",
+            "if v.paid_at is not null then return v.id; end if; update orders set total = 1, paid_at = now();",
+            "if v.state = 'paid' then return v.id; end if; update orders set state = 'paid';",
+            "if v.name is not distinct from p_name then return v.id; end if; update orders set name = p_name;",
+        ] {
+            assert_eq!(why(body), [Why::Done], "{body}");
+        }
+        for body in ["if p_id is null then return; end if;", "if coalesce(array_length(p_ids, 1), 0) = 0 then return; end if;"] {
+            assert_eq!(why(body), [Why::Nothing], "{body}");
+        }
+        for body in [
+            "if auth.uid() is null then return; end if;",
+            "if n is null then return null; end if;",
+            "if a then return v.id; end if;",
+            "if a then return jsonb_build_object('ok', true, 'state', 'open'); end if;",
+            "select * into v from orders where id = p; if found then return v.id; end if;",
+            "if v.state = 'lost' or v.state = 'paid' then return v.id; end if; update orders set state = 'paid';",
+            "if v.state <> 'open' then return v.id; end if; update orders set state = 'paid';",
+            "if a then ok := true; return; end if;",
+            "if a then ok := false; end if; if b then return; end if;",
+        ] {
+            assert_eq!(why(body), [Why::Unsaid], "{body}");
+        }
     }
 
     #[test]
@@ -348,7 +458,7 @@ mod tests {
     #[test]
     fn hands_over_to_another_function() {
         let b = all("begin\nif a then return close_order(p); end if;\nif b then return 1; end if;\ninsert into lines values (1);\nend");
-        assert_eq!((b.returns, b.hands_to), (vec![("b".to_string(), 3)], vec!["close_order".to_string()]));
+        assert_eq!((b.returns, b.hands_to), (vec![("b".to_string(), 3, Why::Told)], vec!["close_order".to_string()]));
         assert_eq!(all("begin\ninsert into lines values (1);\nreturn close_order(p);\nend").hands_to, Vec::<String>::new());
     }
 }

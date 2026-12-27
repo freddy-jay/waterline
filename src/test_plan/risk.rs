@@ -205,8 +205,8 @@ impl<'r> Source<'r> {
         }
         let Some((body, line)) = sql::quoted_body(t) else { return };
         let body = returns::read(&body, line, &|n| self.writes(&sql::norm(n)) == Some(true));
-        for (when, line) in body.returns {
-            let r = Return { when, file, line };
+        for (when, line, why) in body.returns {
+            let r = Return { when, why, file, line };
             if !out.contains(&r) {
                 out.push(r);
             }

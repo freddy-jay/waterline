@@ -392,7 +392,7 @@ With `--compact` the rows have no `chain`.
   - `overwrites[]`: saves in it, or in what saves the data it returns, that write over what another device added: `kind` (`missing`:
     deletes the rows its list lacks, `replaced`: deletes rows and adds its own, `column`: sets a whole list), `of` (the table), `part`
     (the column, else `null`), `by` (an id) and `line`
-  - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `file`,
+  - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `why` (`unsaid`, `told`, `done_already` or `nothing_given`), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in
     the order they run:
