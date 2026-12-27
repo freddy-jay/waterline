@@ -1,0 +1,205 @@
+//! What stays in a queue after a send failed: it is kept and sent again, or it is dropped, and the line that does it.
+//! For `--test-plan`. The function that sends is played with three items, of which the second one fails (`play`), once
+//! for each way a send fails. An item that ends up where a sent one does was dropped.
+//!
+//! What depends on something the source does not tell is played both ways, and the answer has the condition. Where the
+//! play loses sight of the item, it says that it is not clear.
+
+use std::collections::BTreeSet;
+
+use oxc_allocator::Allocator;
+use rayon::prelude::*;
+use serde_json::{Value, json};
+
+use super::out::{name, place};
+use super::Data;
+use crate::device_storage::Use;
+use crate::play::{self, Choice, Code, Mode, Place, State};
+use crate::report::Report;
+
+const MODES: [Mode; 3] = [Mode::NoAnswer, Mode::Server, Mode::Refused];
+/// How many functions that send from one queue are played, and how many sends of each.
+const SENDERS: usize = 3;
+const SENDS: usize = 3;
+
+/// What happens to the item whose send failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fate {
+    Kept,
+    /// Put in another part of the same store.
+    Moved(String),
+    /// The line, and the condition when it is not always so.
+    Dropped { line: u32, when: Option<Choice>, always: bool },
+    Unclear,
+}
+
+pub struct After {
+    by: u32,
+    /// The part of the store.
+    part: Option<String>,
+    fates: Vec<(Mode, Fate)>,
+    /// The ones that were not sent yet are dropped too, at this line.
+    rest: Option<u32>,
+    /// The ones that arrived before it are sent again.
+    again: bool,
+    /// What sends it: `insert`, `POST`.
+    verbs: BTreeSet<String>,
+}
+
+/// What `by` leave in the queue. `uses`: every use of a key on the device.
+pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[u32], uses: &[Use]) -> Vec<After> {
+    let g = &rep.built.graph;
+    let file = |n: u32| rep.file(g.node_file[n as usize]).to_string();
+    let at = match queue {
+        Data::Store(s) => Place::Store { file: file(*s), name: g.node_name[*s as usize].clone(), part: part.map(String::from) },
+        Data::Device(shelf, key) => Place::Device { key: key.clone(), uses: uses.iter().filter(|u| u.shelf == *shelf && u.key == *key).map(|u| (file(u.node), u.at.1)).collect() },
+        _ => return Vec::new(),
+    };
+    by.par_iter().take(SENDERS).flat_map_iter(|&n| of_sender(rep, &at, n)).collect()
+}
+
+fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
+    let alloc = Allocator::default();
+    let code = Code::new(rep, &alloc);
+    let g = &rep.built.graph;
+    let (file, name) = (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
+    let mut out = Vec::new();
+    for slot in play::slots(&code, at) {
+        let (well, sends) = play::play(&code, at, file, name, Mode::Well, None, &slot);
+        // Where an item goes that was sent.
+        let gone = |item: usize| -> BTreeSet<State> { well.ends.iter().filter(|e| !e.unsure).map(|e| e.states[item].clone()).filter(|s| *s != well.start[item] && *s != State::Unsure).collect() };
+        let done = [gone(0), gone(1), gone(2)];
+        if sends.is_empty() {
+            continue;
+        }
+        let mut one = After { by: n, part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect() };
+        let is_done = |e: &play::End, item: usize| e.states[item] == State::Gone || done[item].contains(&e.states[item]);
+        for mode in MODES {
+            let mut ends = Vec::new();
+            // Said only when it is so on every way through one of the sends.
+            let each = |ends: &[play::End], yes: &dyn Fn(&play::End) -> bool| !ends.is_empty() && ends.iter().all(|e| !e.unsure && yes(e));
+            let mut cut = done[1].is_empty();
+            for s in sends.iter().take(SENDS) {
+                let (played, _) = play::play(&code, at, file, name, mode, Some(s), &slot);
+                cut |= played.cut;
+                if each(&played.ends, &|e| e.sent & 4 == 0 && is_done(e, 2)) && !done[2].is_empty() {
+                    one.rest = one.rest.or(played.ends[0].line_of(2));
+                }
+                one.again |= each(&played.ends, &|e| e.sent & 1 != 0 && e.states[0] == well.start[0]) && !done[0].is_empty();
+                ends.extend(played.ends);
+            }
+            let sure = |e: &&play::End| !e.unsure && e.states[1] != State::Unsure;
+            let (lost, kept): (Vec<&play::End>, Vec<&play::End>) = ends.iter().filter(sure).partition(|e| is_done(e, 1) && e.moved.is_none());
+            let fate = match lost.first().and_then(|e| e.line_of(1)) {
+                Some(line) if !done[1].is_empty() => {
+                    // What holds each time it is dropped, and not each time it is kept.
+                    let tells = |after: bool| {
+                        let only = |c: &&Choice| c.is_after() == after && !kept.is_empty() && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().any(|e| e.choices.contains(c));
+                        let all = |c: &&Choice| c.is_after() == after && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().all(|e| e.choices.contains(c));
+                        // Or one of several that is enough by itself: `code === '1' || code === '2'`.
+                        let enough = |c: &&Choice| after && c.is_after() && !kept.iter().any(|e| e.choices.contains(c)) && !kept.is_empty();
+                        lost[0].choices.iter().rev().find(only).or_else(|| lost[0].choices.iter().rev().find(all)).or_else(|| lost[0].choices.iter().rev().find(enough)).cloned()
+                    };
+                    Fate::Dropped { line, always: kept.is_empty() && lost.len() == ends.len(), when: tells(true).or_else(|| tells(false)) }
+                }
+                _ if cut || ends.is_empty() || lost.len() + kept.len() < ends.len() => Fate::Unclear,
+                _ => {
+                    let moved = kept.iter().find_map(|e| match &e.states[1] {
+                        State::Moved(k) => Some(k.clone()),
+                        s => e.moved.clone().filter(|_| *s == State::Gone),
+                    });
+                    moved.map_or(Fate::Kept, Fate::Moved)
+                }
+            };
+            one.fates.push((mode, fate));
+        }
+        out.push(one);
+    }
+    out
+}
+
+fn how(m: Mode) -> &'static str {
+    match m {
+        Mode::NoAnswer => "no answer",
+        Mode::Server => "server error",
+        _ => "refused",
+    }
+}
+
+fn condition(c: &Choice) -> String {
+    let short = if c.text.chars().count() > 60 { format!("{}…", c.text.chars().take(59).collect::<String>()) } else { c.text.clone() };
+    if c.took { format!("when {short}") } else { format!("unless {short}") }
+}
+
+impl Fate {
+    fn text(&self) -> String {
+        match self {
+            Fate::Kept => "kept".into(),
+            Fate::Moved(k) => format!("moved to {k}"),
+            Fate::Dropped { line, when: Some(c), .. } => format!("dropped {}, line {line}", condition(c)),
+            Fate::Dropped { line, always, .. } => format!("{}dropped, line {line}", if *always { "" } else { "may be " }),
+            Fate::Unclear => "not clear".into(),
+        }
+    }
+
+    fn word(&self) -> &'static str {
+        match self {
+            Fate::Kept => "kept",
+            Fate::Moved(_) => "moved",
+            Fate::Dropped { .. } => "dropped",
+            Fate::Unclear => "unclear",
+        }
+    }
+}
+
+pub(super) fn text(rep: &Report, list: &[After], many: bool) {
+    for a in list {
+        // The same fate is said once.
+        let mut fates: Vec<(Vec<&str>, String)> = Vec::new();
+        for (m, f) in &a.fates {
+            let t = f.text();
+            match fates.iter_mut().find(|f| f.1 == t) {
+                Some(f) => f.0.push(how(*m)),
+                None => fates.push((vec![how(*m)], t)),
+            }
+        }
+        let mut said: Vec<String> = match &fates[..] {
+            [(_, t)] => vec![t.clone()],
+            f => f.iter().map(|(m, t)| format!("{}: {t}", m.join(" or "))).collect(),
+        };
+        said.extend(a.rest.map(|l| format!("the ones after it are dropped too, line {l}")));
+        if a.again {
+            said.push("the ones before it are sent again".into());
+        }
+        let by = if many { format!(" by {}", name(rep, a.by)) } else { String::new() };
+        let part = a.part.as_ref().map_or(String::new(), |p| format!(" of {p}"));
+        println!("      after a failed send{part}{by}  {}", said.join("; "));
+        if a.fates.iter().any(|f| f.0 == Mode::NoAnswer && f.1 == Fate::Kept) {
+            let verbs = a.verbs.iter().cloned().collect::<Vec<_>>().join(", ");
+            println!("      {}", rep.d(&format!("when only the answer was lost, it is sent a second time ({verbs})")));
+        }
+    }
+}
+
+pub(super) fn json(rep: &Report, list: &[After]) -> Value {
+    let one = |a: &After| {
+        let fate = |(m, f): &(Mode, Fate)| {
+            let to = if let Fate::Moved(k) = f { Some(k) } else { None };
+            let (line, when) = match f {
+                Fate::Dropped { line, when, .. } => (Some(*line), when.as_ref().map(|c| json!({ "condition": c.text, "holds": c.took, "file": c.file, "line": c.line }))),
+                _ => (None, None),
+            };
+            json!({ "failure": how(*m).replace(' ', "_"), "item": f.word(), "line": line, "when": when, "to": to })
+        };
+        json!({
+            "by": rep.decl_id(a.by),
+            "file": place(rep, a.by, rep.line_of(a.by)).split(':').next(),
+            "part": a.part,
+            "fates": a.fates.iter().map(fate).collect::<Vec<_>>(),
+            "drops_the_rest": a.rest,
+            "sends_again": a.again,
+            "sent_with": a.verbs,
+        })
+    };
+    list.iter().map(one).collect()
+}

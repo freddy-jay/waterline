@@ -34,6 +34,7 @@ mod moved;
 mod parse;
 mod passed;
 mod plan;
+mod play;
 mod passed_text;
 mod persisted;
 mod playwright;

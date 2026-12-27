@@ -145,7 +145,14 @@ fn a_change_to_what_a_queue_sends() {
     let dir = app("table");
     // Another save of the same table, the table itself, the sender, and what fills the queue.
     let by = json!([{ "id": "lib/flush.ts:flushOrders", "line": 3 }]);
-    let of = |changed: &str, tables: Value| json!([{ "kind": "store", "name": "useOrderOutbox", "sent_by": by, "tables": tables, "changed": [changed] }]);
+    // `flushOrders` does not look at the error, so an order that was not saved is gone too.
+    let fate = |failure: &str| json!({ "failure": failure, "item": "dropped", "line": 6, "when": null, "to": null });
+    let after = json!([{
+        "by": "lib/flush.ts:flushOrders", "file": "lib/flush.ts", "part": "items",
+        "fates": [fate("no_answer"), fate("server_error"), fate("refused")],
+        "drops_the_rest": null, "sends_again": false, "sent_with": ["upsert"],
+    }]);
+    let of = |changed: &str, tables: Value| json!([{ "after_failed_send": after, "kind": "store", "name": "useOrderOutbox", "sent_by": by, "tables": tables, "changed": [changed] }]);
     assert_eq!(later(&dir, "lib/orders.ts:closeOrder"), of("lib/orders.ts:closeOrder", json!(["orders"])));
     assert_eq!(later(&dir, "lib/orders.ts:sendOrder"), of("lib/orders.ts:sendOrder", json!(["orders"])));
     assert_eq!(later(&dir, "db:orders"), of("supabase/migrations/1.sql:table orders", json!(["orders"])));
@@ -154,6 +161,7 @@ fn a_change_to_what_a_queue_sends() {
     let t = String::from_utf8(out.stdout).unwrap();
     let want = "  Waits on the device and is sent later
     useOrderOutbox  sent by flushOrders (lib/flush.ts:3); saves orders  changed: closeOrder
+      after a failed send of items  dropped, line 6
     Is it right when it arrives after the row was closed, changed or deleted? When its answer is lost and it is sent again?
 ";
     assert!(t.contains(want), "{t}");
