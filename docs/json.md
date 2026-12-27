@@ -446,7 +446,8 @@ With `--compact` the rows have no `chain`.
   - `reaches[]`: `shared state`, `the database`, `an endpoint`, `a shared layout`, `24 screens` (more than 10)
   - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
 - `run_twice[]`: ids of the declarations that save over the network, where a save can succeed while its answer is lost
-- `sent_later[]`: queues on the device that send what the change is about: `kind` (`store` or `device`), `name`, `sent_by[]` (`id`,
+- `sent_later[]`: queues on the device that send what the change is about: `kind` (`store` or `device`), `name` (`useOrders.finishes`
+  when `[verify]` `queues` names one part of a store), `sent_by[]` (`id`,
   `line`), `tables[]` (saved by both; empty when the change only sends for the queue or fills it) and `changed[]` (ids)
 - `removes[]`: what the change removes something from: `kind` (`table` or `store`), `name`, `changed[]` (ids), `columns[]` (new
   ones that record a removal), `put_back_by[]` (named after Undo) and `saved_by[]` (other code that adds to it, or saves it),
@@ -701,7 +702,8 @@ With `--diff BASE`, only the screens and popups with a change of their own:
 - `unresolved[]`, `parse_errors[]` (`file`, `error`), `hub_suggestions[]` (`dir`, `files`)
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found, or a `[[layout]]` that names no source file or wraps no screen,
-  or an `[addresses]` entry that matches no screen, or a `[verify.shown_on]` entry that names no store or no screen
+  or an `[addresses]` entry that matches no screen, or a `[verify.shown_on]` entry that names no store or no screen,
+  or a `[verify]` `queues` entry that names no store or key
 - `no_known_opener` (when there are screens): `screens_not_linked` (URLs no code links to), `screens_without_control`
   (URLs in the code of another screen, with no known move) and `popups_without_opener` (surface ids)
 - `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when

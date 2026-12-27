@@ -3,7 +3,8 @@
 //! For `--test-plan`.
 //!
 //! A queue is a Zustand store that `persist` keeps, or a key on the device, that says so by its name or by the name of
-//! what it holds (`WORDS`), with a function that reads it, sends, and writes it again.
+//! what it holds (`WORDS`) or is named in the config (`named_queues`), with a function that reads it, sends, and writes it
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashMap as HashMap;
@@ -14,7 +15,7 @@ use waterline_core::TYPE_ONLY;
 
 use super::out::{name, place, some};
 use super::same::Change;
-use super::{Data, Does, Views, def};
+use super::{Data, Does, Views, def, named_queues};
 use crate::actions::carry::{self, Ask, Word};
 use crate::actions::results::tables;
 use crate::report::Report;
@@ -34,6 +35,8 @@ const FIRST: usize = 3;
 /// One queue that the change has to do with.
 pub struct Later {
     queue: Data,
+    /// The part of the store that waits, when the config names one.
+    part: Option<String>,
     /// The functions that send what waits.
     by: Vec<u32>,
     /// The tables that both they and the change save.
@@ -143,6 +146,8 @@ fn senders(views: &Views, queues: &[Queue], of: &BTreeSet<(usize, u32)>) -> Hash
 
 struct Queue {
     data: Data,
+    /// The part of the store that waits, when the config names one.
+    part: Option<String>,
     /// Its own name says so, not only that of a part.
     whole: bool,
     /// The functions that read it, and the ones that write it.
@@ -172,15 +177,18 @@ fn follows(views: &Views, n: u32) -> bool {
 /// read, so the caller reads them all at once.
 pub(super) fn stores(views: &mut Views) -> Vec<u32> {
     let rep = views.rep;
+    let mut out: Vec<u32> = named_queues::stores(rep).into_keys().collect();
     if !crate::persisted::used(rep) {
-        return Vec::new();
+        return out;
     }
-    let all = views.stores();
+    let mut all = views.stores();
+    all.retain(|s| !out.contains(s));
     let files: Vec<&str> = all.iter().map(|&s| views.file(s)).collect::<BTreeSet<_>>().into_iter().collect();
     let named = |f: &&str| std::fs::read_to_string(rep.cfg.root.join(f)).is_ok_and(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(says));
     let named: BTreeSet<&str> = files.into_par_iter().filter(named).collect();
     let sent: BTreeSet<u32> = (0..rep.built.graph.node_name.len() as u32).filter(|&n| sends_waiting(views, n)).flat_map(|n| rep.engine.deps(n).map(|d| test_plan::named(rep, d.0)).collect::<Vec<_>>()).collect();
-    all.into_iter().filter(|&s| (named.contains(views.file(s)) || sent.contains(&s)) && views.kept(s).is_some()).collect()
+    out.extend(all.into_iter().filter(|&s| (named.contains(views.file(s)) || sent.contains(&s)) && views.kept(s).is_some()));
+    out
 }
 
 /// The keys on the device are read from every file, so only in an app that has such a storage.
@@ -191,20 +199,27 @@ pub(super) fn has_storage(rep: &Report) -> bool {
 /// The queues, each with the functions that read it and write it again, themselves or through what they call.
 fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
     let mut out = Vec::new();
+    let told = named_queues::stores(views.rep);
     for &s in stores {
         let u = views.results.of_store(s);
-        let whole = says(views.name(s));
-        let ok = |k: &crate::actions::state::StateKeys| if whole { !k.is_empty() } else { k.named.iter().any(|k| says(k)) };
+        let told = told.get(&s);
         let live = |r: &&crate::actions::results::StoreRead| !r.live && r.node != s;
+        for part in told.iter().flat_map(|t| &t.parts) {
+            let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| r.keys.any || r.keys.named.contains(part)).map(|r| r.node).collect();
+            let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && w.keys.named.contains(part)).map(|w| w.node).collect();
+            out.push(Queue { data: Data::Store(s), part: Some(part.clone()), whole: true, readers, writers, named: BTreeSet::new() });
+        }
+        let whole = says(views.name(s)) || told.is_some_and(|t| t.whole);
+        let ok = |k: &crate::actions::state::StateKeys| if whole { !k.is_empty() } else { k.named.iter().any(|k| says(k) && told.is_none_or(|t| !t.parts.contains(k))) };
         let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| ok(&r.keys)).map(|r| r.node).collect();
         let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && ok(&w.keys)).map(|w| w.node).collect();
         if !readers.is_empty() && !writers.is_empty() {
-            out.push(Queue { data: Data::Store(s), whole, readers, writers, named: BTreeSet::new() });
+            out.push(Queue { data: Data::Store(s), part: None, whole, readers, writers, named: BTreeSet::new() });
             continue;
         }
         let writes: BTreeSet<u32> = u.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect();
         let named = u.reads.iter().filter(live).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
-        out.push(Queue { data: Data::Store(s), whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), named });
+        out.push(Queue { data: Data::Store(s), part: None, whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), named });
     }
     if views.device.is_some() {
         let mut keys: BTreeMap<_, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
@@ -213,10 +228,10 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
             if u.does == Does::Read { e.0.insert(u.node) } else { e.1.insert(u.node) };
         }
         for ((s, k), (readers, writers)) in keys {
-            let whole = says(&k.to_string());
+            let whole = says(&k.to_string()) || named_queues::has_key(views.rep, s, &k);
             let named = readers.intersection(&writers).copied().filter(|&n| !whole && sends_waiting(views, n)).collect();
             let (readers, writers) = if whole { (readers, writers) } else { Default::default() };
-            out.push(Queue { data: Data::Device(s, k), whole, readers, writers, named });
+            out.push(Queue { data: Data::Device(s, k), part: None, whole, readers, writers, named });
         }
     }
     out.retain(|q| !q.readers.is_empty() && !q.writers.is_empty() || !q.named.is_empty());
@@ -259,7 +274,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     let saved: Vec<BTreeSet<u32>> = changes.iter().zip(saved).map(|(c, t)| if is_table(c.node) { BTreeSet::from([c.node]) } else { t.keys().copied().collect() }).collect();
     let mut out = Vec::new();
     for (q, both) in queues.into_iter().zip(from) {
-        let mut found = Later { queue: q.data, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new() };
+        let mut found = Later { queue: q.data, part: q.part, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new() };
         // The ones that send the change itself first, then those that save the most of the same tables.
         let mut by: Vec<(std::cmp::Reverse<usize>, u32)> = Vec::new();
         for (f, sender) in both.into_iter().filter(|s| times[&s.0] <= MANY_QUEUES) {
@@ -289,6 +304,13 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     out.into_iter().map(|o| o.1).collect()
 }
 
+impl Later {
+    /// `useOutbox`, or `useOrders.unsent` for a part of a store.
+    fn name(&self, rep: &Report) -> String {
+        self.queue.name(rep) + &self.part.as_ref().map_or(String::new(), |p| format!(".{p}"))
+    }
+}
+
 pub fn text(rep: &Report, list: &[Later], all: bool) {
     if list.is_empty() {
         return;
@@ -300,7 +322,7 @@ pub fn text(rep: &Report, list: &[Later], all: bool) {
         let tables: Vec<String> = l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect();
         let saves = if tables.is_empty() { String::new() } else { format!("; saves {}", some(tables, first)) };
         let changed: Vec<String> = l.changed.iter().map(|c| c.1.clone()).collect();
-        println!("    {}  sent by {}{saves}  {}", rep.b(&l.queue.name(rep)), some(by, first), rep.d(&format!("changed: {}", some(changed, first))));
+        println!("    {}  sent by {}{saves}  {}", rep.b(&l.name(rep)), some(by, first), rep.d(&format!("changed: {}", some(changed, first))));
     }
     if list.len() > first {
         println!("    {}", rep.d(&format!("+{} more (--all lists them)", list.len() - first)));
@@ -312,7 +334,7 @@ pub fn json(rep: &Report, list: &[Later]) -> Value {
     let one = |l: &Later| {
         json!({
             "kind": l.queue.kind(),
-            "name": l.queue.name(rep),
+            "name": l.name(rep),
             "sent_by": l.by.iter().map(|&n| json!({ "id": rep.decl_id(n), "line": rep.line_of(n) })).collect::<Vec<_>>(),
             "tables": l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect::<Vec<_>>(),
             "changed": l.changed.iter().map(|c| &c.0).collect::<Vec<_>>(),

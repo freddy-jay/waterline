@@ -83,6 +83,29 @@ export const renameVisit = (id, name) => db.from('visits').update({ name }).eq('
 export const hidePhoto = (id) => db.from('photos').update({ hidden: true }).eq('id', id);
 ";
 
+// Nothing in it says that it waits.
+const BOX: &str = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+export const useOrderBox = create(persist(() => ({ finishes: [] }), { name: 'order-box' }));
+export async function sendFinished() {
+  for (const v of useOrderBox.getState().finishes) await db.from('visits').upsert(v);
+  useOrderBox.setState({ finishes: [] });
+}
+export const useVisits = create(persist(() => ({ all: [], place: '', placeSent: true }), { name: 'visits' }));
+export async function savePlace() {
+  const { place, placeSent } = useVisits.getState();
+  if (placeSent) return;
+  await db.from('shops').update({ name: place });
+  useVisits.setState({ placeSent: true });
+}
+export const pickVisit = () => useVisits.setState({ all: [] });
+export async function sendHeld() {
+  for (const v of JSON.parse(localStorage.getItem('held') ?? '[]')) await db.from('baskets').insert(v);
+  localStorage.removeItem('held');
+}
+";
+
 fn app(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("waterline-later-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -98,6 +121,7 @@ fn app(tag: &str) -> PathBuf {
         ("lib/notes.ts", NOTES),
         ("lib/basket.ts", BASKET),
         ("lib/photos.ts", PHOTOS),
+        ("lib/box.ts", BOX),
         ("lib/baskets.ts", "import { db } from './db';\nexport const closeBasket = (id) => db.from('baskets').update({ closed: true }).eq('id', id);\n"),
         ("lib/sendNote.ts", "export const sendNote = (n) => fetch('/api/notes', { method: 'POST', body: n });\n"),
         ("lib/__tests__/helper.ts", "import { waiting, dropOrder } from '../outbox';\nimport { sendOrder } from '../orders';\nexport const flushAll = () => waiting().map((o) => { sendOrder(o); dropOrder(o.id); });\n"),
@@ -165,5 +189,25 @@ fn only_what_is_sent_from_the_queue() {
     assert_eq!(later(&dir, "lib/photos.ts:renameVisit"), json!([]));
     let v = later(&dir, "lib/photos.ts:hidePhoto");
     assert_eq!((&v[0]["name"], &v[0]["sent_by"], &v[0]["tables"]), (&json!("usePhotoQueue"), &json!([{ "id": "lib/photos.ts:uploadPhotos", "line": 11 }]), &json!(["photos"])), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_queue_named_in_the_config() {
+    let dir = app("config");
+    let names = |target: &str| later(&dir, target).as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(names("lib/photos.ts:renameVisit").is_empty());
+    let toml = std::fs::read_to_string(dir.join("waterline.toml")).unwrap();
+    std::fs::write(dir.join("waterline.toml"), toml + "[verify]\nqueues = [\"lib/box.ts:useOrderBox\", \"lib/box.ts:useVisits.placeSent\", \"localStorage 'held'\", \"lib/box.ts:useBox\", \"lib/box.ts:useVisits.placeSend\"]\n").unwrap();
+    assert_eq!(names("lib/photos.ts:renameVisit"), ["useOrderBox"]);
+    assert_eq!(later(&dir, "lib/photos.ts:renameVisit")[0]["sent_by"][0]["id"], "lib/box.ts:sendFinished");
+    assert_eq!(names("lib/baskets.ts:closeBasket"), ["localStorage 'held'", "useBasket"]);
+    // One part of a store: a change to another part is not about it.
+    assert_eq!(names("lib/orders.ts:renameShop"), ["useVisits.placeSent"]);
+    assert_eq!(names("lib/box.ts:savePlace"), ["useVisits.placeSent"]);
+    assert!(names("lib/box.ts:pickVisit").is_empty());
+    let (v, _) = run_in(&dir, &["--doctor"]);
+    let told: Vec<&str> = v["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("verify.queues")).collect();
+    assert!(matches!(told[..], [part, store] if part.contains("no placeSend") && store.contains("useBox")), "{told:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

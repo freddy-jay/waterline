@@ -117,7 +117,7 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
     let whole = || changes.iter().filter(|c| c.action.is_none()).map(|c| c.node);
     let on_device = crate::device_storage::may_save(rep, whole());
     let queues = if changes.is_empty() { Vec::new() } else { super::later::stores(&mut views) };
-    let any_device = on_device || !changes.is_empty() && super::later::has_storage(rep);
+    let any_device = on_device || !changes.is_empty() && (super::later::has_storage(rep) || super::named_queues::names_a_key(rep));
     let mut device = Vec::new();
     rayon::in_place_scope(|s| {
         if any_device {
