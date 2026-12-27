@@ -1,0 +1,170 @@
+//! `--test-plan` on a queue on the device: what stays in it after a send failed.
+
+mod common;
+use common::run_in;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const API: &str = "export class ApiError extends Error { constructor(public status, message) { super(message); } }
+export async function post(body) {
+  let res;
+  try { res = await fetch('/api/orders', { method: 'POST', body: JSON.stringify(body) }); } catch { throw new ApiError(0, 'offline'); }
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+}
+";
+
+/// A queue under a key, with its own function that sends.
+fn on_key(send: &str) -> String {
+    format!(
+        "import AsyncStorage from '@react-native-async-storage/async-storage';
+import {{ ApiError, post }} from './api';
+const KEY = 'order-queue';
+const read = async () => JSON.parse((await AsyncStorage.getItem(KEY)) ?? '[]');
+const write = (list) => AsyncStorage.setItem(KEY, JSON.stringify(list));
+export async function flush() {{
+  const queue = await read();
+{send}
+}}
+"
+    )
+}
+
+/// The same in a store that `persist` keeps.
+fn in_store(send: &str) -> String {
+    format!(
+        "import {{ create }} from 'zustand';
+import {{ persist }} from 'zustand/middleware';
+import {{ db }} from './db';
+const MAX = 5;
+export const useOutbox = create(persist((set, get) => ({{
+  items: [],
+  failed: [],
+  remove: (id) => set((s) => ({{ items: s.items.filter((o) => o.id !== id) }})),
+  again: (id) => set((s) => ({{ items: s.items.map((o) => (o.id === id ? {{ ...o, tries: o.tries + 1 }} : o)) }})),
+  giveUp: (o) => {{ get().remove(o.id); set({{ failed: [...get().failed, o] }}); }},
+}}), {{ name: 'outbox' }}));
+export async function flush() {{
+  const {{ items, remove, again, giveUp }} = useOutbox.getState();
+{send}
+}}
+"
+    )
+}
+
+fn app(tag: &str, code: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-failed-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, t) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*","@react-native-async-storage/async-storage":"*"}}"#),
+        ("waterline.toml", "adapter = \"expo-router\"\n"),
+        ("lib/db.ts", "export const db = createClient('u', 'k');\n"),
+        ("lib/api.ts", API),
+        ("lib/queue.ts", code),
+        ("app/index.tsx", "import { flush } from '../lib/queue';\nexport default function Page() { return <Text onPress={flush}>x</Text>; }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    }
+    dir
+}
+
+fn after(dir: &Path) -> Value {
+    let (v, code) = run_in(dir, &["--test-plan", "lib/queue.ts:flush"]);
+    assert_eq!(code, 0, "{v}");
+    v["sent_later"][0]["after_failed_send"][0].clone()
+}
+
+/// The fates after no answer, a server error and a refusal, each with its line.
+fn fates(tag: &str, code: &str) -> (Vec<(String, Option<u64>)>, Value) {
+    let dir = app(tag, code);
+    let v = after(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let list = v["fates"].as_array().unwrap_or_else(|| panic!("{tag}: {v}")).iter().map(|f| (f["item"].as_str().unwrap().to_string(), f["line"].as_u64())).collect();
+    (list, v)
+}
+
+fn all(fate: &str, line: Option<u64>) -> Vec<(String, Option<u64>)> {
+    vec![(fate.to_string(), line); 3]
+}
+
+#[test]
+fn an_item_that_stays() {
+    for (tag, send) in [
+        ("throws", "  for (const o of queue) { await post(o); await write((await read()).filter((x) => x.id !== o.id)); }"),
+        ("collects", "  const left = [];\n  for (const o of queue) { try { await post(o); } catch { left.push(o); } }\n  if (left.length) await write(left);\n  else await AsyncStorage.removeItem(KEY);"),
+        ("settled", "  const sent = new Set();\n  await Promise.allSettled(queue.map(async (o) => { await post(o); sent.add(o.id); }));\n  await write((await read()).filter((o) => !sent.has(o.id)));"),
+        ("stops", "  while (queue.length > 0) {\n    const ok = await post(queue[0]).then(() => true).catch(() => false);\n    if (!ok) break;\n    queue.shift();\n    await write(queue);\n  }"),
+        ("rest", "  const left = [];\n  for (let i = 0; i < queue.length; i++) {\n    try { await post(queue[i]); } catch { left.push(...queue.slice(i)); break; }\n  }\n  await write(left);"),
+    ] {
+        let (f, v) = fates(tag, &on_key(send));
+        assert_eq!(f, all("kept", None), "{tag}: {v}");
+        assert_eq!((&v["drops_the_rest"], &v["sends_again"], &v["sent_with"]), (&Value::Null, &json!(false), &json!(["POST"])), "{tag}: {v}");
+    }
+}
+
+#[test]
+fn an_item_that_is_dropped() {
+    for (tag, send, line) in [
+        ("clears", "  for (const o of queue) { try { await post(o); } catch (e) { console.warn(e, o); } }\n  await write([]);", 9),
+        ("first", "  await write([]);\n  for (const o of queue) await post(o);", 8),
+        ("no-await", "  for (const o of queue) post(o);\n  await AsyncStorage.removeItem(KEY);", 9),
+    ] {
+        let (f, v) = fates(tag, &on_key(send));
+        assert_eq!(f, all("dropped", Some(line)), "{tag}: {v}");
+    }
+    // `fetch` gives an error answer back and does not throw it.
+    let (f, v) = fates("status", &on_key("  const left = [];\n  for (const o of queue) {\n    try { await fetch('/api', { method: 'POST', body: JSON.stringify(o) }); } catch { left.push(o); }\n  }\n  await write(left);"));
+    assert_eq!(f, [("kept".into(), None), ("dropped".into(), Some(12)), ("dropped".into(), Some(12))], "{v}");
+    // So does Supabase, also without a connection.
+    let (f, v) = fates("unread", &in_store("  for (const o of items) {\n    await db.from('orders').insert(o);\n    remove(o.id);\n  }"));
+    assert_eq!((f, &v["part"]), (all("dropped", Some(16)), &json!("items")), "{v}");
+}
+
+#[test]
+fn what_it_depends_on() {
+    let (f, v) = fates("refused", &on_key("  const left = [];\n  for (const o of queue) {\n    try { await post(o.input); } catch (e) {\n      if (e instanceof ApiError && e.status >= 400 && e.status < 500) continue;\n      left.push(o);\n    }\n  }\n  await write(left);"));
+    assert_eq!(f, [("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(15))], "{v}");
+    let tries = in_store("  for (const o of items) {\n    const { error } = await db.from('orders').upsert(o);\n    if (!error) remove(o.id);\n    else if (o.tries >= MAX) remove(o.id);\n    else again(o.id);\n  }");
+    let (f, v) = fates("tries", &tries);
+    assert_eq!(f, all("dropped", Some(17)), "{v}");
+    assert_eq!(v["fates"][0]["when"], json!({ "condition": "o.tries >= MAX", "holds": true, "file": "lib/queue.ts", "line": 17 }));
+    // A row that is there already is no failure.
+    let (f, v) = fates("twice", &in_store("  for (const o of items) {\n    const { error } = await db.from('orders').insert(o);\n    if (error && error.code !== '23505') { again(o.id); continue; }\n    remove(o.id);\n  }"));
+    assert_eq!(f, all("kept", None), "{v}");
+}
+
+#[test]
+fn an_item_that_is_put_elsewhere() {
+    let (f, v) = fates("part", &in_store("  for (const o of items) {\n    const { error } = await db.from('orders').upsert(o);\n    if (error?.code) giveUp(o);\n    else if (error) break;\n    else remove(o.id);\n  }"));
+    assert_eq!((f, &v["fates"][2]["to"]), (vec![("kept".into(), None), ("moved".into(), None), ("moved".into(), None)], &json!("failed")), "{v}");
+    let (f, v) = fates("key", &on_key("  for (const o of queue) {\n    try { await post(o); } catch { await AsyncStorage.setItem('refused', JSON.stringify([o])); }\n  }\n  await write([]);"));
+    assert_eq!((f, &v["fates"][0]["to"]), (all("moved", None), &json!("refused")), "{v}");
+    // A package may do anything with it.
+    let (f, v) = fates("package", &("import { put } from 'somewhere';\n".to_string() + &on_key("  for (const o of queue) { try { await post(o); } catch { await put(o); } }\n  await write([]);")));
+    assert_eq!(f, all("unclear", None), "{v}");
+}
+
+#[test]
+fn the_others_in_the_queue() {
+    // Only the one that failed is written back.
+    let (f, v) = fates("later", &on_key("  const left = [];\n  for (const o of queue) {\n    try { await post(o); } catch { left.push(o); break; }\n  }\n  await write(left);"));
+    assert_eq!((f, &v["drops_the_rest"], &v["sends_again"]), (all("kept", None), &json!(12), &json!(false)), "{v}");
+    // The first one arrived, and stays because the second one stops the function.
+    let (f, v) = fates("again", &on_key("  for (const o of queue) await post(o);\n  await write([]);"));
+    assert_eq!((f, &v["drops_the_rest"], &v["sends_again"]), (all("kept", None), &Value::Null, &json!(true)), "{v}");
+}
+
+#[test]
+fn as_text() {
+    let dir = app("text", &on_key("  const left = [];\n  for (const o of queue) {\n    try { await post(o.input); } catch (e) {\n      if (e.status >= 400 && e.status < 500) continue;\n      left.push(o);\n    }\n  }\n  await write(left);"));
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/queue.ts:flush"]).output().unwrap();
+    let t = String::from_utf8(out.stdout).unwrap();
+    let want = "    AsyncStorage 'order-queue'  sent by flush (lib/queue.ts:6)  changed: flush
+      after a failed send  no answer or server error: kept; refused: dropped, line 15
+      when only the answer was lost, it is sent a second time (POST)
+";
+    assert!(t.contains(want), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

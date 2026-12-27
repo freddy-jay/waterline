@@ -15,7 +15,7 @@ use waterline_core::TYPE_ONLY;
 
 use super::out::{name, place, some};
 use super::same::Change;
-use super::{Data, Does, Views, def, named_queues};
+use super::{Data, Does, Views, after_failure, def, named_queues};
 use crate::actions::carry::{self, Ask, Word};
 use crate::actions::results::tables;
 use crate::report::Report;
@@ -31,6 +31,8 @@ const MANY_QUEUES: usize = 3;
 /// What more functions call than this is a log or a client: it says nothing about what waits.
 const MANY_USERS: usize = 25;
 const FIRST: usize = 3;
+/// Of how many queues it says what stays after a failed send.
+const PLAYED: usize = 8;
 
 /// One queue that the change has to do with.
 pub struct Later {
@@ -43,6 +45,8 @@ pub struct Later {
     tables: BTreeSet<u32>,
     /// The changed declarations: id and name.
     changed: BTreeSet<(String, String)>,
+    /// What each of `by` leaves in it after a send failed.
+    after: Vec<after_failure::After>,
 }
 
 /// Whether a name has one of `WORDS` in it, at the start of a word: `retryQueue`, `useOutbox`, not `spending`.
@@ -274,7 +278,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     let saved: Vec<BTreeSet<u32>> = changes.iter().zip(saved).map(|(c, t)| if is_table(c.node) { BTreeSet::from([c.node]) } else { t.keys().copied().collect() }).collect();
     let mut out = Vec::new();
     for (q, both) in queues.into_iter().zip(from) {
-        let mut found = Later { queue: q.data, part: q.part, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new() };
+        let mut found = Later { queue: q.data, part: q.part, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new(), after: Vec::new() };
         // The ones that send the change itself first, then those that save the most of the same tables.
         let mut by: Vec<(std::cmp::Reverse<usize>, u32)> = Vec::new();
         for (f, sender) in both.into_iter().filter(|s| times[&s.0] <= MANY_QUEUES) {
@@ -301,7 +305,11 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         }
     }
     out.sort_by_key(|o| o.0);
-    out.into_iter().map(|o| o.1).collect()
+    let uses = views.device.clone().unwrap_or_default();
+    let uses = &uses[..];
+    let mut out: Vec<Later> = out.into_iter().map(|o| o.1).collect();
+    out.par_iter_mut().take(PLAYED).for_each(|l| l.after = after_failure::find(rep, &l.queue, l.part.as_deref(), &l.by, uses));
+    out
 }
 
 impl Later {
@@ -323,6 +331,7 @@ pub fn text(rep: &Report, list: &[Later], all: bool) {
         let saves = if tables.is_empty() { String::new() } else { format!("; saves {}", some(tables, first)) };
         let changed: Vec<String> = l.changed.iter().map(|c| c.1.clone()).collect();
         println!("    {}  sent by {}{saves}  {}", rep.b(&l.name(rep)), some(by, first), rep.d(&format!("changed: {}", some(changed, first))));
+        after_failure::text(rep, &l.after, l.by.len() > 1);
     }
     if list.len() > first {
         println!("    {}", rep.d(&format!("+{} more (--all lists them)", list.len() - first)));
@@ -338,6 +347,7 @@ pub fn json(rep: &Report, list: &[Later]) -> Value {
             "sent_by": l.by.iter().map(|&n| json!({ "id": rep.decl_id(n), "line": rep.line_of(n) })).collect::<Vec<_>>(),
             "tables": l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect::<Vec<_>>(),
             "changed": l.changed.iter().map(|c| &c.0).collect::<Vec<_>>(),
+            "after_failed_send": after_failure::json(rep, &l.after),
         })
     };
     list.iter().map(one).collect()

@@ -1295,6 +1295,39 @@ the plan names the queue under **Before you rely on the tests**:
 - Not seen: one that a class or a SQLite table keeps, and one that a package keeps, such as
   the paused mutations of React Query.
 
+#### What stays in the queue after a failed send
+
+Under each queue, the plan says what happens to an item whose send fails, and which line does it:
+
+```text
+    useOrderOutbox  sent by flushOrders (lib/flush.ts:3); saves orders  changed: closeOrder
+      after a failed send of items  no answer or server error: kept; refused: dropped when o.tries >= MAX, line 9
+      when only the answer was lost, it is sent a second time (insert)
+```
+
+The function that sends is played through with three items, of which the second one fails, in three ways: no answer (no
+connection, or the answer was lost), a server error (500 to 599), and a refusal (400 to 499, or an error of the
+database). Nothing is run: the values are followed in the source, through the functions it calls, the actions of the
+store, and the errors they throw or give back.
+
+- `kept`: it is still in the queue afterwards, also when something in it was changed, such as the number of tries.
+- `dropped`: it is gone, just like one that arrived. The line is where the queue is written without it. A condition is
+  named when it depends on one (`when`, `unless`); `may be dropped` when it does and no single condition tells.
+- `moved to`: it is put in another part of the same store, or under another key on the device.
+- `the ones after it are dropped too`: they were not sent yet. A loop that stops at the first failure and writes back only
+  that item does this.
+- `the ones before it are sent again`: they arrived and stay in the queue, because it is only written at the end.
+- `not clear`: the function gives the item or the queue to code that is not followed, such as a package.
+
+An answer of `fetch` with an error status is no exception: code that does not look at `ok` or `status` goes on as if it was
+sent. The same holds for a query of Supabase whose `error` is not read. An item that the database refuses because its row
+is there already (`23505`) counts as arrived.
+
+- A condition on something unknown, such as a setting, is taken both ways, but not in every combination with the others.
+- Other calls are taken to go well: only the send fails. One that failed is not followed to the next time the function
+  runs, so an item that is kept but never picked again is `kept`.
+- Only the first three functions that send from a queue are played, and of each the first three sends.
+
 ### A removal that comes back
 
 A line that one device deletes is still on another one, which may save its own copy and bring the line back. Undo saves it

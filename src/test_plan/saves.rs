@@ -176,7 +176,8 @@ pub(super) fn is_sql_template(t: &TemplateLiteral) -> bool {
     t.quasis.first().is_some_and(|q| writes_sql(q.value.raw.as_str())) && is_sql_save(&t.quasis.iter().map(|q| q.value.raw.as_str()).collect::<Vec<_>>().join(" "))
 }
 
-pub(super) fn how(c: &CallExpression) -> Option<How> {
+/// How a call saves, sends or deletes.
+pub fn how(c: &CallExpression) -> Option<How> {
     let mut names = Vec::new();
     chain(&c.callee, &mut names);
     let last = names.last()?.as_str();

@@ -159,7 +159,8 @@ fn holds_function(e: &Expression) -> bool {
     is_function(e) || matches!(e.get_inner_expression(), Expression::CallExpression(c) if c.arguments.first().and_then(|a| a.as_expression()).is_some_and(is_function) && callee(c).last().is_some_and(|n| n.starts_with("use")))
 }
 
-pub(super) fn callee(c: &CallExpression) -> Vec<String> {
+/// The names a call is made of: `db.from('t').insert` is `[db, from, insert]`.
+pub fn callee(c: &CallExpression) -> Vec<String> {
     let mut names = Vec::new();
     chain(&c.callee, &mut names);
     names
@@ -281,6 +282,12 @@ fn method(c: &CallExpression) -> Option<String> {
         ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|n| n == "method") => static_string(&p.value).map(|m| m.to_ascii_uppercase()),
         _ => None,
     })
+}
+
+/// What a call that saves does: `upsert`, `POST`, or the name of the database function.
+pub fn call_verb(c: &CallExpression, how: How) -> String {
+    let w = write(c, how, &callee(c));
+    if w.verb == "call" { w.target.unwrap_or(w.verb) } else { w.verb }
 }
 
 fn write(c: &CallExpression, how: How, names: &[String]) -> Write {

@@ -4,6 +4,7 @@
 //! Made of what the other reports know: the reads and saves of the SQL (`system`), the keys of the query cache
 //! (`query_cache`), the uses of a store (`actions`). The controls are read from the source (`control`).
 
+mod after_failure;
 mod control;
 mod out;
 pub mod later;
