@@ -411,6 +411,8 @@ With `--compact` the rows have no `chain`.
       as one in `stays[]`
   - `downloads[]`: loops that load page after page and keep nothing until the last one: `function` (the one inside the
     declaration that it is in, else `null`), `line` (of the loop), `kept_at` (the line that first uses the pages)
+  - `skips[]`: items that a loop leaves out without a word when a read failed: `function` (as in `downloads[]`), `line` (of the
+    condition), `read_at` (the line of the read), `error_seen` (`false`: the condition only asks whether there is data)
   - `tests[]`: `file`, `reach` (`direct`, `integration`, `mocked`: the test replaces the declaration), `via` (for
     `integration`: the first declaration the test itself uses), `mock` (for `mocked`: what it replaces), `needs[]` (as
     in [`--tests`](#tests---tests)) and `needs_more`, `cases[]` (`title`, `line`, `skipped`) and `cases_more`. `cases`

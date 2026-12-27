@@ -5,6 +5,7 @@ mod after;
 mod out;
 mod pages;
 mod read;
+mod skips;
 
 use std::collections::BTreeSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -80,6 +81,18 @@ pub struct Saves {
     pub network: bool,
     /// Downloads that keep nothing until the last page.
     pub downloads: Vec<Download>,
+    /// Items that a loop leaves out without a word when a read failed.
+    pub skips: Vec<Skip>,
+}
+
+pub struct Skip {
+    /// The function it is in, as in `Download`.
+    pub function: Option<String>,
+    pub line: u32,
+    /// Of the read.
+    pub read: u32,
+    /// The error of the read is not looked at.
+    pub unseen: bool,
 }
 
 pub struct Download {
@@ -336,6 +349,11 @@ pub fn find<'r>(rep: &'r Report<'r>, src: &mut Source<'r>, items: &[Item], touch
             }
             for f in functions.iter().filter(|f| within(f.lines, &it.ranges) && f.steps.iter().any(|s| lines.contains(&s.line))) {
                 let s = finder.sequence(it.node, file, &it.ranges, f);
+                // Only one that would have been saved, and not after a save that failed.
+                let saves = |a: u32, b: u32| s.steps.iter().any(|t| a <= t.line && t.line <= b);
+                for k in f.skips.iter().filter(|k| saves(k.line, k.lines.1) && !saves(k.read.0, k.read.1)) {
+                    out.skips.push(Skip { function: f.name.clone().filter(|_| f.nested), line: k.line, read: k.read.0, unseen: k.unseen });
+                }
                 out.network |= s.steps.iter().flat_map(|s| &s.saves).any(|s| s.write.network);
                 if s.can_stop_halfway() || s.may_save_nothing(file, &it.ranges) {
                     out.sequences.push(s);

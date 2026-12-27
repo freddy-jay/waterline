@@ -372,6 +372,57 @@ end $$;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// An item that a loop leaves out because a read failed looks like one with nothing to do.
+#[test]
+fn an_item_that_is_skipped() {
+    let dir = app("skips");
+    std::fs::write(
+        dir.join("lib/remind.ts"),
+        "import { db } from './db';
+export async function remind(orders) {
+  for (const o of orders) {
+    const { data: owner, error } = await db.from('owners').select('*').eq('id', o.owner).single();
+    if (error || !owner) continue;
+    const { data: sent } = await db
+      .from('reminders').select('id').eq('order_id', o.id);
+    if (!sent) continue;
+    await db.from('reminders').insert({ order_id: o.id });
+  }
+}
+export async function copy(orders) {
+  for (const o of orders) {
+    const { data, error } = await db
+      .from('orders').insert(o).select().single();
+    if (error) continue;
+    await db.from('order_lines').insert({ order_id: data.id });
+  }
+}
+export async function count(orders) {
+  let n = 0;
+  for (const o of orders) {
+    const { error } = await db.from('owners').select('*').eq('id', o.owner);
+    if (error) continue;
+    n += 1;
+  }
+  await db.from('counts').insert({ n });
+}
+",
+    )
+    .unwrap();
+    let t = text(&dir, "lib/remind.ts:remind");
+    let want = "  Skips an item
+    :5  left out without a word when the read at :4 fails, as if there were nothing to do
+    :8  left out without a word when :6 gives nothing, also when that read failed: nothing looks at its error
+";
+    assert!(t.contains(want), "{t}");
+    let v = plan(&dir, &["lib/remind.ts:remind", "lib/remind.ts:copy", "lib/remind.ts:count"]);
+    let of = |name: &str| v["plan"].as_array().unwrap().iter().find(|p| p["id"].as_str().unwrap().ends_with(name)).unwrap()["skips"].clone();
+    assert_eq!(of("remind"), json!([{ "function": null, "line": 5, "read_at": 4, "error_seen": true }, { "function": null, "line": 8, "read_at": 6, "error_seen": false }]));
+    // A save that failed is another matter, and `count` saves nothing for an item.
+    assert_eq!((of("copy"), of("count")), (json!([]), json!([])));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Tries of the same save are one step, also when a function decides whether to try again.
 #[test]
 fn another_try_is_not_a_second_save() {

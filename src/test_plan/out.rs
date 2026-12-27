@@ -290,6 +290,7 @@ impl Item {
             "by_position": self.by_position.iter().filter(|p| all || p.changed != Some(false)).map(|p| p.json()).collect::<Vec<_>>(),
             "saves": self.saves.json(rep),
             "downloads": self.saves.downloads_json(),
+            "skips": self.saves.skips_json(),
             "overwrites": super::overwrites::json(rep, &self.overwrites),
             "mixed_by_merge": super::merges::json(rep, &self.mixed),
             "saved_by": super::saved_by::json(rep, &self.saved_by.list),

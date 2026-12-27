@@ -165,6 +165,17 @@ impl Saves {
         if self.downloads.len() > limit(3) {
             println!("    {}", rep.d(&format!("+{} more downloads (--all lists them)", self.downloads.len() - 3)));
         }
+        for (i, k) in self.skips.iter().take(limit(3)).enumerate() {
+            let name = k.function.as_ref().map_or(String::new(), |f| format!("  {f}"));
+            let why = if k.unseen { format!("left out without a word when :{} gives nothing, also when that read failed: nothing looks at its error", k.read) } else { format!("left out without a word when the read at :{} fails, as if there were nothing to do", k.read) };
+            if i == 0 || self.skips[i - 1].function != k.function {
+                println!("  {}{}", rep.b("Skips an item"), rep.d(&name));
+            }
+            println!("    {}  {}", rep.d(&format!(":{}", k.line)), rep.d(&why));
+        }
+        if self.skips.len() > limit(3) {
+            println!("    {}", rep.d(&format!("+{} more skips (--all lists them)", self.skips.len() - 3)));
+        }
         for s in self.sequences.iter().take(limit(3)) {
             s.text(rep, own, limit(8));
         }
@@ -175,6 +186,10 @@ impl Saves {
 
     pub fn downloads_json(&self) -> Value {
         json!(self.downloads.iter().map(|d| json!({ "function": d.function, "line": d.line, "kept_at": d.kept })).collect::<Vec<_>>())
+    }
+
+    pub fn skips_json(&self) -> Value {
+        json!(self.skips.iter().map(|k| json!({ "function": k.function, "line": k.line, "read_at": k.read, "error_seen": !k.unseen })).collect::<Vec<_>>())
     }
 
     pub fn json(&self, rep: &Report) -> Value {
