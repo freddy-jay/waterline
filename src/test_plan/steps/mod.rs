@@ -22,6 +22,7 @@ use after::{Back, Fails};
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::system::sql;
+pub use after::names_in;
 pub use out::run_twice;
 pub use read::{callee as call_names, call_verb};
 use read::{Act, Function, Write};

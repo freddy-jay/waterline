@@ -219,3 +219,19 @@ fn a_queue_named_in_the_config() {
     assert!(matches!(told[..], [part, store] if part.contains("no placeSend") && store.contains("useBox")), "{told:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_request_that_was_kept_as_it_is() {
+    let dir = app("request");
+    std::fs::write(dir.join("lib/requests.ts"), "import AsyncStorage from '@react-native-async-storage/async-storage';
+export const base = (p) => p;
+export async function flushRequests() {
+  const queue = JSON.parse(await AsyncStorage.getItem('request-queue'));
+  for (const r of queue) await fetch(base(r.path), { method: r.method, body: r.body });
+  await AsyncStorage.setItem('request-queue', '[]');
+}
+").unwrap();
+    let v = later(&dir, "lib/requests.ts:flushRequests");
+    assert_eq!((&v[0]["name"], &v[0]["sent_by"][0]["id"]), (&json!("AsyncStorage 'request-queue'"), &json!("lib/requests.ts:flushRequests")), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

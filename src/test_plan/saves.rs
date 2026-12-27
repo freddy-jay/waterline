@@ -13,6 +13,7 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_semantic::ScopeFlags;
 
 use super::paths::Lines;
+use super::steps::names_in;
 use crate::parse::static_string;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -148,17 +149,34 @@ pub(super) fn chain(e: &Expression, out: &mut Vec<String>) {
     }
 }
 
-/// `{ method: 'POST' }` among the arguments.
+/// `{ method: 'POST' }` among the arguments, or a stored request that is sent again.
 fn sends(c: &CallExpression) -> bool {
     let objects = c.arguments.iter().filter_map(|a| match a.as_expression()?.get_inner_expression() {
         Expression::ObjectExpression(o) => Some(o),
         _ => None,
     });
-    objects.flat_map(|o| &o.properties).any(|p| {
-        let ObjectPropertyKind::ObjectProperty(p) = p else { return false };
-        let method = p.key.static_name().is_some_and(|n| n == "method");
-        method && static_string(&p.value).is_some_and(|m| matches!(m.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))
+    objects.into_iter().any(|o| {
+        let named = |name: &str| {
+            o.properties.iter().find_map(|p| match p {
+                ObjectPropertyKind::ObjectProperty(p) if p.key.static_name().is_some_and(|n| n == name) => Some(&p.value),
+                _ => None,
+            })
+        };
+        let Some(method) = named("method") else { return false };
+        match static_string(method) {
+            Some(m) => matches!(m.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH" | "DELETE"),
+            None => named("body").is_some_and(|body| stored_request(c, method, body)),
+        }
     })
+}
+
+/// `fetch(item.url, { method: item.method, body: item.body })`: all from one object, so the request was made earlier and
+/// kept, and what is kept is a save. `fetch(url, { method, body })` is a client that reads too.
+fn stored_request(c: &CallExpression, method: &Expression, body: &Expression) -> bool {
+    let Expression::StaticMemberExpression(m) = method.get_inner_expression() else { return false };
+    let Expression::Identifier(of) = m.object.get_inner_expression() else { return false };
+    let url = c.arguments.first().and_then(|a| a.as_expression());
+    c.callee.get_identifier_reference().is_some_and(|f| f.name == "fetch") && [url, Some(body)].into_iter().all(|e| e.is_some_and(|e| names_in(e).contains(of.name.as_str())))
 }
 
 pub(super) fn writes_sql(text: &str) -> bool {
@@ -318,13 +336,13 @@ mod tests {
         for t in ["db.from('orders').insert({ a })", "client\n.from('orders')\n.update(x)\n.eq('id', 1)", "prisma.order.deleteMany()", "db.run('DELETE FROM a')", "sql`insert into a values (1)`", "db.run(`update ${table}\n set at = 1`)", "sql`UPDATE a SET b = 1`"] {
             assert_eq!(found(t), [How::Database], "{t}");
         }
-        for t in ["fetch(url, { method: 'POST', body })", "axios.patch(url, x)", "c.storage.from('photos').upload(p, f)"] {
+        for t in ["fetch(url, { method: 'POST', body })", "fetch(`${BASE}${item.path}`, { method: item.method, body: item.body })", "axios.patch(url, x)", "c.storage.from('photos').upload(p, f)"] {
             assert_eq!(found(t), [How::Send], "{t}");
         }
         for t in ["AsyncStorage.setItem('a', b)", "SecureStore.deleteItemAsync('a')"] {
             assert_eq!(found(t), [How::Device], "{t}");
         }
-        for t in ["db.from('orders').select('*').eq('a', 1)", "fetch(url)", "hash.update(x)", "map.delete(k)", "set.insert(1)", "sessionStorage.setItem('a', b)", "AsyncStorage.getItem('a')", "log('update the list')", "Alert.alert('Update available', text)", "toast.show(`Update ${name} now`)"] {
+        for t in ["db.from('orders').select('*').eq('a', 1)", "fetch(url)", "fetch(url, { method, body })", "fetch(url, { method: options.method, body: options.body })", "hash.update(x)", "map.delete(k)", "set.insert(1)", "sessionStorage.setItem('a', b)", "AsyncStorage.getItem('a')", "log('update the list')", "Alert.alert('Update available', text)", "toast.show(`Update ${name} now`)"] {
             assert_eq!(found(t), [], "{t}");
         }
         assert_eq!(found("db.rpc('save_order', { a })"), [How::Rpc("save_order".into())]);
