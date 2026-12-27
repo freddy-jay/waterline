@@ -7,6 +7,7 @@
 mod control;
 mod out;
 pub mod later;
+pub mod named_queues;
 pub mod removed;
 pub mod same;
 

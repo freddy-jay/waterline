@@ -1278,10 +1278,21 @@ the plan names the queue under **Before you rely on the tests**:
   writes again. Something has to say what it is: its own name, the name of what it holds, or that of the function that
   sends from it. The words are `outbox`, `queue`, `pending`, `unsent`, `unsynced`, `dirty`, `offline`, `waiting`,
   `toSend` or `toSync`, and for a function also `flush`, `drain` and `resend`.
+- A queue with another name can be named in `waterline.toml`. `--doctor` lists entries that name nothing:
+
+  ```toml
+  [verify]
+  queues = [
+    "src/box.ts:useOrderBox",             # a store
+    "src/orders.ts:useOrders.finishes",   # one part of its state: a list, or a mark such as `sent`
+    "AsyncStorage 'held-notes'",          # a key, as `--data` prints it
+  ]
+  ```
+
 - Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
   order later.
 - A screen or a hook that adds to the queue is left out: it does much else.
-- Not seen: a queue without such a name, one that a class or a SQLite table keeps, and one that a package keeps, such as
+- Not seen: one that a class or a SQLite table keeps, and one that a package keeps, such as
   the paused mutations of React Query.
 
 ### A removal that comes back
@@ -2752,7 +2763,8 @@ platforms = ["web", "ios", "android", "native"]
 - `[translations]` names the JSON dictionaries and the functions that read them. See
   [Changed translations](#changed-translations).
 - `[verify]` says what `--scenarios` cannot read from the source. See [Scenarios](#scenarios). `[verify.shown_on]` names
-  [the screen that shows the main data](#the-screen-that-shows-the-main-data) for `--review`.
+  [the screen that shows the main data](#the-screen-that-shows-the-main-data) for `--review`, and `queues` the
+  [saves that wait for a connection](#a-save-that-waits-for-a-connection) for `--test-plan`.
 - `[tests]` names Maestro flows, lists of manual checks and [packages to check on a device](#plan-the-tests). See
   [Maestro flows and manual checks](#maestro-flows-and-manual-checks).
 - `[[playwright]]` maps existing Playwright specs to the routes and journeys they walk. See

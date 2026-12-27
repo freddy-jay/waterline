@@ -25,6 +25,9 @@ pub struct Verify {
     /// The screens where people look at what a store holds: `"src/orders.ts:useOrders" = ["/orders"]`.
     #[serde(default)]
     pub shown_on: BTreeMap<String, Vec<String>>,
+    /// Stores and keys on the device that hold what waits to be sent, when their names do not say so.
+    #[serde(default)]
+    pub queues: Vec<String>,
     /// For Maestro flows: the app's id and its link scheme, in place of the ones in `app.json`.
     pub app_id: Option<String>,
     pub scheme: Option<String>,
