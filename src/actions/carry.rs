@@ -132,7 +132,7 @@ struct Carry<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
     /// The word hands on what it holds to the functions that it is called with (`Word::Caller`).
     calls: bool,
-    /// The word is an async function (`Word::Promise`).
+    /// The word is a function that gives a promise (`Word::Promise`).
     promise: bool,
     /// The calls it is not followed through (`Word::Past`), and those that it was.
     past: &'f [(String, Arg)],

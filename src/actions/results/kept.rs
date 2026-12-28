@@ -6,6 +6,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::super::carry::Word;
+use super::super::promise;
 use super::fills::Filled;
 use super::{DEPTH, Results};
 use crate::test_plan::How;
@@ -134,7 +135,7 @@ impl<'r> Results<'r> {
             // With only an id there is nothing to add to the data.
             if !seen.contains(&(n, false)) && seen.insert((n, only_id)) {
                 let callers = self.callers(&mut HashSet::from_iter([start, n]), vec![n]);
-                let promise = self.is_async(n);
+                let promise = self.gives_promise(n);
                 let word = |w: Word| if let (Word::Name(f), true) = (&w, promise) { Word::Promise(f.clone()) } else { w };
                 code.extend(callers.into_iter().map(|(node, w)| (node, word(w))).map(|(node, word)| At { node, word, from: None, only_id }));
             }
@@ -142,14 +143,9 @@ impl<'r> Results<'r> {
         code
     }
 
-    /// Whether a function is written as `async function load`, or `load = async`.
-    fn is_async(&self, n: u32) -> bool {
-        let name = self.fd.name(n);
-        let after = |t: &str| t.match_indices(name).any(|(i, _)| {
-            let next = t[i + name.len()..].trim_start();
-            t[..i].ends_with("async function ") || next.strip_prefix('=').is_some_and(|v| v.trim_start().starts_with("async"))
-        });
-        self.fd.text(self.fd.file(n)).is_some_and(|t| after(&t))
+    fn gives_promise(&self, n: u32) -> bool {
+        let file = self.fd.file(n);
+        self.fd.text(file).is_some_and(|t| promise::gives(file, &t, self.fd.name(n)))
     }
 
     /// Takes in what its code does with the data, which `filled` says in the same order.

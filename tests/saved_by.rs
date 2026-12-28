@@ -145,6 +145,8 @@ export const findForm = async (row) => null;
 export const inTime = async (work) => Promise.race([work, new Promise((done) => setTimeout(done, 99))]);
 export const sendAgain = async (row) => { const id = await findForm(row).then((x) => x ?? postForm(row)); await mark(id); };
 export const sendInTime = async (row) => { const id = await inTime(postForm(row)); await markLate(id); };
+export const postQuick = (row) => fetch('/post', { method: 'POST', body: JSON.stringify(row) }).then((r) => r.json());
+export const sendQuick = async (row) => { const answer = await inTime(postQuick(row)); await markLate(answer); };
 export const markLate = async (id) => { await db.from('late').upsert({ id }); };
 export const isPhone = () => window.innerWidth < 400;
 export const layout = () => (isPhone() ? 'list' : 'grid');
@@ -171,6 +173,8 @@ fn leaves_out_what_only_comes_from_the_data() {
     };
     assert_eq!(of("readForm"), ["lib/post.ts:postForm"]);
     assert_eq!(of("postForm"), ["lib/post.ts:mark", "lib/post.ts:markLate"]);
+    // It is not written as `async`, and gives a promise.
+    assert_eq!(of("postQuick"), ["lib/post.ts:markLate"]);
     assert_eq!(of("same"), [""; 0]);
     assert_eq!(of("layout"), ["lib/post.ts:keepLayout"]);
     assert_eq!(of("isPhone"), [""; 0]);
