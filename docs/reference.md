@@ -1291,6 +1291,8 @@ the plan names the queue under **Before you rely on the tests**:
   ```
 
   Of a store with a part named here, only that part counts, whatever the store is called. Another part counts by its own name.
+  Name the part when the store also keeps other things, such as copies of what the server has. With only the store named,
+  a function that saves one of those copies counts as a sender too, and the one that sends what waits may not be looked for.
 
 - Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
   order later.
