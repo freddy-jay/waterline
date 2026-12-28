@@ -391,10 +391,12 @@ impl<'a> Play<'a, '_, '_> {
         }
         let Some(verb) = verb else { return Ok(Some(self.answer(is_fetch, gives, false, s))) };
         s.failed = false;
-        self.send(c, verb, is_fetch, gives, s, env).map(Some)
+        // `from('orders')`, `fetch('/api/orders')`
+        let to = args.iter().find_map(|a| a.first()).and_then(text_of).unwrap_or_default();
+        self.send(c, verb, is_fetch, gives, s, &to, env).map(Some)
     }
 
-    fn send(&mut self, c: &'a CallExpression<'a>, verb: String, is_fetch: bool, gives: bool, s: Stain, env: usize) -> Got<'a> {
+    fn send(&mut self, c: &'a CallExpression<'a>, verb: String, is_fetch: bool, gives: bool, s: Stain, to: &str, env: usize) -> Got<'a> {
         let m = &self.modules[self.scopes[env].module];
         let send = Send { file: m.path.clone(), line: m.line(c.callee.span().end.saturating_sub(1)), at: c.span.start, verb };
         if s.items == 0 || self.slot.not_its.contains(&send) {
@@ -408,13 +410,24 @@ impl<'a> Play<'a, '_, '_> {
             (None, Some(f)) => *f == send,
             (None, None) => true,
         };
-        if self.mode == Mode::Well || !s.has(FAILS) || !this_one {
+        // A second try, with less in it or in another way: it may go well, or fail like the first.
+        let again = self.failed.is_some() && !this_one && s.has(FAILS) && !to.is_empty() && *to == *self.failed_at && !matches!(&*send.verb, "delete" | "DELETE");
+        let well = again && self.choose(c.span, env, Stain { failed: true, items: s.items, ..Default::default() });
+        self.arrived |= well;
+        if well {
+            self.sent |= s.items;
+            return Ok(self.answer(is_fetch, gives, true, Stain { failed: false, ..s }));
+        }
+        if self.mode == Mode::Well || !s.has(FAILS) || !this_one && !again {
             // Somewhere else after it failed: `failed_orders`.
             self.handed |= self.failed.is_some() && s.whole && s.has(FAILS);
             self.sent |= s.items;
             return Ok(self.answer(is_fetch, gives, true, Stain { failed: false, ..s }));
         }
-        self.failed.get_or_insert(send);
+        if self.failed.is_none() {
+            self.failed_at = to.to_string();
+            self.failed = Some(send);
+        }
         let bad = Stain { failed: true, items: bit(FAILS), ..Default::default() };
         let status = self.status();
         if gives && !(is_fetch && self.mode == Mode::NoAnswer) {

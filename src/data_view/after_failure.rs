@@ -130,8 +130,10 @@ fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
             let each = |ends: &[play::End], yes: &dyn Fn(&play::End) -> bool| !ends.is_empty() && ends.iter().all(|e| !e.unsure && yes(e));
             let mut cut = done[1].is_empty();
             for s in sends.iter().take(SENDS) {
-                let (played, _) = play::play(&code, at, call, mode, Some(s), &slot);
+                let (mut played, _) = play::play(&code, at, call, mode, Some(s), &slot);
                 cut |= played.cut;
+                // What a second try brought there is not lost. The ways on which that failed too say what happens then.
+                played.ends.retain(|e| !e.arrived);
                 if each(&played.ends, &|e| e.sent & 4 == 0 && is_done(e, 2)) && !done[2].is_empty() {
                     one.rest = one.rest.or(played.ends[0].line_of(2));
                 }
