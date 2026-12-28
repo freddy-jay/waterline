@@ -81,11 +81,13 @@ impl<'a> Play<'a, '_, '_> {
     }
 
     pub(super) fn call(&mut self, c: &'a CallExpression<'a>, env: usize) -> Got<'a> {
+        let waited = self.waits.take() == Some(c.span);
         let names = call_names(c);
         let last = c.callee_name().unwrap_or_default();
         if let Some(m) = c.callee.get_inner_expression().as_member_expression()
             && matches!(last, "then" | "catch" | "finally")
         {
+            self.waits = Some(m.object().get_inner_expression().span());
             let v = match self.eval(m.object(), env) {
                 Err(Stop::Throw(why)) => return Err(Stop::Throw(why)),
                 v => v?,
@@ -112,6 +114,10 @@ impl<'a> Play<'a, '_, '_> {
             return Ok(Val::Undef);
         }
         let args = self.arguments(&c.arguments, env)?;
+        if self.asks && waited && matches!(f, Val::Unknown(s) if s.items == 0) && matches!(c.callee.get_inner_expression(), Expression::Identifier(i) if self.is_local(i.name.as_str(), env)) {
+            let given = args.iter().fold(0, |s, a| s | self.stain(a).items);
+            self.passed |= ITEMS.iter().filter(|&&i| matches!(self.state_of(i), super::State::There(_))).fold(0, |s, &i| s | bit(i)) & given;
+        }
         let asks = self.failed.is_some() && names.last().is_some_and(|n| asks_for_network(n)) && args.iter().any(|a| self.stain(a).failed);
         Ok(match self.called(&f, args, this, c, &names)? {
             // What it does is not known, or it comes from a package.

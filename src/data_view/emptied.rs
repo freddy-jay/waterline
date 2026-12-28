@@ -6,13 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::effects::{self, Effect, Found, Plays, Sent};
+use super::effects::{self, Effect, Found, Plays, Sent, Unsent};
+use super::first;
 use super::later::{By, calls};
 use super::out::{name, place, some};
 use super::{Data, Does, Views};
 use crate::actions::results::{StoreWrite, tables};
 use crate::report::Report;
 use crate::test_plan;
+
+/// How many calls may stand between what takes out and what says with which function.
+const UP: usize = 3;
 
 /// One place that takes things out without sending them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +87,10 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
         let line = text.as_ref().and_then(|t| t.lines().nth(line as usize - 1)).unwrap_or_default();
         to.iter().any(|&c| line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').any(|w| w == views.name(c)))
     };
+    let waits = |n: u32| {
+        let own = first::own_text(rep, n);
+        own.contains("await ") || own.contains(".then(")
+    };
     let mut out = Vec::new();
     for (&node, f) in &found {
         let all = f.contains_key(&Effect::Empties);
@@ -97,6 +105,22 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
                 let up = users(u);
                 (!own_send(u, all) || first(u, all, Some(node))) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
             });
+            if callers.is_empty() {
+                continue;
+            }
+            callers.sort_by_key(|&u| rep.decl_id(u));
+        }
+        // Another function sends for it: only those count that give it one that does not.
+        if let Some(at) = at.as_ref().filter(|_| test_plan::is_function(views.name(node)) && waits(node))
+            && effects::unsent(rep, at, node, parts) == Unsent::Asks
+        {
+            let mut seen = BTreeSet::from([node]);
+            let mut left = std::mem::take(&mut callers);
+            for _ in 0..UP {
+                let up: Vec<(u32, Unsent)> = left.into_iter().filter(|&u| test_plan::is_function(views.name(u)) && seen.insert(u)).map(|u| (u, effects::unsent(rep, at, u, parts))).collect();
+                callers.extend(up.iter().filter(|u| u.1 == Unsent::Yes).map(|u| u.0));
+                left = up.iter().filter(|u| u.1 == Unsent::Asks).flat_map(|u| users(u.0)).filter(|u| !senders.contains(u)).collect();
+            }
             if callers.is_empty() {
                 continue;
             }

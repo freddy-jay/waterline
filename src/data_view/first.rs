@@ -93,12 +93,16 @@ impl First {
     }
 }
 
+/// The source of a function.
+pub(super) fn own_text(rep: &Report, n: u32) -> String {
+    let text = std::fs::read_to_string(rep.cfg.root.join(rep.file(rep.built.graph.node_file[n as usize]))).unwrap_or_default();
+    text.lines().zip(1..).filter(|(_, l)| test_plan::has_line(rep, n, *l)).map(|l| l.0).collect::<Vec<_>>().join("\n")
+}
+
 /// `await flush(); forget()`: every call that sends comes before the first that empties. Not known when a name is not found.
 fn comes_after(rep: &Report, n: u32, empties: u32, flush: &By) -> bool {
     let g = &rep.built.graph;
-    let Ok(text) = std::fs::read_to_string(rep.cfg.root.join(rep.file(g.node_file[n as usize]))) else { return false };
-    let own: Vec<&str> = text.lines().zip(1..).filter(|(_, l)| test_plan::has_line(rep, n, *l)).map(|l| l.0).collect();
-    let own = own.join("\n");
+    let own = own_text(rep, n);
     let sends = flush.action.as_ref().map_or(g.node_name[flush.node as usize].as_str(), |a| &a.0);
     let whole = |name: &str| {
         let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');

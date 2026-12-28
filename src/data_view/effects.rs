@@ -20,6 +20,9 @@ const UP: usize = 2;
 /// How much is played of one call, over all the lists of a store.
 const MOST: usize = 2 * play::BUDGET;
 
+/// And to see whether what it takes out was sent.
+const SOME: usize = play::BUDGET / 6;
+
 /// What something does, each with the line that does it.
 pub type Found = BTreeMap<Effect, Option<u32>>;
 
@@ -141,6 +144,36 @@ fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool, se
     }
     let alloc = Allocator::default();
     of_call(&Code::new(rep, &alloc, Guess::AsWritten), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks, sent)
+}
+
+/// What the play sees of an item that a function takes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unsent {
+    Yes,
+    /// Not by itself: it gave the item to a function that it was given, `cancel(id).then(() => remove(id))`. What calls it
+    /// says what that does.
+    Asks,
+    Unknown,
+}
+
+/// Whether a function takes something out of these lists that it did not send.
+pub(super) fn unsent(rep: &Report, at: &Place, n: u32, keys: &Keys) -> Unsent {
+    let g = &rep.built.graph;
+    let alloc = Allocator::default();
+    let code = Code::new(rep, &alloc, Guess::AsWritten);
+    let call = Call::Function { file: rep.file(g.node_file[n as usize]), name: &g.node_name[n as usize] };
+    let mut out = Unsent::Unknown;
+    for slot in play::slots(&code, at).into_iter().filter(|s| s.is_list() && s.key.as_ref().is_none_or(|k| keys.is_empty() || keys.contains(k))) {
+        let start = code.played.get();
+        let ways = play::leaves_until(&code, at, call, &slot, false, |w| w.takes_out() && !w.may_have_sent() || code.played.get() - start > SOME);
+        if ways.iter().any(|w| w.takes_out() && !w.may_have_sent()) {
+            return Unsent::Yes;
+        }
+        if ways.iter().any(|w| w.takes_out() && !w.only_sent_ones_left()) {
+            out = Unsent::Asks;
+        }
+    }
+    out
 }
 
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
