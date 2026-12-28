@@ -510,3 +510,24 @@ export async function flush() {
         }
     }
 }
+
+/// A second try, with less in it: the entry is taken out when that one worked.
+#[test]
+fn a_second_try_that_may_work() {
+    let send = |then: &str| in_store(&format!("  for (const o of items) {{\n    let {{ error }} = await db.from('orders').upsert({{ id: o.id, note: o.note }});\n{then}\n    remove(o.id);\n  }}"));
+    for (tag, then) in [
+        ("less", "    if (error && error.code === '23503') ({ error } = await db.from('orders').upsert({ id: o.id }));\n    if (error) throw error;"),
+        ("less-marked", "    if (error && error.code === '23503') {\n      again(o.id);\n      ({ error } = await db.from('orders').upsert({ id: o.id }));\n    }\n    if (error) throw error;"),
+        ("other-way", "    if (error) ({ error } = await db.from('orders').update({ note: o.note }).eq('id', o.id));\n    if (error) continue;"),
+    ] {
+        let (f, v) = fates(tag, &send(then));
+        assert_eq!(f, all("kept", None), "{tag}: {v}");
+    }
+    // Nothing looks at how the second one went.
+    let (f, v) = fates("not-asked", &send("    if (error && error.code === '23503') await db.from('orders').upsert({ id: o.id });\n    else if (error) throw error;"));
+    assert_eq!(f.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["kept", "kept", "dropped"], "{v}");
+    assert_eq!(v["fates"][2]["when"]["condition"], "error.code === '23503'", "{v}");
+    // Another place is no second try.
+    let (f, v) = fates("noted", &send("    if (error) await db.from('problems').insert({ order_id: o.id });"));
+    assert!(f.iter().all(|f| f.0 == "dropped"), "{v}");
+}

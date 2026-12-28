@@ -118,6 +118,8 @@ pub struct End {
     pub moved: Option<String>,
     /// Something this does not play had the item or the queue.
     pub unsure: bool,
+    /// The item was sent again to the same place after it failed, and that went well.
+    pub arrived: bool,
 }
 
 impl End {
@@ -206,6 +208,9 @@ struct Play<'a, 'c, 'r> {
     sent: u8,
     sends: Vec<Send>,
     failed: Option<Send>,
+    /// Where that one went, and whether another send of the item to the same place went well after it.
+    failed_at: String,
+    arrived: bool,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
     /// The other lists of the store that were filled (`Guess::Records`), each with where it is.
@@ -444,6 +449,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             sent: 0,
             sends: Vec::new(),
             failed: None,
+            failed_at: String::new(),
+            arrived: false,
             asks: false,
             others: Vec::new(),
             new: false,
@@ -523,7 +530,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         if self.failed.is_none() && (self.mode != Mode::Well || self.sent & bit(FAILS) == 0) {
             return None;
         }
-        Some(End { states, sent: self.sent, moved: self.moved.take(), choices: self.choices.clone(), lines, unsure: self.unsure || !states_sure || self.handed })
+        Some(End { states, sent: self.sent, moved: self.moved.take(), choices: self.choices.clone(), lines, unsure: self.unsure || !states_sure || self.handed, arrived: self.arrived })
     }
 
     fn enter(&mut self, m: Rc<Module<'a>>) -> usize {
