@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::effects::{self, Effect, Found, Plays};
-use super::later::By;
+use super::later::{By, calls};
 use super::out::{name, place, some};
 use super::{Data, Does, Views};
 use crate::actions::results::{StoreWrite, tables};
@@ -62,15 +62,31 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
     let sends = |n: u32| {
         let runs = test_plan::is_function(views.name(n));
         let near: Vec<u32> = std::iter::once(n).chain(rep.engine.deps(n).map(|d| d.0).filter(|&d| test_plan::is_function(views.name(d)) && (runs || !flushers.iter().any(|f| f.node == d)))).collect();
-        near.iter().any(|&n| !tables::saved(rep, n).is_empty()) || test_plan::send_themselves(rep, &near).iter().any(|s| s.1)
+        runs && near.iter().any(|&d| d != n && flushers.iter().any(|f| f.node == d)) || near.iter().any(|&n| !tables::saved(rep, n).is_empty()) || test_plan::send_themselves(rep, &near).iter().any(|s| s.1)
     };
     let reads = |n: u32| readers.contains(&n) || rep.engine.deps(n).any(|d| readers.contains(&d.0));
     // One that sends too takes out what it sent. Emptying is another matter: an account that is deleted sends that.
     let own_send = |n: u32, all: bool| senders.contains(&n) || (!all || test_plan::is_function(views.name(n)) && reads(n)) && sends(n);
+    // `forget(); await flush()`: what it sends then is nothing.
+    let at = effects::place_of(rep, queue, None, uses);
+    let first = |n: u32, all: bool| {
+        let flush = flushers.iter().find(|f| all && f.node != n && !senders.contains(&n) && calls(views, n).contains(&f.node));
+        flush.zip(at.as_ref()).is_some_and(|(f, at)| effects::empties_first(rep, at, n, f.call(rep), parts))
+    };
+    // `add` starts a sync, and that empties it for another user: said of what does it, not of what adds.
+    let within = |node: u32, f: &Found| {
+        let Some(&Some(line)) = f.get(&Effect::Empties) else { return false };
+        let empties = |c: &u32| *c != node && found.get(c).is_some_and(|f| f.contains_key(&Effect::Empties));
+        let to: Vec<u32> = calls(views, node).into_iter().filter(|c| empties(c) || calls(views, *c).iter().any(empties)).collect();
+        // The line is that of the call.
+        let text = (!to.is_empty()).then(|| std::fs::read_to_string(rep.cfg.root.join(views.file(node))).ok()).flatten();
+        let line = text.as_ref().and_then(|t| t.lines().nth(line as usize - 1)).unwrap_or_default();
+        to.iter().any(|&c| line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').any(|w| w == views.name(c)))
+    };
     let mut out = Vec::new();
     for (&node, f) in &found {
         let all = f.contains_key(&Effect::Empties);
-        if own_send(node, all) {
+        if all && within(node, f) || own_send(node, all) && !first(node, all) {
             continue;
         }
         let mut callers = Vec::new();
@@ -79,7 +95,7 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
             callers.retain(|&u| {
                 // `flush` calls `done`, and that calls this.
                 let up = users(u);
-                !own_send(u, all) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
+                (!own_send(u, all) || first(u, all)) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
             });
             if callers.is_empty() {
                 continue;
