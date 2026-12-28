@@ -204,7 +204,18 @@ impl<'a> Play<'a, '_, '_> {
             }
             "find" | "findIndex" | "findLast" | "some" | "every" => {
                 let mut hit = None;
+                let mut open = None;
                 for (i, v) in list.into_iter().enumerate() {
+                    // `[...others].some((o) => o.id === id)`: what is in another list is not known, so nor is the answer.
+                    if matches!(name, "some" | "every") && matches!(v, Val::Unknown(s) if s.items == 0 && !s.failed) {
+                        let v = self.call_with(&first, vec![v, Val::Num(i as f64)])?;
+                        match self.truth(&v) {
+                            Ok(yes) if yes != (name == "every") => return Ok(Val::Bool(yes)),
+                            Ok(_) => {}
+                            Err(_) => open = Some(v),
+                        }
+                        continue;
+                    }
                     let yes = self.says_yes(&first, v.clone(), i)?;
                     if yes != (name == "every") {
                         hit = Some((i, v));
@@ -212,6 +223,7 @@ impl<'a> Play<'a, '_, '_> {
                     }
                 }
                 match name {
+                    "some" | "every" if hit.is_none() && open.is_some() => open.unwrap_or(Val::Undef),
                     "some" => Val::Bool(hit.is_some()),
                     "every" => Val::Bool(hit.is_none()),
                     "findIndex" => Val::Num(hit.map_or(-1.0, |h| h.0 as f64)),

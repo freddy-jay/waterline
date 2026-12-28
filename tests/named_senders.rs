@@ -249,3 +249,23 @@ export function resumeSlots(cancel = cancelSlot) { for (const { id } of useSlots
     let two = code.replace("const { dropSlot } = await import('./slots')", "const [{ dropSlot }] = await Promise.all([import('./slots'), sleep(1)])");
     stays("import-all", "useSlots.items", &two, "resumeSlots", "resumeSlots");
 }
+
+/// What is still open in another store is only watched. Whether it is, is asked of a list that nothing is known of.
+#[test]
+fn a_sender_that_asks_another_list() {
+    for (tag, all) in [("plain", "s.others"), ("copy", "[...s.others]"), ("sort", "s.others.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))"), ("both", "[...s.others].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))")] {
+        let code = format!(
+            "export const useTables = create(persist((set, get) => ({{ items: [], remove: (id) => set({{ items: get().items.filter((x) => x.id !== id) }}) }}), {{ name: 'tables' }}));
+export const useOpen = create((set) => ({{ others: [], start: (m) => set((s) => ({{ others: [...s.others, m] }})) }}));
+const meals = (s) => {all};
+const isOpen = (id) => meals(useOpen.getState()).some((m) => m.table === id);
+async function cancelTable(id) {{ const {{ error }} = await db.from('tables').update({{ open: false }}).eq('id', id); if (error) throw error; }}
+function cancelAndForget(id) {{ void cancelTable(id).then(() => useTables.getState().remove(id)).catch((e) => console.error(e)); }}
+function watch(id) {{ const off = useOpen.subscribe(() => {{ if (isOpen(id)) return; off(); setTimeout(() => cancelAndForget(id), 1500); }}); }}
+function follow(id) {{ if (isOpen(id)) watch(id); else cancelAndForget(id); }}
+export function resumeTables() {{ for (const {{ id }} of useTables.getState().items) follow(id); }}
+"
+        );
+        stays(&format!("asks-{tag}"), "useTables.items", &code, "resumeTables", "resumeTables");
+    }
+}
