@@ -220,7 +220,8 @@ fn a_storage_of_the_apps_own_is_followed_to_where_it_writes() {
     const TAKE: &str = "storage: createJSONStorage(() => box)";
     const DB: &str = "let opened;\nfunction db() { opened ??= new Promise((ok) => { const r = indexedDB.open('box', 1); r.onsuccess = () => ok(r.result); }); return opened; }\n\
         async function put(key, text) { const d = await db(); d.transaction('all', 'readwrite').objectStore('all').put(text, key); }\n";
-    let cases: [(&str, String, &str, &str); 14] = [
+    const OVER: &str = "const over = (shelf) => ({ getItem: (k) => shelf.read(k), setItem: (k, v) => shelf.save(k, v) });\n";
+    let cases: [(&str, String, &str, &str); 17] = [
         ("IndexedDB, with localStorage when it fails", format!("{DB}export const box = {{ async getItem(k) {{ return localStorage.getItem(k); }}, async setItem(k, v) {{ try {{ await put(k, v); }} catch {{ localStorage.setItem(k, v); }} }} }};"), TAKE, "IndexedDB, localStorage"),
         ("only cleared", format!("{DB}export const box = {{ getItem: (k) => localStorage.getItem(k), setItem: async (k, v) => {{ await put(k, v); localStorage.removeItem(k); }} }};"), TAKE, "IndexedDB"),
         ("an old copy is moved over", "import { get, set } from 'idb-keyval';\nexport const box = { getItem: async (k) => (await get(k)) ?? localStorage.getItem(k), setItem: (k, v) => set(k, v) };".into(), TAKE, "IndexedDB"),
@@ -235,7 +236,12 @@ fn a_storage_of_the_apps_own_is_followed_to_where_it_writes() {
         ("SQLite", "import * as SQLite from 'expo-sqlite';\nconst db = SQLite.openDatabaseSync('box');\nexport const box = { getItem: (k) => null, setItem: (k, v) => db.runSync('insert into box values (?, ?)', k, v) };".into(), TAKE, "SQLite"),
         ("a function that makes it", format!("{DB}export function box() {{ let last; return {{ getItem: (k) => last, setItem: (k, v) => {{ last = v; void put(k, JSON.stringify(v)); }} }}; }}"), "storage: box()", "IndexedDB"),
         ("written in the options", format!("{DB}export {{ put as box }};"), "storage: createJSONStorage(() => ({ getItem: (k) => null, setItem: (k, v) => box(k, v) }))", "IndexedDB"),
+        ("made from another object", format!("import AsyncStorage from '@react-native-async-storage/async-storage';\nimport {{ Platform }} from 'react-native';\n{DB}{OVER}\
+            const web = () => ({{ read: async (k) => null, save: (k, v) => put(k, v) }});\n\
+            export function box() {{ if (Platform.OS !== 'web') return AsyncStorage; return over(web()); }}"), "storage: createJSONStorage(() => box())", "AsyncStorage, IndexedDB"),
+        ("made from an object in a constant", format!("{DB}{OVER}const web = () => ({{ read: async (k) => null, save: (k, v) => put(k, v) }});\nexport function box() {{ const shelf = web(); return over(shelf); }}"), "storage: createJSONStorage(() => box())", "IndexedDB"),
         // Not known.
+        ("made from an object that only reads", format!("{OVER}const web = () => ({{ read: (k) => localStorage.getItem(k), save: (k, v) => {{}} }});\nexport function box() {{ return over(web()); }}"), "storage: createJSONStorage(() => box())", "box"),
         ("only in memory", "const all = new Map();\nexport const box = { getItem: (k) => all.get(k), setItem: (k, v) => all.set(k, v) };".into(), TAKE, "box"),
         ("only read", "export const box = { getItem: (k) => { const t = localStorage.getItem(k); return t; }, setItem: (k, v) => {} };".into(), TAKE, "box"),
     ];
