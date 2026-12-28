@@ -5,6 +5,7 @@ use std::rc::Rc;
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
+use super::calls::names_network;
 use super::value::*;
 use super::{Got, MANY, Mode, Play, Stop};
 use crate::parse::{cooked, js_text};
@@ -107,6 +108,11 @@ impl<'a> Play<'a, '_, '_> {
                         let and = op == LogicalOperator::And;
                         match self.truth(&v) {
                             Ok(t) => t == and,
+                            // `error.name === 'AbortError' || error.message === 'offline'`
+                            Err(s) if !and && s.failed && matches!(l.right.get_inner_expression(), Expression::BinaryExpression(b) if b.operator.is_equality()) => match self.choose(l.left.span(), env, s) {
+                                true => return Ok(Val::Bool(true)),
+                                false => true,
+                            },
                             // `item.tries || 0`: what is there.
                             Err(_) if !and && !matches!(l.right.get_inner_expression(), Expression::CallExpression(_) | Expression::AwaitExpression(_) | Expression::LogicalExpression(_)) => false,
                             Err(s) => self.choose(l.left.span(), env, s) == and,
@@ -589,6 +595,8 @@ impl<'a> Play<'a, '_, '_> {
                 Val::Func(_) => text("function"),
                 // `typeof window === 'undefined'`: it runs in the app.
                 Val::Native(_) => text("object"),
+                // `typeof error.message === 'string'`: of what an answer holds, only this is known to be there.
+                Val::Unknown(s) if s.failed && s.truth == Some(true) => text("string"),
                 v => self.made_from(std::slice::from_ref(v), u.span.start),
             },
             _ => self.made_from(&[v], u.span.start),
@@ -617,6 +625,11 @@ impl<'a> Play<'a, '_, '_> {
             (Val::Obj(x), Val::Obj(y)) => Some(x == y || item(a).is_some() && item(a) == item(b)),
             // The row is there already: that is no failure.
             (Val::Unknown(s), Val::Str(t)) | (Val::Str(t), Val::Unknown(s)) if s.failed && &**t == "23505" => Some(false),
+            // `error.message === 'Network request failed'`, `error.name === 'AbortError'`: only without an answer.
+            (Val::Unknown(s), Val::Str(t)) | (Val::Str(t), Val::Unknown(s)) if s.failed && self.failed.is_some() && (names_network(t) || matches!(&**t, "AbortError" | "TypeError")) => match self.mode {
+                Mode::NoAnswer => names_network(t).then_some(true),
+                _ => Some(false),
+            },
             (Val::Unknown(s), v) | (v, Val::Unknown(s)) if v.is_nothing() => (s.truth == Some(true)).then_some(false),
             (Val::Unknown(s), Val::Bool(b)) | (Val::Bool(b), Val::Unknown(s)) => s.truth.map(|t| t == *b),
             (Val::Term(t), v) | (v, Val::Term(t)) if v.is_nothing() => t.id.then_some(false),
@@ -648,6 +661,7 @@ impl<'a> Play<'a, '_, '_> {
                 _ => None,
             },
             Instanceof => self.instance(a, b),
+            In => self.holds(b, a),
             _ => {
                 return match (op, a, b) {
                     (Addition, Val::Num(a), Val::Num(b)) => Val::Num(a + b),
@@ -678,6 +692,14 @@ impl<'a> Play<'a, '_, '_> {
                 }
             }
         }
+    }
+
+    /// `'message' in error`
+    fn holds(&self, of: &Val<'a>, name: &Val<'a>) -> Option<bool> {
+        let (Val::Obj(at), Some(name)) = (of, text_of(name)) else { return None };
+        let o = &self.heap[*at];
+        let there = o.get(&name).is_some_and(|v| !v.is_nothing()) || matches!(&*name, "message" | "name") && o.class.iter().any(|c| c == "Error");
+        there.then_some(true)
     }
 
     fn instance(&self, a: &Val<'a>, b: &Val<'a>) -> Option<bool> {
