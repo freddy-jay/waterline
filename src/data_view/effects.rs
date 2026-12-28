@@ -48,6 +48,8 @@ pub(super) fn place_of(rep: &Report, data: &Data, part: Option<&str>, uses: &[Us
     let file = |n: u32| rep.file(g.node_file[n as usize]).to_string();
     match data {
         Data::Store(s) => Some(Place::Store { file: file(*s), name: g.node_name[*s as usize].clone(), part: part.map(String::from) }),
+        // What the calls of a database do is not played.
+        Data::Device(shelf, _) if shelf.is_database() => None,
         Data::Device(shelf, key) => Some(Place::Device { key: key.clone(), uses: uses.iter().filter(|u| u.shelf == *shelf && u.key == *key).map(|u| (file(u.node), u.at.1)).collect() }),
         _ => None,
     }

@@ -4,6 +4,8 @@
 //! Inferred, not proven: two keys are the same when the source says so, or may be when each has a part that is only
 //! known at runtime. A store that a library writes to the device by itself (`persist`) is in `persisted`.
 
+pub mod tables;
+
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
@@ -34,6 +36,10 @@ pub enum Shelf {
     Secure,
     Local,
     Session,
+    /// An object store in IndexedDB; the key is its name.
+    IndexedDb,
+    /// A table in a database on the device; the key is its name.
+    Sqlite,
 }
 
 impl Use {
@@ -60,7 +66,14 @@ impl Shelf {
             Shelf::Secure => "SecureStore",
             Shelf::Local => "localStorage",
             Shelf::Session => "sessionStorage",
+            Shelf::IndexedDb => "IndexedDB",
+            Shelf::Sqlite => "SQLite",
         }
+    }
+
+    /// A database: what it has under one name is many items, not one text.
+    pub fn is_database(self) -> bool {
+        matches!(self, Shelf::IndexedDb | Shelf::Sqlite)
     }
 
     pub fn of_package(name: &str) -> Option<Shelf> {
@@ -212,13 +225,16 @@ fn may_use(text: &str) -> bool {
 pub fn may_save(rep: &Report, nodes: impl Iterator<Item = u32>) -> bool {
     let g = &rep.built.graph;
     let files: BTreeSet<u32> = nodes.flat_map(|n| rep.engine.deps(n).map(|d| d.0).chain([n]).collect::<Vec<_>>()).map(|n| g.node_file[n as usize]).collect();
-    files.iter().any(|&f| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).is_ok_and(|t| may_use(&t)))
+    let has = tables::has(rep);
+    files.iter().any(|&f| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).is_ok_and(|t| may_use(&t) || has.may_use(&t)))
 }
 
 /// Every place in the app that reads or saves a key, outside the tests.
 pub fn uses(rep: &Report) -> Vec<Use> {
     let g = &rep.built.graph;
-    let raw: Vec<(usize, Vec<Raw>)> = g
+    let has = tables::has(rep);
+    // What each file has, and whether it may make a database or use one.
+    let read: Vec<(usize, Vec<Raw>, bool, bool)> = g
         .files
         .par_iter()
         .enumerate()
@@ -226,15 +242,19 @@ pub fn uses(rep: &Report) -> Vec<Use> {
         .filter_map(|(i, f)| {
             let text = std::fs::read_to_string(rep.cfg.root.join(f)).ok()?;
             let found = if may_use(&text) { read(f, &text) } else { Vec::new() };
-            (!found.is_empty()).then_some((i, found))
+            let (makes, uses) = (tables::may_make(&text), has.may_use(&text));
+            (!found.is_empty() || makes || uses).then_some((i, found, makes, uses))
         })
         .collect();
     let mut out = Vec::new();
-    if raw.is_empty() {
+    if read.is_empty() {
         return out;
     }
     let files: HashSet<String> = g.files.iter().cloned().collect();
     let values = Values::new(rep.cfg, &files);
+    let only = |which: fn(&(usize, Vec<Raw>, bool, bool)) -> bool| read.iter().filter(|r| which(r)).map(|r| r.0).collect::<Vec<_>>();
+    let tables = tables::uses(rep, &values, has, &only(|r| r.2), &only(|r| r.3));
+    let raw = read.into_iter().map(|r| (r.0, r.1)).filter(|r| !r.1.is_empty()).chain(tables);
     let users = crate::test_reach::users(rep);
     let is_test = |n: u32| crate::config::is_test_file(rep.file(g.node_file[n as usize]));
     let direct = |names: &HashSet<u32>| names.iter().flat_map(|&n| users[n as usize].iter().copied()).filter(|&n| !is_test(n)).collect::<BTreeSet<_>>().into_iter().collect();
@@ -296,7 +316,8 @@ pub fn find(rep: &Report, starts: &[u32]) -> Kept {
         }
     }
     let files: BTreeSet<u32> = near.iter().map(|n| g.node_file[n.0 as usize]).collect();
-    if !files.iter().any(|&f| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).is_ok_and(|t| may_use(&t))) {
+    let has = tables::has(rep);
+    if !files.iter().any(|&f| std::fs::read_to_string(rep.cfg.root.join(rep.file(f))).is_ok_and(|t| may_use(&t) || has.may_use(&t))) {
         return out;
     }
     let all = uses(rep);

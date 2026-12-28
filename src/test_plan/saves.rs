@@ -208,6 +208,10 @@ pub fn how(c: &CallExpression) -> Option<How> {
         "rpc" if names.len() > 1 => return Some(How::Rpc(name().unwrap_or_default())),
         "invoke" if has("functions") => return Some(How::Invoke(name().unwrap_or_default())),
         "upload" | "remove" | "uploadToSignedUrl" if has("storage") => return Some(How::Send),
+        // Dexie: `db.outbox.update(id, changes)`, `db.outbox.delete(id)`. Prisma takes one object: `db.order.update({ where, data })`.
+        "update" | "delete" if is_db && root != "prisma" && !has("from") && names.len() > if root == "this" { 3 } else { 2 } && c.arguments.len() == if last == "update" { 2 } else { 1 } && !matches!(first, Some(Expression::ObjectExpression(_))) => {
+            return Some(How::Device);
+        }
         "insert" | "upsert" | "update" | "delete" if has("from") || is_db => return Some(How::Database),
         "create" | "createMany" | "updateMany" | "deleteMany" if is_db => return Some(How::Database),
         "setItem" | "removeItem" | "mergeItem" | "multiSet" | "multiRemove" | "multiMerge" if !has("sessionStorage") && names.len() > 1 => return Some(How::Device),
@@ -225,7 +229,9 @@ pub fn how(c: &CallExpression) -> Option<How> {
         Some(e) => static_string(e).is_some_and(|s| is_sql_save(&s)),
         None => false,
     };
-    (sql && names.len() > 1).then_some(How::Database)
+    // SQLite on the device has names of its own for them.
+    let on_device = matches!(last, "runAsync" | "runSync" | "execAsync" | "execSync" | "getAllAsync" | "getAllSync" | "getFirstAsync" | "getFirstSync" | "executeSql");
+    (sql && names.len() > 1).then_some(if on_device { How::Device } else { How::Database })
 }
 
 /// Whether a source has the name of some call that `saving` knows, or SQL that saves.
@@ -341,6 +347,12 @@ mod tests {
         }
         for t in ["AsyncStorage.setItem('a', b)", "SecureStore.deleteItemAsync('a')"] {
             assert_eq!(found(t), [How::Device], "{t}");
+        }
+        for t in ["db.runAsync('INSERT INTO outbox (id) VALUES (?)', id)", "tx.executeSql('DELETE FROM outbox WHERE id = ?', [id])", "db.outbox.update(id, { tries: 1 })", "this.db.outbox.delete(id)"] {
+            assert_eq!(found(t), [How::Device], "{t}");
+        }
+        for t in ["db.order.update({ where, data })", "db.delete(orders)", "db.from('orders').delete()", "prisma.order.delete(args)", "db.run('DELETE FROM orders')"] {
+            assert_eq!(found(t), [How::Database], "{t}");
         }
         for t in ["db.from('orders').select('*').eq('a', 1)", "fetch(url)", "fetch(url, { method, body })", "fetch(url, { method: options.method, body: options.body })", "hash.update(x)", "map.delete(k)", "set.insert(1)", "sessionStorage.setItem('a', b)", "AsyncStorage.getItem('a')", "log('update the list')", "Alert.alert('Update available', text)", "toast.show(`Update ${name} now`)"] {
             assert_eq!(found(t), [], "{t}");
