@@ -36,7 +36,7 @@ const BUDGET: usize = 60_000;
 const DEPTH: usize = 24;
 /// How much is played of one call of `play`, all ways together, and of all those with the same `Code`: a long function
 /// that sends many things would take seconds, and its answer would not be clear.
-const PLAY: usize = 20_000;
+const PLAY: usize = 60_000;
 const ALL: usize = 300_000;
 const ROUNDS: usize = 24;
 /// How long a list may get.
