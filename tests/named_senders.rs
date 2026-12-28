@@ -2,7 +2,7 @@
 
 mod common;
 use common::run_in;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const HEAD: &str = "import { useCallback, useEffect } from 'react';
 import { create } from 'zustand';
@@ -93,14 +93,18 @@ fn an_action_of_the_store_itself() {
     stays("action", "useMemos", code, "useMemos", "useMemos.push");
 }
 
+/// Silence would read as if all was well. Without the name in the config there is no line.
 #[test]
-fn what_only_adds_sends_nothing_later() {
-    let code = "export const useCart = create(persist(() => ({ rows: [] }), { name: 'cart' }));
+fn a_named_queue_without_a_sender_says_so() {
+    let code = "export const useCart = create(persist(() => ({ rows: [], open: false }), { name: 'cart' }));
 export async function order(row) {
   useCart.setState((s) => ({ rows: [...s.rows, row] }));
   await db.from('rows').insert(row);
 }
+export const show = () => useCart.setState({ open: true });
 ";
-    let q = queue("adds", "useCart", code, "order");
-    assert!(q["sent_by"].as_array().is_none_or(|s| s.is_empty()), "{q}");
+    let q = queue("adds", "useCart.rows", code, "order");
+    assert_eq!((&q["name"], &q["sent_by"], &q["changed"]), (&json!("useCart.rows"), &json!([]), &json!(["lib/bag.ts:order"])), "{q}");
+    // It has nothing to do with the queue.
+    assert_eq!(queue("other", "useCart.rows", code, "show"), Value::Null);
 }

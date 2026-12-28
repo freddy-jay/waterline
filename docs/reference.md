@@ -1298,6 +1298,8 @@ the plan names the queue under **Before you rely on the tests**:
 - For a queue that is named and has no sender that can be read off the code, what uses it is played (see below) to find
   what sends from it: also through `const box = useOrderBox.getState`, a hook that hands the save to a function, or an
   action of the store itself (`useOrderBox.send`).
+- When that finds none either, the plan says so for a change to what uses the queue: `useOrderBox  what sends it was not
+  found, so it is not followed from here`. Only for a queue that is named.
 - Not seen: one that a class keeps, one whose sender is a hook when it is not named, or is a function that a hook gives
   back, and one that a package keeps, such as the paused mutations
   of React Query. What stays after a failed send is never clear for IndexedDB and SQLite.
