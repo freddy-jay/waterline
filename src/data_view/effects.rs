@@ -104,7 +104,7 @@ fn of_function(rep: &Report, at: &Place, n: u32) -> Found {
         return Found::new();
     }
     let alloc = Allocator::default();
-    of_call(&Code::new(rep, &alloc), at, Call::Function { file: rep.file(g.node_file[n as usize]), name })
+    of_call(&Code::new(rep, &alloc, false), at, Call::Function { file: rep.file(g.node_file[n as usize]), name })
 }
 
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
@@ -129,7 +129,7 @@ pub(super) fn on_store(rep: &Report, store: u32, writes: &[StoreWrite]) -> BTree
     let actions: BTreeSet<&str> = writes.iter().flat_map(|w| &w.actions).map(String::as_str).collect();
     let of_action = |a: &str| {
         let alloc = Allocator::default();
-        of_call(&Code::new(rep, &alloc), &at, Call::Action(a))
+        of_call(&Code::new(rep, &alloc, false), &at, Call::Action(a))
     };
     let actions: Vec<&str> = actions.into_iter().collect();
     let by_action: BTreeMap<&str, Found> = actions.into_par_iter().map(|a| (a, of_action(a))).collect();

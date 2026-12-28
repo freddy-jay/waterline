@@ -54,7 +54,13 @@ pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[u32], u
     let Some(at) = effects::place_of(rep, queue, part, uses) else { return unclear(by, false) };
     // No answer is an answer too: silence would read as if nothing was lost.
     let one = |(i, &n): (usize, &u32)| {
-        let found = if i < SENDERS { of_sender(rep, &at, n) } else { Vec::new() };
+        let mut found = Vec::new();
+        for filled in [false, true] {
+            // `if (!token) return`: it only sends once the app has filled that.
+            if i < SENDERS && found.is_empty() {
+                found = of_sender(rep, &at, n, filled);
+            }
+        }
         if found.is_empty() { unclear(&[n], i >= SENDERS) } else { found }
     };
     by.par_iter().enumerate().flat_map_iter(one).collect()
@@ -66,9 +72,9 @@ pub(super) fn unclear(by: &[u32], skipped: bool) -> Vec<After> {
     by.iter().map(one).collect()
 }
 
-fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
+fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
     let alloc = Allocator::default();
-    let code = Code::new(rep, &alloc);
+    let code = Code::new(rep, &alloc, filled);
     let g = &rep.built.graph;
     let (file, name) = (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
     let mut out = Vec::new();
