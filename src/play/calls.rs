@@ -400,6 +400,7 @@ impl<'a> Play<'a, '_, '_> {
         let m = &self.modules[self.scopes[env].module];
         let send = Send { file: m.path.clone(), line: m.line(c.callee.span().end.saturating_sub(1)), at: c.span.start, verb };
         if s.items == 0 || self.slot.not_its.contains(&send) {
+            self.other_sent |= s.has(FAILS);
             // It failed here, was put in that other list, and goes on from there.
             if self.failed.is_some() && s.has(FAILS)
                 && let State::Moved(k) = self.state_of(FAILS)
@@ -408,6 +409,7 @@ impl<'a> Play<'a, '_, '_> {
             }
             return Ok(self.answer(is_fetch, gives, true, s));
         }
+        self.other_sent &= !s.has(FAILS);
         if s.has(FAILS) && !self.sends.contains(&send) {
             self.sends.push(send.clone());
         }

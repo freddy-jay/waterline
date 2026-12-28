@@ -500,19 +500,26 @@ export async function flush() {
         ("lists-move", changed(moves) + &gone("throw error"), "moved"),
         ("lists-move-fresh", changed(moves) + &gone("throw error").replace("first.gone", "useOutbox.getState().gone"), "moved"),
         ("lists", changed("throw error") + &gone("throw error"), "kept"),
+        // The records are no queue, also when they go with what is gone.
+        ("lists-clean", changed("throw error") + &gone("throw error").replace("({ gone:", "({ orders: s.orders.filter((x) => x.id !== id), gone:"), "kept"),
         ("lists-turned", gone("throw error") + &changed("throw error"), "kept"),
         ("lists-go-on", changed("continue") + &gone("continue"), "kept"),
         ("lists-drop", changed(gives_up) + &gone("throw error"), "dropped"),
     ] {
-        let dir = app(tag, &format!("{head}{body}}}\n"));
-        std::fs::write(dir.join("waterline.toml"), "adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/queue.ts:useOutbox.dirty\", \"lib/queue.ts:useOutbox.gone\"]\n").unwrap();
-        let (v, code) = run_in(&dir, &["--test-plan", "lib/queue.ts:flush"]);
-        assert_eq!(code, 0, "{tag}: {v}");
-        std::fs::remove_dir_all(&dir).unwrap();
-        for (part, want) in [("dirty", dirty), ("gone", "kept")] {
-            let one = v["sent_later"].as_array().unwrap().iter().flat_map(|q| q["after_failed_send"].as_array().unwrap()).find(|a| a["part"] == part).unwrap_or_else(|| panic!("{tag}, {part}: {v}"));
-            let words: Vec<&str> = one["fates"].as_array().unwrap().iter().map(|f| f["item"].as_str().unwrap()).collect();
-            assert_eq!(words, [want; 3], "{tag}, {part}: {v}");
+        // Each list by its name, or all of the store.
+        for queues in ["\"lib/queue.ts:useOutbox.dirty\", \"lib/queue.ts:useOutbox.gone\"", "\"lib/queue.ts:useOutbox\""] {
+            let dir = app(tag, &format!("{head}{body}}}\n"));
+            std::fs::write(dir.join("waterline.toml"), format!("adapter = \"expo-router\"\n[verify]\nqueues = [{queues}]\n")).unwrap();
+            let (v, code) = run_in(&dir, &["--test-plan", "lib/queue.ts:flush"]);
+            assert_eq!(code, 0, "{tag}: {v}");
+            std::fs::remove_dir_all(&dir).unwrap();
+            let all: Vec<&Value> = v["sent_later"].as_array().unwrap().iter().flat_map(|q| q["after_failed_send"].as_array().unwrap()).collect();
+            assert!(all.iter().all(|a| a["part"] != "orders"), "{tag}, {queues}: {v}");
+            for (part, want) in [("dirty", dirty), ("gone", "kept")] {
+                let one = all.iter().find(|a| a["part"] == part).unwrap_or_else(|| panic!("{tag}, {part}, {queues}: {v}"));
+                let words: Vec<&str> = one["fates"].as_array().unwrap().iter().map(|f| f["item"].as_str().unwrap()).collect();
+                assert_eq!(words, [want; 3], "{tag}, {part}, {queues}: {v}");
+            }
         }
     }
 }

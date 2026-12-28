@@ -120,6 +120,8 @@ pub struct End {
     pub unsure: bool,
     /// The item was sent again to the same place after it failed, and that went well.
     pub arrived: bool,
+    /// The item was taken out after a send that is not from this part (`Slot::not_its`).
+    pub by_other: bool,
 }
 
 impl End {
@@ -211,6 +213,9 @@ struct Play<'a, 'c, 'r> {
     /// Where that one went, and whether another send of the item to the same place went well after it.
     failed_at: String,
     arrived: bool,
+    /// The last send of the second item was not from this part, and it was taken out after such a one.
+    other_sent: bool,
+    by_other: bool,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
     /// The other lists of the store that were filled (`Guess::Records`), each with where it is.
@@ -451,6 +456,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             failed: None,
             failed_at: String::new(),
             arrived: false,
+            other_sent: false,
+            by_other: false,
             asks: false,
             others: Vec::new(),
             new: false,
@@ -530,7 +537,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         if self.failed.is_none() && (self.mode != Mode::Well || self.sent & bit(FAILS) == 0) {
             return None;
         }
-        Some(End { states, sent: self.sent, moved: self.moved.take(), choices: self.choices.clone(), lines, unsure: self.unsure || !states_sure || self.handed, arrived: self.arrived })
+        Some(End { states, sent: self.sent, moved: self.moved.take(), choices: self.choices.clone(), lines, unsure: self.unsure || !states_sure || self.handed, arrived: self.arrived, by_other: self.by_other })
     }
 
     fn enter(&mut self, m: Rc<Module<'a>>) -> usize {
@@ -874,6 +881,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 }
             }
         }
+        let was_in = self.history.last().is_none_or(|h| !is_out(&h.1[1]));
+        self.by_other |= self.other_sent && was_in && is_out(&states[1]);
         self.history.push((self.at, states));
         if self.asks {
             self.most = self.most.max(self.count().unwrap_or(0));

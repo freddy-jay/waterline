@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::later::By;
 use super::out::some;
-use super::{Data, effects};
+use super::{Data, effects, first};
 use crate::device_storage::Use;
 use crate::play::{self, Choice, Code, Guess, Mode, Place, State};
 use crate::report::Report;
@@ -48,32 +48,46 @@ pub struct After {
     verbs: BTreeSet<String>,
     /// Not played: there are too many.
     skipped: bool,
+    /// What was sent is taken out. A list of records only changes, or stays.
+    empties: bool,
 }
 
 /// What `by` leave in the queue. `uses`: every use of a key on the device.
 pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[By], uses: &[Use]) -> Vec<After> {
     let Some(at) = effects::place_of(rep, queue, part, uses) else { return unclear(by, false) };
+    let whole = part.is_none() && matches!(queue, Data::Store(_));
     // No answer is an answer too: silence would read as if nothing was lost.
     let one = |(i, n): (usize, &By)| {
         let mut found: Vec<After> = Vec::new();
         // What the first one finds stands, clear or not, and only `Key` may still tell more.
         let mut written = false;
+        // It is too long to play all of it, so a list that was not found says nothing.
+        let mut cut = false;
+        let text = if whole && i < SENDERS { first::own_text(rep, n.node) } else { String::new() };
         for guess in [Guess::AsWritten, Guess::Filled, Guess::Records, Guess::Key] {
+            let beside = whole && written && !cut && !found.is_empty();
             let more = match guess {
                 Guess::AsWritten | Guess::Filled => found.is_empty(),
-                Guess::Records => !written && (found.is_empty() || found.iter().any(After::is_unclear)),
+                // All of a store: a list may be sent beside those that were found, by the records of its ids.
+                Guess::Records => beside || !written && (found.is_empty() || found.iter().any(After::is_unclear)),
                 Guess::Key => found.is_empty() || found.iter().any(After::is_unclear),
             };
             if i >= SENDERS || !more {
                 continue;
             }
             let none = found.is_empty();
-            for new in of_sender(rep, &at, n, guess) {
+            // Beside those only what the sender names and what was not found: playing it takes long.
+            let beside = beside && guess == Guess::Records;
+            let known: BTreeSet<Option<String>> = found.iter().map(|f| f.part.clone()).collect();
+            let asked = |part: Option<&str>| !beside || !known.contains(&part.map(str::to_string)) && part.is_some_and(|p| names(&text, p));
+            let (more, short) = of_sender(rep, &at, n, guess, beside, &asked);
+            cut |= short;
+            for new in more {
                 match found.iter_mut().find(|f| f.part == new.part) {
                     Some(old) if old.is_unclear() => *old = new,
                     Some(_) => {}
                     // The records of the items look like a queue too, once they are there.
-                    None if guess == Guess::Records && !none => {}
+                    None if guess == Guess::Records && !none && !(beside && new.empties && !new.is_unclear()) => {}
                     None => found.push(new),
                 }
             }
@@ -86,25 +100,39 @@ pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[By], us
 
 /// Senders of which it is not known. `skipped`: they are not played at all.
 pub(super) fn unclear(by: &[By], skipped: bool) -> Vec<After> {
-    let one = |by: &By| After { by: by.clone(), part: None, fates: MODES.map(|m| (m, Fate::Unclear)).to_vec(), rest: None, again: false, verbs: BTreeSet::new(), skipped };
+    let one = |by: &By| After { by: by.clone(), part: None, fates: MODES.map(|m| (m, Fate::Unclear)).to_vec(), rest: None, again: false, verbs: BTreeSet::new(), skipped, empties: false };
     by.iter().map(one).collect()
 }
 
-fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
+/// Whether a word is in the text of a function.
+fn names(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').any(|w| w == word)
+}
+
+/// `beside`: other lists of the store were found already. `asked`: whether a part of the store is looked at. Also says whether some ways were left out.
+fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess, beside: bool, asked: &dyn Fn(Option<&str>) -> bool) -> (Vec<After>, bool) {
     let alloc = Allocator::default();
     let code = Code::new(rep, &alloc, guess);
     let call = n.call(rep);
     let mut out = Vec::new();
     // First what it sends: how much is played has a limit, and this is what the rest starts from.
-    let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, call, Mode::Well, None, &slot), slot)).collect();
+    let wells: Vec<_> = play::slots(&code, at).into_iter().filter(|s| asked(s.key.as_deref())).map(|slot| (play::play(&code, at, call, Mode::Well, None, &slot), slot)).collect();
+    let cut = wells.iter().any(|w| w.0.0.cut);
     for ((well, mut sends), mut slot) in wells {
         // The other lists have records of the same items. What is sent from those when nothing waits here is their own:
         // `for (const id of gone)` after the loop over `dirty`.
-        if guess == Guess::Records && sends.len() > 1 {
+        if guess == Guess::Records && (sends.len() > 1 || beside && !sends.is_empty()) {
             let (_, others) = play::play(&code, at, call, Mode::Well, None, &slot.emptied());
             if sends.iter().any(|s| !others.contains(s)) {
                 sends.retain(|s| !others.contains(s));
                 slot.not_its = others;
+                // The record goes when another list is done with it.
+                if beside && play::play(&code, at, call, Mode::Well, None, &slot).0.ends.iter().any(|e| e.by_other) {
+                    continue;
+                }
+            } else if beside {
+                // Only records, which go with the entry of another list.
+                continue;
             }
         }
         // Where an item goes that was sent. Something else may go wrong after a part was sent, and then it stays with a mark:
@@ -117,7 +145,7 @@ fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
         if sends.is_empty() {
             continue;
         }
-        let mut one = After { by: n.clone(), part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect(), skipped: false };
+        let mut one = After { by: n.clone(), part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect(), skipped: false, empties: done[1].contains(&State::Gone) };
         let is_done = |e: &play::End, item: usize| e.states[item] == State::Gone || done[item].contains(&e.states[item]);
         for mode in MODES {
             // Where a sent one goes is not known, so nor is it for this one.
@@ -171,7 +199,7 @@ fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
         }
         out.push(one);
     }
-    out
+    (out, cut)
 }
 
 impl After {
