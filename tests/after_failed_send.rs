@@ -168,3 +168,36 @@ fn as_text() {
     assert!(t.contains(want), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// How much is played of one function has a limit: what is left over is not clear, and takes one line.
+#[test]
+fn a_long_function_that_sends_many_lists() {
+    let lists: Vec<String> = (0..9).map(|i| format!("list{i}")).collect();
+    let older: String = (0..30).map(|i| format!("  if (setting('a{i}') && user.b{i}) {{ const r = await db.from('t{i}').select(); if (r.error) return; for (const o of r.data) if (o.total > {i}) add(o); }}\n")).collect();
+    let sends: String = lists.iter().map(|l| format!("  for (const o of s.{l}) {{ const {{ error }} = await db.from('{l}').upsert(o); if (error && error.code !== '42501') continue; s.drop('{l}', o.id); }}\n")).collect();
+    let start: String = lists.iter().map(|l| format!("  {l}: [],\n")).collect();
+    let code = format!(
+        "import {{ create }} from 'zustand';
+import {{ persist }} from 'zustand/middleware';
+import {{ db }} from './db';
+export const useOutbox = create(persist((set) => ({{
+{start}  add: (o) => set((s) => ({{ list0: [...s.list0, o] }})),
+  drop: (k, id) => set((s) => ({{ [k]: s[k].filter((o) => o.id !== id) }})),
+}}), {{ name: 'outbox' }}));
+async function older(user, add) {{
+{older}}}
+export async function flush() {{
+  const {{ data }} = await db.auth.getUser();
+  const s = useOutbox.getState();
+  await older(data.user, s.add);
+{sends}}}
+"
+    );
+    let dir = app("long", &code);
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/queue.ts:flush"]).output().unwrap();
+    let t = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<&str> = t.lines().filter(|l| l.contains("after a failed send of")).collect();
+    let unclear: Vec<&&str> = said.iter().filter(|l| l.ends_with("  not clear")).collect();
+    assert!(said.len() < 9 && unclear.len() == 1 && unclear[0].contains(" more  "), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

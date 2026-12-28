@@ -33,6 +33,10 @@ const STEPS: usize = 12_000;
 const BUDGET: usize = 60_000;
 /// How many calls deep, and how many times around a loop that says no end.
 const DEPTH: usize = 24;
+/// How much is played of one call of `play`, all ways together, and of all those with the same `Code`: a long function
+/// that sends many things would take seconds, and its answer would not be clear.
+const PLAY: usize = 20_000;
+const ALL: usize = 300_000;
 const ROUNDS: usize = 24;
 /// How long a list may get.
 const MANY: usize = 512;
@@ -204,11 +208,18 @@ struct Play<'a, 'c, 'r> {
 pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode: Mode, fails: Option<&Send>, slot: &Slot) -> (Played, Vec<Send>) {
     let mut out = Played { start: [BEFORE, FAILS, AFTER].map(|_| State::Unsure), ends: Vec::new(), cut: false };
     let mut sends: Vec<Send> = Vec::new();
+    let (mut steps, mut short) = (0, false);
     out.cut = each_way(|trace| {
+        if steps > PLAY || code.played.get() > ALL {
+            short = true;
+            return Vec::new();
+        }
         let mut p = Play::new(code, place, slot, mode, fails, trace);
         p.fill();
         out.start = p.states();
         out.ends.extend(p.once(file, name));
+        steps += p.steps;
+        code.played.set(code.played.get() + p.steps);
         for s in p.sends {
             if !sends.contains(&s) {
                 sends.push(s);
@@ -216,6 +227,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode
         }
         p.choices
     });
+    out.cut |= short;
     (out, sends)
 }
 
