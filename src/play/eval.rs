@@ -49,6 +49,7 @@ impl<'a> Play<'a, '_, '_> {
                 let mut o = Obj::new(Kind::Plain);
                 o.class = vec!["RegExp".into()];
                 o.put("source", text(&r.regex.pattern.text));
+                o.put("flags", text(&r.regex.flags.to_string()));
                 self.put(o)
             }
             Expression::TemplateLiteral(t) => {

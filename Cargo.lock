@@ -1181,6 +1181,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rayon",
+ "regex-automata",
  "rustc-hash",
  "saphyr-parser",
  "serde",

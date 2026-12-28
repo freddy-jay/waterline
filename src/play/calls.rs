@@ -22,6 +22,11 @@ fn only_tells(names: &[String]) -> bool {
     })
 }
 
+/// Calls that answer yes or no.
+fn is_question(name: &str) -> bool {
+    matches!(name, "includes" | "has" | "some" | "every" | "startsWith" | "endsWith" | "test") || ["is", "has", "can", "should"].iter().any(|p| name.strip_prefix(p).is_some_and(|r| r.starts_with(char::is_uppercase)))
+}
+
 /// Calls that run what they are given another time, or when something happens.
 fn runs_later(name: &str) -> bool {
     matches!(name, "setTimeout" | "setInterval" | "addEventListener" | "requestAnimationFrame" | "requestIdleCallback" | "queueMicrotask" | "subscribe" | "addListener") || name.strip_prefix("on").is_some_and(|r| r.starts_with(char::is_uppercase))
@@ -209,7 +214,11 @@ impl<'a> Play<'a, '_, '_> {
                 }
             }
         }
-        Ok(self.made_from(of, pos))
+        Ok(match self.made_from(of, pos) {
+            // `sent.has(item.id)` is yes or no, not an id.
+            Val::Term(t) if t.id && is_question(last) => Val::Term(Rc::new(Term { item: t.item, made: t.made.clone(), id: false })),
+            v => v,
+        })
     }
 
     pub(super) fn outside_of(&mut self, args: Vec<Val<'a>>, names: &[String], pos: u32) -> Got<'a> {

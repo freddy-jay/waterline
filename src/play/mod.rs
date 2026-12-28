@@ -126,6 +126,11 @@ impl End {
 }
 
 impl Choice {
+    /// The same condition, gone the other way.
+    pub fn is_opposite(&self, o: &Choice) -> bool {
+        self.took != o.took && self.line == o.line && self.text == o.text && self.file == o.file
+    }
+
     /// It has to do with the failure, or comes after it.
     pub fn is_after(&self) -> bool {
         self.after
@@ -183,6 +188,8 @@ struct Play<'a, 'c, 'r> {
     trace: Vec<bool>,
     chosen: HashMap<(usize, Asked, bool), bool>,
     choices: Vec<Choice>,
+    /// With `asks`: whether the queue was written before each of them.
+    written: Vec<bool>,
     steps: usize,
     running: Vec<usize>,
     /// In an optional chain, where nothing has nothing in it.
@@ -212,7 +219,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode
     out.cut = each_way(|trace| {
         if steps > PLAY || code.played.get() > ALL {
             short = true;
-            return Vec::new();
+            return Default::default();
         }
         let mut p = Play::new(code, place, slot, mode, fails, trace);
         p.fill();
@@ -225,7 +232,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode
                 sends.push(s);
             }
         }
-        p.choices
+        (p.choices, Vec::new())
     });
     out.cut |= short;
     (out, sends)
@@ -260,25 +267,26 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
     let mut steps = 0;
     each_way(|trace| {
         if steps > BUDGET {
-            return Vec::new();
+            return Default::default();
         }
         let mut p = Play::new(code, place, slot, Mode::Well, None, trace);
         p.fill();
         let (before, many) = (p.states(), p.count());
         p.asks = true;
-        let Some(unsure) = p.call_it(call, new) else { return Vec::new() };
+        let Some(unsure) = p.call_it(call, new) else { return Default::default() };
         steps += p.steps;
         let (after, now) = (p.states(), p.count());
         out.push(Left { before, after, count: now, grew: now > many, line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
-        p.choices
+        (p.choices, p.written)
     });
     out
 }
 
 /// Plays each unknown condition both ways. `one` plays with the first conditions told, and gives all it met. Says
-/// whether some were left out.
-fn each_way(mut one: impl FnMut(Vec<bool>) -> Vec<Choice>) -> bool {
-    let mut known: HashMap<(Choice, bool), u8> = HashMap::default();
+/// whether some were left out. With each condition it may say whether the queue was written by then: what follows a write is
+/// another matter than the same condition without it.
+fn each_way(mut one: impl FnMut(Vec<bool>) -> (Vec<Choice>, Vec<bool>)) -> bool {
+    let mut known: HashMap<(Choice, bool, bool), u8> = HashMap::default();
     let mut left: Vec<Vec<bool>> = vec![Vec::new()];
     let mut ways = 0;
     while let Some(trace) = left.pop() {
@@ -287,9 +295,9 @@ fn each_way(mut one: impl FnMut(Vec<bool>) -> Vec<Choice>) -> bool {
             return true;
         }
         let told = trace.len();
-        let choices = one(trace);
+        let (choices, written) = one(trace);
         for (i, c) in choices.iter().enumerate().skip(told) {
-            let times = known.entry((c.clone(), !c.took)).or_default();
+            let times = known.entry((c.clone(), !c.took, written.get(i).copied().unwrap_or_default())).or_default();
             *times += 1;
             if *times <= CONTEXTS {
                 left.push(choices[..i].iter().map(|c| c.took).chain([!c.took]).collect());
@@ -341,6 +349,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             trace,
             chosen: HashMap::default(),
             choices: Vec::new(),
+            written: Vec::new(),
             steps: 0,
             running: Vec::new(),
             chain: 0,
@@ -612,6 +621,9 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         }
         let took = self.trace.get(self.choices.len()).copied().unwrap_or(true);
         self.chosen.insert(key, took);
+        if self.asks {
+            self.written.push(!self.history.is_empty());
+        }
         self.choices.push(Choice { file: m.path.clone(), line: m.line(span.start), text, took, after: after || self.failed.is_some(), of_item: s.items != 0 });
         took
     }

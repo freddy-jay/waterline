@@ -130,6 +130,11 @@ fn what_it_depends_on() {
     let (f, v) = fates("tries", &tries);
     assert_eq!(f, all("dropped", Some(17)), "{v}");
     assert_eq!(v["fates"][0]["when"], json!({ "condition": "o.tries >= MAX", "holds": true, "file": "lib/queue.ts", "line": 17 }));
+    // A text that is known is held against the expression. What is only asked once it goes is not why it goes.
+    let codes = in_store("  for (const o of items) {\n    const { error } = await db.from('orders').upsert(o);\n    const code = error?.code || 'none';\n    if (error && !/^2[23]/.test(code)) continue;\n    if (error && setting('notes')) clearNotes();\n    remove(o.id);\n  }");
+    let (f, v) = fates("codes", &codes);
+    assert_eq!(f, [("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(19))], "{v}");
+    assert_eq!(v["fates"][2]["when"], json!({ "condition": "/^2[23]/.test(code)", "holds": true, "file": "lib/queue.ts", "line": 17 }));
     // A row that is there already is no failure.
     let (f, v) = fates("twice", &in_store("  for (const o of items) {\n    const { error } = await db.from('orders').insert(o);\n    if (error && error.code !== '23505') { again(o.id); continue; }\n    remove(o.id);\n  }"));
     assert_eq!(f, all("kept", None), "{v}");
