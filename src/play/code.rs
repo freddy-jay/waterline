@@ -52,7 +52,8 @@ pub enum Guess {
     /// A variable that is empty when its file is loaded stays empty, as is right for a copy that is kept in memory
     /// (`if (cached) return cached`).
     AsWritten,
-    /// It has a value by now: `let token = null`, `if (!token) return`.
+    /// It has a value by now: `let token = null`, `if (!token) return`. So have the other lists of the store, with the
+    /// same items, and an item may have no `remoteId` yet.
     Filled,
     /// It is empty again, and what the function is given is the key of an item: `sendNote(account)` with `notes[account]`. Only for what is
     /// kept by key.

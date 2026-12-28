@@ -130,7 +130,9 @@ fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
                         let all = |c: &&Choice| decides(c) && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().all(|e| e.choices.contains(c));
                         // Or one of several that is enough by itself: `code === '1' || code === '2'`.
                         let enough = |c: &&Choice| after && decides(c) && !kept.iter().any(|e| e.choices.contains(c));
-                        lost[0].choices.iter().rev().find(only).or_else(|| lost[0].choices.iter().rev().find(all)).or_else(|| lost[0].choices.iter().rev().find(enough)).cloned()
+                        // The one nearest to where it goes: what comes before may only start a second try.
+                        let nearest = || lost.iter().flat_map(|e| e.choices.iter().rev()).filter(enough).fold(None, |a: Option<&Choice>, c| a.filter(|a| (&a.file, a.line) >= (&c.file, c.line)).or(Some(c)));
+                        lost[0].choices.iter().rev().find(only).or_else(|| lost[0].choices.iter().rev().find(all)).or_else(nearest).cloned()
                     };
                     Fate::Dropped { line, always: kept.is_empty() && lost.len() == ends.len(), when: tells(true).or_else(|| tells(false)) }
                 }

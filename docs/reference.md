@@ -1338,7 +1338,8 @@ is there already (`23505`) counts as arrived.
 - Other calls are taken to go well: only the send fails. One that failed is not followed to the next time the function
   runs, so an item that is kept but never picked again is `kept`.
 - What is empty when the app starts (`user: null` in a store, `let token = null`) is not known, since it gets its value while
-  the app runs.
+  the app runs. The other lists of the store are taken to hold the same items: `orders.find((o) => o.id === id)` for an id
+  that waits finds one. An item that waits may have no `remoteId` yet.
 - Of each function the first three sends are played.
 
 #### What takes items out without sending them
