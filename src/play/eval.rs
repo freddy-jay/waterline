@@ -113,7 +113,12 @@ impl<'a> Play<'a, '_, '_> {
                         }
                     }
                 };
-                if takes_right { self.eval(&l.right, env)? } else { v }
+                match v {
+                    _ if takes_right => self.eval(&l.right, env)?,
+                    // `error.code || 'unknown'`
+                    Val::Unknown(s) if l.operator == LogicalOperator::Or && matches!(l.right.get_inner_expression(), Expression::StringLiteral(t) if !t.value.is_empty()) => sure(Val::Unknown(s)),
+                    v => v,
+                }
             }
             Expression::UnaryExpression(u) => self.unary(u, env)?,
             Expression::ConditionalExpression(c) => {
@@ -185,7 +190,10 @@ impl<'a> Play<'a, '_, '_> {
 
     fn template(&mut self, t: &'a TemplateLiteral<'a>, parts: &[Val<'a>]) -> Val<'a> {
         let known: Option<Vec<Rc<str>>> = parts.iter().map(text_of).collect();
-        let Some(known) = known else { return self.made_from(parts, t.span.start) };
+        let Some(known) = known else {
+            let v = self.made_from(parts, t.span.start);
+            return if t.quasis.iter().any(|q| !cooked(q).is_empty()) { sure(v) } else { v };
+        };
         let mut out = String::new();
         for (i, q) in t.quasis.iter().enumerate() {
             out += &cooked(q);
@@ -298,7 +306,8 @@ impl<'a> Play<'a, '_, '_> {
         if s.failed {
             return match name {
                 "status" | "statusCode" => self.status(),
-                _ => Val::Unknown(Stain { truth: says_yes.then_some(false), good: false, ..s }),
+                // An error says something: `fail(id, error.message)`, and there `if (why)`.
+                _ => Val::Unknown(Stain { truth: if name == "message" { Some(true) } else { says_yes.then_some(false) }, good: false, ..s }),
             };
         }
         if s.good {
@@ -387,8 +396,14 @@ impl<'a> Play<'a, '_, '_> {
             (Val::Unknown(s), Some(n)) => self.special(*s, n),
             (Val::Str(_) | Val::Num(_), Some(n)) => self.method(v, n),
             (Val::Func(_), Some(n)) => self.method(v, n),
-            _ => self.made_from(&[v.clone(), k.clone()], pos),
+            _ => self.looked_up(v, k, pos).unwrap_or_else(|| self.made_from(&[v.clone(), k.clone()], pos)),
         })
+    }
+
+    /// `ids[item.shop]`, `ids.get(item.shop)`: what is found for one item is about that one, also when all were asked for.
+    pub(super) fn looked_up(&self, v: &Val<'a>, k: &Val<'a>, pos: u32) -> Option<Val<'a>> {
+        let (Val::Unknown(s), Val::Term(t)) = (v, k) else { return None };
+        (!s.failed).then(|| Val::Term(Rc::new(Term { item: t.item, made: format!("{pos}[{}]", t.made), id: false })))
     }
 
     pub(super) fn is_of(&self, v: &Val<'a>, item: u8) -> bool {

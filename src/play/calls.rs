@@ -214,6 +214,11 @@ impl<'a> Play<'a, '_, '_> {
                 }
             }
         }
+        if let ("get", [from, _, k]) = (last, of)
+            && let Some(v) = self.looked_up(from, k, pos)
+        {
+            return Ok(v);
+        }
         Ok(match self.made_from(of, pos) {
             // `sent.has(item.id)` is yes or no, not an id.
             Val::Term(t) if t.id && is_question(last) => Val::Term(Rc::new(Term { item: t.item, made: t.made.clone(), id: false })),
