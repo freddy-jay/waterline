@@ -21,8 +21,8 @@ use oxc_span::{GetSpan, Span};
 
 use crate::parse::js_text;
 use crate::values::Text;
-pub use code::Code;
-use code::{Found, Module, Top};
+pub use code::{Code, Found, Top};
+use code::Module;
 use value::*;
 
 /// How many ways through the code are played, and how much of it on each.

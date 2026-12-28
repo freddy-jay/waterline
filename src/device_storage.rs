@@ -88,7 +88,7 @@ pub enum Does {
 }
 
 /// What a method does. None: nothing with one key.
-fn does(method: &str) -> Option<Does> {
+pub fn does(method: &str) -> Option<Does> {
     Some(match method {
         "getItem" | "getItemAsync" | "multiGet" | "getMany" => Does::Read,
         "setItem" | "setItemAsync" | "mergeItem" | "multiSet" | "multiMerge" | "setMany" => Does::Write,

@@ -4,17 +4,31 @@
 //! Only what the source says. The name and the storage are followed through constants and functions, and so is the call:
 //! `create(kept('cart', creator))` with a `kept` of your own that calls `persist`.
 
+mod own;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use oxc_allocator::Allocator;
 use rayon::prelude::*;
 use serde_json::{Value as Json, json};
 
 use crate::device_storage::Shelf;
+use crate::play::Code;
 use crate::report::Report;
 use crate::values::{Expr, Text, Value, Values};
 
 /// How many calls and names stand between a store and its `persist`.
 const DEPTH: u8 = 12;
+
+/// What the code calls a storage, and the file that calls it so.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Named {
+    name: String,
+    file: String,
+}
+
+/// The names of a storage of the app's own. Empty: it has none, or the source does not tell.
+type Own = Vec<Named>;
 
 /// How a store is kept.
 #[derive(Debug, Clone, Default)]
@@ -48,7 +62,25 @@ pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
         let store = Value::new(Expr::Name(g.node_name[n as usize].clone()), rep.file(g.node_file[n as usize]));
         Some((n, read(&values, &options(&values, &store, DEPTH)?)))
     };
-    stores.par_iter().filter_map(one).collect()
+    let mut found: Vec<(u32, (Kept, Option<Own>))> = stores.par_iter().filter_map(one).collect();
+    // What is behind the storages of the app's own: many stores share one.
+    let alloc = Allocator::default();
+    let code = Code::new(rep, &alloc);
+    let mut behind: HashMap<Named, Vec<String>> = HashMap::default();
+    for (n, (kept, own)) in found.iter_mut() {
+        let Some(own) = own else { continue };
+        // One written inside the options is in the declaration of the store.
+        let store = Named { name: g.node_name[*n as usize].clone(), file: rep.file(g.node_file[*n as usize]).into() };
+        let inside = own.is_empty();
+        for at in if inside { std::slice::from_ref(&store) } else { own.as_slice() } {
+            let places = behind.entry(at.clone()).or_insert_with(|| own::behind(&code, &at.file, &at.name, inside));
+            kept.storages.extend(places.iter().filter(|p| !kept.storages.contains(p)).cloned().collect::<Vec<_>>());
+        }
+        if kept.storages.is_empty() {
+            kept.storages.extend(own.first().map(|o| o.name.clone()));
+        }
+    }
+    found.into_iter().map(|(n, (kept, _))| (n, kept)).collect()
 }
 
 fn is_persist(spec: &str, name: &str) -> bool {
@@ -70,14 +102,16 @@ fn options(values: &Values, v: &Value, left: u8) -> Option<Value> {
     entered.into_iter().chain(given).find_map(|x| options(values, &x, left))
 }
 
-fn read(values: &Values, options: &Value) -> Kept {
+/// How a store is kept, and the storage of the app's own that is still to be looked into.
+fn read(values: &Values, options: &Value) -> (Kept, Option<Own>) {
     let mut out = Kept::default();
     // Options that can be one of several: the first that is an object.
-    let Some(o) = values.follow(options).into_iter().find(|o| matches!(o.expr, Expr::Object(_))) else { return out };
+    let Some(o) = values.follow(options).into_iter().find(|o| matches!(o.expr, Expr::Object(_))) else { return (out, None) };
     if values.has(&o, "name") != Some(false) {
         out.keys = values.texts(&o.member("name")).into_iter().filter(|t| !t.head.is_empty()).collect();
     }
     // `getStorage` is what older versions call it: a function that gives the storage.
+    let mut own = None;
     let storage = match (values.has(&o, "storage"), values.has(&o, "getStorage")) {
         (Some(true), _) => Some(o.member("storage")),
         (_, Some(true)) => Some(o.with(Expr::Call(std::sync::Arc::new(o.member("getStorage").expr), [].into()))),
@@ -88,16 +122,17 @@ fn read(values: &Values, options: &Value) -> Kept {
         _ => None,
     };
     if let Some(s) = storage {
-        for one in values.follow(&s) {
-            if let Some(shelf) = shelf(values, &one) {
-                let name = shelf.name().to_string();
-                if !out.storages.contains(&name) {
-                    out.storages.push(name);
-                }
+        let all = values.follow(&s);
+        for shelf in all.iter().filter_map(shelf) {
+            let name = shelf.name().to_string();
+            if !out.storages.contains(&name) {
+                out.storages.push(name);
             }
         }
-        if out.storages.is_empty() {
-            out.storages.extend(called(values, &s, DEPTH));
+        if all.iter().any(|one| shelf(one).is_none()) {
+            let mut names = Vec::new();
+            called(values, &s, DEPTH, &mut names);
+            own = Some(names);
         }
     }
     out.version = match values.has(&o, "version") {
@@ -110,31 +145,11 @@ fn read(values: &Values, options: &Value) -> Kept {
     };
     out.migrate = values.has(&o, "migrate");
     out.merge = values.has(&o, "merge");
-    out
+    (out, own)
 }
 
-/// The storage that a value is: `AsyncStorage`, `window.localStorage`, or an object of the app's own whose `getItem`
-/// reads one of them.
-fn shelf(values: &Values, v: &Value) -> Option<Shelf> {
-    match &v.expr {
-        Expr::Package(spec, _) => Shelf::of_package(spec),
-        Expr::Global(name) => Shelf::of_global(name),
-        Expr::Object(_) => values.follow(&v.member("getItem")).iter().find_map(|get| match &get.expr {
-            Expr::Func(f) => match &f.1 {
-                Expr::Call(callee, _) => match &**callee {
-                    // `localStorage.getItem(key)`: what the method is of.
-                    Expr::Member(of, _) => values.follow(&get.with((**of).clone())).iter().find_map(direct),
-                    _ => values.follow(&get.with((**callee).clone())).iter().find_map(direct),
-                },
-                _ => None,
-            },
-            _ => direct(get),
-        }),
-        _ => None,
-    }
-}
-
-fn direct(v: &Value) -> Option<Shelf> {
+/// The storage that a value is: `AsyncStorage`, `window.localStorage`.
+fn shelf(v: &Value) -> Option<Shelf> {
     match &v.expr {
         Expr::Package(spec, _) => Shelf::of_package(spec),
         Expr::Global(name) => Shelf::of_global(name),
@@ -142,15 +157,17 @@ fn direct(v: &Value) -> Option<Shelf> {
     }
 }
 
-/// What the code calls a storage that is none of the known ones: `mmkvStorage`.
-fn called(values: &Values, v: &Value, left: u8) -> Option<String> {
-    let left = left.checked_sub(1)?;
+/// What the code calls a storage that is none of the known ones: `mmkvStorage`. More than one when it is a choice.
+fn called(values: &Values, v: &Value, left: u8, out: &mut Vec<Named>) {
+    let Some(left) = left.checked_sub(1) else { return };
+    let mut name = |n: &String| out.push(Named { name: n.clone(), file: v.file.to_string() });
     match &v.expr {
-        Expr::Name(n) => Some(n.clone()),
-        Expr::Func(f) => called(values, &v.with(f.1.clone()), left),
+        Expr::Name(n) => name(n),
+        Expr::Either(all) => all.iter().for_each(|e| called(values, &v.with(e.clone()), left, out)),
+        Expr::Func(f) => called(values, &v.with(f.1.clone()), left, out),
         Expr::Call(f, args) => match args.first() {
-            Some(a) if values.follow(&v.with((**f).clone())).iter().any(|h| matches!(&h.expr, Expr::Package(_, n) if n == "createJSONStorage")) => called(values, &v.with(a.clone()), left),
-            _ => called(values, &v.with((**f).clone()), left),
+            Some(a) if values.follow(&v.with((**f).clone())).iter().any(|h| matches!(&h.expr, Expr::Package(_, n) if n == "createJSONStorage")) => called(values, &v.with(a.clone()), left, out),
+            _ => called(values, &v.with((**f).clone()), left, out),
         },
         // `options.storage`: what is written there.
         Expr::Member(o, k) => {
@@ -159,9 +176,12 @@ fn called(values: &Values, v: &Value, left: u8) -> Option<String> {
                 Expr::Object(ps) => ps.iter().rev().find(|p| p.0.as_ref() == Some(k)).map(|p| o.with(p.1.clone())),
                 _ => None,
             });
-            written.map_or_else(|| Some(k.clone()), |w| called(values, &w, left))
+            match written {
+                Some(w) => called(values, &w, left, out),
+                None => name(k),
+            }
         }
-        _ => None,
+        _ => {}
     }
 }
 

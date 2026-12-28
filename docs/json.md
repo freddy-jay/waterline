@@ -645,7 +645,7 @@ Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `st
 `device`), `name`, `id` (null for a query key and a key on the device), `saved_by` and `read_by` (how many declarations), `inside_database` (only the database itself reads it), `on_device`.
 
 `on_device` is `null`, or for a store that `persist` keeps on the device: `names[]` (as the list prints them, `'cart'`; empty when
-not known), `storages[]` (`AsyncStorage`, or what the code calls a storage of its own), `version` (`0` when none is
+not known), `storages[]` (`AsyncStorage`, `IndexedDB`, or what the code calls a storage that is not known), `version` (`0` when none is
 written, `null` when not known), `migrate` and `merge` (whether there is one, `null` when not known).
 
 With a name: `data[]`, one for each kind that has it:
