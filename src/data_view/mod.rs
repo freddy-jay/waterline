@@ -512,7 +512,7 @@ impl<'r> Views<'r> {
                     by.entry(u.node).or_default().push(u);
                 }
                 let callers = |n: u32| self.users[n as usize].iter().copied().filter(|&u| !self.is_test(u)).collect();
-                let found = effects::on_device(self.rep, &data, &by.keys().copied().collect(), self.device.as_ref().map_or(&[], |d| &d[..]), callers);
+                let found = effects::on_device(self.rep, &data, &by.keys().copied().collect(), self.device.as_ref().map_or(&[], |d| &d[..]), callers, effects::Sent::Counts);
                 for n in found.keys() {
                     by.entry(*n).or_default();
                 }

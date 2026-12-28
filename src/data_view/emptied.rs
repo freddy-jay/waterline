@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::effects::{self, Effect, Found, Plays};
+use super::effects::{self, Effect, Found, Plays, Sent};
 use super::later::{By, calls};
 use super::out::{name, place, some};
 use super::{Data, Does, Views};
@@ -45,7 +45,7 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
         Data::Device(shelf, _) if shelf.is_database() => return Vec::new(),
         Data::Device(shelf, key) => {
             let own = || uses.iter().filter(|u| u.shelf == *shelf && u.key == *key && u.does != Does::Read);
-            let mut found = effects::on_device(rep, queue, &own().map(|u| u.node).collect(), uses, users);
+            let mut found = effects::on_device(rep, queue, &own().map(|u| u.node).collect(), uses, users, Sent::IsDone);
             // In a component, only the call itself says it.
             for u in own().filter(|u| u.does == Does::Remove) {
                 found.entry(u.node).or_insert_with(|| Found::from([(Effect::Empties, Some(u.at.0))]));

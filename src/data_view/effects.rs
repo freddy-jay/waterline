@@ -61,8 +61,16 @@ pub(super) fn place_of(rep: &Report, data: &Data, part: Option<&str>, uses: &[Us
     }
 }
 
+/// Whether taking out what was sent just before counts as removing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sent {
+    Counts,
+    /// It is a change like another: asked is what leaves unsent.
+    IsDone,
+}
+
 /// What one call does to the lists at a place, each with the line that does it. `asks`: whether a list is looked at.
-fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Found)> {
+fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool, sent: Sent) -> Vec<(Option<String>, Found)> {
     let slots: Vec<_> = play::slots(code, at).into_iter().filter(|s| s.is_list() && s.key.as_deref().is_none_or(asks)).collect();
     let mut out = Vec::new();
     for slot in &slots {
@@ -70,14 +78,14 @@ fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool) -> 
         if code.played.get() > MOST {
             break;
         }
-        out.push((slot.key.clone(), effects(play::leaves(code, at, call, slot, false))));
+        out.push((slot.key.clone(), effects(play::leaves(code, at, call, slot, false), sent)));
     }
     // One that is there already is changed, taken out or left as it is; another one may be added. After the rest, so that
     // it takes no room from it.
     for (slot, (_, one)) in slots.iter().zip(&mut out) {
         let empties = one.contains_key(&Effect::Empties) && one.len() == 1;
         if !one.contains_key(&Effect::Adds) && !empties && code.played.get() <= MOST {
-            one.extend(effects(play::leaves(code, at, call, slot, true)).into_iter().filter(|e| e.0 == Effect::Adds));
+            one.extend(effects(play::leaves(code, at, call, slot, true), sent).into_iter().filter(|e| e.0 == Effect::Adds));
         }
     }
     out
@@ -91,7 +99,7 @@ fn joined<'f>(found: impl Iterator<Item = &'f Found>) -> Found {
     out
 }
 
-fn effects(ways: Vec<Left>) -> Found {
+fn effects(ways: Vec<Left>, sent: Sent) -> Found {
     let empties = |w: &Left| !w.unsure && w.count == Some(0) && w.after.iter().all(|s| matches!(s, State::Gone | State::Moved(_)));
     // Which ones go depends on what they are, unless they also go when the condition is the other way round.
     let picks = |w: &Left| w.choices.iter().any(|c| c.is_of_item() && !ways.iter().any(|o| empties(o) && o.choices.iter().any(|d| d.is_opposite(c))));
@@ -102,6 +110,7 @@ fn effects(ways: Vec<Left>) -> Found {
         let gone = w.after.iter().filter(|s| matches!(s, State::Gone | State::Moved(_))).count();
         let Some(count) = w.count else { continue };
         let found = match gone {
+            1.. if sent == Sent::IsDone && w.only_sent_ones_left() => Effect::Changes,
             // Old ones, or those of one user.
             3 if count == 0 && picks(w) => Effect::Removes,
             3 if count == 0 && !replaces => Effect::Empties,
@@ -123,7 +132,7 @@ fn effects(ways: Vec<Left>) -> Found {
     out
 }
 
-fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Found)> {
+fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool, sent: Sent) -> Vec<(Option<String>, Found)> {
     let g = &rep.built.graph;
     let name = g.node_name[n as usize].as_str();
     // What a component does on a press is not played.
@@ -131,18 +140,18 @@ fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool) ->
         return Vec::new();
     }
     let alloc = Allocator::default();
-    of_call(&Code::new(rep, &alloc, Guess::AsWritten), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks)
+    of_call(&Code::new(rep, &alloc, Guess::AsWritten), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks, sent)
 }
 
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
 /// given: then it is what calls it that adds or removes (`callers`).
-pub(super) fn on_device(rep: &Report, data: &Data, nodes: &BTreeSet<u32>, uses: &[Use], callers: impl Fn(u32) -> Vec<u32>) -> BTreeMap<u32, Found> {
+pub(super) fn on_device(rep: &Report, data: &Data, nodes: &BTreeSet<u32>, uses: &[Use], callers: impl Fn(u32) -> Vec<u32>, sent: Sent) -> BTreeMap<u32, Found> {
     let Some(at) = place_of(rep, data, None, uses) else { return BTreeMap::new() };
     let mut out: BTreeMap<u32, Found> = BTreeMap::new();
     let mut seen = nodes.clone();
     let mut left: Vec<u32> = nodes.iter().copied().collect();
     for _ in 0..=UP {
-        let found: Vec<(u32, Found)> = left.par_iter().map(|&n| (n, joined(of_function(rep, &at, n, &|_| true).iter().map(|f| &f.1)))).collect();
+        let found: Vec<(u32, Found)> = left.par_iter().map(|&n| (n, joined(of_function(rep, &at, n, &|_| true, sent).iter().map(|f| &f.1)))).collect();
         left = found.iter().filter(|f| f.1.is_empty()).flat_map(|f| callers(f.0)).filter(|&n| seen.insert(n)).collect();
         out.extend(found.into_iter().filter(|f| !f.1.is_empty()));
     }
@@ -180,12 +189,13 @@ impl Played {
 pub(super) struct Plays<'r> {
     rep: &'r Report<'r>,
     done: BTreeMap<(u32, Writer), Played>,
+    sent: Sent,
     pub first: First,
 }
 
 impl<'r> Plays<'r> {
-    pub fn new(rep: &'r Report<'r>) -> Plays<'r> {
-        Plays { rep, done: BTreeMap::new(), first: First::default() }
+    pub fn new(rep: &'r Report<'r>, sent: Sent) -> Plays<'r> {
+        Plays { rep, done: BTreeMap::new(), sent, first: First::default() }
     }
 
     /// Plays the writes to the `keys` of a store, those that were not yet. A write is only played with the lists that it
@@ -220,7 +230,7 @@ impl<'r> Plays<'r> {
 
     fn play(&mut self, wanted: BTreeMap<(u32, Writer), Played>) {
         let rep = self.rep;
-        let done = &self.done;
+        let (done, sent) = (&self.done, self.sent);
         let one = |((store, by), w): ((u32, Writer), Played)| {
             let before = done.get(&(store, by.clone()));
             let asks = |k: &str| w.has(k) && !before.is_some_and(|b| b.has(k));
@@ -229,10 +239,10 @@ impl<'r> Plays<'r> {
             }
             let at = place_of(rep, &Data::Store(store), None, &[])?;
             let found = match &by {
-                Writer::Function(n) => of_function(rep, &at, *n, &asks),
+                Writer::Function(n) => of_function(rep, &at, *n, &asks, sent),
                 Writer::Action(a) => {
                     let alloc = Allocator::default();
-                    of_call(&Code::new(rep, &alloc, Guess::AsWritten), &at, Call::Action(a), &asks)
+                    of_call(&Code::new(rep, &alloc, Guess::AsWritten), &at, Call::Action(a), &asks, sent)
                 }
             };
             Some(((store, by), Played { found, ..w }))
@@ -296,7 +306,7 @@ fn want(out: &mut BTreeMap<(u32, Writer), Played>, by: (u32, Writer), w: &StoreW
 /// What each write does to a store: by the actions it runs, or itself. Beside it, the same for each list or value, where
 /// it is known.
 pub(super) fn on_store(rep: &Report, store: u32, writes: &[StoreWrite]) -> BTreeMap<u32, (Found, Vec<(String, Found)>)> {
-    let mut plays = Plays::new(rep);
+    let mut plays = Plays::new(rep, Sent::Counts);
     let all = Keys::new();
     plays.ask([(store, writes, &all)].into_iter());
     let mut found = plays.of(store, writes, &all);

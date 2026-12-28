@@ -20,7 +20,9 @@ const MOST: usize = 40;
 const FAR: usize = 4;
 /// How much is played for one queue, over all of these. One of which nothing is found costs all of it.
 const ENOUGH: usize = play::BUDGET;
-/// And of one of them with one guess, so that a long one leaves some for the others.
+/// And of one of them with one guess: first a little of each, so that a long one leaves some for the others. Then those
+/// that were not played to the end get more.
+const LITTLE: usize = ENOUGH / 30;
 const EACH: usize = ENOUGH / 4;
 /// What more functions call than this is a client or a log.
 const MANY_USERS: usize = 25;
@@ -88,14 +90,31 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
         }).collect();
         // One after the other for a queue, so that how much is played does not depend on the computer.
         let one = |(at, (o, by)): (usize, (&mut Open, Vec<By>))| {
-            let mut found = Vec::new();
+            let alloc = Allocator::default();
+            // `Key` is only about what is kept by key, so it costs the lists nothing to ask that early.
+            let first = Code::new(rep, &alloc, Guess::AsWritten);
+            let more = [Guess::Key, Guess::Filled, Guess::Records].map(|g| first.with(g));
+            let codes: Vec<&Code> = std::iter::once(&first).chain(&more).collect();
+            let mut tried: Vec<(By, Tried)> = Vec::new();
             for b in by {
                 if o.spent >= ENOUGH {
                     break;
                 }
-                found.extend(sends(rep, &o.at, &b, &mut o.spent).map(|s| (at, b, s)));
+                let t = sends(rep, &o.at, &b, &codes, LITTLE, &mut o.spent);
+                tried.push((b, t));
             }
-            found
+            // One that sends may send more. Only after those, one of which nothing is known yet.
+            for known in [true, false] {
+                for (b, t) in tried.iter_mut().filter(|t| t.1.sends.is_some() == known && !t.1.short.is_empty()) {
+                    if o.spent < ENOUGH {
+                        let short: Vec<&Code> = codes.iter().copied().filter(|c| t.short.contains(&c.guess)).collect();
+                        let more = sends(rep, &o.at, b, &short, EACH, &mut o.spent);
+                        t.sends = more.sends.or(t.sends.take());
+                    }
+                }
+            }
+            // As they were asked, however long they are.
+            tried.into_iter().filter_map(|(b, t)| Some((at, b, t.sends?))).collect::<Vec<_>>()
         };
         let mut found: Vec<(usize, By, BTreeSet<(String, u32)>)> = open.par_iter_mut().zip(asks).enumerate().flat_map_iter(one).collect();
         // `onPress` starts `flush`: that is the one.
@@ -116,29 +135,42 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
     out
 }
 
-/// Where it sends what waits, when it also writes the queue then.
-fn sends(rep: &Report, at: &Place, by: &By, spent: &mut usize) -> Option<BTreeSet<(String, u32)>> {
-    // `Key` is only about what is kept by key, so it costs the lists nothing to ask that early.
-    for guess in [Guess::AsWritten, Guess::Key, Guess::Filled, Guess::Records] {
-        let alloc = Allocator::default();
-        let mut code = Code::new(rep, &alloc, guess);
-        code.most = EACH;
+/// What was seen of one that may send.
+struct Tried {
+    /// Where it sends what waits, when it also writes the queue then.
+    sends: Option<BTreeSet<(String, u32)>>,
+    /// The guesses with which it was not played to the end. When it sends, only the one with which it does.
+    short: Vec<Guess>,
+}
+
+/// Plays it with each of these guesses until it sends. `most`: how much with one guess.
+fn sends(rep: &Report, at: &Place, by: &By, codes: &[&Code], most: usize, spent: &mut usize) -> Tried {
+    let mut short = Vec::new();
+    for code in codes {
+        code.most.set(most);
         let mut out = BTreeSet::new();
-        for slot in play::slots(&code, at) {
-            let before = code.played.get();
-            if *spent < ENOUGH {
-                let (well, sends) = play::play(&code, at, by.call(rep), Mode::Well, None, &slot);
-                if well.ends.iter().any(|e| e.states[1] != well.start[1]) {
-                    out.extend(sends.into_iter().map(|s| (s.file, s.line)));
-                }
+        let mut cut = false;
+        for slot in play::slots(code, at) {
+            if *spent >= ENOUGH {
+                break;
             }
-            *spent += code.played.get() - before;
+            let before = code.played.get();
+            let (well, sends) = play::play(code, at, by.call(rep), Mode::Well, None, &slot);
+            if well.ends.iter().any(|e| e.states[1] != well.start[1]) {
+                out.extend(sends.into_iter().map(|s| (s.file, s.line)));
+            }
+            let played = code.played.get() - before;
+            cut |= well.cut && played > most;
+            *spent += played;
         }
         if !out.is_empty() {
-            return Some(out);
+            return Tried { sends: Some(out), short: if cut { vec![code.guess] } else { Vec::new() } };
+        }
+        if cut {
+            short.push(code.guess);
         }
     }
-    None
+    Tried { sends: None, short }
 }
 
 /// What each function can save with, itself or in what it calls.

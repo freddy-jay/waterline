@@ -72,10 +72,10 @@ impl Guess {
 pub struct Code<'a, 'r> {
     alloc: &'a Allocator,
     rep: &'r Report<'r>,
-    resolver: Resolver<'r>,
-    modules: RefCell<HashMap<String, Rc<Module<'a>>>>,
+    resolver: Rc<Resolver<'r>>,
+    modules: Rc<RefCell<HashMap<String, Rc<Module<'a>>>>>,
     /// How much one play of a send may take.
-    pub most: usize,
+    pub most: Cell<usize>,
     /// How much was played of it.
     pub played: Cell<usize>,
     /// What the files set up, kept between the ways.
@@ -181,7 +181,12 @@ impl<'a> Module<'a> {
 
 impl<'a, 'r> Code<'a, 'r> {
     pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator, guess: Guess) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), most: super::PLAY, played: Cell::default(), setup: RefCell::default(), guess }
+        Code { alloc, rep, resolver: Rc::new(Resolver::over(rep.cfg, &rep.built.graph.files)), modules: Rc::default(), most: Cell::new(super::PLAY), played: Cell::default(), setup: RefCell::default(), guess }
+    }
+
+    /// The same files, parsed only once, with another guess.
+    pub fn with(&self, guess: Guess) -> Code<'a, 'r> {
+        Code { alloc: self.alloc, rep: self.rep, resolver: self.resolver.clone(), modules: self.modules.clone(), most: Cell::new(super::PLAY), played: Cell::default(), setup: RefCell::default(), guess }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {
