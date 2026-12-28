@@ -1319,6 +1319,9 @@ store, and the errors they throw or give back.
 - `the ones before it are sent again`: they arrived and stay in the queue, because it is only written at the end.
 - `not clear`: the function gives the item or the queue to code that is not followed, such as a package. Or it is too long:
   how much is played of one function has a limit, so for one that sends many lists of a store the last ones may stay open.
+  Each queue gets an answer or this line: read it as a question that is still open, not as one that went well.
+- `not looked at: there are too many`: only the first three functions that send from a queue are played, and only the first
+  eight queues. Those that the config names under `queues` come first and are all played.
 
 An answer of `fetch` with an error status is no exception: code that does not look at `ok` or `status` goes on as if it was
 sent. The same holds for a query of Supabase whose `error` is not read. An item that the database refuses because its row
@@ -1327,7 +1330,9 @@ is there already (`23505`) counts as arrived.
 - A condition on something unknown, such as a setting, is taken both ways, but not in every combination with the others.
 - Other calls are taken to go well: only the send fails. One that failed is not followed to the next time the function
   runs, so an item that is kept but never picked again is `kept`.
-- Only the first three functions that send from a queue are played, and of each the first three sends.
+- What is empty when the app starts (`user: null` in a store, `let token = null`) is not known, since it gets its value while
+  the app runs.
+- Of each function the first three sends are played.
 
 ### A removal that comes back
 

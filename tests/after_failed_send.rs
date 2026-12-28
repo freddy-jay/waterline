@@ -206,3 +206,66 @@ export async function flush() {{
     assert!(said.len() < 9 && unclear.len() == 1 && unclear[0].contains(" more  "), "{t}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What is empty when the app starts gets its value while it runs: `me: null` does not end the function.
+#[test]
+fn what_is_empty_at_the_start() {
+    let code = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+let token = null;
+const session = { user: null };
+export const signIn = (u, t) => { session.user = u; token = t; };
+export const useOutbox = create(persist((set) => ({
+  me: null,
+  items: [],
+  remove: (id) => set((s) => ({ items: s.items.filter((o) => o.id !== id) })),
+}), { name: 'outbox' }));
+export async function flush() {
+  const s = useOutbox.getState();
+  if (!s.me || !session.user || !token) return;
+  for (const o of s.items) {
+    const { error } = await db.from('orders').insert({ ...o, by: s.me });
+    if (error && error.code !== '42501') continue;
+    s.remove(o.id);
+  }
+}
+";
+    let (f, v) = fates("empty", code);
+    assert_eq!(f[0], ("kept".into(), None), "{v}");
+    assert_eq!(f[2], ("dropped".into(), Some(18)), "{v}");
+}
+
+/// A queue without an answer says so: silence would read as if nothing was lost.
+#[test]
+fn no_answer_is_said() {
+    let send = "  const parts = Array.from({ length: Math.ceil(queue.length / 50) }, (_, i) => queue.slice(i * 50, i * 50 + 50));\n  for (const part of parts) await post(part);\n  await write([]);";
+    let dir = app("silent", &on_key(send));
+    let v = after(&dir);
+    assert!(v["fates"].as_array().is_some_and(|f| f.len() == 3 && f.iter().all(|f| f["item"] == "unclear")), "{v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// More queues than are looked at: those that the config names all are, and the others say that they are not.
+#[test]
+fn many_queues() {
+    let queue = |i: usize| format!("export async function flush{i}() {{
+  const left = [];
+  for (const o of JSON.parse((await AsyncStorage.getItem('queue-{i}')) ?? '[]')) {{ try {{ await db.from('orders').insert(o).throwOnError(); }} catch {{ left.push(o); }} }}
+  await AsyncStorage.setItem('queue-{i}', JSON.stringify(left));
+}}
+");
+    let code = format!("import AsyncStorage from '@react-native-async-storage/async-storage';\nimport {{ db }} from './db';\n{}", (10..22).map(queue).collect::<String>());
+    let dir = app("many", &code);
+    let looked = |dir: &Path| -> Vec<bool> {
+        let (v, _) = run_in(dir, &["--test-plan", "lib/queue.ts"]);
+        v["sent_later"].as_array().unwrap().iter().map(|q| q["after_failed_send"][0]["skipped"] == false).collect()
+    };
+    let some = looked(&dir);
+    assert_eq!((some.len(), some.iter().filter(|s| **s).count()), (12, 8), "{some:?}");
+    let names: Vec<String> = (10..22).map(|i| format!("\"AsyncStorage 'queue-{i}'\"")).collect();
+    std::fs::write(dir.join("waterline.toml"), format!("adapter = \"expo-router\"\n[verify]\nqueues = [{}]\n", names.join(", "))).unwrap();
+    let all = looked(&dir);
+    assert_eq!((all.len(), all.iter().filter(|s| **s).count()), (12, 12), "{all:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

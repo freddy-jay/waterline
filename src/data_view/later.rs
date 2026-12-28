@@ -31,7 +31,7 @@ const MANY_QUEUES: usize = 3;
 /// What more functions call than this is a log or a client: it says nothing about what waits.
 const MANY_USERS: usize = 25;
 const FIRST: usize = 3;
-/// Of how many queues it says what stays after a failed send.
+/// Of how many queues it says what stays after a failed send, when the config names fewer.
 const PLAYED: usize = 8;
 
 /// One queue that the change has to do with.
@@ -152,6 +152,8 @@ struct Queue {
     data: Data,
     /// The part of the store that waits, when the config names one.
     part: Option<String>,
+    /// The config names it.
+    told: bool,
     /// Its own name says so, not only that of a part.
     whole: bool,
     /// The functions that read it, and the ones that write it.
@@ -211,19 +213,19 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
         for part in told.iter().flat_map(|t| &t.parts) {
             let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| r.keys.any || r.keys.named.contains(part)).map(|r| r.node).collect();
             let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && w.keys.named.contains(part)).map(|w| w.node).collect();
-            out.push(Queue { data: Data::Store(s), part: Some(part.clone()), whole: true, readers, writers, named: BTreeSet::new() });
+            out.push(Queue { data: Data::Store(s), part: Some(part.clone()), told: true, whole: true, readers, writers, named: BTreeSet::new() });
         }
         let whole = says(views.name(s)) || told.is_some_and(|t| t.whole);
         let ok = |k: &crate::actions::state::StateKeys| if whole { !k.is_empty() } else { k.named.iter().any(|k| says(k) && told.is_none_or(|t| !t.parts.contains(k))) };
         let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| ok(&r.keys)).map(|r| r.node).collect();
         let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && ok(&w.keys)).map(|w| w.node).collect();
         if !readers.is_empty() && !writers.is_empty() {
-            out.push(Queue { data: Data::Store(s), part: None, whole, readers, writers, named: BTreeSet::new() });
+            out.push(Queue { data: Data::Store(s), part: None, told: told.is_some_and(|t| t.whole), whole, readers, writers, named: BTreeSet::new() });
             continue;
         }
         let writes: BTreeSet<u32> = u.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect();
         let named = u.reads.iter().filter(live).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
-        out.push(Queue { data: Data::Store(s), part: None, whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), named });
+        out.push(Queue { data: Data::Store(s), part: None, told: false, whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), named });
     }
     if views.device.is_some() {
         let mut keys: BTreeMap<_, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
@@ -232,10 +234,11 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
             if u.does == Does::Read { e.0.insert(u.node) } else { e.1.insert(u.node) };
         }
         for ((s, k), (readers, writers)) in keys {
-            let whole = says(&k.to_string()) || named_queues::has_key(views.rep, s, &k);
+            let told = named_queues::has_key(views.rep, s, &k);
+            let whole = told || says(&k.to_string());
             let named = readers.intersection(&writers).copied().filter(|&n| !whole && sends_waiting(views, n)).collect();
             let (readers, writers) = if whole { (readers, writers) } else { Default::default() };
-            out.push(Queue { data: Data::Device(s, k), part: None, whole, readers, writers, named });
+            out.push(Queue { data: Data::Device(s, k), part: None, told, whole, readers, writers, named });
         }
     }
     out.retain(|q| !q.readers.is_empty() && !q.writers.is_empty() || !q.named.is_empty());
@@ -271,7 +274,8 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     let mut times: HashMap<u32, usize> = HashMap::default();
     let mut from: Vec<BTreeMap<u32, Sender>> = queues.iter().map(|_| BTreeMap::new()).collect();
     for ((i, n), s) in senders {
-        *times.entry(n).or_default() += 1;
+        // One that the config names is a queue for sure.
+        *times.entry(n).or_default() += usize::from(!queues[i].told);
         from[i].insert(n, s);
     }
     let is_table = |n: u32| rep.built.system.as_ref().is_some_and(|s| def(s, n) == Some(Kind::Table));
@@ -281,7 +285,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         let mut found = Later { queue: q.data, part: q.part, by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new(), after: Vec::new() };
         // The ones that send the change itself first, then those that save the most of the same tables.
         let mut by: Vec<(std::cmp::Reverse<usize>, u32)> = Vec::new();
-        for (f, sender) in both.into_iter().filter(|s| times[&s.0] <= MANY_QUEUES) {
+        for (f, sender) in both.into_iter().filter(|s| q.told || times[&s.0] <= MANY_QUEUES) {
             let mut near = None;
             for (c, saved) in changes.iter().zip(&saved) {
                 let shared: Vec<u32> = saved.intersection(&sender.tables).copied().collect();
@@ -301,14 +305,18 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         if let Some(best) = by.iter().map(|b| b.0).min() {
             by.sort_by_key(|b| (b.0, rep.decl_id(b.1)));
             found.by = by.into_iter().map(|b| b.1).collect();
-            out.push(((!q.whole, best, std::cmp::Reverse(found.tables.len())), found));
+            out.push(((!q.told, !q.whole, best, std::cmp::Reverse(found.tables.len())), found));
         }
     }
     out.sort_by_key(|o| o.0);
     let uses = views.device.clone().unwrap_or_default();
     let uses = &uses[..];
+    // Those that the config names are all played, however many there are.
+    let named = out.iter().filter(|o| !o.0.0).count();
     let mut out: Vec<Later> = out.into_iter().map(|o| o.1).collect();
-    out.par_iter_mut().take(PLAYED).for_each(|l| l.after = after_failure::find(rep, &l.queue, l.part.as_deref(), &l.by, uses));
+    out.par_iter_mut().enumerate().for_each(|(i, l)| {
+        l.after = if i < named.max(PLAYED) { after_failure::find(rep, &l.queue, l.part.as_deref(), &l.by, uses) } else { after_failure::unclear(&l.by, true) };
+    });
     out
 }
 
