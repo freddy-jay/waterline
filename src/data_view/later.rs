@@ -43,7 +43,7 @@ pub struct Later {
     queue: Data,
     /// The part of the store that waits, when the config names one.
     part: Option<String>,
-    /// The functions that send what waits.
+    /// The functions that send what waits. Empty: the config names it, and none was found.
     by: Vec<By>,
     /// The tables that both they and the change save.
     tables: BTreeSet<u32>,
@@ -397,13 +397,22 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         found.changed.insert((format!("{}{action}", rep.decl_id(c.node)), format!("{}{action}", name(rep, c.node))));
     };
     let mut near = Vec::new();
+    // Those of which it is not known what sends them.
+    let mut unknown = Vec::new();
     for (q, both) in queues.into_iter().zip(from) {
         let sending: BTreeSet<u32> = both.iter().flat_map(|(f, s)| s.sends.iter().copied().chain([f.node])).collect();
         let both: Vec<(By, Sender)> = both.into_iter().filter(|s| q.told || times[&s.0.node] <= MANY_QUEUES).collect();
         if both.is_empty() {
+            // The config says that it is a queue: silence would read as if all was well.
+            if q.told {
+                let uses = |c: &&Change| q.readers.contains(&c.node) || q.writers.contains(&c.node) || q.store() == Some(c.node);
+                let mut found = Later::new(&q);
+                changes.iter().filter(uses).for_each(|c| change(&mut found, c));
+                unknown.push(found);
+            }
             continue;
         }
-        let mut found = Later { queue: q.data.clone(), part: q.part.clone(), by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new(), after: Vec::new(), out: Vec::new() };
+        let mut found = Later::new(&q);
         // The ones that send the change itself first, then those that save the most of the same tables.
         let mut by: Vec<(Reverse<usize>, By)> = Vec::new();
         for (f, sender) in &both {
@@ -474,10 +483,14 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
             change(&mut n.found, c);
         }
     }
-    near.into_iter().map(|n| n.found).filter(|l| !l.changed.is_empty()).collect()
+    near.into_iter().map(|n| n.found).chain(unknown).filter(|l| !l.changed.is_empty()).collect()
 }
 
 impl Later {
+    fn new(q: &Queue) -> Later {
+        Later { queue: q.data.clone(), part: q.part.clone(), by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new(), after: Vec::new(), out: Vec::new() }
+    }
+
     /// `useOutbox`, or `useOrders.unsent` for a part of a store.
     fn name(&self, rep: &Report) -> String {
         self.queue.name(rep) + &self.part.as_ref().map_or(String::new(), |p| format!(".{p}"))
@@ -495,14 +508,17 @@ pub fn text(rep: &Report, list: &[Later], all: bool) {
         let tables: Vec<String> = l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect();
         let saves = if tables.is_empty() { String::new() } else { format!("; saves {}", some(tables, first)) };
         let changed: Vec<String> = l.changed.iter().map(|c| c.1.clone()).collect();
-        println!("    {}  sent by {}{saves}  {}", rep.b(&l.name(rep)), some(by, first), rep.d(&format!("changed: {}", some(changed, first))));
+        let by = if by.is_empty() { "what sends it was not found, so it is not followed from here".into() } else { format!("sent by {}", some(by, first)) };
+        println!("    {}  {by}{saves}  {}", rep.b(&l.name(rep)), rep.d(&format!("changed: {}", some(changed, first))));
         after_failure::text(rep, &l.after, l.by.len() > 1);
         emptied::text(rep, &l.out, first);
     }
     if list.len() > first {
         println!("    {}", rep.d(&format!("+{} more (--all lists them)", list.len() - first)));
     }
-    println!("    Is it right when it arrives after the row was closed, changed or deleted? When its answer is lost and it is sent again?");
+    if list.iter().any(|l| !l.by.is_empty()) {
+        println!("    Is it right when it arrives after the row was closed, changed or deleted? When its answer is lost and it is sent again?");
+    }
 }
 
 pub fn json(rep: &Report, list: &[Later]) -> Value {
