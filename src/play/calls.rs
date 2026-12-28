@@ -397,7 +397,7 @@ impl<'a> Play<'a, '_, '_> {
     fn send(&mut self, c: &'a CallExpression<'a>, verb: String, is_fetch: bool, gives: bool, s: Stain, env: usize) -> Got<'a> {
         let m = &self.modules[self.scopes[env].module];
         let send = Send { file: m.path.clone(), line: m.line(c.callee.span().end.saturating_sub(1)), at: c.span.start, verb };
-        if s.items == 0 {
+        if s.items == 0 || self.slot.not_its.contains(&send) {
             return Ok(self.answer(is_fetch, gives, true, s));
         }
         if s.has(FAILS) && !self.sends.contains(&send) {

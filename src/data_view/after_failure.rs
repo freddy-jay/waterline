@@ -97,7 +97,16 @@ fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
     let mut out = Vec::new();
     // First what it sends: how much is played has a limit, and this is what the rest starts from.
     let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, call, Mode::Well, None, &slot), slot)).collect();
-    for ((well, sends), slot) in wells {
+    for ((well, mut sends), mut slot) in wells {
+        // The other lists have records of the same items. What is sent from those when nothing waits here is their own:
+        // `for (const id of gone)` after the loop over `dirty`.
+        if guess == Guess::Records && sends.len() > 1 {
+            let (_, others) = play::play(&code, at, call, Mode::Well, None, &slot.emptied());
+            if sends.iter().any(|s| !others.contains(s)) {
+                sends.retain(|s| !others.contains(s));
+                slot.not_its = others;
+            }
+        }
         // Where an item goes that was sent. Something else may go wrong after a part was sent, and then it stays with a mark:
         // when it leaves otherwise, that is no way to be done.
         let gone = |item: usize| -> BTreeSet<State> {

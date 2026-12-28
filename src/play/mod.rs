@@ -152,6 +152,10 @@ pub struct Slot {
     single: bool,
     /// Kept by key: `{}` at the start.
     by_key: bool,
+    /// Nothing waits in it.
+    empty: bool,
+    /// The sends that are not from this part: each always goes well.
+    pub not_its: Vec<Send>,
 }
 
 pub struct Played {
@@ -372,6 +376,11 @@ fn each_way(mut one: impl FnMut(Vec<bool>) -> (Vec<Choice>, Vec<bool>)) -> bool 
 }
 
 impl Slot {
+    /// The same, with nothing in it. The other lists of the store still have their records (`Guess::Records`).
+    pub fn emptied(&self) -> Slot {
+        Slot { empty: true, ..self.clone() }
+    }
+
     /// It holds a list, or may.
     pub fn is_list(&self) -> bool {
         !self.single
@@ -380,13 +389,13 @@ impl Slot {
 
 /// The parts of the queue that may hold what waits.
 pub fn slots(code: &Code, place: &Place) -> Vec<Slot> {
-    let Place::Store { part, .. } = place else { return if code.guess == Guess::Key { Vec::new() } else { vec![Slot { key: None, single: false, by_key: false }] } };
-    let none = Slot { key: None, single: true, by_key: false };
+    let Place::Store { part, .. } = place else { return if code.guess == Guess::Key { Vec::new() } else { vec![Slot { key: None, single: false, by_key: false, empty: false, not_its: Vec::new() }] } };
+    let none = Slot { key: None, single: true, by_key: false, empty: false, not_its: Vec::new() };
     let mut p = Play::new(code, place, &none, Mode::Well, None, Vec::new());
     let Some(Val::Obj(state)) = p.made() else { return Vec::new() };
     let one = |(k, v): &(Rc<str>, Val)| {
         let (list, empty) = if let Val::Obj(o) = v { (p.heap[*o].holds_many(), p.heap[*o].props.is_empty()) } else { (false, false) };
-        Slot { key: Some(k.to_string()), single: !list && !empty, by_key: !list && empty }
+        Slot { key: Some(k.to_string()), single: !list && !empty, by_key: !list && empty, empty: false, not_its: Vec::new() }
     };
     let data: Vec<Slot> = p.heap[state].props.iter().filter(|(_, v)| !matches!(v, Val::Func(_) | Val::Native(_))).map(one).filter(|s| s.by_key || code.guess != Guess::Key).collect();
     match part {
@@ -400,7 +409,7 @@ pub fn slots(code: &Code, place: &Place) -> Vec<Slot> {
 /// The actions of the store, each with its line.
 pub fn actions(code: &Code, place: &Place) -> Vec<(String, u32)> {
     let Place::Store { file, .. } = place else { return Vec::new() };
-    let none = Slot { key: None, single: true, by_key: false };
+    let none = Slot { key: None, single: true, by_key: false, empty: false, not_its: Vec::new() };
     let mut p = Play::new(code, place, &none, Mode::Well, None, Vec::new());
     let Some(Val::Obj(state)) = p.made() else { return Vec::new() };
     let module = code.module(file);
@@ -554,7 +563,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         let Val::Obj(at) = state else { return };
         match (&self.slot.key, self.slot.single) {
             (Some(key), false) => {
-                let items = self.items();
+                let items = if self.slot.empty { Vec::new() } else { self.items() };
                 let kept = self.put(Obj::list(Kind::Kept, items));
                 self.heap[at].put(key, kept);
                 if self.code.guess == Guess::Records {
@@ -584,10 +593,13 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         }
     }
 
-    /// Whether another list of the store still holds only the records it had.
+    /// Whether another list of the store has only the record of an item that it had, also when it lost others since.
     fn is_as_filled(&self, key: &str, v: &Val<'a>, item: u8) -> bool {
         let Some((_, filled)) = self.others.iter().find(|o| *o.0 == *key) else { return false };
-        matches!(v, Val::Obj(at) if at == filled && self.heap[*at].list.iter().filter(|v| self.is_of(v, item)).count() < 2)
+        let had = |v: &Val| matches!(v, Val::Obj(o) if self.heap[*filled].list.iter().any(|f| matches!(f, Val::Obj(f) if f == o)));
+        let Val::Obj(at) = v else { return false };
+        let mut of = self.heap[*at].list.iter().filter(|v| self.is_of(v, item));
+        self.heap[*at].holds_many() && of.next().is_none_or(had) && of.next().is_none()
     }
 
     fn put_json(&mut self, v: Val<'a>) -> Val<'a> {
