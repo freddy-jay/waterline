@@ -2,6 +2,7 @@
 //! a constant, a save that is given as an argument, an action of the store itself. The functions that use it are played
 //! with three items in it (`play`): one that sends them and writes the queue after that is it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
@@ -15,10 +16,12 @@ use crate::report::Report;
 use crate::test_plan;
 
 /// How many are played for one queue, and how many calls away the save may be.
-const MOST: usize = 12;
+const MOST: usize = 40;
 const FAR: usize = 4;
 /// How much is played for one queue, over all of these. One of which nothing is found costs all of it.
 const ENOUGH: usize = play::BUDGET;
+/// And of one of them with one guess, so that a long one leaves some for the others.
+const EACH: usize = ENOUGH / 4;
 /// What more functions call than this is a client or a log.
 const MANY_USERS: usize = 25;
 
@@ -29,8 +32,9 @@ const SAYS: [&str; 7] = ["send", "sync", "flush", "push", "upload", "post", "ret
 pub(super) struct Asked<'q> {
     pub data: &'q Data,
     pub part: Option<&'q str>,
-    /// What reads or writes it, as far as that is known.
-    pub near: BTreeSet<u32>,
+    /// What reads it and what writes it, as far as that is known.
+    pub readers: &'q BTreeSet<u32>,
+    pub writers: &'q BTreeSet<u32>,
 }
 
 /// A queue that is still looked at.
@@ -40,7 +44,7 @@ struct Open<'q> {
     at: Place,
     /// What may send it.
     by: BTreeSet<By>,
-    near: &'q BTreeSet<u32>,
+    asked: &'q Asked<'q>,
     spent: usize,
 }
 
@@ -57,7 +61,7 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
     let mut open: Vec<Open> = Vec::new();
     for (i, q) in queues {
         let Some(at) = effects::place_of(rep, q.data, q.part, uses) else { continue };
-        let mut first: BTreeSet<By> = q.near.iter().copied().filter(|&n| runs(n)).map(By::from).collect();
+        let mut first: BTreeSet<By> = q.readers.union(q.writers).copied().filter(|&n| runs(n)).map(By::from).collect();
         if let &Data::Store(s) = q.data {
             first.extend(users(s).into_iter().map(By::from));
             if !reach.of(s).is_empty() {
@@ -65,18 +69,21 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
                 first.extend(play::actions(&Code::new(rep, &alloc, Guess::AsWritten), &at).into_iter().map(|a| By { node: s, action: Some(a) }));
             }
         }
-        open.push(Open { queue: *i, at, by: first, near: &q.near, spent: 0 });
+        open.push(Open { queue: *i, at, by: first, asked: q, spent: 0 });
     }
     let mut out = Vec::new();
     // Then what calls those: a hook that gives the save.
     for _ in 0..2 {
         let asks: Vec<Vec<By>> = open.iter().map(|o| {
-            let mut by: Vec<By> = o.by.iter().filter(|b| !reach.of(b.node).is_empty()).take(MOST).cloned().collect();
-            // What says that it sends first, then what reads or writes it itself.
-            by.sort_by_key(|b| {
+            let mut by: Vec<By> = o.by.iter().filter(|b| !reach.of(b.node).is_empty()).cloned().collect();
+            // What says that it sends first, and what reads and writes it itself. Only then the rest is left out.
+            by.sort_by_cached_key(|b| {
                 let name = b.action.as_ref().map_or(views.name(b.node), |a| &a.0).to_ascii_lowercase();
-                (!SAYS.iter().any(|w| name.contains(w)), b.action.is_none() && !o.near.contains(&b.node))
+                let says = SAYS.iter().any(|w| name.contains(w));
+                let touches = if b.action.is_some() { 1 } else { usize::from(o.asked.readers.contains(&b.node)) + usize::from(o.asked.writers.contains(&b.node)) };
+                Reverse(2 * usize::from(says) + touches)
             });
+            by.truncate(MOST);
             by
         }).collect();
         // One after the other for a queue, so that how much is played does not depend on the computer.
@@ -111,9 +118,11 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
 
 /// Where it sends what waits, when it also writes the queue then.
 fn sends(rep: &Report, at: &Place, by: &By, spent: &mut usize) -> Option<BTreeSet<(String, u32)>> {
-    for guess in [Guess::AsWritten, Guess::Filled, Guess::Records, Guess::Key] {
+    // `Key` is only about what is kept by key, so it costs the lists nothing to ask that early.
+    for guess in [Guess::AsWritten, Guess::Key, Guess::Filled, Guess::Records] {
         let alloc = Allocator::default();
-        let code = Code::new(rep, &alloc, guess);
+        let mut code = Code::new(rep, &alloc, guess);
+        code.most = EACH;
         let mut out = BTreeSet::new();
         for slot in play::slots(&code, at) {
             let before = code.played.get();

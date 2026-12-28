@@ -108,3 +108,46 @@ export const show = () => useCart.setState({ open: true });
     // It has nothing to do with the queue.
     assert_eq!(queue("other", "useCart.rows", code, "show"), Value::Null);
 }
+
+/// Many other functions save something and look at the store: the one that sends is asked before those.
+#[test]
+fn a_sender_among_many_users() {
+    let others: String = (0..30).map(|i| format!("export async function add{i}(o) {{\n  if (useCart.getState().rows.includes(o.id)) return;\n  const {{ error }} = await db.from('t{i}').upsert(o);\n  if (!error) useCart.setState({{ note: o.id }});\n}}\n")).collect();
+    let code = "export const useCart = create(persist((set) => ({ rows: [], note: null, set: (patch) => set(patch) }), { name: 'cart' }));
+export async function tidy() {
+  for (const id of useCart.getState().rows) {
+    const { error } = await db.from('rows').delete().eq('id', id);
+    if (error) return;
+    useCart.getState().set({ rows: useCart.getState().rows.filter((x) => x !== id) });
+  }
+}
+";
+    stays("many-users", "useCart.rows", &format!("{code}{others}"), "tidy", "tidy");
+}
+
+/// The answer goes through a long function of the store, which is played each time too.
+#[test]
+fn an_action_that_hands_on_the_answer() {
+    let fields: String = (0..40).map(|i| format!("    if (data.f{i} && !old.f{i}) next.f{i} = tidy(data.f{i}, old);\n")).collect();
+    let code = format!(
+        "const tidy = (v, old) => [1, 2, 3, 4, 5].map((k) => ({{ k, v: v[k], was: old[k] }})).filter((r) => r.k > 2).map((r) => ({{ ...r }}));
+export const useMemos = create(persist((set, get) => ({{
+  drafts: {{}}, saved: {{}},
+  keepAnswer: (person, data) => set((s) => {{
+    const old = s.saved[person] ?? {{}};
+    const next = {{ ...old }};
+{fields}    return {{ saved: {{ ...s.saved, [person]: next }} }};
+  }}),
+  push: async (person) => {{
+    const draft = get().drafts[person];
+    if (!draft) return;
+    const {{ data, error }} = await db.from('memos').upsert({{ person, ...draft }}).select().single();
+    if (error) return;
+    set((s) => {{ const drafts = {{ ...s.drafts }}; delete drafts[person]; return {{ drafts }}; }});
+    get().keepAnswer(person, data);
+  }},
+}}), {{ name: 'memos' }}));
+"
+    );
+    stays("answer", "useMemos.drafts", &code, "useMemos", "useMemos.push");
+}
