@@ -483,7 +483,19 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         };
         let env = self.scope(None, m);
         let out = self.creator(e, env, 0)?;
+        self.fill_empty(&out);
         matches!(out, Val::Obj(_)).then_some(out)
+    }
+
+    /// `{ user: null }`: what is empty when the app starts gets its value while it runs, so it is not known.
+    fn fill_empty(&mut self, v: &Val<'a>) {
+        if let Val::Obj(at) = v {
+            for p in &mut self.heap[*at].props {
+                if matches!(p.1, Val::Null | Val::Undef) {
+                    p.1 = Val::unknown();
+                }
+            }
+        }
     }
 
     /// The state of `create(persist((set, get) => ({ ... })))`.
@@ -552,7 +564,13 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             }
             Some(Top::Expr(e)) => self.eval(e, env).unwrap_or(Val::unknown()),
             Some(Top::Variable(d)) => {
-                let v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
+                let mut v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
+                // `let user = null`, `const session = { user: null }`
+                if matches!(v, Val::Null | Val::Undef) {
+                    v = Val::unknown();
+                } else if matches!(d.init.as_ref().map(|e| e.get_inner_expression()), Some(Expression::ObjectExpression(_))) {
+                    self.fill_empty(&v);
+                }
                 let _ = self.bind(&d.id, v, env);
                 self.scopes[env].vars.get(name).cloned().unwrap_or(Val::unknown())
             }

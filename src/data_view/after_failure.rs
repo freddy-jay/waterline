@@ -45,12 +45,25 @@ pub struct After {
     again: bool,
     /// What sends it: `insert`, `POST`.
     verbs: BTreeSet<String>,
+    /// Not played: there are too many.
+    skipped: bool,
 }
 
 /// What `by` leave in the queue. `uses`: every use of a key on the device.
 pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[u32], uses: &[Use]) -> Vec<After> {
-    let Some(at) = effects::place_of(rep, queue, part, uses) else { return Vec::new() };
-    by.par_iter().take(SENDERS).flat_map_iter(|&n| of_sender(rep, &at, n)).collect()
+    let Some(at) = effects::place_of(rep, queue, part, uses) else { return unclear(by, false) };
+    // No answer is an answer too: silence would read as if nothing was lost.
+    let one = |(i, &n): (usize, &u32)| {
+        let found = if i < SENDERS { of_sender(rep, &at, n) } else { Vec::new() };
+        if found.is_empty() { unclear(&[n], i >= SENDERS) } else { found }
+    };
+    by.par_iter().enumerate().flat_map_iter(one).collect()
+}
+
+/// Senders of which it is not known. `skipped`: they are not played at all.
+pub(super) fn unclear(by: &[u32], skipped: bool) -> Vec<After> {
+    let one = |&by: &u32| After { by, part: None, fates: MODES.map(|m| (m, Fate::Unclear)).to_vec(), rest: None, again: false, verbs: BTreeSet::new(), skipped };
+    by.iter().map(one).collect()
 }
 
 fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
@@ -68,7 +81,7 @@ fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
         if sends.is_empty() {
             continue;
         }
-        let mut one = After { by: n, part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect() };
+        let mut one = After { by: n, part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect(), skipped: false };
         let is_done = |e: &play::End, item: usize| e.states[item] == State::Gone || done[item].contains(&e.states[item]);
         for mode in MODES {
             // Where a sent one goes is not known, so nor is it for this one.
@@ -184,11 +197,14 @@ pub(super) fn text(rep: &Report, list: &[After], many: bool) {
             println!("      {}", rep.d(&format!("when only the answer was lost, it is sent a second time ({verbs})")));
         }
     }
-    // One line for all the parts that one function sends.
-    for of in none.chunk_by(|a, b| a.by == b.by) {
+    // One line for all the parts that one function sends, and one for all functions without a part.
+    for of in none.chunk_by(|a, b| a.skipped == b.skipped && (a.by == b.by || a.part.is_none() && b.part.is_none())) {
         let parts: Vec<String> = of.iter().filter_map(|a| a.part.clone()).collect();
         let part = if parts.is_empty() { String::new() } else { format!(" of {}", some(parts, FEW)) };
-        println!("      after a failed send{part}{}  not clear", by(of[0].by));
+        let mut names: Vec<String> = of.iter().map(|a| name(rep, a.by).to_string()).collect();
+        names.dedup();
+        let by = if many { format!(" by {}", some(names, FEW)) } else { String::new() };
+        println!("      after a failed send{part}{by}  {}", if of[0].skipped { "not looked at: there are too many" } else { "not clear" });
     }
 }
 
@@ -210,6 +226,7 @@ pub(super) fn json(rep: &Report, list: &[After]) -> Value {
             "drops_the_rest": a.rest,
             "sends_again": a.again,
             "sent_with": a.verbs,
+            "skipped": a.skipped,
         })
     };
     list.iter().map(one).collect()
