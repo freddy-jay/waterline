@@ -228,7 +228,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, call: Call, mode: Mode, fail
     let mut sends: Vec<Send> = Vec::new();
     let (mut steps, mut short) = (0, false);
     out.cut = each_way(|trace| {
-        if steps > code.most || code.played.get() > ALL {
+        if steps > code.most.get() || code.played.get() > ALL {
             short = true;
             return Default::default();
         }
@@ -269,8 +269,20 @@ pub struct Left {
     pub line: Option<u32>,
     pub choices: Vec<Choice>,
     pub unsure: bool,
+    /// The items that were sent, as bits.
+    sent: u8,
+}
+
+impl Left {
     /// Something that was in the queue was sent.
-    pub sent: bool,
+    pub fn has_sent(&self) -> bool {
+        self.sent != 0
+    }
+
+    /// All that is not in the queue any more was sent, so it is not lost.
+    pub fn only_sent_ones_left(&self) -> bool {
+        self.has_sent() && ITEMS.iter().zip(&self.after).all(|(&i, s)| !matches!(s, State::Gone | State::Moved(_)) || self.sent & bit(i) != 0)
+    }
 }
 
 /// Calls something that writes to the queue, and says what it leaves. Its first argument is the second item, or its id, or
@@ -296,7 +308,7 @@ pub fn leaves_until<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &S
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
-        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent != 0 });
+        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent });
         stop = out.last().is_some_and(&done);
         p.learn();
         (p.choices, p.written)

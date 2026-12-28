@@ -151,3 +151,60 @@ export const useMemos = create(persist((set, get) => ({{
     );
     stays("answer", "useMemos.drafts", &code, "useMemos", "useMemos.push");
 }
+
+/// A long function that has nothing to do with it says `push`, so it is asked first: it leaves enough for the one that sends.
+#[test]
+fn a_sender_beside_a_long_function() {
+    let parts: String = (0..40).map(|i| format!("    if (p.a{i}) {{ const {{ error }} = await db.from('part{i}').upsert({{ id: p.id, v: p.a{i} }}); if (error) continue; }}\n")).collect();
+    let code = format!(
+        "export const useSeats = create(persist((set) => ({{ held: {{}},
+  drop: (id) => set((s) => {{ const {{ [id]: gone, ...held }} = s.held; return {{ held }}; }}),
+  move: (from, to) => set((s) => {{ const {{ [from]: at, ...held }} = s.held; return at ? {{ held: {{ ...held, [to]: at }} }} : s; }}),
+}}), {{ name: 'seats' }}));
+async function each(held, save) {{
+  const done = [];
+  for (const id of Object.keys(held)) if (await save(id)) done.push(id);
+  return {{ done }};
+}}
+export async function freeSeats() {{
+  const {{ held, drop }} = useSeats.getState();
+  const out = await each(held, async (id) => {{ const {{ error }} = await db.from('bookings').update({{ open: false }}).eq('id', id); return !error; }});
+  for (const id of out.done) drop(id);
+}}
+export async function pushPlans(plans) {{
+  for (const p of plans) {{
+{parts}    const {{ data }} = await db.from('seats').select('id').eq('plan', p.id).maybeSingle();
+    if (data) useSeats.getState().move(p.id, data.id);
+  }}
+}}
+"
+    );
+    stays("beside-long", "useSeats.held", &code, "freeSeats", "freeSeats");
+}
+
+/// `change` adds to what waits and starts the send, and that takes it out: what calls it takes nothing out unsent. `forget` does.
+#[test]
+fn what_was_sent_is_not_taken_out_unsent() {
+    let code = "export const useCards = create(persist((set, get) => ({
+  pending: {},
+  change: (owner, patch) => {
+    set((s) => ({ pending: { ...s.pending, [owner]: { ...s.pending[owner], ...patch } } }));
+    void get().flush(owner);
+  },
+  flush: async (owner) => {
+    const patch = get().pending[owner];
+    if (!patch) return;
+    const { error } = await db.from('cards').upsert({ owner, ...patch });
+    if (error) return;
+    get().forget(owner);
+  },
+  forget: (owner) => set((s) => { const pending = { ...s.pending }; delete pending[owner]; return { pending }; }),
+}), { name: 'cards' }));
+export function later(owner) { useCards.getState().change(owner, { later: true }); }
+export function reset(owner) { useCards.getState().forget(owner); }
+export function tap() { later('a'); reset('a'); }
+";
+    let q = queue("sent-then-out", "useCards.pending", code, "useCards");
+    let by: Vec<&str> = q["taken_out_by"].as_array().unwrap_or_else(|| panic!("{q}")).iter().map(|o| o["id"].as_str().unwrap()).collect();
+    assert_eq!(by, ["lib/bag.ts:reset"], "{q}");
+}

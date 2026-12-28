@@ -85,8 +85,8 @@ impl First {
         let start = code.played.get();
         let (empty, sent) = (Cell::new(false), Cell::new(false));
         play::leaves_until(code, at, call, slot, false, |w| {
-            empty.set(empty.get() || !w.unsure && !w.sent && w.after.iter().all(|s| *s == State::Gone));
-            sent.set(sent.get() || w.sent);
+            empty.set(empty.get() || !w.unsure && !w.has_sent() && w.after.iter().all(|s| *s == State::Gone));
+            sent.set(sent.get() || w.has_sent());
             done(empty.get(), sent.get()) || code.played.get() - start > EACH
         });
         (empty.get(), sent.get())

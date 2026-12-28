@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use waterline_core::TYPE_ONLY;
 
-use super::effects::Plays;
+use super::effects::{Plays, Sent};
 use super::out::{name, place, some};
 use super::same::Change;
 use super::{Data, Does, Views, after_failure, def, emptied, named_queues, played};
@@ -434,7 +434,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         let may = changes.iter().filter(|c| !sending.contains(&c.node) && !is_table(c.node)).collect();
         near.push(Near { parts: q.sent(&sending, q.part.as_deref()), all: both.iter().map(|b| b.0.clone()).collect(), q, by, sending, may, found });
     }
-    let mut plays = Plays::new(rep);
+    let mut plays = Plays::new(rep, Sent::IsDone);
     // Most changes are near some store and empty nothing: this is asked first, and only of what they reach.
     let with = |n: u32| -> BTreeSet<u32> { [n].into_iter().chain(calls(views, n)).collect() };
     let reach = |n: &Near| -> BTreeSet<u32> { n.may.iter().flat_map(|c| with(c.node)).collect() };
