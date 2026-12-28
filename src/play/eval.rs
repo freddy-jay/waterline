@@ -670,7 +670,7 @@ impl<'a> Play<'a, '_, '_> {
             },
             (Val::Unknown(s), v) | (v, Val::Unknown(s)) if v.is_nothing() => (s.truth == Some(true)).then_some(false),
             (Val::Unknown(s), Val::Bool(b)) | (Val::Bool(b), Val::Unknown(s)) => s.truth.map(|t| t == *b),
-            (Val::Term(t), v) | (v, Val::Term(t)) if v.is_nothing() => t.id.then_some(false),
+            (Val::Term(t), v) | (v, Val::Term(t)) if v.is_nothing() => self.is_there(t).then_some(false),
             (Val::Unknown(_) | Val::Term(_), _) | (_, Val::Unknown(_) | Val::Term(_)) => None,
             _ => Some(false),
         }

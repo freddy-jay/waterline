@@ -407,8 +407,10 @@ fn ids_whose_record_is_looked_up() {
 /// What waits is what has no id of the server yet.
 #[test]
 fn a_field_that_is_missing_until_it_is_sent() {
-    let (f, v) = fates("no-remote-id", &in_store("  for (const o of items.filter((x) => !x.remoteId)) {\n    const { error } = await db.from('orders').upsert({ id: o.id });\n    if (error) throw error;\n    useOutbox.setState((s) => ({ items: s.items.map((x) => (x.id === o.id ? { ...x, remoteId: o.id } : x)) }));\n  }"));
-    assert_eq!(f, all("kept", None), "{v}");
+    for (tag, waits) in [("no-remote-id", "!x.remoteId"), ("undefined", "x.remoteId === undefined"), ("null", "x.remoteId == null"), ("not-sent", "!(x.remoteId !== undefined)")] {
+        let (f, v) = fates(tag, &in_store(&"  for (const o of items.filter((x) => WAITS)) {\n    const { error } = await db.from('orders').upsert({ id: o.id });\n    if (error) throw error;\n    useOutbox.setState((s) => ({ items: s.items.map((x) => (x.id === o.id ? { ...x, remoteId: o.id } : x)) }));\n  }".replace("WAITS", waits)));
+        assert_eq!(f, all("kept", None), "{tag}: {v}");
+    }
 }
 
 /// The first condition only starts a second try.
