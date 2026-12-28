@@ -95,10 +95,12 @@ fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
                 Some(line) if !done[1].is_empty() => {
                     // What holds each time it is dropped, and not each time it is kept.
                     let tells = |after: bool| {
-                        let only = |c: &&Choice| c.is_after() == after && !kept.is_empty() && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().any(|e| e.choices.contains(c));
-                        let all = |c: &&Choice| c.is_after() == after && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().all(|e| e.choices.contains(c));
+                        // It decides only when it was seen to go the other way too, and the item stayed.
+                        let decides = |c: &&Choice| c.is_after() == after && kept.iter().any(|e| e.choices.iter().any(|k| k.is_opposite(c)));
+                        let only = |c: &&Choice| decides(c) && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().any(|e| e.choices.contains(c));
+                        let all = |c: &&Choice| decides(c) && lost.iter().all(|e| e.choices.contains(c)) && !kept.iter().all(|e| e.choices.contains(c));
                         // Or one of several that is enough by itself: `code === '1' || code === '2'`.
-                        let enough = |c: &&Choice| after && c.is_after() && !kept.iter().any(|e| e.choices.contains(c)) && !kept.is_empty();
+                        let enough = |c: &&Choice| after && decides(c) && !kept.iter().any(|e| e.choices.contains(c));
                         lost[0].choices.iter().rev().find(only).or_else(|| lost[0].choices.iter().rev().find(all)).or_else(|| lost[0].choices.iter().rev().find(enough)).cloned()
                     };
                     Fate::Dropped { line, always: kept.is_empty() && lost.len() == ends.len(), when: tells(true).or_else(|| tells(false)) }

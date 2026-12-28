@@ -54,6 +54,11 @@ impl<'a> Play<'a, '_, '_> {
         let first = args.first().cloned().unwrap_or(Val::Undef);
         match of {
             Val::Obj(at) if self.heap[*at].class.iter().any(|c| c == "RegExp") => {
+                if let ("test", Some(t)) = (name, text_of(&first))
+                    && let Some(yes) = self.matches(*at, &t)
+                {
+                    return Ok(Val::Bool(yes));
+                }
                 let s = self.stain(&first);
                 let given = [of.clone()];
                 Ok(self.about_network(name, &given, s.failed).map_or_else(|| self.made_from(&[first], pos), Val::Bool))
@@ -94,6 +99,15 @@ impl<'a> Play<'a, '_, '_> {
                 Ok(self.made_from(&all, pos))
             }
         }
+    }
+
+    /// Whether the regular expression at `at` matches a text. None when it has something that only JavaScript knows.
+    fn matches(&self, at: usize, t: &str) -> Option<bool> {
+        use regex_automata::{meta::Regex, util::syntax};
+        let of = |k: &str| self.heap[at].get(k).and_then(text_of);
+        let (source, flags) = (of("source")?, of("flags")?);
+        let how = syntax::Config::new().unicode(false).utf8(false).case_insensitive(flags.contains('i')).multi_line(flags.contains('m')).dot_matches_new_line(flags.contains('s'));
+        Some(Regex::builder().syntax(how).configure(Regex::config().utf8_empty(false)).build(&source).ok()?.is_match(t))
     }
 
     /// Where in a list a value is: itself, or for a map the pair with it as the key.

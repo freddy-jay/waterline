@@ -31,6 +31,12 @@ export const write = (list) => AsyncStorage.setItem(KEY, JSON.stringify(list));
 export async function hold(o) { const list = await read(); list.push({ ...o, id: Date.now() }); await write(list); }
 export async function drop(id) { await write((await read()).filter((o) => o.id !== id)); }
 export const forget = () => AsyncStorage.removeItem(KEY);
+export async function open() {
+  const user = me();
+  if (user.id !== last()) await AsyncStorage.removeItem(KEY);
+  if (isGone(user) || (isOld(user) && isLate(user)) || isAway(user)) return;
+  await write((await read()).filter((o) => !sent().includes(o.id)));
+}
 export const setToken = (t) => AsyncStorage.setItem('token', t);
 export const dropToken = () => AsyncStorage.removeItem('token');
 export async function setOpen(open) { const s = JSON.parse(await AsyncStorage.getItem('session')); await AsyncStorage.setItem('session', JSON.stringify({ ...s, open })); }
@@ -97,7 +103,8 @@ fn a_list_in_a_store() {
 #[test]
 fn a_list_on_the_device() {
     let dir = app("device");
-    assert_eq!(does(&dir, "waiting"), ["drop: remove", "forget: empty", "hold: add", "write: write"]);
+    // `open` empties it for another user, and else only takes out what was sent.
+    assert_eq!(does(&dir, "waiting"), ["drop: remove", "forget: empty", "hold: add", "open: remove empty", "write: write"]);
     // No list: a token is removed, and a field of an object is not one of many.
     assert_eq!(does(&dir, "token"), ["dropToken: remove", "setToken: write"]);
     assert_eq!(does(&dir, "session"), ["setOpen: write"]);
