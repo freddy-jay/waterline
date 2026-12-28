@@ -239,7 +239,8 @@ export async function flush() {
 /// A queue without an answer says so: silence would read as if nothing was lost.
 #[test]
 fn no_answer_is_said() {
-    let send = "  const parts = Array.from({ length: Math.ceil(queue.length / 50) }, (_, i) => queue.slice(i * 50, i * 50 + 50));\n  for (const part of parts) await post(part);\n  await write([]);";
+    // What a timer runs is not played.
+    let send = "  for (const o of queue) setTimeout(() => post(o), 0);\n  await write([]);";
     let dir = app("silent", &on_key(send));
     let v = after(&dir);
     assert!(v["fates"].as_array().is_some_and(|f| f.len() == 3 && f.iter().all(|f| f["item"] == "unclear")), "{v}");
@@ -285,4 +286,61 @@ fn a_function_with_a_large_setup() {
     )));
     let (f, v) = fates("setup", &code);
     assert_eq!(f, all("kept", None), "{v}");
+}
+
+/// An id that was looked up for one item is about that one, also when all were asked for together: the send of another one
+/// that fails is not the send of this one.
+#[test]
+fn ids_that_are_looked_up_for_all() {
+    for (tag, get) in [("map", "ids.get(o.shop)"), ("record", "ids[o.shop]")] {
+        let send = format!("  const ids = await idsOf(items.map((o) => o.shop));
+  for (const o of items) {{
+    const shop = {get};
+    if (!shop) {{ remove(o.id); continue; }}
+    const {{ error }} = await db.from('orders').upsert({{ shop, total: 1 }});
+    if (error) continue;
+    remove(o.id);
+  }}");
+        let (f, v) = fates(tag, &format!("import {{ idsOf }} from 'somewhere';\n{}", in_store(&send)));
+        assert_eq!(f, all("kept", None), "{tag}: {v}");
+    }
+}
+
+/// What an error says is a text with something in it: `if (why)` in the action marks the item, and does not remove it.
+#[test]
+fn a_mark_with_the_reason() {
+    for (tag, why) in [("message", "error?.message"), ("text", "error ? String(error) : null"), ("either", "error && (error.hint || 'failed')")] {
+        let code = in_store(&format!("  for (const o of items) {{\n    const {{ error }} = await db.from('orders').insert(o);\n    useOutbox.getState().settle(o.id, {why});\n  }}"))
+            .replace("  giveUp:", "  settle: (id, why) => set((s) => ({ items: why ? s.items.map((o) => (o.id === id ? { ...o, why } : o)) : s.items.filter((o) => o.id !== id) })),\n  giveUp:");
+        let (f, v) = fates(tag, &code);
+        assert_eq!(f, all("kept", None), "{tag}: {v}");
+    }
+}
+
+/// Something else goes wrong after a part was sent: the item is marked there too, and that does not make the mark an end.
+#[test]
+fn a_mark_after_a_part_was_sent() {
+    let send = "  for (const o of items) {
+    try {
+      const old = await db.from('orders').delete().eq('id', o.id);
+      if (old.error) throw old.error;
+      const { data } = await db.from('orders').select('id');
+      if (data.length > 9) throw new Error('too many');
+      const { error } = await db.from('orders').insert(o);
+      if (error) throw error;
+      remove(o.id);
+    } catch { again(o.id); }
+  }";
+    let (f, v) = fates("part-sent", &in_store(send));
+    assert_eq!(f, all("kept", None), "{v}");
+}
+
+#[test]
+fn items_in_batches() {
+    let parts = "  const parts = Array.from({ length: Math.ceil(queue.length / 50) }, (_, i) => queue.slice(i * 50, (i + 1) * 50));\n  let left = queue;\n";
+    let send = format!("{parts}  for (const part of parts) {{\n    try {{ await post(part); }} catch {{ break; }}\n    left = left.filter((o) => !part.includes(o));\n  }}\n  await write(left);");
+    let (f, v) = fates("batch", &on_key(&send));
+    assert_eq!(f, all("kept", None), "{v}");
+    let (f, v) = fates("batch-lost", &on_key(&format!("{parts}  for (const part of parts) {{\n    try {{ await post(part); }} catch {{}}\n    left = left.filter((o) => !part.includes(o));\n  }}\n  await write(left);")));
+    assert_eq!(f, all("dropped", Some(14)), "{v}");
 }

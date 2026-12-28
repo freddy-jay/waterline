@@ -369,7 +369,13 @@ impl<'a> Play<'a, '_, '_> {
             }
             ("Object", "freeze") => first,
             ("Array", "from") => {
-                let list = self.each(&first);
+                // `{ length: Math.ceil(list.length / 50) }`: how many batches there are is not known, so all is in the first.
+                let long = if let Val::Obj(at) = &first { self.heap[*at].get("length").cloned() } else { None };
+                let list = match long {
+                    Some(Val::Num(n)) => vec![Val::Undef; (n.max(0.0) as usize).min(ITEMS.len())],
+                    Some(_) => vec![Val::Undef],
+                    None => self.each(&first),
+                };
                 let list = self.list(list);
                 match args.get(1) {
                     Some(f) => self.built_in(&list, "map", vec![f.clone()], pos)?,
@@ -426,6 +432,8 @@ impl<'a> Play<'a, '_, '_> {
             "structuredClone" => self.copy(&first),
             "Boolean" => self.truth(&first).map_or_else(Val::Unknown, Val::Bool),
             "String" if matches!(first, Val::Str(_)) => first,
+            // `String(error)`
+            "String" if self.stain(&first).failed => sure(Val::Unknown(self.stain(&first))),
             "String" | "Number" | "parseInt" | "parseFloat" | "Date" | "Error" => match (g, &first) {
                 (_, Val::Num(_)) => first,
                 (_, v) => self.made_from(std::slice::from_ref(v), pos),

@@ -81,8 +81,12 @@ fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
     // First what it sends: how much is played has a limit, and this is what the rest starts from.
     let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, file, name, Mode::Well, None, &slot), slot)).collect();
     for ((well, sends), slot) in wells {
-        // Where an item goes that was sent.
-        let gone = |item: usize| -> BTreeSet<State> { well.ends.iter().filter(|e| !e.unsure).map(|e| e.states[item].clone()).filter(|s| *s != well.start[item] && *s != State::Unsure).collect() };
+        // Where an item goes that was sent. Something else may go wrong after a part was sent, and then it stays with a mark:
+        // when it leaves otherwise, that is no way to be done.
+        let gone = |item: usize| -> BTreeSet<State> {
+            let to: BTreeSet<State> = well.ends.iter().filter(|e| !e.unsure).map(|e| e.states[item].clone()).filter(|s| *s != well.start[item] && *s != State::Unsure).collect();
+            if to.contains(&State::Gone) { BTreeSet::from([State::Gone]) } else { to }
+        };
         let done = [gone(0), gone(1), gone(2)];
         if sends.is_empty() {
             continue;

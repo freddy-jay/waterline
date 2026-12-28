@@ -182,3 +182,11 @@ pub fn is_id(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     matches!(low.as_str(), "id" | "uuid" | "key" | "timestamp" | "createdat" | "created_at" | "queuedat" | "ts" | "nonce") || ["Id", "_id", "ID", "Key", "_key", "Uuid", "_uuid"].iter().any(|e| name.ends_with(e))
 }
+
+/// It counts as true, whatever it is: a text with something in it.
+pub fn sure(v: Val) -> Val {
+    match v {
+        Val::Unknown(s) => Val::Unknown(Stain { truth: Some(true), ..s }),
+        v => v,
+    }
+}
