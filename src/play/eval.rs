@@ -7,7 +7,7 @@ use oxc_span::{GetSpan, Span};
 
 use super::calls::names_network;
 use super::value::*;
-use super::{Got, MANY, Mode, Play, Stop};
+use super::{Got, Guess, MANY, Mode, Play, Stop};
 use crate::parse::{cooked, js_text};
 
 /// Methods of lists, sets, maps and texts: a name that is none of them is a field.
@@ -162,6 +162,11 @@ impl<'a> Play<'a, '_, '_> {
                 };
                 self.chain -= 1;
                 out?
+            }
+            Expression::ImportExpression(i) => {
+                let from = text_of(&self.eval(&i.source, env)?);
+                let found = from.and_then(|f| self.code.imported(&self.modules[self.scopes[env].module], &f));
+                self.found(found).unwrap_or(Val::unknown())
             }
             Expression::ParenthesizedExpression(p) => self.eval(&p.expression, env)?,
             Expression::TSAsExpression(t) => self.eval(&t.expression, env)?,
@@ -341,8 +346,17 @@ impl<'a> Play<'a, '_, '_> {
         Val::Native(Rc::new(Native::Method(v.clone(), name.into())))
     }
 
+    /// With `Guess::Key`: a key that nothing is known of is the one that waits, `notes[currentUser()]`.
+    fn guessed(&self, v: &Val<'a>, k: &Val<'a>) -> Option<Val<'a>> {
+        let is_kept = matches!(v, Val::Obj(at) if self.heap[*at].kind == Kind::Kept);
+        let unknown = matches!(k, Val::Unknown(s) if s.items == 0 && !s.failed);
+        (self.code.guess == Guess::Key && is_kept && unknown).then(|| Val::Term(Rc::new(Term { item: FAILS, made: GIVEN.into(), id: true })))
+    }
+
     /// `v[k]`
     pub(super) fn at(&mut self, v: &Val<'a>, k: &Val<'a>, pos: u32) -> Got<'a> {
+        let guessed = self.guessed(v, k);
+        let k = guessed.as_ref().unwrap_or(k);
         let name = text_of(k);
         Ok(match (v, &name) {
             (Val::Undef | Val::Null, _) => {
@@ -395,6 +409,8 @@ impl<'a> Play<'a, '_, '_> {
                     (_, Some(n), _) if o.item.is_some() => Val::Term(Rc::new(Term { item: o.item.unwrap_or_default(), made: n.to_string(), id: is_id(n) })),
                     (_, Some(n), _) => match o.open {
                         Some(s) => self.special(s, n),
+                        // Another store: what it holds by now is not known.
+                        None if &**n == "getState" => Val::unknown(),
                         None => Val::Undef,
                     },
                     _ => Val::Unknown(self.stain(v).join(self.stain(k))),
@@ -426,6 +442,8 @@ impl<'a> Play<'a, '_, '_> {
 
     /// `v[k] = x`
     pub(super) fn set(&mut self, v: &Val<'a>, k: &Val<'a>, x: Val<'a>) {
+        let guessed = self.guessed(v, k);
+        let k = guessed.as_ref().unwrap_or(k);
         let Val::Obj(at) = v else { return };
         match (k, text_of(k)) {
             (Val::Num(i), _) if self.heap[*at].holds_many() => {
@@ -470,6 +488,8 @@ impl<'a> Play<'a, '_, '_> {
 
     /// `delete v[k]`
     pub(super) fn remove(&mut self, v: &Val<'a>, k: &Val<'a>) {
+        let guessed = self.guessed(v, k);
+        let k = guessed.as_ref().unwrap_or(k);
         let Val::Obj(at) = v else { return };
         match (k, text_of(k)) {
             (Val::Term(t), _) => {
