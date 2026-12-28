@@ -10,6 +10,7 @@ use oxc_ast::ast::*;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
+use super::setup::Setup;
 use crate::parse::js_text;
 use crate::report::Report;
 use crate::resolve::Resolver;
@@ -52,6 +53,8 @@ pub struct Code<'a, 'r> {
     modules: RefCell<HashMap<String, Rc<Module<'a>>>>,
     /// How much was played of it.
     pub played: Cell<usize>,
+    /// What the files set up, kept between the ways.
+    pub(super) setup: RefCell<Setup<'a>>,
 }
 
 fn declared<'a>(d: &'a Declaration<'a>, out: &mut HashMap<String, Top<'a>>) {
@@ -151,7 +154,7 @@ impl<'a> Module<'a> {
 
 impl<'a, 'r> Code<'a, 'r> {
     pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default() }
+        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default() }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {

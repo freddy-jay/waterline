@@ -11,6 +11,7 @@ mod calls;
 mod code;
 mod eval;
 mod run;
+mod setup;
 mod value;
 
 use std::rc::Rc;
@@ -165,6 +166,7 @@ enum Asked {
     Text(String),
 }
 
+#[derive(Clone)]
 struct Scope<'a> {
     vars: HashMap<&'a str, Val<'a>>,
     up: Option<usize>,
@@ -221,10 +223,10 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode
             short = true;
             return Default::default();
         }
-        let mut p = Play::new(code, place, slot, mode, fails, trace);
-        p.fill();
+        let mut p = Play::ready(code, place, slot, mode, fails, trace);
         out.start = p.states();
         out.ends.extend(p.once(file, name));
+        p.learn();
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         for s in p.sends {
@@ -269,14 +271,14 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         if steps > BUDGET {
             return Default::default();
         }
-        let mut p = Play::new(code, place, slot, Mode::Well, None, trace);
-        p.fill();
+        let mut p = Play::ready(code, place, slot, Mode::Well, None, trace);
         let (before, many) = (p.states(), p.count());
         p.asks = true;
         let Some(unsure) = p.call_it(call, new) else { return Default::default() };
         steps += p.steps;
         let (after, now) = (p.states(), p.count());
         out.push(Left { before, after, count: now, grew: now > many, line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
+        p.learn();
         (p.choices, p.written)
     });
     out
@@ -449,8 +451,10 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             self.state = Some(self.put_json(kept));
             return;
         }
-        let Some(state) = self.made() else { return };
-        self.state = Some(state.clone());
+        if self.state.is_none() {
+            self.state = self.made();
+        }
+        let Some(state) = self.state.clone() else { return };
         let Val::Obj(at) = state else { return };
         match (&self.slot.key, self.slot.single) {
             (Some(key), false) => {
