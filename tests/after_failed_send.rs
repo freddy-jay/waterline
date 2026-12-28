@@ -418,3 +418,24 @@ fn a_second_try_is_not_why_it_is_dropped() {
     assert_eq!(f, [("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(11))], "{v}");
     assert_eq!(v["fates"][2]["when"]["condition"], "refused", "{v}");
 }
+
+/// `isNetworkError` of a package, or one of its own that reads what the error says.
+#[test]
+fn a_check_for_no_answer() {
+    let send = "  for (const o of items) {
+    const { error } = await db.from('orders').insert(o);
+    if (error && isNetworkError(error)) return;
+    remove(o.id);
+  }";
+    let own = |body: &str| format!("const isNetworkError = (e) => {body};\n{}", in_store(send));
+    for (tag, code) in [
+        ("package", format!("import {{ isNetworkError }} from 'is-net';\n{}", in_store(send))),
+        ("says", own("e.message === 'Network request failed'")),
+        ("typeof", own("{ const m = 'message' in e && typeof e.message === 'string' ? e.message : ''; return /network/i.test(m); }")),
+        ("names", own("e.name === 'AbortError' || e.name === 'TypeError' || e.message === 'Network request failed'")),
+    ] {
+        let (f, v) = fates(tag, &code);
+        assert_eq!(f.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["kept", "dropped", "dropped"], "{tag}: {v}");
+        assert_eq!(v["fates"][1]["when"], Value::Null, "{tag}: {v}");
+    }
+}

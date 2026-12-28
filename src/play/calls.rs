@@ -27,6 +27,19 @@ fn is_question(name: &str) -> bool {
     matches!(name, "includes" | "has" | "some" | "every" | "startsWith" | "endsWith" | "test") || ["is", "has", "can", "should"].iter().any(|p| name.strip_prefix(p).is_some_and(|r| r.starts_with(char::is_uppercase)))
 }
 
+/// A text for a lost connection.
+pub(super) fn names_network(word: &str) -> bool {
+    let low = word.to_ascii_lowercase();
+    ["network", "fetch", "offline", "connect", "internet", "timeout", "timed out"].iter().any(|w| low.contains(w))
+}
+
+/// A check by its name: `isNetworkError(error)`, `isOffline(error)`.
+fn asks_for_network(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    is_question(name) && (low.ends_with("offline") || has(&["network", "connect", "offline"]) && has(&["error", "fail", "issue", "problem", "lost"])) && !has(&["not", "non"])
+}
+
 /// Calls that run what they are given another time, or when something happens.
 fn runs_later(name: &str) -> bool {
     matches!(name, "setTimeout" | "setInterval" | "addEventListener" | "requestAnimationFrame" | "requestIdleCallback" | "queueMicrotask" | "subscribe" | "addListener") || name.strip_prefix("on").is_some_and(|r| r.starts_with(char::is_uppercase))
@@ -99,7 +112,12 @@ impl<'a> Play<'a, '_, '_> {
             return Ok(Val::Undef);
         }
         let args = self.arguments(&c.arguments, env)?;
-        self.called(&f, args, this, c, &names)
+        let asks = self.failed.is_some() && names.last().is_some_and(|n| asks_for_network(n)) && args.iter().any(|a| self.stain(a).failed);
+        Ok(match self.called(&f, args, this, c, &names)? {
+            // What it does is not known, or it comes from a package.
+            Val::Unknown(_) | Val::Term(_) if asks => Val::Bool(self.mode == Mode::NoAnswer),
+            v => v,
+        })
     }
 
     /// Calls a function that some other code was given.
@@ -240,9 +258,7 @@ impl<'a> Play<'a, '_, '_> {
             Val::Obj(at) => self.heap[*at].get("source").and_then(text_of),
             v => text_of(v),
         })?;
-        let low = word.to_ascii_lowercase();
-        let net = ["network", "fetch", "offline", "connect", "internet", "timeout", "timed out"].iter().any(|w| low.contains(w));
-        if net { Some(self.mode == Mode::NoAnswer) } else { (self.mode == Mode::NoAnswer).then_some(false) }
+        if names_network(&word) { Some(self.mode == Mode::NoAnswer) } else { (self.mode == Mode::NoAnswer).then_some(false) }
     }
 
     /// A key on the device: the queue's own, or another one.
