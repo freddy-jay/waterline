@@ -208,6 +208,11 @@ impl<'a, 'r> Code<'a, 'r> {
         self.from(m, spec, imported, left).or_else(|| (!self.resolver.is_local(spec)).then(|| Found::Package(if imported == "default" || imported == "*" { spec.clone() } else { imported.clone() })))
     }
 
+    /// What `import('./c')` in `m` gives.
+    pub fn imported(&self, m: &Module<'a>, spec: &str) -> Option<Found<'a>> {
+        self.from(m, spec, "*", 8)
+    }
+
     fn from(&self, m: &Module<'a>, spec: &str, name: &str, left: u8) -> Option<Found<'a>> {
         let files = self.resolver.resolve(&m.path, spec);
         files.into_iter().find_map(|f| if name == "*" { Some(Found::File(f)) } else { self.exported(&f, name, left) })

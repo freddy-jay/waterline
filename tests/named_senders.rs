@@ -18,6 +18,7 @@ fn queue(tag: &str, named: &str, code: &str, target: &str) -> Value {
         ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*"}}"#.to_string()),
         ("waterline.toml", format!("adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/bag.ts:{named}\"]\n")),
         ("lib/db.ts", "export const supabase = createClient('u', 'k');\nexport const db = supabase;\n".into()),
+        ("lib/slots.ts", "import { db } from './db';\nexport async function dropSlot(id) { const { error } = await db.from('slots').update({ open: false }).eq('id', id); if (error) throw error; }\n".into()),
         ("lib/bag.ts", format!("{HEAD}{code}")),
         ("app/index.tsx", "import * as bag from '../lib/bag';\nexport default function Page() { return <Text>{String(bag)}</Text>; }\n".into()),
     ] {
@@ -207,4 +208,42 @@ export function tap() { later('a'); reset('a'); }
     let q = queue("sent-then-out", "useCards.pending", code, "useCards");
     let by: Vec<&str> = q["taken_out_by"].as_array().unwrap_or_else(|| panic!("{q}")).iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(by, ["lib/bag.ts:reset"], "{q}");
+}
+
+/// One entry for each person, and who that is comes from a client or from another store. A key that nothing is known of is
+/// the one that waits.
+#[test]
+fn an_entry_of_who_is_signed_in() {
+    for (tag, me) in [("client", "db.auth.currentUser"), ("other-store", "useLogin.getState().user?.id ?? null")] {
+        let code = format!(
+            "export const useLogin = create((set) => ({{ user: null, signIn: (user) => set({{ user }}) }}));
+export const useStays = create(persist((set) => ({{ ending: {{}}, set: (patch) => set(patch) }}), {{ name: 'stays' }}));
+async function tellEnd(at) {{ const {{ error }} = await db.rpc('end_stay', {{ at }}); if (error) throw error; }}
+const whoIsIn = () => {me};
+export async function sendEnding() {{
+  const me = whoIsIn();
+  const at = me ? useStays.getState().ending[me] : undefined;
+  if (!me || !at) return;
+  try {{
+    await tellEnd(at);
+    const {{ [me]: sent, ...rest }} = useStays.getState().ending;
+    if (sent === at) useStays.getState().set({{ ending: rest }});
+  }} catch (e) {{ console.error(e); }}
+}}
+"
+        );
+        stays(tag, "useStays.ending", &code, "sendEnding", "sendEnding");
+    }
+}
+
+/// `const { dropSlot } = await import('./slots')`, in a function that is the default for one that is handed on.
+#[test]
+fn a_save_from_a_file_imported_when_needed() {
+    let code = "export const useSlots = create(persist((set) => ({ items: [], remove: (id) => set((s) => ({ items: s.items.filter((x) => x.id !== id) })) }), { name: 'slots' }));
+export async function cancelSlot(id) { const { dropSlot } = await import('./slots'); await dropSlot(id); }
+function cancelAndForget(id, cancel) { void cancel(id).then(() => useSlots.getState().remove(id)).catch((e) => console.error(e)); }
+function follow(id, cancel) { cancelAndForget(id, cancel); }
+export function resumeSlots(cancel = cancelSlot) { for (const { id } of useSlots.getState().items) follow(id, cancel); }
+";
+    stays("import", "useSlots.items", code, "resumeSlots", "resumeSlots");
 }
