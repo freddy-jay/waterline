@@ -89,6 +89,7 @@ impl<'a> Play<'a, '_, '_> {
             Expression::ClassExpression(c) => Val::Native(Rc::new(Native::Class(c, env))),
             Expression::AssignmentExpression(a) => self.assignment(a, env)?,
             Expression::AwaitExpression(a) => {
+                self.waits = Some(a.argument.get_inner_expression().span());
                 let v = match a.argument.get_inner_expression() {
                     Expression::ImportExpression(i) => self.import(i, env)?,
                     Expression::CallExpression(c) => match imports_of(c) {

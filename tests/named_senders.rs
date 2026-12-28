@@ -41,6 +41,11 @@ fn stays(tag: &str, named: &str, code: &str, target: &str, sender: &str) {
     assert!(fates.len() == 3 && fates.iter().all(|f| f["item"] == "kept"), "{tag}: {q}");
 }
 
+/// What takes something out without sending it, each with what calls it in the same file.
+fn taken_out(q: &Value) -> Vec<(&str, Vec<&str>)> {
+    q["taken_out_by"].as_array().unwrap_or_else(|| panic!("{q}")).iter().map(|o| (o["id"].as_str().unwrap(), o["called_by"].as_array().unwrap().iter().filter_map(|c| c.as_str()).filter(|c| c.starts_with("lib/")).collect())).collect()
+}
+
 #[test]
 fn get_state_in_a_constant() {
     let code = "export const useCart = create(persist(() => ({ rows: [] }), { name: 'cart' }));
@@ -206,8 +211,24 @@ export function reset(owner) { useCards.getState().forget(owner); }
 export function tap() { later('a'); reset('a'); }
 ";
     let q = queue("sent-then-out", "useCards.pending", code, "useCards");
-    let by: Vec<&str> = q["taken_out_by"].as_array().unwrap_or_else(|| panic!("{q}")).iter().map(|o| o["id"].as_str().unwrap()).collect();
-    assert_eq!(by, ["lib/bag.ts:reset"], "{q}");
+    assert_eq!(taken_out(&q), [("lib/bag.ts:reset", vec!["lib/bag.ts:tap"])], "{q}");
+}
+
+/// `cancelAndForget` sends with a function that it is given. `forgetDone` gives it one that does not, and `tell` only says so.
+#[test]
+fn a_send_that_is_handed_on_takes_nothing_out_unsent() {
+    let code = "export const useTables = create(persist((set, get) => ({ items: [], remove: (id) => set({ items: get().items.filter((x) => x.id !== id) }) }), { name: 'tables' }));
+export async function cancelTable(id) { const { error } = await db.from('tables').update({ open: false }).eq('id', id); if (error) throw error; }
+function cancelAndForget(id, cancel) { void cancel(id).then(() => useTables.getState().remove(id)).catch((e) => console.error(e)); }
+function later(id, cancel) { setTimeout(() => cancelAndForget(id, cancel), 1500); }
+export function resumeTables(cancel = cancelTable) { for (const { id } of useTables.getState().items) if (isBusy(id)) later(id, cancel); else cancelAndForget(id, cancel); }
+export function forgetDone(id) { cancelAndForget(id, async () => {}); }
+export function tell(id, onGone) { onGone(id); useTables.getState().remove(id); }
+export function tap() { forgetDone('a'); tell('a', log); }
+";
+    let q = queue("handed-on", "useTables.items", code, "useTables");
+    assert_eq!(q["sent_by"][0]["id"], "lib/bag.ts:resumeTables", "{q}");
+    assert_eq!(taken_out(&q), [("lib/bag.ts:cancelAndForget", vec!["lib/bag.ts:forgetDone"]), ("lib/bag.ts:tell", vec!["lib/bag.ts:tap"])], "{q}");
 }
 
 /// One entry for each person, and who that is comes from a client or from another store. A key that nothing is known of is

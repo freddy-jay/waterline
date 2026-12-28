@@ -211,6 +211,11 @@ struct Play<'a, 'c, 'r> {
     /// The most that waited at once.
     most: usize,
     unsure: bool,
+    /// The call that is waited for: `await f(id)`, `f(id).then(...)`.
+    waits: Option<Span>,
+    /// With `asks`: the items that something was given to do, by a function that this one was given itself, and was waited
+    /// for while they were in the queue. As bits.
+    passed: u8,
     /// The item was given to something this does not play, after its send failed.
     handed: bool,
     moved: Option<String>,
@@ -271,6 +276,8 @@ pub struct Left {
     pub unsure: bool,
     /// The items that were sent, as bits.
     sent: u8,
+    /// Those that went to a function that this one was given: `cancel(id).then(() => remove(id))`. It may send them.
+    passed: u8,
 }
 
 impl Left {
@@ -281,7 +288,21 @@ impl Left {
 
     /// All that is not in the queue any more was sent, so it is not lost.
     pub fn only_sent_ones_left(&self) -> bool {
-        self.has_sent() && ITEMS.iter().zip(&self.after).all(|(&i, s)| !matches!(s, State::Gone | State::Moved(_)) || self.sent & bit(i) != 0)
+        self.has_sent() && self.all_gone_in(self.sent)
+    }
+
+    /// Something was taken out.
+    pub fn takes_out(&self) -> bool {
+        !self.unsure && !self.all_gone_in(0)
+    }
+
+    /// All that is not in the queue any more was sent, or went to a function that may do that.
+    pub fn may_have_sent(&self) -> bool {
+        self.all_gone_in(self.sent | self.passed)
+    }
+
+    fn all_gone_in(&self, items: u8) -> bool {
+        ITEMS.iter().zip(&self.after).all(|(&i, s)| !matches!(s, State::Gone | State::Moved(_)) || items & bit(i) != 0)
     }
 }
 
@@ -308,7 +329,7 @@ pub fn leaves_until<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &S
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
-        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent });
+        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent, passed: p.passed });
         stop = out.last().is_some_and(&done);
         p.learn();
         (p.choices, p.written)
@@ -410,6 +431,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             new: false,
             most: 0,
             unsure: false,
+            waits: None,
+            passed: 0,
             handed: false,
             moved: None,
             history: Vec::new(),
@@ -698,6 +721,11 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             "Infinity" => Val::Num(f64::INFINITY),
             _ => Val::Native(Rc::new(Native::Global(name))),
         })
+    }
+
+    /// Whether a name is declared in the function, or is one of its parameters.
+    fn is_local(&self, name: &str, env: usize) -> bool {
+        std::iter::successors(Some(env), |&s| self.scopes[s].up).any(|s| self.scopes[s].vars.contains_key(name))
     }
 
     fn assign_name(&mut self, name: &'a str, v: Val<'a>, env: usize) {
