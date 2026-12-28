@@ -219,6 +219,10 @@ impl<'a> Play<'a, '_, '_> {
     fn outside(&mut self, of: &[Val<'a>], args: Vec<Val<'a>>, names: &[String], pos: u32) -> Got<'a> {
         let last = names.last().map_or("", String::as_str);
         self.handed |= self.has_failed_one(&args) && !only_tells(names);
+        if let ("sort" | "toSorted", Some(list @ (Val::Unknown(_) | Val::Term(_)))) = (last, of.first()) {
+            // Not what the callback gives.
+            return Ok(self.made_from(std::slice::from_ref(list), pos));
+        }
         if !runs_later(last) {
             // `pMap(list, send)`
             let list = args.first().filter(|v| matches!(v, Val::Obj(at) if self.heap[*at].holds_many())).cloned();
