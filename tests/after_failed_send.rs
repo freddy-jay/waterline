@@ -358,3 +358,63 @@ fn items_in_batches() {
     let (f, v) = fates("batch-lost", &on_key(&format!("{parts}  for (const part of parts) {{\n    try {{ await post(part); }} catch {{}}\n    left = left.filter((o) => !part.includes(o));\n  }}\n  await write(left);")));
     assert_eq!(f, all("dropped", Some(14)), "{v}");
 }
+
+/// A list of ids that wait, beside the records themselves.
+fn with_ids(send: &str) -> String {
+    format!(
+        "import {{ create }} from 'zustand';
+import {{ persist }} from 'zustand/middleware';
+import {{ db }} from './db';
+export const useParcels = create(persist(() => ({{ unsent: [], parcels: [], failed: [] }}), {{ name: 'parcels' }}));
+const take = (id) => useParcels.setState((s) => ({{ unsent: s.unsent.filter((x) => x !== id) }}));
+export async function flush() {{
+{send}
+}}
+"
+    )
+}
+
+/// The same as `fates`, with the ids named as the queue.
+fn fates_of_ids(tag: &str, send: &str) -> (Vec<(String, Option<u64>)>, Value) {
+    let dir = app(tag, &with_ids(send));
+    std::fs::write(dir.join("waterline.toml"), "adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/queue.ts:useParcels.unsent\"]\n").unwrap();
+    let v = after(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let list = v["fates"].as_array().unwrap_or_else(|| panic!("{tag}: {v}")).iter().map(|f| (f["item"].as_str().unwrap().to_string(), f["line"].as_u64())).collect();
+    (list, v)
+}
+
+/// The records are in another list of the store, which is empty when the app starts.
+#[test]
+fn ids_whose_record_is_looked_up() {
+    let send = "    const {{ error }} = await db.from('parcels').upsert(p);".replace("{{", "{").replace("}}", "}");
+    for (tag, code) in [
+        ("skips", format!("  for (const id of useParcels.getState().unsent) {{\n    const p = useParcels.getState().parcels.find((x) => x.id === id);\n    if (!p) continue;\n{send}\n    if (error) throw error;\n    take(id);\n  }}")),
+        ("takes-out", format!("  for (const id of useParcels.getState().unsent) {{\n    const p = useParcels.getState().parcels.find((x) => x.id === id);\n    if (!p) {{ take(id); continue; }}\n{send}\n    if (error) throw error;\n    take(id);\n  }}")),
+        ("records", format!("  const {{ unsent, parcels }} = useParcels.getState();\n  for (const p of parcels.filter((x) => unsent.includes(x.id))) {{\n{send}\n    if (error) throw error;\n    take(p.id);\n  }}")),
+    ] {
+        let (f, v) = fates_of_ids(tag, &code);
+        assert_eq!((f, &v["part"]), (all("kept", None), &json!("unsent")), "{tag}: {v}");
+    }
+    let lookup = "  for (const id of useParcels.getState().unsent) {\n    const p = useParcels.getState().parcels.find((x) => x.id === id);\n    if (!p) continue;\n";
+    // It is still among the records, and does not wait any more.
+    let (f, v) = fates_of_ids("lost", &format!("{lookup}    await db.from('parcels').upsert(p);\n    take(id);\n  }}"));
+    assert_eq!(f, all("dropped", Some(11)), "{v}");
+    let (f, v) = fates_of_ids("put-aside", &format!("{lookup}{send}\n    if (error) useParcels.setState((s) => ({{ failed: [...s.failed, id] }}));\n    take(id);\n  }}"));
+    assert_eq!((f, &v["fates"][0]["to"]), (all("moved", None), &json!("failed")), "{v}");
+}
+
+/// What waits is what has no id of the server yet.
+#[test]
+fn a_field_that_is_missing_until_it_is_sent() {
+    let (f, v) = fates("no-remote-id", &in_store("  for (const o of items.filter((x) => !x.remoteId)) {\n    const { error } = await db.from('orders').upsert({ id: o.id });\n    if (error) throw error;\n    useOutbox.setState((s) => ({ items: s.items.map((x) => (x.id === o.id ? { ...x, remoteId: o.id } : x)) }));\n  }"));
+    assert_eq!(f, all("kept", None), "{v}");
+}
+
+/// The first condition only starts a second try.
+#[test]
+fn a_second_try_is_not_why_it_is_dropped() {
+    let (f, v) = fates_of_ids("second", "  const { unsent } = useParcels.getState();\n  let { error } = await db.from('parcels').upsert(unsent.map((id) => ({ id })));\n  if (error?.code === '42703') ({ error } = await db.from('parcels').upsert([]));\n  const refused = ['23503', '42501'].includes(error?.code ?? '');\n  if (!error || refused) useParcels.setState({ unsent: [] });");
+    assert_eq!(f, [("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(11))], "{v}");
+    assert_eq!(v["fates"][2]["when"]["condition"], "refused", "{v}");
+}

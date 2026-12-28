@@ -204,6 +204,8 @@ struct Play<'a, 'c, 'r> {
     failed: Option<Send>,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
+    /// The other lists of the store that were filled (`Guess::Filled`), each with where it is.
+    others: Vec<(Rc<str>, usize)>,
     /// What the call was given is not in the queue.
     new: bool,
     /// The most that waited at once.
@@ -383,6 +385,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             sends: Vec::new(),
             failed: None,
             asks: false,
+            others: Vec::new(),
             new: false,
             most: 0,
             unsure: false,
@@ -500,6 +503,9 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 let items = self.items();
                 let kept = self.put(Obj::list(Kind::Kept, items));
                 self.heap[at].put(key, kept);
+                if self.code.guess == Guess::Filled {
+                    self.fill_others(at, key);
+                }
             }
             _ => {
                 for p in &mut self.heap[at].props {
@@ -509,6 +515,25 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 }
             }
         }
+    }
+
+    /// The other lists of the store hold the records of the same items: `orders.find((o) => o.id === id)` for an id that
+    /// waits in `dirty`.
+    fn fill_others(&mut self, state: usize, key: &str) {
+        let empty = |v: &Val| matches!(v, Val::Obj(o) if self.heap[*o].list.is_empty() && self.heap[*o].props.is_empty() && self.heap[*o].open.is_none());
+        let others: Vec<Rc<str>> = self.heap[state].props.iter().filter(|(k, v)| **k != *key && empty(v)).map(|p| p.0.clone()).collect();
+        for k in others {
+            let items = self.items();
+            let kept = self.put(Obj::list(Kind::Kept, items));
+            self.others.push((k.clone(), self.heap.len() - 1));
+            self.heap[state].put(&k, kept);
+        }
+    }
+
+    /// Whether another list of the store still holds only the records it had.
+    fn is_as_filled(&self, key: &str, v: &Val<'a>, item: u8) -> bool {
+        let Some((_, filled)) = self.others.iter().find(|o| *o.0 == *key) else { return false };
+        matches!(v, Val::Obj(at) if at == filled && self.heap[*at].list.iter().filter(|v| self.is_of(v, item)).count() < 2)
     }
 
     fn put_json(&mut self, v: Val<'a>) -> Val<'a> {
@@ -700,7 +725,8 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Val::Str(s) => !s.is_empty(),
             Val::Status(a, _) => *a > 0,
             Val::Obj(_) | Val::Func(_) | Val::Native(_) => true,
-            Val::Term(t) if t.id => true,
+            // `!order.remoteId`: it may not have that yet.
+            Val::Term(t) if t.id && (self.code.guess != Guess::Filled || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
             v => return self.stain(v).truth.ok_or(self.stain(v)),
         })
     }
@@ -785,7 +811,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         match self.look(v, item, 6) {
             State::Gone if o.open.is_some() => State::Unsure,
             State::Gone => {
-                let other = o.props.iter().find(|(k, v)| **k != **key && matches!(self.look(v, item, 4), State::There(_)));
+                let other = o.props.iter().find(|(k, v)| **k != **key && matches!(self.look(v, item, 4), State::There(_)) && !self.is_as_filled(k, v, item));
                 other.map_or(State::Gone, |(k, _)| State::Moved(k.to_string()))
             }
             s => s,
