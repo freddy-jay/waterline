@@ -15,11 +15,12 @@ impl Drop for App {
 }
 
 const HEAD: &str = "import { create } from 'zustand';\nimport { persist, createJSONStorage, devtools } from 'zustand/middleware';\nimport AsyncStorage from '@react-native-async-storage/async-storage';\n\
-    import * as SecureStore from 'expo-secure-store';\nimport { KEYS, disk, own, fast, base, kept, pick } from './disk';\nconst creator = (set) => ({ moves: [], add: (m) => set({ moves: [m] }) });\n";
+    import * as SecureStore from 'expo-secure-store';\nimport { KEYS, disk, own, fast, strange, base, kept, pick } from './disk';\nconst creator = (set) => ({ moves: [], add: (m) => set({ moves: [m] }) });\n";
 const DISK: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';\nimport { persist, createJSONStorage } from 'zustand/middleware';\nimport { MMKV } from 'react-native-mmkv';\n\
     export const KEYS = { moves: 'waiting-moves' };\nexport const disk = () => AsyncStorage;\nconst mmkv = new MMKV();\n\
     export const own = { getItem: (k) => AsyncStorage.getItem(k), setItem: (k, v) => AsyncStorage.setItem(k, v) };\n\
     export const fast = { getItem: (k) => mmkv.getString(k), setItem: (k, v) => mmkv.set(k, v) };\n\
+    export const strange = { getItem: (k) => shelf.take(k), setItem: (k, v) => shelf.put(k, v) };\n\
     export const base = { name: KEYS.moves, storage: createJSONStorage(disk) };\n\
     export const kept = (name, creator) => persist(creator, { name, storage: createJSONStorage(disk) });\n\
     export function pick() { return createJSONStorage(() => AsyncStorage); }\n";
@@ -65,8 +66,9 @@ const SHAPES: &[(&str, &str)] = &[
     ("create()(persist(creator, { name: 'a', storage: createJSONStorage(() => sessionStorage) }))", "'a' (sessionStorage) 0 false"),
     // Zustand's own default.
     ("create()(persist(creator, { name: 'a' }))", "'a' (localStorage) 0 false"),
+    ("create()(persist(creator, { name: 'a', storage: createJSONStorage(() => fast) }))", "'a' (MMKV) 0 false"),
     // A storage waterline does not know keeps the name the code gives it.
-    ("create()(persist(creator, { name: 'a', storage: createJSONStorage(() => fast) }))", "'a' (fast) 0 false"),
+    ("create()(persist(creator, { name: 'a', storage: createJSONStorage(() => strange) }))", "'a' (strange) 0 false"),
     ("create()(persist(creator, { ...base, version: 1 }))", "'waiting-moves' (AsyncStorage) 1 false"),
     ("create()(persist(creator, base))", "'waiting-moves' (AsyncStorage) 0 false"),
     ("create()(kept('a', creator))", "'a' (AsyncStorage) 0 false"),
@@ -207,6 +209,44 @@ fn a_store_that_no_version_kept_has_no_old_copies() {
             if got != *want {
                 wrong.push(format!("{what}, staged {staged}: got {got:?}, want {want:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What an app writes as its own storage in `store/box.ts`, how the store takes it, and where that is.
+#[test]
+fn a_storage_of_the_apps_own_is_followed_to_where_it_writes() {
+    const TAKE: &str = "storage: createJSONStorage(() => box)";
+    const DB: &str = "let opened;\nfunction db() { opened ??= new Promise((ok) => { const r = indexedDB.open('box', 1); r.onsuccess = () => ok(r.result); }); return opened; }\n\
+        async function put(key, text) { const d = await db(); d.transaction('all', 'readwrite').objectStore('all').put(text, key); }\n";
+    let cases: [(&str, String, &str, &str); 14] = [
+        ("IndexedDB, with localStorage when it fails", format!("{DB}export const box = {{ async getItem(k) {{ return localStorage.getItem(k); }}, async setItem(k, v) {{ try {{ await put(k, v); }} catch {{ localStorage.setItem(k, v); }} }} }};"), TAKE, "IndexedDB, localStorage"),
+        ("only cleared", format!("{DB}export const box = {{ getItem: (k) => localStorage.getItem(k), setItem: async (k, v) => {{ await put(k, v); localStorage.removeItem(k); }} }};"), TAKE, "IndexedDB"),
+        ("an old copy is moved over", "import { get, set } from 'idb-keyval';\nexport const box = { getItem: async (k) => (await get(k)) ?? localStorage.getItem(k), setItem: (k, v) => set(k, v) };".into(), TAKE, "IndexedDB"),
+        ("a package as a whole", "import * as idb from 'idb-keyval';\nexport const box = { getItem: (k) => idb.get(k), setItem: (k, v) => idb.set(k, v) };".into(), TAKE, "IndexedDB"),
+        ("safe on a server", "export const box = { getItem: (k) => { if (typeof window === 'undefined') return null; return window.localStorage.getItem(k); }, setItem: (k, v) => { if (typeof window !== 'undefined') window.localStorage.setItem(k, v); } };".into(), TAKE, "localStorage"),
+        ("one of two", "const tab = () => { try { return window.sessionStorage; } catch { return null; } };\nconst device = () => { try { return window.localStorage; } catch { return null; } };\nlet stay = false;\n\
+            export const box = { getItem: (k) => null, setItem: (k, v) => { const to = stay ? device() : tab(); const other = stay ? tab() : device(); to?.setItem(k, v); other?.removeItem(k); } };".into(), TAKE, "sessionStorage, localStorage"),
+        ("a class", "class Box { constructor() { this.db = this.open(); }\n open() { return indexedDB.open('box'); }\n async setItem(k, v) { (await this.db).put(v, k); }\n async getItem(k) { return localStorage.getItem(k); } }\nexport const box = new Box();".into(), TAKE, "IndexedDB"),
+        ("around another of its own", "import * as SecureStore from 'expo-secure-store';\nconst seal = async (t) => { await SecureStore.setItemAsync('key', 'x'); return t; };\nconst inner = { getItem: (k) => AsyncStorage.getItem(k), setItem: async (k, v) => AsyncStorage.setItem(k, await seal(v)) };\n\
+            import AsyncStorage from '@react-native-async-storage/async-storage';\nexport const box = { getItem: (k) => null, setItem: (k, v) => { queue(() => inner.setItem(k, v)); } };\nfunction queue(f) { f(); }".into(), TAKE, "AsyncStorage"),
+        ("a package that may be missing", "function make() { try { const { MMKV } = require('react-native-mmkv'); return new MMKV(); } catch { return new Map(); } }\nconst kv = make();\nexport const box = { getItem: (k) => kv.getString(k), setItem: (k, v) => kv.set(k, v) };".into(), TAKE, "MMKV"),
+        ("SQLite", "import * as SQLite from 'expo-sqlite';\nconst db = SQLite.openDatabaseSync('box');\nexport const box = { getItem: (k) => null, setItem: (k, v) => db.runSync('insert into box values (?, ?)', k, v) };".into(), TAKE, "SQLite"),
+        ("a function that makes it", format!("{DB}export function box() {{ let last; return {{ getItem: (k) => last, setItem: (k, v) => {{ last = v; void put(k, JSON.stringify(v)); }} }}; }}"), "storage: box()", "IndexedDB"),
+        ("written in the options", format!("{DB}export {{ put as box }};"), "storage: createJSONStorage(() => ({ getItem: (k) => null, setItem: (k, v) => box(k, v) }))", "IndexedDB"),
+        // Not known.
+        ("only in memory", "const all = new Map();\nexport const box = { getItem: (k) => all.get(k), setItem: (k, v) => all.set(k, v) };".into(), TAKE, "box"),
+        ("only read", "export const box = { getItem: (k) => { const t = localStorage.getItem(k); return t; }, setItem: (k, v) => {} };".into(), TAKE, "box"),
+    ];
+    let mut wrong = Vec::new();
+    for (i, (what, own, options, want)) in cases.iter().enumerate() {
+        let app = App::new(&format!("own{i}"), &format!("create()(persist(creator, {{ name: 'a', {options} }}));\nimport {{ box }} from './box'"));
+        std::fs::write(app.0.join("store/box.ts"), own).unwrap();
+        let k = app.kept();
+        let got = k["storages"].as_array().unwrap_or_else(|| panic!("{what}: {k}")).iter().map(|x| x.as_str().unwrap()).collect::<Vec<_>>().join(", ");
+        if got != *want {
+            wrong.push(format!("{what}\n  got  {got}\n  want {want}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

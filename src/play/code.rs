@@ -32,7 +32,7 @@ pub struct Module<'a> {
     lines: Vec<u32>,
     pub tops: HashMap<String, Top<'a>>,
     /// Local name: the package or file, and the name there. `*` for all of it.
-    imports: HashMap<String, (String, String)>,
+    pub imports: HashMap<String, (String, String)>,
     exports: HashMap<String, String>,
     /// `export { a as b } from './c'`: b, the file, a. `*` for all.
     from: Vec<(String, String, String)>,
