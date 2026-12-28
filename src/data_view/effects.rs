@@ -147,30 +147,36 @@ fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool, se
 }
 
 /// What the play sees of an item that a function takes out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Unsent {
-    Yes,
-    /// Not by itself: it gave the item to a function that it was given, `cancel(id).then(() => remove(id))`. What calls it
-    /// says what that does.
-    Asks,
-    Unknown,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Unsent {
+    /// It left unsent, and the function that was asked about took it out.
+    pub there: bool,
+    /// It left unsent, and something else took it out.
+    pub elsewhere: bool,
+    /// It went to a function that this one was given: `cancel(id).then(() => remove(id))`. What calls it says what that does.
+    pub asks: bool,
 }
 
-/// Whether a function takes something out of these lists that it did not send.
-pub(super) fn unsent(rep: &Report, at: &Place, n: u32, keys: &Keys) -> Unsent {
+/// Whether a function takes something out of these lists that it did not send, and whether it does so in `by`.
+pub(super) fn unsent(rep: &Report, at: &Place, n: u32, by: u32, keys: &Keys) -> Unsent {
     let g = &rep.built.graph;
     let alloc = Allocator::default();
     let code = Code::new(rep, &alloc, Guess::AsWritten);
-    let call = Call::Function { file: rep.file(g.node_file[n as usize]), name: &g.node_name[n as usize] };
-    let mut out = Unsent::Unknown;
+    let of = |n: u32| (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
+    let (file, name) = of(n);
+    let mut out = Unsent::default();
     for slot in play::slots(&code, at).into_iter().filter(|s| s.is_list() && s.key.as_ref().is_none_or(|k| keys.is_empty() || keys.contains(k))) {
         let start = code.played.get();
-        let ways = play::leaves_until(&code, at, call, &slot, false, |w| w.takes_out() && !w.may_have_sent() || code.played.get() - start > SOME);
-        if ways.iter().any(|w| w.takes_out() && !w.may_have_sent()) {
-            return Unsent::Yes;
-        }
-        if ways.iter().any(|w| w.takes_out() && !w.only_sent_ones_left()) {
-            out = Unsent::Asks;
+        // For the function itself, one such way is enough.
+        let done = |w: &Left| n == by && w.takes_out() && !w.may_have_sent() || code.played.get() - start > SOME;
+        for w in play::leaves_until(&code, at, Call::Function { file, name }, &slot, false, done).iter().filter(|w| w.takes_out()) {
+            if w.may_have_sent() {
+                out.asks |= !w.only_sent_ones_left();
+            } else if w.took_unsent_in(&code, of(by).0, of(by).1) {
+                out.there = true;
+            } else {
+                out.elsewhere = true;
+            }
         }
     }
     out

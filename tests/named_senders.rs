@@ -231,6 +231,30 @@ export function tap() { forgetDone('a'); tell('a', log); }
     assert_eq!(taken_out(&q), [("lib/bag.ts:cancelAndForget", vec!["lib/bag.ts:forgetDone"]), ("lib/bag.ts:tell", vec!["lib/bag.ts:tap"])], "{q}");
 }
 
+/// `follow` gives `cancelAndForget` one that sends, and takes out itself what is done: so it is named, and `cancelAndForget` not.
+#[test]
+fn one_that_also_takes_out_itself_is_named_instead() {
+    let code = "import { done } from 'done';
+const isDone = (id) => done.has(id);
+export const useTables = create(persist((set, get) => ({ items: [], remove: (id) => set({ items: get().items.filter((x) => x.id !== id) }) }), { name: 'tables' }));
+async function cancelTable(id) { const { error } = await db.from('tables').update({ open: false }).eq('id', id); if (error) throw error; }
+function cancelAndForget(id, cancel) { void cancel(id).then(() => useTables.getState().remove(id)).catch((e) => console.error(e)); }
+export function resumeTables(cancel = cancelTable) { for (const { id } of useTables.getState().items) cancelAndForget(id, cancel); }
+FOLLOW
+export function book(id) { return { settle: () => follow(id, cancelTable) }; }
+";
+    for (tag, follow, want) in [
+        ("own-way", "function follow(id, cancel) { if (isDone(id)) useTables.getState().remove(id); else cancelAndForget(id, cancel); }", vec![("lib/bag.ts:follow", vec!["lib/bag.ts:book"])]),
+        // This one goes through the queue, so `book` counts as what sends it.
+        ("own-way-each", "function follow(_, cancel) { for (const { id } of useTables.getState().items) { if (isDone(id)) useTables.getState().remove(id); else cancelAndForget(id, cancel); } }", vec![("lib/bag.ts:follow", vec![])]),
+        ("no-own-way", "function follow(id, cancel) { cancelAndForget(id, cancel); }", vec![]),
+        ("both", "function follow(id, cancel) { if (isDone(id)) useTables.getState().remove(id); else cancelAndForget(id, async () => {}); }", vec![("lib/bag.ts:cancelAndForget", vec!["lib/bag.ts:follow"]), ("lib/bag.ts:follow", vec!["lib/bag.ts:book"])]),
+    ] {
+        let q = queue(tag, "useTables.items", &code.replace("FOLLOW", follow), "useTables");
+        assert_eq!(taken_out(&q), want, "{tag}: {q}");
+    }
+}
+
 /// One entry for each person, and who that is comes from a client or from another store. A key that nothing is known of is
 /// the one that waits.
 #[test]

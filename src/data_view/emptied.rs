@@ -91,7 +91,8 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
         let own = first::own_text(rep, n);
         own.contains("await ") || own.contains(".then(")
     };
-    let mut out = Vec::new();
+    let mut out: Vec<Out> = Vec::new();
+    let mut own = BTreeSet::new();
     for (&node, f) in &found {
         let all = f.contains_key(&Effect::Empties);
         if all && within(node, f) || own_send(node, all) && !first(node, all, None) {
@@ -111,15 +112,16 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
             callers.sort_by_key(|&u| rep.decl_id(u));
         }
         // Another function sends for it: only those count that give it one that does not.
-        if let Some(at) = at.as_ref().filter(|_| test_plan::is_function(views.name(node)) && waits(node))
-            && effects::unsent(rep, at, node, parts) == Unsent::Asks
-        {
+        let asks = |n: u32| at.as_ref().map(|at| effects::unsent(rep, at, n, node, parts)).unwrap_or_default();
+        if test_plan::is_function(views.name(node)) && waits(node) && matches!(asks(node), Unsent { there: false, asks: true, .. }) {
             let mut seen = BTreeSet::from([node]);
             let mut left = std::mem::take(&mut callers);
             for _ in 0..UP {
-                let up: Vec<(u32, Unsent)> = left.into_iter().filter(|&u| test_plan::is_function(views.name(u)) && seen.insert(u)).map(|u| (u, effects::unsent(rep, at, u, parts))).collect();
-                callers.extend(up.iter().filter(|u| u.1 == Unsent::Yes).map(|u| u.0));
-                left = up.iter().filter(|u| u.1 == Unsent::Asks).flat_map(|u| users(u.0)).filter(|u| !senders.contains(u)).collect();
+                let up: Vec<(u32, Unsent)> = left.into_iter().filter(|&u| test_plan::is_function(views.name(u)) && seen.insert(u)).map(|u| (u, asks(u))).collect();
+                callers.extend(up.iter().filter(|u| u.1.there).map(|u| u.0));
+                // `if (isDone(id)) remove(id); else cancelAndForget(id, cancel)`: that one takes it out itself on another way.
+                own.extend(up.iter().filter(|u| u.1.elsewhere && found.contains_key(&u.0)).map(|u| u.0));
+                left = up.iter().filter(|u| u.1.asks).flat_map(|u| users(u.0)).filter(|u| !senders.contains(u)).collect();
             }
             if callers.is_empty() {
                 continue;
@@ -129,6 +131,13 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
         // The line in an action of the store is in another file.
         let line = f.get(if all { &Effect::Empties } else { &Effect::Removes }).copied().flatten().filter(|_| matches!(queue, Data::Device(..)));
         out.push(Out { all, node, line: line.or(rep.line_of(node)), callers });
+    }
+    // What calls these may seem to have sent it, as it gives them the function that does.
+    for node in own {
+        if !out.iter().any(|o| o.node == node) {
+            let callers = users(node).into_iter().filter(|u| !senders.contains(u)).collect();
+            out.push(Out { all: false, node, line: rep.line_of(node), callers });
+        }
     }
     out.sort_by_key(|o| (!o.all, rep.decl_id(o.node)));
     out
