@@ -1,6 +1,6 @@
 [package]
 name = "waterline"
-version = "0.1.49"
+version = "0.1.50"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/freddy-jay/waterline"
@@ -29,7 +29,7 @@ rayon = "1.12.0"
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm"] }
 rustc-hash = "2.1.1"
 # Released together: an exact version, so an installed CLI never gets another release's engine.
-waterline-core = { version = "=0.1.49", path = "core" }
+waterline-core = { version = "=0.1.50", path = "core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"
