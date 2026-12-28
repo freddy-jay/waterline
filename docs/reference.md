@@ -1859,10 +1859,10 @@ Stores  1
 ```
 
 The name and the storage are followed through constants, functions and a wrapper of your own around `persist`. A storage
-that your app wrote itself (`{ getItem, setItem }`, a class, a function that makes one) is followed to where its `setItem`
-writes: `(IndexedDB or localStorage)`. What it only reads or clears, such as an old copy that it moves over, does not count.
+that your app wrote itself (`{ getItem, setItem }`, a class, a function that makes one, also from what it is given:
+`overShelf(browserShelf())`) is followed to where its `setItem` writes: `(IndexedDB or localStorage)`. What it only reads or clears, such as an old copy that it moves over, does not count.
 It knows IndexedDB (also through `idb`, `idb-keyval` and Dexie), MMKV, SQLite, localForage and the storages above. Any
-other storage, and one that is passed in as a parameter, keeps the name your code gives it.
+other storage keeps the name your code gives it.
 
 ### Reading the database
 

@@ -2,8 +2,8 @@
 //! with `localStorage` for when that fails.
 //!
 //! Read from what its `setItem` runs, through the app's own functions: where a store is written is where it is kept. A
-//! storage that is only read (an old copy that is moved over) or only cleared does not count. A storage that it is given
-//! as a parameter is not followed.
+//! storage that is only read (an old copy that is moved over) or only cleared does not count. What a function is given is
+//! followed when its call names it: `overShelf(browserShelf())`.
 
 use std::collections::VecDeque;
 
@@ -61,6 +61,8 @@ pub fn behind(code: &Code, file: &str, name: &str, inside: bool) -> Vec<String> 
     let mut seen: HashSet<Place> = HashSet::default();
     // The name can be one that the file imports.
     let Some(Found::Here(at, name)) = code.find(&code.module(file), name, FILES) else { return out };
+    // What each function is called with: the file that calls it, and the name of each argument.
+    let mut given: HashMap<(String, String), (String, Vec<Option<String>>)> = HashMap::default();
     let mut left: VecDeque<Place> = [(at.path.clone(), name, Some("setItem".into()), Look::Is)].into();
     while let Some(place) = left.pop_front() {
         if seen.len() >= MOST || !seen.insert(place.clone()) {
@@ -73,7 +75,7 @@ pub fn behind(code: &Code, file: &str, name: &str, inside: bool) -> Vec<String> 
         let mut locals = Locals::default();
         visit(&mut members, top);
         visit(&mut locals, top);
-        let mut r = Reader { look, locals: locals.0, run: HashSet::default(), names: Vec::new(), out: &mut out };
+        let mut r = Reader { look, locals: locals.0, run: HashSet::default(), names: Vec::new(), calls: Vec::new(), given: Vec::new(), out: &mut out };
         if members.found.is_empty() {
             if inside && seen.len() == 1 {
                 break;
@@ -84,7 +86,31 @@ pub fn behind(code: &Code, file: &str, name: &str, inside: bool) -> Vec<String> 
             r.look = Look::Writes;
             members.found.into_iter().for_each(|p| r.part(p));
         }
-        let names = std::mem::take(&mut r.names);
+        let (names, calls, used) = (std::mem::take(&mut r.names), std::mem::take(&mut r.calls), std::mem::take(&mut r.given));
+        for (to, args) in calls {
+            if let Some(Found::Here(at, name)) = code.find(&m, &to, FILES) {
+                given.entry((at.path.clone(), name)).or_insert((file.clone(), args));
+            }
+        }
+        // `shelf.set(key, value)`, where `shelf` is what the function is given.
+        for (param, member) in used {
+            let Some((from, args)) = given.get(&(file.clone(), name.clone())) else { continue };
+            let at = params(top).iter().position(|p| *p == Some(param.as_str()));
+            let Some(arg) = at.and_then(|i| args.get(i)?.as_ref()) else { continue };
+            match code.find(&code.module(from), arg, FILES) {
+                Some(Found::Here(at, name)) => left.push_back((at.path.clone(), name, member, Look::Writes)),
+                Some(Found::Package(spec)) => {
+                    if let Some(place) = of_package(&spec, "*").filter(|p| !out.iter().any(|o| o == p)) {
+                        out.push(place.into());
+                    }
+                }
+                _ => {
+                    if let Some(shelf) = Shelf::of_global(arg).filter(|s| !out.iter().any(|o| o == s.name())) {
+                        out.push(shelf.name().into());
+                    }
+                }
+            }
+        }
         for (used, member, look) in names {
             // A storage that something is written to: its own `setItem`, when it has one.
             let member = if look == Look::Is { Some("setItem".to_string()) } else { member };
@@ -131,6 +157,22 @@ fn visit<'a>(v: &mut impl Visit<'a>, top: Top<'a>) {
         Top::Expr(e) => v.visit_expression(e),
         Top::Enum(_) => {}
     }
+}
+
+/// The names of what a declaration takes, when it is a function.
+fn params<'a>(top: Top<'a>) -> Vec<Option<&'a str>> {
+    let of = |e: &'a Expression<'a>| match e.get_inner_expression() {
+        Expression::ArrowFunctionExpression(f) => Some(&f.params),
+        Expression::FunctionExpression(f) => Some(&f.params),
+        _ => None,
+    };
+    let all = match top {
+        Top::Function(f) => Some(&f.params),
+        Top::Variable(d) => d.init.as_ref().and_then(of),
+        Top::Expr(e) => of(e),
+        _ => None,
+    };
+    all.map_or(Vec::new(), |p| p.items.iter().map(|p| p.pattern.get_binding_identifier().map(|b| b.name.as_str())).collect())
 }
 
 /// The members with one name in a declaration: `setItem` in an object, in a class, in what a function returns.
@@ -186,6 +228,10 @@ struct Reader<'a, 'x> {
     /// The local names it has followed.
     run: HashSet<(String, Look)>,
     names: Vec<(String, Option<String>, Look)>,
+    /// The functions that give the storage, with the name of each argument.
+    calls: Vec<(String, Vec<Option<String>>)>,
+    /// The parameters it uses, with the member that it takes.
+    given: Vec<(String, Option<String>)>,
     out: &'x mut Vec<String>,
 }
 
@@ -226,6 +272,9 @@ impl<'a> Reader<'a, '_> {
     /// A name, and the member that is taken from it.
     fn name(&mut self, name: &str, member: Option<&str>) {
         if let Some(local) = self.locals.get(name).copied() {
+            if local.is_none() {
+                self.given.push((name.into(), member.map(String::from)));
+            }
             if self.run.insert((name.into(), self.look)) {
                 local.into_iter().for_each(|l| self.part(l));
             }
@@ -241,6 +290,26 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             _ => self.names.push((name.into(), member.map(String::from), self.look)),
+        }
+    }
+
+    /// The name of what is passed on: `shelf`, `browserShelf()`, or a constant here that is one of these.
+    fn passed(&self, e: &Expression<'a>) -> Option<String> {
+        let name = match e.get_inner_expression() {
+            Expression::Identifier(id) => id.name.as_str(),
+            Expression::CallExpression(c) => c.callee_name()?,
+            Expression::NewExpression(n) => n.callee.get_identifier_reference()?.name.as_str(),
+            Expression::StaticMemberExpression(m) if Shelf::of_global(&m.property.name).is_some() => m.property.name.as_str(),
+            _ => return None,
+        };
+        match self.locals.get(name) {
+            Some(Some(AstKind::VariableDeclarator(d))) => match d.init.as_ref()?.get_inner_expression() {
+                Expression::Identifier(id) => Some(id.name.to_string()),
+                Expression::CallExpression(c) => c.callee_name().map(String::from),
+                _ => None,
+            },
+            Some(_) => None,
+            None => Some(name.into()),
         }
     }
 
@@ -278,6 +347,9 @@ impl<'a> Visit<'a> for Reader<'a, '_> {
             && f.name == "require"
         {
             return self.package(spec);
+        }
+        if let (Look::Is, Expression::Identifier(f), false) = (self.look, &it.callee, it.arguments.is_empty()) {
+            self.calls.push((f.name.to_string(), it.arguments.iter().map(|a| self.passed(a.as_expression()?)).collect()));
         }
         self.visit_expression(&it.callee);
         // What a storage is made from is not the storage, except for `attempt(() => localStorage)`.
