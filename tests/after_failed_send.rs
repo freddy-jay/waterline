@@ -269,3 +269,20 @@ fn many_queues() {
     assert_eq!((all.len(), all.iter().filter(|s| **s).count()), (12, 12), "{all:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What the files set up is played once, not again for each way through the function: that leaves enough for the answer.
+#[test]
+fn a_function_with_a_large_setup() {
+    let shops: String = (0..150).map(|i| format!("  {{ id: 'shop-{i}', name: ['Shop', '{i}'].join(' ') }},\n")).collect();
+    let after: String = (0..8).map(|i| format!("  if (setting('a{i}')) note('b{i}');\n")).collect();
+    let code = format!("import {{ setting, note }} from 'settings';\nconst SHOPS = [\n{shops}].map((s) => ({{ ...s, key: s.id }}));\n{}", on_key(&format!(
+        "  const left = [];
+  for (const o of queue) {{
+    try {{ await post({{ ...o, shop: SHOPS.length }}); }} catch (e) {{ left.push(o); }}
+  }}
+  await write(left);
+{after}"
+    )));
+    let (f, v) = fates("setup", &code);
+    assert_eq!(f, all("kept", None), "{v}");
+}
