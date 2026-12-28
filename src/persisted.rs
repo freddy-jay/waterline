@@ -65,7 +65,7 @@ pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
     let mut found: Vec<(u32, (Kept, Option<Own>))> = stores.par_iter().filter_map(one).collect();
     // What is behind the storages of the app's own: many stores share one.
     let alloc = Allocator::default();
-    let code = Code::new(rep, &alloc);
+    let code = Code::new(rep, &alloc, false);
     let mut behind: HashMap<Named, Vec<String>> = HashMap::default();
     for (n, (kept, own)) in found.iter_mut() {
         let Some(own) = own else { continue };

@@ -570,7 +570,9 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Some(Top::Variable(d)) => {
                 let mut v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
                 // `let user = null`, `const session = { user: null }`
-                if matches!(v, Val::Null | Val::Undef) {
+                if !self.code.filled {
+                    // As the file says.
+                } else if matches!(v, Val::Null | Val::Undef) {
                     v = Val::unknown();
                 } else if matches!(d.init.as_ref().map(|e| e.get_inner_expression()), Some(Expression::ObjectExpression(_))) {
                     self.fill_empty(&v);

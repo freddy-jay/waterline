@@ -42,6 +42,20 @@ export const dropToken = () => AsyncStorage.removeItem('token');
 export async function setOpen(open) { const s = JSON.parse(await AsyncStorage.getItem('session')); await AsyncStorage.setItem('session', JSON.stringify({ ...s, open })); }
 ";
 
+/// A list with a copy in memory, which is empty when the app starts.
+const SEEN: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';
+let copy = null;
+async function seen() {
+  if (copy) return [...copy];
+  copy = JSON.parse((await AsyncStorage.getItem('seen')) ?? '[]');
+  return [...copy];
+}
+export async function see(o) {
+  copy = [...(await seen()), o];
+  await AsyncStorage.setItem('seen', JSON.stringify(copy));
+}
+";
+
 fn app(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("waterline-effects-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -56,6 +70,7 @@ fn app(tag: &str) -> PathBuf {
         ("waterline.toml", "adapter = \"expo-router\"\n"),
         ("lib/store.ts", STORE),
         ("lib/keys.ts", KEYS),
+        ("lib/seen.ts", SEEN),
         ("app/index.tsx", &page),
     ] {
         let p = dir.join(f);
@@ -108,5 +123,6 @@ fn a_list_on_the_device() {
     // No list: a token is removed, and a field of an object is not one of many.
     assert_eq!(does(&dir, "token"), ["dropToken: remove", "setToken: write"]);
     assert_eq!(does(&dir, "session"), ["setOpen: write"]);
+    assert_eq!(does(&dir, "seen"), ["see: add"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

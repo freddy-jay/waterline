@@ -55,6 +55,9 @@ pub struct Code<'a, 'r> {
     pub played: Cell<usize>,
     /// What the files set up, kept between the ways.
     pub(super) setup: RefCell<Setup<'a>>,
+    /// A variable that is empty when the file is loaded (`let token = null`) counts as not known. Else it stays empty, as is
+    /// right for a copy that is kept in memory (`if (cached) return cached`).
+    pub filled: bool,
 }
 
 fn declared<'a>(d: &'a Declaration<'a>, out: &mut HashMap<String, Top<'a>>) {
@@ -153,8 +156,8 @@ impl<'a> Module<'a> {
 }
 
 impl<'a, 'r> Code<'a, 'r> {
-    pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default() }
+    pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator, filled: bool) -> Code<'a, 'r> {
+        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default(), filled }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {
