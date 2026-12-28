@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::{Data, Does};
 use crate::actions::results::StoreWrite;
 use crate::device_storage::Use;
-use crate::play::{self, Call, Code, Left, Place, State};
+use crate::play::{self, Call, Code, Guess, Left, Place, State};
 use crate::report::Report;
 use crate::test_plan;
 
@@ -126,7 +126,7 @@ fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool) ->
         return Vec::new();
     }
     let alloc = Allocator::default();
-    of_call(&Code::new(rep, &alloc, false), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks)
+    of_call(&Code::new(rep, &alloc, Guess::AsWritten), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks)
 }
 
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
@@ -226,7 +226,7 @@ impl<'r> Plays<'r> {
                 Writer::Function(n) => of_function(rep, &at, *n, &asks),
                 Writer::Action(a) => {
                     let alloc = Allocator::default();
-                    of_call(&Code::new(rep, &alloc, false), &at, Call::Action(a), &asks)
+                    of_call(&Code::new(rep, &alloc, Guess::AsWritten), &at, Call::Action(a), &asks)
                 }
             };
             Some(((store, by), Played { found, ..w }))

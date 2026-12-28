@@ -449,8 +449,8 @@ With `--compact` the rows have no `chain`.
   - `test_gap`: `null`, or `tests` (how many run it) and `all_mock` (what every one of them mocks; empty with no test)
 - `run_twice[]`: ids of the declarations that save over the network, where a save can succeed while its answer is lost
 - `sent_later[]`: queues on the device that send what the change is about: `kind` (`store` or `device`), `name` (`useOrders.finishes`
-  when `[verify]` `queues` names one part of a store), `sent_by[]` (`id`,
-  `line`), `tables[]` (saved by both; empty when the change only sends for the queue or fills it), `changed[]` (ids) and
+  when `[verify]` `queues` names one part of a store), `sent_by[]` (`id`, with
+  the action after a dot when the store sends itself, and `line`), `tables[]` (saved by both; empty when the change only sends for the queue or fills it), `changed[]` (ids) and
   `after_failed_send[]`, one per function that sends and part of a store: `by` (id), `file`, `part` (or `null`), `fates[]`
   (`failure`: `no_answer`, `server_error` or `refused`; `item`: `kept`, `dropped`, `moved` or `unclear`; `line` where it is
   dropped; `when`: the `condition` it depends on, whether it `holds`, its `file` and `line`; `to`: where it was moved),

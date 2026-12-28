@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use serde_json::{Value as Json, json};
 
 use crate::device_storage::Shelf;
-use crate::play::Code;
+use crate::play::{Code, Guess};
 use crate::report::Report;
 use crate::values::{Expr, Text, Value, Values};
 
@@ -65,7 +65,7 @@ pub fn find(rep: &Report, stores: &[u32]) -> HashMap<u32, Kept> {
     let mut found: Vec<(u32, (Kept, Option<Own>))> = stores.par_iter().filter_map(one).collect();
     // What is behind the storages of the app's own: many stores share one.
     let alloc = Allocator::default();
-    let code = Code::new(rep, &alloc, false);
+    let code = Code::new(rep, &alloc, Guess::AsWritten);
     let mut behind: HashMap<Named, Vec<String>> = HashMap::default();
     for (n, (kept, own)) in found.iter_mut() {
         let Some(own) = own else { continue };

@@ -104,6 +104,11 @@ pub fn send_themselves(rep: &Report, nodes: &[u32]) -> Vec<(u32, bool)> {
     files.into_values().collect::<Vec<_>>().into_par_iter().flat_map_iter(of).collect()
 }
 
+/// Whether a line is in a declaration.
+pub fn has_line(rep: &Report, node: u32, line: u32) -> bool {
+    super::ask(rep, node).ranges.iter().any(|&(a, b)| (a..=b).contains(&line))
+}
+
 /// What the file of a declaration saves.
 fn facts(rep: &Report, node: u32) -> Option<Facts> {
     let path = rep.file(rep.built.graph.node_file[node as usize]);

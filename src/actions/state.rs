@@ -172,6 +172,22 @@ fn store(f: &File, r: NodeId, out: &mut Touches) {
         }
         return;
     }
+    // `const bag = useBag.getState`, and then `bag().count`.
+    if let (AstKind::StaticMemberExpression(m), AstKind::VariableDeclarator(d)) = (f.nodes.kind(p), f.nodes.parent_kind(p))
+        && m.property.name == "getState"
+        && let BindingPattern::BindingIdentifier(id) = &d.id
+    {
+        for call in f.refs(id.symbol_id()).into_iter().map(|n| (f.nodes.kind(n).span(), f.nodes.parent_id(n))) {
+            let mut keys = StateKeys::default();
+            if matches!(f.nodes.kind(call.1), AstKind::CallExpression(c) if c.callee.span() == call.0) {
+                value(f, call.1, &mut keys);
+            }
+            if !keys.is_empty() {
+                out.asks.push((f.decl_of(call.1), keys));
+            }
+        }
+        return;
+    }
     let AstKind::CallExpression(c) = f.nodes.kind(p) else { return };
     let selector = if c.callee.span() == span {
         c.arguments.first()
