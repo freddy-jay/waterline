@@ -8,6 +8,8 @@ use oxc_ast::ast::*;
 pub const BEFORE: u8 = 0;
 pub const FAILS: u8 = 1;
 pub const AFTER: u8 = 2;
+/// Something that is not in the queue.
+pub const NEW: u8 = 3;
 pub const ITEMS: [u8; 3] = [BEFORE, FAILS, AFTER];
 
 pub fn bit(item: u8) -> u8 {

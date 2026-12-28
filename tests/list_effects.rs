@@ -137,6 +137,11 @@ export const useShelf = create((set, get) => ({
   note: (id, text) => set((s) => ({ notes: { ...s.notes, [id]: text } })),
   once: (b) => { if (!get().books.some((o) => o.row === b.row)) set((s) => ({ books: [...s.books, b] })); },
   flip: (b) => set((s) => ({ books: s.books.some((o) => o.row === b.row) ? s.books.filter((o) => o.row !== b.row) : [...s.books, b] })),
+  patch: (id, patch) => set((s) => ({ notes: { ...s.notes, [id]: { ...s.notes[id], ...patch } } })),
+  edit: (id, patch) => set((s) => (s.notes[id] ? { notes: { ...s.notes, [id]: { ...s.notes[id], ...patch } } } : s)),
+  park: (b, note) => set((s) => (s.picked ? { books: [...s.books.filter((o) => o.book.id !== b.id), { book: b, note }] } : { picked: b, books: [] })),
+  hold: (b) => set((s) => ({ books: [...s.books, b] })),
+  drop: (id) => set((s) => ({ books: s.books.filter((o) => o.id !== id) })),
   pick: (id) => set({ picked: id }),
   clear: () => set({ books: [], steps: [] }),
 }));
@@ -145,6 +150,15 @@ export function placeBook(b) { useShelf.getState().place(b); }
 export function noteBook(id, text) { useShelf.getState().note(id, text); }
 export function onceBook(b) { useShelf.getState().once(b); }
 export function flipBook(b) { useShelf.getState().flip(b); }
+export function patchNote(id, patch) { useShelf.getState().patch(id, patch); }
+export function editNote(id, patch) { useShelf.getState().edit(id, patch); }
+export function parkBook(b) { useShelf.getState().park(b, 'x'); }
+export async function lendBook(b) {
+  useShelf.setState((s) => ({ books: [...s.books, b] }));
+  try { await ask(b); } catch { return; }
+  useShelf.setState((s) => ({ books: s.books.filter((o) => o.id !== b.id) }));
+}
+export async function holdBook(b) { useShelf.getState().hold(b); if (await ask(b)) useShelf.getState().drop(b.id); }
 export function pickBook(b) { useShelf.getState().pick(b.id); }
 export function clearAll() { useShelf.getState().clear(); }
 ";
@@ -163,6 +177,13 @@ fn which_list_each_word_is_about() {
         "noteBook  adds, changes notes  ",
         "onceBook  adds books  ",
         "flipBook  adds, removes books  ",
+        // It makes a note when there is none, and `editNote` does not.
+        "patchNote  adds, changes notes  ",
+        "editNote  changes notes  ",
+        "parkBook  adds, changes, empties books; writes picked  ",
+        // What it adds is gone at the end.
+        "lendBook  adds, removes books  ",
+        "holdBook  adds, removes books  ",
         "pickBook  writes picked  ",
         "clearAll  empties books, steps  ",
     ] {

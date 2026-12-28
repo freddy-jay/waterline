@@ -206,6 +206,8 @@ struct Play<'a, 'c, 'r> {
     asks: bool,
     /// What the call was given is not in the queue.
     new: bool,
+    /// The most that waited at once.
+    most: usize,
     unsure: bool,
     /// The item was given to something this does not play, after its send failed.
     handed: bool,
@@ -259,7 +261,7 @@ pub struct Left {
     pub after: [State; 3],
     /// How many there are now. None when it does not tell.
     pub count: Option<usize>,
-    /// Something was put in.
+    /// Something was put in, also when it went again.
     pub grew: bool,
     /// The line that wrote it last.
     pub line: Option<u32>,
@@ -284,7 +286,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
-        out.push(Left { before, after, count: now, grew: now > many, line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
+        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
         p.learn();
         (p.choices, p.written)
     });
@@ -382,6 +384,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             failed: None,
             asks: false,
             new: false,
+            most: 0,
             unsure: false,
             handed: false,
             moved: None,
@@ -430,7 +433,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
     /// Calls it with something given. Says whether it is unsure what it did; None when there is no such function.
     fn call_it(&mut self, call: Call, new: bool) -> Option<bool> {
         let f = self.started(call)?;
-        let given = if new { self.put(Obj { open: Some(Stain::default()), ..Obj::new(Kind::Plain) }) } else { Val::Term(Rc::new(Term { item: FAILS, made: GIVEN.into(), id: true })) };
+        let given = Val::Term(Rc::new(Term { item: if new { NEW } else { FAILS }, made: GIVEN.into(), id: true }));
         let out = self.apply(&f, vec![given, Val::unknown(), Val::unknown(), Val::unknown()], None);
         Some(matches!(out, Err(Stop::Abort)) || self.unsure)
     }
@@ -746,7 +749,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 _ => {}
             }
         }
-        match ITEMS.iter().find(|&&i| s.items == bit(i)) {
+        match ITEMS.iter().chain([&NEW]).find(|&&i| s.items == bit(i)) {
             Some(&item) if !s.failed => Val::Term(Rc::new(Term { item, made: format!("{pos}({})", names.join(",")), id })),
             _ => Val::Unknown(s),
         }
@@ -756,6 +759,9 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
     fn wrote(&mut self) {
         let states = self.states();
         self.history.push((self.at, states));
+        if self.asks {
+            self.most = self.most.max(self.count().unwrap_or(0));
+        }
     }
 
     fn states(&self) -> [State; 3] {
@@ -832,7 +838,9 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Val::Obj(at) => {
                 let o = &self.heap[*at];
                 if o.item == Some(item) {
-                    return State::There(o.props.iter().map(|(k, v)| format!("{k}:{}", self.shown(v, 2))).collect::<Vec<_>>().join(","));
+                    // `{ ...order, ...patch }`: changed, and not known how.
+                    let more = (self.asks && o.open.is_some()).then(|| "...".to_string());
+                    return State::There(o.props.iter().map(|(k, v)| format!("{k}:{}", self.shown(v, 2))).chain(more).collect::<Vec<_>>().join(","));
                 }
                 if left == 0 || o.item.is_some() {
                     return State::Gone;

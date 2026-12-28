@@ -449,7 +449,7 @@ impl<'a> Play<'a, '_, '_> {
                     None => o.list.push(x),
                 }
             }
-            // `{ ...s.notes, [id]: note }`, with an id that is not there yet.
+            // `{ ...s.notes, [name]: note }`, with a name that is not there yet.
             _ if self.new && self.heap[*at].kind == Kind::Kept => self.heap[*at].list.push(x),
             _ => {
                 let s = self.stain(&x).join(self.stain(k));

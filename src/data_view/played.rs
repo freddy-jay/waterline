@@ -17,8 +17,13 @@ use crate::test_plan;
 /// How many are played for one queue, and how many calls away the save may be.
 const MOST: usize = 12;
 const FAR: usize = 4;
+/// How much is played for one queue, over all of these. One of which nothing is found costs all of it.
+const ENOUGH: usize = play::BUDGET;
 /// What more functions call than this is a client or a log.
 const MANY_USERS: usize = 25;
+
+/// Names of what may send.
+const SAYS: [&str; 7] = ["send", "sync", "flush", "push", "upload", "post", "retry"];
 
 /// A queue without a sender.
 pub(super) struct Asked<'q> {
@@ -26,6 +31,17 @@ pub(super) struct Asked<'q> {
     pub part: Option<&'q str>,
     /// What reads or writes it, as far as that is known.
     pub near: BTreeSet<u32>,
+}
+
+/// A queue that is still looked at.
+struct Open<'q> {
+    /// The number that it came with.
+    queue: usize,
+    at: Place,
+    /// What may send it.
+    by: BTreeSet<By>,
+    near: &'q BTreeSet<u32>,
+    spent: usize,
 }
 
 /// The senders, each with the queue by the number that it came with.
@@ -38,7 +54,7 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
     let runs = |n: u32| !test_plan::in_tests(views.file(n)) && !views.is_sql(n) && !views.results.is_store(n) && (test_plan::is_function(views.name(n)) || views.name(n).starts_with("use"));
     let users = |n: u32| -> Vec<u32> { views.users[n as usize].iter().copied().filter(|&u| u != n && runs(u)).collect() };
     let mut reach = Reach { views, far: BTreeMap::new() };
-    let mut open: Vec<(usize, Place, BTreeSet<By>)> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
     for (i, q) in queues {
         let Some(at) = effects::place_of(rep, q.data, q.part, uses) else { continue };
         let mut first: BTreeSet<By> = q.near.iter().copied().filter(|&n| runs(n)).map(By::from).collect();
@@ -49,20 +65,32 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
                 first.extend(play::actions(&Code::new(rep, &alloc, Guess::AsWritten), &at).into_iter().map(|a| By { node: s, action: Some(a) }));
             }
         }
-        open.push((*i, at, first));
+        open.push(Open { queue: *i, at, by: first, near: &q.near, spent: 0 });
     }
     let mut out = Vec::new();
     // Then what calls those: a hook that gives the save.
     for _ in 0..2 {
-        // Each is read once, for all the queues it may send.
-        let mut of: BTreeMap<By, Vec<usize>> = BTreeMap::new();
-        for (at, (_, _, by)) in open.iter().enumerate() {
-            for b in by.iter().filter(|b| !reach.of(b.node).is_empty()).take(MOST) {
-                of.entry(b.clone()).or_default().push(at);
+        let asks: Vec<Vec<By>> = open.iter().map(|o| {
+            let mut by: Vec<By> = o.by.iter().filter(|b| !reach.of(b.node).is_empty()).take(MOST).cloned().collect();
+            // What says that it sends first, then what reads or writes it itself.
+            by.sort_by_key(|b| {
+                let name = b.action.as_ref().map_or(views.name(b.node), |a| &a.0).to_ascii_lowercase();
+                (!SAYS.iter().any(|w| name.contains(w)), b.action.is_none() && !o.near.contains(&b.node))
+            });
+            by
+        }).collect();
+        // One after the other for a queue, so that how much is played does not depend on the computer.
+        let one = |(at, (o, by)): (usize, (&mut Open, Vec<By>))| {
+            let mut found = Vec::new();
+            for b in by {
+                if o.spent >= ENOUGH {
+                    break;
+                }
+                found.extend(sends(rep, &o.at, &b, &mut o.spent).map(|s| (at, b, s)));
             }
-        }
-        let one = |(by, at): (&By, &Vec<usize>)| at.iter().filter_map(|&i| Some((i, by.clone(), sends(rep, &open[i].1, by)?))).collect::<Vec<_>>();
-        let mut found: Vec<(usize, By, BTreeSet<(String, u32)>)> = of.par_iter().flat_map_iter(one).collect();
+            found
+        };
+        let mut found: Vec<(usize, By, BTreeSet<(String, u32)>)> = open.par_iter_mut().zip(asks).enumerate().flat_map_iter(one).collect();
         // `onPress` starts `flush`: that is the one.
         let all: BTreeSet<(usize, u32)> = found.iter().map(|f| (f.0, f.1.node)).collect();
         found.retain(|(i, by, _)| by.action.is_some() || !calls(views, by.node).iter().any(|&c| all.contains(&(*i, c))));
@@ -70,28 +98,32 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
         for (i, by, at) in found {
             let saves: BTreeSet<u32> = reach.of(by.node).iter().copied().filter(|&n| at.iter().any(|(f, line)| f == views.file(n) && test_plan::has_line(rep, n, *line))).collect();
             let tables = saves.iter().flat_map(|&n| tables::saved(rep, n).into_keys()).collect();
-            out.push((open[i].0, by, Sender { tables, sends: saves }));
+            out.push((open[i].queue, by, Sender { tables, sends: saves }));
         }
         let left = std::mem::take(&mut open).into_iter().enumerate().filter(|(i, _)| !done.contains(i));
-        open = left.map(|(_, (i, at, by))| {
-            let up = by.iter().filter(|b| b.action.is_none()).flat_map(|b| users(b.node)).map(By::from).filter(|b| !by.contains(b)).collect();
-            (i, at, up)
+        open = left.map(|(_, o)| {
+            let up = o.by.iter().filter(|b| b.action.is_none()).flat_map(|b| users(b.node)).map(By::from).filter(|b| !o.by.contains(b)).collect();
+            Open { by: up, ..o }
         }).collect();
     }
     out
 }
 
 /// Where it sends what waits, when it also writes the queue then.
-fn sends(rep: &Report, at: &Place, by: &By) -> Option<BTreeSet<(String, u32)>> {
+fn sends(rep: &Report, at: &Place, by: &By, spent: &mut usize) -> Option<BTreeSet<(String, u32)>> {
     for guess in [Guess::AsWritten, Guess::Filled, Guess::Key] {
         let alloc = Allocator::default();
         let code = Code::new(rep, &alloc, guess);
         let mut out = BTreeSet::new();
         for slot in play::slots(&code, at) {
-            let (well, sends) = play::play(&code, at, by.call(rep), Mode::Well, None, &slot);
-            if well.ends.iter().any(|e| e.states[1] != well.start[1]) {
-                out.extend(sends.into_iter().map(|s| (s.file, s.line)));
+            let before = code.played.get();
+            if *spent < ENOUGH {
+                let (well, sends) = play::play(&code, at, by.call(rep), Mode::Well, None, &slot);
+                if well.ends.iter().any(|e| e.states[1] != well.start[1]) {
+                    out.extend(sends.into_iter().map(|s| (s.file, s.line)));
+                }
             }
+            *spent += code.played.get() - before;
         }
         if !out.is_empty() {
             return Some(out);
