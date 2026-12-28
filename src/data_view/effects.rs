@@ -62,18 +62,22 @@ pub(super) fn place_of(rep: &Report, data: &Data, part: Option<&str>, uses: &[Us
 
 /// What one call does to the lists at a place, each with the line that does it. `asks`: whether a list is looked at.
 fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Found)> {
+    let slots: Vec<_> = play::slots(code, at).into_iter().filter(|s| s.is_list() && s.key.as_deref().is_none_or(asks)).collect();
     let mut out = Vec::new();
-    for slot in play::slots(code, at).into_iter().filter(|s| s.is_list() && s.key.as_deref().is_none_or(asks)) {
+    for slot in &slots {
         // It is as long for each list.
         if code.played.get() > MOST {
             break;
         }
-        let mut one = effects(play::leaves(code, at, call, &slot, false));
-        // One that is there already is changed, taken out or left as it is; another one may be added.
-        if !one.contains_key(&Effect::Adds) && !one.contains_key(&Effect::Empties) {
-            one.extend(effects(play::leaves(code, at, call, &slot, true)).into_iter().filter(|e| e.0 == Effect::Adds));
+        out.push((slot.key.clone(), effects(play::leaves(code, at, call, slot, false))));
+    }
+    // One that is there already is changed, taken out or left as it is; another one may be added. After the rest, so that
+    // it takes no room from it.
+    for (slot, (_, one)) in slots.iter().zip(&mut out) {
+        let empties = one.contains_key(&Effect::Empties) && one.len() == 1;
+        if !one.contains_key(&Effect::Adds) && !empties && code.played.get() <= MOST {
+            one.extend(effects(play::leaves(code, at, call, slot, true)).into_iter().filter(|e| e.0 == Effect::Adds));
         }
-        out.push((slot.key, one));
     }
     out
 }
