@@ -89,8 +89,13 @@ fn follow(views: &Views, queues: &[Queue], of: &BTreeSet<(usize, u32)>) -> HashM
     for &(q, n) in of {
         let queue = &queues[q];
         let mut words: Vec<Word> = calls(views, n).into_iter().filter(|c| queue.readers.contains(c)).map(|c| Word::Caller(views.name(c).to_string())).collect();
-        match queue.data {
-            Data::Store(s) => words.push(Word::Name(views.name(s).to_string())),
+        match &queue.data {
+            &Data::Store(s) => words.push(Word::Name(views.name(s).to_string())),
+            // `db.outbox.toArray()` has the name of the table in it.
+            Data::Device(shelf, key) if shelf.is_database() && (queue.readers.contains(&n) || queue.named.contains(&n)) => {
+                words.push(Word::Name(key.head.clone()));
+                words.extend(DATABASE_READS.map(|w| Word::Name(w.to_string())));
+            }
             _ if queue.readers.contains(&n) || queue.named.contains(&n) => words.extend(DEVICE_READS.map(|w| Word::Name(w.to_string()))),
             _ => {}
         }
@@ -163,6 +168,8 @@ struct Queue {
 
 /// How a key on the device is read.
 const DEVICE_READS: [&str; 5] = ["getItem", "getItemAsync", "multiGet", "getString", "getObject"];
+/// How the items of an object store or a table on the device are read.
+const DATABASE_READS: [&str; 8] = ["getAll", "getAllFromIndex", "getAllAsync", "getAllSync", "getEachAsync", "getFirstAsync", "getFirstSync", "executeSql"];
 /// Calls that say which rows a save is about: `delete().in('id', ids)`.
 const PICKS: [&str; 5] = ["in", "eq", "match", "where", "rpc"];
 
@@ -197,7 +204,7 @@ pub(super) fn stores(views: &mut Views) -> Vec<u32> {
 
 /// The keys on the device are read from every file, so only in an app that has such a storage.
 pub(super) fn has_storage(rep: &Report) -> bool {
-    rep.built.packages.values().flatten().any(|(spec, _)| spec.contains("async-storage") || spec.contains("mmkv"))
+    rep.built.packages.values().flatten().any(|(spec, _)| spec.contains("async-storage") || spec.contains("mmkv")) || crate::device_storage::tables::has(rep).any()
 }
 
 /// The queues, each with the functions that read it and write it again, themselves or through what they call.

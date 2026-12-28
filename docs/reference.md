@@ -1274,8 +1274,9 @@ the plan names the queue under **Before you rely on the tests**:
 
 - A change counts when it saves a table that the queue also saves, is that table or a database function that saves it,
   sends for the queue, or puts something in it.
-- A queue is a Zustand store that `persist` keeps, or a key in AsyncStorage or MMKV, that a function reads, sends and
-  writes again. Something has to say what it is: its own name, the name of what it holds, or that of the function that
+- A queue is a Zustand store that `persist` keeps, a key in AsyncStorage or MMKV, an object store in IndexedDB or a table
+  in SQLite, that a function reads, sends and writes again. IndexedDB without `idb` or Dexie is only looked at when the
+  change, or what it calls, is in a file that uses it. Something has to say what it is: its own name, the name of what it holds, or that of the function that
   sends from it. The words are `outbox`, `queue`, `pending`, `unsent`, `unsynced`, `dirty`, `offline`, `waiting`,
   `toSend` or `toSync`, and for a function also `flush`, `drain` and `resend`.
 - A queue with another name can be named in `waterline.toml`. `--doctor` lists entries that name nothing:
@@ -1292,8 +1293,8 @@ the plan names the queue under **Before you rely on the tests**:
 - Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
   order later.
 - A screen or a hook that adds to the queue is left out: it does much else.
-- Not seen: one that a class or a SQLite table keeps, and one that a package keeps, such as
-  the paused mutations of React Query.
+- Not seen: one that a class keeps, one whose sender is a hook, and one that a package keeps, such as the paused mutations
+  of React Query. What stays after a failed send is never clear for IndexedDB and SQLite.
 
 #### What stays in the queue after a failed send
 
@@ -1656,8 +1657,8 @@ The value is followed from the call to the key it is written to, through local n
 read from the parameter that gets it, and is one more call away.
 
 The device takes data to other screens as well: one screen saves a text under a key, and another one reads that key.
-For a change that saves to AsyncStorage, SecureStore, `localStorage` or `sessionStorage`, itself or in functions it
-calls, `--impact` names the screens that read the key:
+For a change that saves to AsyncStorage, SecureStore, `localStorage`, `sessionStorage`, an object store in IndexedDB or a
+table in SQLite, itself or in functions it calls, `--impact` names the screens that read the key:
 
 ```text
 What it keeps on the device (inferred)
@@ -1669,6 +1670,13 @@ A key is followed to its constant, and through functions of your own that take i
 part that is only known at runtime (`draft:${id}`) is "if the key matches". One that starts with such a part is left
 out, and so is MMKV. A store that a library writes to the device by itself (`persist`) is not in this list either:
 [`--data`](#follow-one-piece-of-data---data) marks it.
+
+An object store or a table goes by its name (`IndexedDB 'outbox'`, `SQLite 'outbox'`). IndexedDB is read on its own
+(`tx.objectStore('outbox').put(order)`), through `idb` (`db.put('outbox', order)`, for a store that the app creates) and
+through Dexie (`db.outbox.add(order)`, for a table that the app names in `stores({ ... })`); the last two when the name of the
+database has `db`, `database` or `dexie` in it. SQLite is read from the text of the statements that `expo-sqlite` and the like get.
+An object store that is handed to a function (`run('outbox', (store) => store.put(order))`) counts as saved or read by the
+mode of its transaction, when that is written there.
 
 An address takes data too, and the types rarely tell when the two sides use another name. For a change that goes to a
 screen with parameters, itself or in functions it calls, `--impact` names what it passes and who reads it there:
@@ -1759,7 +1767,7 @@ some), an endpoint's callers in the code, a webhook's `who`, and for a job, that
 
 `--impact` starts from a change. `--data` starts from the data: who saves it, what starts that save, and which screens
 show it. The data is a table, a store (Zustand), a context, a key of the query cache (React Query, SWR) or a key on
-the device (AsyncStorage, SecureStore, `localStorage`, `sessionStorage`).
+the device (AsyncStorage, SecureStore, `localStorage`, `sessionStorage`, IndexedDB, SQLite).
 
 ```sh
 waterline --data                                  # everything the app keeps, with how many save and read it

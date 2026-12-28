@@ -498,7 +498,7 @@ Nothing here is an expected result. Without `--coverage`, no test is known to ta
   `calls` (how many calls away), `screens[]` (`screen`, `reader`: the id of the declaration that reads a key) and
   `screens_more`
 - `kept[]`: each key the change saves on the device, itself or in functions it calls: `storage` (`AsyncStorage`,
-  `SecureStore`, `localStorage` or `sessionStorage`), `key` (as text, `*` for a part the source does not tell), `calls`,
+  `SecureStore`, `localStorage`, `sessionStorage`, `IndexedDB` or `SQLite`), `key` (as text, `*` for a part the source does not tell), `calls`,
   `by[]` (`id`, `line`), `screens[]` (`screen`, `reader`, `key_known`: `false` when the two keys may differ, `later`: read
   only on an event or in an effect), `screens_more` and `layouts` (how many shared layouts read it)
 - `passes[]`: each screen that the change passes route parameters to, itself or in functions it calls: `screen`, `calls`,
