@@ -29,6 +29,7 @@ REPORTS = {
     "--test-plan, a long send": (["--test-plan", "lib/sync.ts:sync"], False),
     "--test-plan, near a queue": (["--test-plan", "components/Note.tsx"], False),
     "--test-plan, an emptied queue": (["--test-plan", "lib/visits.ts"], False),
+    "--test-plan, a store of many lists": (["--test-plan", "lib/basket.ts"], False),
     "--impact": (["--impact", "--diff", "HEAD^"], False),
     "--data": (["--data"], False),
     "--screen": (["--screen", "/page7"], False),
@@ -125,6 +126,22 @@ def app():
         "const drop = (id) => useVisitQueue.setState((s) => ({ rows: s.rows.filter((x) => x.id !== id) }));\n"
         "export async function flush() {\n  for (const r of useVisitQueue.getState().rows) {\n    const { error } = await db.from('visits').insert(r);\n    if (!error) drop(r.id);\n  }\n}\n"
         + starts
+    )
+    # A long function sends two of the many lists of a store, and is called after they are emptied.
+    lists = [f"list{i}" for i in range(14)]
+    none = ", ".join(f"{k}: []" for k in lists)
+    ifs = "".join(f"  if (o.a{i}) total += o.b{i} ? 1 : {i};\n" for i in range(40))
+    sends = "".join(
+        f"  for (const r of useBasketQueue.getState().{k}) {{\n    const {{ error }} = await db.from('{k}').upsert(r);\n    if (error) return;\n"
+        f"    useBasketQueue.setState((s) => ({{ {k}: s.{k}.filter((x) => x.id !== r.id) }}));\n  }}\n"
+        for k in lists[-2:]
+    )
+    out["lib/basket.ts"] = (
+        "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nimport { db } from '@/lib/db';\n"
+        f"export const useBasketQueue = create(persist(() => ({{ {none} }}), {{ name: 'basket' }}));\n"
+        f"export const forget = () => useBasketQueue.setState({{ {none} }});\n"
+        f"export async function flush(o) {{\n  let total = 0;\n{ifs}{sends}  return total;\n}}\n"
+        f"export async function leave(o) {{\n  let total = 0;\n{ifs}  forget();\n  await flush(o);\n  return total;\n}}\n"
     )
     # What is loaded goes through helpers, some of which only choose with it, to other files that save it.
     for i in range(LOADS):
