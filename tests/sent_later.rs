@@ -152,7 +152,7 @@ fn a_change_to_what_a_queue_sends() {
         "fates": [fate("no_answer"), fate("server_error"), fate("refused")],
         "drops_the_rest": null, "sends_again": false, "sent_with": ["upsert"], "skipped": false,
     }]);
-    let of = |changed: &str, tables: Value| json!([{ "after_failed_send": after, "kind": "store", "name": "useOrderOutbox", "sent_by": by, "tables": tables, "changed": [changed] }]);
+    let of = |changed: &str, tables: Value| json!([{ "after_failed_send": after, "emptied_by": [], "taken_out_by": [], "kind": "store", "name": "useOrderOutbox", "sent_by": by, "tables": tables, "changed": [changed] }]);
     assert_eq!(later(&dir, "lib/orders.ts:closeOrder"), of("lib/orders.ts:closeOrder", json!(["orders"])));
     assert_eq!(later(&dir, "lib/orders.ts:sendOrder"), of("lib/orders.ts:sendOrder", json!(["orders"])));
     assert_eq!(later(&dir, "db:orders"), of("supabase/migrations/1.sql:table orders", json!(["orders"])));

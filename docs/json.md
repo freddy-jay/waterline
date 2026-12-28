@@ -456,7 +456,9 @@ With `--compact` the rows have no `chain`.
   dropped; `when`: the `condition` it depends on, whether it `holds`, its `file` and `line`; `to`: where it was moved),
   `drops_the_rest` (the line that also drops the items not sent yet, or `null`), `sends_again` (whether the items that
   arrived before it stay in the queue), `sent_with[]` (`insert`, `POST`; empty when no send was seen) and `skipped` (not
-  looked at, because there are too many: each item is then `unclear`)
+  looked at, because there are too many: each item is then `unclear`).
+  `emptied_by[]` and `taken_out_by[]`: what takes all or some items out without sending them: `id`, `line`, `called_by[]`
+  (ids; empty for a component)
 - `removes[]`: what the change removes something from: `kind` (`table` or `store`), `name`, `changed[]` (ids), `columns[]` (new
   ones that record a removal), `put_back_by[]` (named after Undo) and `saved_by[]` (other code that adds to it, or saves it),
   both with `id` and `line`

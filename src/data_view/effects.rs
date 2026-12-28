@@ -16,9 +16,14 @@ use crate::test_plan;
 
 /// How many calls may stand between a function and the one that saves for it.
 const UP: usize = 2;
+/// How much is played of one call, over all the lists of a store.
+const MOST: usize = 2 * play::BUDGET;
 
 /// What something does, each with the line that does it.
 pub type Found = BTreeMap<Effect, Option<u32>>;
+
+/// Which lists of a store are looked at, by their key. Empty: all of them.
+pub type Keys = BTreeSet<String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
@@ -55,32 +60,45 @@ pub(super) fn place_of(rep: &Report, data: &Data, part: Option<&str>, uses: &[Us
     }
 }
 
-/// What one call does to the lists at a place, each with the line that does it.
-fn of_call(code: &Code, at: &Place, call: Call) -> Found {
-    let mut out = BTreeMap::new();
-    for slot in play::slots(code, at).into_iter().filter(play::Slot::is_list) {
+/// What one call does to the lists at a place, each with the line that does it. `asks`: whether a list is looked at.
+fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Found)> {
+    let mut out = Vec::new();
+    for slot in play::slots(code, at).into_iter().filter(|s| s.is_list() && s.key.as_deref().is_none_or(asks)) {
+        // It is as long for each list.
+        if code.played.get() > MOST {
+            break;
+        }
         let mut one = effects(play::leaves(code, at, call, &slot, false));
         // One that is there already is changed; another one may be added.
         if one.contains_key(&Effect::Changes) && !one.contains_key(&Effect::Adds) {
             one.extend(effects(play::leaves(code, at, call, &slot, true)).into_iter().filter(|e| e.0 == Effect::Adds));
         }
-        for (e, line) in one {
-            out.entry(e).or_insert(line);
-        }
+        out.push((slot.key, one));
+    }
+    out
+}
+
+fn joined<'f>(found: impl Iterator<Item = &'f Found>) -> Found {
+    let mut out = Found::new();
+    for (e, line) in found.flatten() {
+        out.entry(*e).or_insert(*line);
     }
     out
 }
 
 fn effects(ways: Vec<Left>) -> Found {
+    let empties = |w: &Left| !w.unsure && w.count == Some(0) && w.after.iter().all(|s| matches!(s, State::Gone | State::Moved(_)));
+    // Which ones go depends on what they are, unless they also go when the condition is the other way round.
+    let picks = |w: &Left| w.choices.iter().any(|c| c.is_of_item() && !ways.iter().any(|o| empties(o) && o.choices.iter().any(|d| d.is_opposite(c))));
     let mut out = BTreeMap::new();
     // `Array.isArray(rows) ? rows : []` puts other data in its place, and nothing only when there is none.
     let replaces = ways.iter().any(|w| w.count != Some(0) && w.after.iter().all(|s| matches!(s, State::Gone | State::Unsure)));
-    for w in ways.into_iter().filter(|w| !w.unsure && !w.after.contains(&State::Unsure)) {
+    for w in ways.iter().filter(|w| !w.unsure && !w.after.contains(&State::Unsure)) {
         let gone = w.after.iter().filter(|s| matches!(s, State::Gone | State::Moved(_))).count();
         let Some(count) = w.count else { continue };
         let found = match gone {
-            // Which ones go depends on what they are: old ones, or those of one user.
-            3 if count == 0 && w.choices.iter().any(|c| c.is_of_item()) => Effect::Removes,
+            // Old ones, or those of one user.
+            3 if count == 0 && picks(w) => Effect::Removes,
             3 if count == 0 && !replaces => Effect::Empties,
             // Other data in its place.
             3 => continue,
@@ -93,18 +111,22 @@ fn effects(ways: Vec<Left>) -> Found {
         };
         out.entry(found).or_insert(w.line);
     }
+    // Both, and never without asking what they are: it removes some.
+    if out.contains_key(&Effect::Removes) && !ways.iter().any(|w| empties(w) && !w.choices.iter().any(|c| c.is_of_item())) {
+        out.remove(&Effect::Empties);
+    }
     out
 }
 
-fn of_function(rep: &Report, at: &Place, n: u32) -> Found {
+fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool) -> Vec<(Option<String>, Found)> {
     let g = &rep.built.graph;
     let name = g.node_name[n as usize].as_str();
     // What a component does on a press is not played.
     if !test_plan::is_function(name) {
-        return Found::new();
+        return Vec::new();
     }
     let alloc = Allocator::default();
-    of_call(&Code::new(rep, &alloc, false), at, Call::Function { file: rep.file(g.node_file[n as usize]), name })
+    of_call(&Code::new(rep, &alloc, false), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks)
 }
 
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
@@ -115,7 +137,7 @@ pub(super) fn on_device(rep: &Report, data: &Data, nodes: &BTreeSet<u32>, uses: 
     let mut seen = nodes.clone();
     let mut left: Vec<u32> = nodes.iter().copied().collect();
     for _ in 0..=UP {
-        let found: Vec<(u32, Found)> = left.par_iter().map(|&n| (n, of_function(rep, &at, n))).collect();
+        let found: Vec<(u32, Found)> = left.par_iter().map(|&n| (n, joined(of_function(rep, &at, n, &|_| true).iter().map(|f| &f.1)))).collect();
         left = found.iter().filter(|f| f.1.is_empty()).flat_map(|f| callers(f.0)).filter(|&n| seen.insert(n)).collect();
         out.extend(found.into_iter().filter(|f| !f.1.is_empty()));
     }
@@ -123,29 +145,135 @@ pub(super) fn on_device(rep: &Report, data: &Data, nodes: &BTreeSet<u32>, uses: 
     if out.values().flat_map(|f| f.keys()).all(|e| *e == Effect::Empties) { BTreeMap::new() } else { out }
 }
 
+/// Something that writes to a store.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Writer {
+    Function(u32),
+    Action(String),
+}
+
+/// What was played of one of them.
+#[derive(Default)]
+struct Played {
+    /// The lists that were looked at, or all.
+    keys: Keys,
+    all: bool,
+    found: Vec<(Option<String>, Found)>,
+}
+
+impl Played {
+    fn has(&self, key: &str) -> bool {
+        self.all || self.keys.contains(key)
+    }
+
+    fn of(&self, keys: &Keys) -> Found {
+        joined(self.found.iter().filter(|(k, _)| keys.is_empty() || k.as_ref().is_none_or(|k| keys.contains(k))).map(|f| &f.1))
+    }
+}
+
+/// What the writes to stores do, each played once with each list, however many queues ask for it.
+pub(super) struct Plays<'r> {
+    rep: &'r Report<'r>,
+    done: BTreeMap<(u32, Writer), Played>,
+}
+
+impl<'r> Plays<'r> {
+    pub fn new(rep: &'r Report<'r>) -> Plays<'r> {
+        Plays { rep, done: BTreeMap::new() }
+    }
+
+    /// Plays the writes to the `keys` of a store, those that were not yet. A write is only played with the lists that it
+    /// may write.
+    pub fn ask<'x>(&mut self, asked: impl Iterator<Item = (u32, &'x [StoreWrite], &'x Keys)>) {
+        let asked: Vec<_> = asked.collect();
+        let mut actions = BTreeMap::new();
+        for (store, w, keys) in asked.iter().flat_map(|(s, writes, keys)| writes.iter().map(move |w| (*s, w, *keys))) {
+            for a in &w.actions {
+                want(&mut actions, (store, Writer::Action(a.clone())), w, keys);
+            }
+        }
+        self.play(actions);
+        // `setItems([])`: only the call says what it does.
+        let mut own = BTreeMap::new();
+        for (store, w, keys) in asked.iter().flat_map(|(s, writes, keys)| writes.iter().map(move |w| (*s, w, *keys))) {
+            if self.is_open(store, w, keys) {
+                want(&mut own, (store, Writer::Function(w.node)), w, keys);
+            }
+        }
+        self.play(own);
+    }
+
+    /// Whether the actions of a write do not tell all it does.
+    fn is_open(&self, store: u32, w: &StoreWrite, keys: &Keys) -> bool {
+        w.actions.is_empty() || w.actions.iter().any(|a| self.found(store, Writer::Action(a.clone()), keys).is_empty())
+    }
+
+    fn found(&self, store: u32, by: Writer, keys: &Keys) -> Found {
+        self.done.get(&(store, by)).map_or(Found::new(), |p| p.of(keys))
+    }
+
+    fn play(&mut self, wanted: BTreeMap<(u32, Writer), Played>) {
+        let rep = self.rep;
+        let done = &self.done;
+        let one = |((store, by), w): ((u32, Writer), Played)| {
+            let before = done.get(&(store, by.clone()));
+            let asks = |k: &str| w.has(k) && !before.is_some_and(|b| b.has(k));
+            if !w.all && !w.keys.iter().any(|k| asks(k)) || before.is_some_and(|b| b.all) {
+                return None;
+            }
+            let at = place_of(rep, &Data::Store(store), None, &[])?;
+            let found = match &by {
+                Writer::Function(n) => of_function(rep, &at, *n, &asks),
+                Writer::Action(a) => {
+                    let alloc = Allocator::default();
+                    of_call(&Code::new(rep, &alloc, false), &at, Call::Action(a), &asks)
+                }
+            };
+            Some(((store, by), Played { found, ..w }))
+        };
+        let new: Vec<_> = wanted.into_par_iter().filter_map(one).collect();
+        for (k, p) in new {
+            let e = self.done.entry(k).or_default();
+            e.keys.extend(p.keys);
+            e.all |= p.all;
+            e.found.extend(p.found);
+        }
+    }
+
+    /// What each of these does to the `keys` of the store, once they were asked.
+    pub fn of(&self, store: u32, writes: &[StoreWrite], keys: &Keys) -> BTreeMap<u32, Found> {
+        let one = |w: &StoreWrite| {
+            let mut found: Found = w.actions.iter().flat_map(|a| self.found(store, Writer::Action(a.clone()), keys)).collect();
+            if self.is_open(store, w, keys) {
+                let own = self.found(store, Writer::Function(w.node), keys);
+                if own.is_empty() && !w.actions.is_empty() {
+                    found.insert(Effect::Writes, None);
+                }
+                found.extend(own);
+            }
+            Some((w.node, found)).filter(|f| !f.1.is_empty())
+        };
+        writes.iter().filter_map(one).collect()
+    }
+}
+
+fn want(out: &mut BTreeMap<(u32, Writer), Played>, by: (u32, Writer), w: &StoreWrite, keys: &Keys) {
+    let e = out.entry(by).or_default();
+    if !w.keys.any {
+        e.keys.extend(w.keys.named.iter().filter(|k| keys.is_empty() || keys.contains(*k)).cloned());
+    } else if keys.is_empty() {
+        e.all = true;
+    } else {
+        e.keys.extend(keys.iter().cloned());
+    }
+}
+
 /// What each write does to the lists of a store: by the actions it runs, or itself.
 pub(super) fn on_store(rep: &Report, store: u32, writes: &[StoreWrite]) -> BTreeMap<u32, Found> {
-    let Some(at) = place_of(rep, &Data::Store(store), None, &[]) else { return BTreeMap::new() };
-    let actions: BTreeSet<&str> = writes.iter().flat_map(|w| &w.actions).map(String::as_str).collect();
-    let of_action = |a: &str| {
-        let alloc = Allocator::default();
-        of_call(&Code::new(rep, &alloc, false), &at, Call::Action(a))
-    };
-    let actions: Vec<&str> = actions.into_iter().collect();
-    let by_action: BTreeMap<&str, Found> = actions.into_par_iter().map(|a| (a, of_action(a))).collect();
-    let one = |w: &StoreWrite| {
-        let mut found: Found = w.actions.iter().flat_map(|a| by_action[a.as_str()].clone()).collect();
-        // `setItems([])`: only the call says what it does.
-        if w.actions.is_empty() || w.actions.iter().any(|a| by_action[a.as_str()].is_empty()) {
-            let own = of_function(rep, &at, w.node);
-            if own.is_empty() && !w.actions.is_empty() {
-                found.insert(Effect::Writes, None);
-            }
-            found.extend(own);
-        }
-        Some((w.node, found)).filter(|f| !f.1.is_empty())
-    };
-    writes.par_iter().filter_map(one).collect()
+    let mut plays = Plays::new(rep);
+    let all = Keys::new();
+    plays.ask([(store, writes, &all)].into_iter());
+    plays.of(store, writes, &all)
 }
 
 /// The words for what a function does with a key: what the play found, else as its calls say.

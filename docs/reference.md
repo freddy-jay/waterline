@@ -1335,6 +1335,20 @@ is there already (`23505`) counts as arrived.
   the app runs.
 - Of each function the first three sends are played.
 
+#### What takes items out without sending them
+
+A sign-out that clears the device loses what was still waiting. Under each queue, the plan names it:
+
+```text
+      emptied without sending by clearOutbox (lib/outbox.ts:12), called by signOut
+      one taken out without sending by removeOrder (lib/outbox.ts:9), called by OrderRow
+```
+
+- It is found the way `--data` tells what a save does to a list. A change to code that empties a queue counts as a change
+  about that queue.
+- Left out: the code that sends, what only that code calls, and code that takes one out and also sends something.
+- Not seen: `AsyncStorage.clear()`, and a limit that drops the oldest ones (`list.slice(-50)`).
+
 ### A removal that comes back
 
 A line that one device deletes is still on another one, which may save its own copy and bring the line back. Undo saves it
