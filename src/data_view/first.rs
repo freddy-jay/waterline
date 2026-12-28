@@ -10,7 +10,7 @@ use oxc_allocator::Allocator;
 use super::Data;
 use super::effects::Keys;
 use super::later::By;
-use crate::play::{self, Call, Code, Guess, Left, Place, State};
+use crate::play::{self, Call, Code, Guess, Place, Slot, State};
 use crate::report::Report;
 use crate::test_plan;
 
@@ -52,30 +52,44 @@ impl First {
         let g = &rep.built.graph;
         let call = Call::Function { file: rep.file(g.node_file[n as usize]), name: &g.node_name[n as usize] };
         let lists = play::slots(code, at).into_iter().filter(|s| s.is_list() && s.key.as_ref().is_none_or(|k| parts.is_empty() || parts.contains(k)));
-        let gone = |w: &Left| !w.unsure && !w.sent && w.after.iter().all(|s| *s == State::Gone);
+        let begin = code.played.get();
         for slot in lists {
-            let known = self.sends.borrow().get(&(queue.clone(), flush.clone(), slot.key.clone())).copied();
-            let alone = known.unwrap_or_else(|| {
-                let seen = Cell::new(false);
-                play::leaves_until(code, at, flush.call(rep), &slot, false, |w| {
-                    seen.set(seen.get() || w.sent);
-                    seen.get()
-                });
-                self.sends.borrow_mut().insert((queue.clone(), flush.clone(), slot.key.clone()), seen.get());
-                seen.get()
-            });
-            let start = code.played.get();
-            let (empty, sent) = (Cell::new(false), Cell::new(alone));
-            play::leaves_until(code, at, call, &slot, false, |w| {
-                empty.set(empty.get() || gone(w));
-                sent.set(sent.get() || w.sent);
-                empty.get() && sent.get() || code.played.get() - start > EACH
-            });
-            if empty.get() && sent.get() {
+            if code.played.get() - begin > ENOUGH {
+                return false;
+            }
+            let key = (queue.clone(), flush.clone(), slot.key.clone());
+            let mut alone = self.sends.borrow().get(&key).copied();
+            // Most functions do not empty it, so `flush` by itself is only asked about after one that does.
+            let (mut empty, mut sent) = self.until(code, at, call, &slot, |empty, sent| empty && (sent || alone != Some(false)));
+            if !empty {
+                continue;
+            }
+            if !sent && alone.is_none() {
+                let sends = self.until(code, at, flush.call(rep), &slot, |_, sent| sent).1;
+                self.sends.borrow_mut().insert(key, sends);
+                alone = Some(sends);
+                if !sends {
+                    (empty, sent) = self.until(code, at, call, &slot, |empty, sent| empty && sent);
+                }
+            }
+            if empty && (sent || alone == Some(true)) {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether `call` empties what waits on one way, and whether it sends on one. It is played until `done` with that, and
+    /// never for long.
+    fn until(&self, code: &Code, at: &Place, call: Call, slot: &Slot, done: impl Fn(bool, bool) -> bool) -> (bool, bool) {
+        let start = code.played.get();
+        let (empty, sent) = (Cell::new(false), Cell::new(false));
+        play::leaves_until(code, at, call, slot, false, |w| {
+            empty.set(empty.get() || !w.unsure && !w.sent && w.after.iter().all(|s| *s == State::Gone));
+            sent.set(sent.get() || w.sent);
+            done(empty.get(), sent.get()) || code.played.get() - start > EACH
+        });
+        (empty.get(), sent.get())
     }
 }
 
