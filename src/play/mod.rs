@@ -216,6 +216,8 @@ struct Play<'a, 'c, 'r> {
     /// With `asks`: the items that something was given to do, by a function that this one was given itself, and was waited
     /// for while they were in the queue. As bits.
     passed: u8,
+    /// With `asks`: the functions that ran when an item left the queue, each with that item.
+    took: Vec<(u8, usize)>,
     /// The item was given to something this does not play, after its send failed.
     handed: bool,
     moved: Option<String>,
@@ -278,6 +280,8 @@ pub struct Left {
     sent: u8,
     /// Those that went to a function that this one was given: `cancel(id).then(() => remove(id))`. It may send them.
     passed: u8,
+    /// The functions that ran when an item left the queue, by where they are in memory, each with that item.
+    took: Vec<(u8, usize)>,
 }
 
 impl Left {
@@ -299,6 +303,11 @@ impl Left {
     /// All that is not in the queue any more was sent, or went to a function that may do that.
     pub fn may_have_sent(&self) -> bool {
         self.all_gone_in(self.sent | self.passed)
+    }
+
+    /// One that nothing was asked to send was taken out while the function `name` ran.
+    pub fn took_unsent_in(&self, code: &Code, file: &str, name: &str) -> bool {
+        code.body_of(file, name).is_some_and(|b| self.took.iter().any(|&(i, f)| f == b && (self.sent | self.passed) & bit(i) == 0))
     }
 
     fn all_gone_in(&self, items: u8) -> bool {
@@ -329,7 +338,7 @@ pub fn leaves_until<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &S
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
-        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent, passed: p.passed });
+        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent, passed: p.passed, took: std::mem::take(&mut p.took) });
         stop = out.last().is_some_and(&done);
         p.learn();
         (p.choices, p.written)
@@ -433,6 +442,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             unsure: false,
             waits: None,
             passed: 0,
+            took: Vec::new(),
             handed: false,
             moved: None,
             history: Vec::new(),
@@ -833,6 +843,14 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
     /// Notes where each item is after the queue was written.
     fn wrote(&mut self) {
         let states = self.states();
+        let is_out = |s: &State| matches!(s, State::Gone | State::Moved(_));
+        if self.asks {
+            for (i, item) in ITEMS.into_iter().enumerate() {
+                if is_out(&states[i]) && !self.history.last().is_some_and(|h| is_out(&h.1[i])) {
+                    self.took.extend(self.running.iter().map(|&f| (item, f)));
+                }
+            }
+        }
         self.history.push((self.at, states));
         if self.asks {
             self.most = self.most.max(self.count().unwrap_or(0));

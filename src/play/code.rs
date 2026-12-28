@@ -199,6 +199,25 @@ impl<'a, 'r> Code<'a, 'r> {
         m
     }
 
+    /// Where the body of a function at the top of a file is in memory, as `Play::running` has it.
+    pub(super) fn body_of(&self, file: &str, name: &str) -> Option<usize> {
+        let of = |b: &FunctionBody<'a>| b.statements.as_ptr() as usize;
+        let e = match self.module(file).tops.get(name)? {
+            Top::Function(f) => return f.body.as_ref().map(|b| of(b)),
+            Top::Variable(d) => d.init.as_ref()?,
+            Top::Expr(e) => e,
+            _ => return None,
+        };
+        match e.get_inner_expression() {
+            Expression::FunctionExpression(f) => f.body.as_ref().map(|b| of(b)),
+            Expression::ArrowFunctionExpression(f) => match &f.body {
+                ArrowFunctionBody::FunctionBody(b) => Some(of(b)),
+                b => b.as_expression().map(|e| e as *const _ as usize),
+            },
+            _ => None,
+        }
+    }
+
     /// Where `name`, as code at the top of `m` has it, is declared.
     pub fn find(&self, m: &Rc<Module<'a>>, name: &str, left: u8) -> Option<Found<'a>> {
         if m.tops.contains_key(name) {
