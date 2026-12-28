@@ -69,8 +69,8 @@ fn of_call(code: &Code, at: &Place, call: Call, asks: &dyn Fn(&str) -> bool) -> 
             break;
         }
         let mut one = effects(play::leaves(code, at, call, &slot, false));
-        // One that is there already is changed; another one may be added.
-        if one.contains_key(&Effect::Changes) && !one.contains_key(&Effect::Adds) {
+        // One that is there already is changed, taken out or left as it is; another one may be added.
+        if !one.contains_key(&Effect::Adds) && !one.contains_key(&Effect::Empties) {
             one.extend(effects(play::leaves(code, at, call, &slot, true)).into_iter().filter(|e| e.0 == Effect::Adds));
         }
         out.push((slot.key, one));
@@ -255,6 +255,25 @@ impl<'r> Plays<'r> {
         };
         writes.iter().filter_map(one).collect()
     }
+
+    /// What one write does to each of its keys. `all`: what it does to them together. Empty when that has a part of which
+    /// it is not known to which key it belongs.
+    fn lists(&self, store: u32, w: &StoreWrite, all: &Found) -> Vec<(String, Found)> {
+        if w.keys.any {
+            return Vec::new();
+        }
+        let by = || w.actions.iter().cloned().map(Writer::Action).chain([Writer::Function(w.node)]);
+        let one = |k: &String| {
+            let keys = Keys::from([k.clone()]);
+            let mut found: Found = by().flat_map(|b| self.found(store, b, &keys)).collect();
+            if found.is_empty() {
+                found.insert(Effect::Writes, None);
+            }
+            (k.clone(), found)
+        };
+        let out: Vec<_> = w.keys.named.iter().map(one).collect();
+        if all.contains_key(&Effect::Writes) && !out.iter().any(|f| f.1.contains_key(&Effect::Writes)) { Vec::new() } else { out }
+    }
 }
 
 fn want(out: &mut BTreeMap<(u32, Writer), Played>, by: (u32, Writer), w: &StoreWrite, keys: &Keys) {
@@ -268,12 +287,14 @@ fn want(out: &mut BTreeMap<(u32, Writer), Played>, by: (u32, Writer), w: &StoreW
     }
 }
 
-/// What each write does to the lists of a store: by the actions it runs, or itself.
-pub(super) fn on_store(rep: &Report, store: u32, writes: &[StoreWrite]) -> BTreeMap<u32, Found> {
+/// What each write does to a store: by the actions it runs, or itself. Beside it, the same for each list or value, where
+/// it is known.
+pub(super) fn on_store(rep: &Report, store: u32, writes: &[StoreWrite]) -> BTreeMap<u32, (Found, Vec<(String, Found)>)> {
     let mut plays = Plays::new(rep);
     let all = Keys::new();
     plays.ask([(store, writes, &all)].into_iter());
-    plays.of(store, writes, &all)
+    let mut found = plays.of(store, writes, &all);
+    writes.iter().filter_map(|w| found.remove(&w.node).map(|f| (w.node, (plays.lists(store, w, &f), f)))).map(|(n, (l, f))| (n, (f, l))).collect()
 }
 
 /// The words for what a function does with a key: what the play found, else as its calls say.

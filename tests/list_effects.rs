@@ -126,3 +126,50 @@ fn a_list_on_the_device() {
     assert_eq!(does(&dir, "seen"), ["see: add"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Its own lists, each with its own words.
+const SHELF: &str = "import { create } from 'zustand';
+export const useShelf = create((set, get) => ({
+  books: [], steps: [], notes: {}, picked: null,
+  add: (b) => set((s) => ({ books: [...s.books, b], steps: [...s.steps, b.id] })),
+  undo: () => set((s) => ({ steps: s.steps.slice(0, -1) })),
+  place: (b) => set((s) => ({ books: [...s.books.filter((o) => o.row !== b.row), { ...b, at: Date.now() }] })),
+  note: (id, text) => set((s) => ({ notes: { ...s.notes, [id]: text } })),
+  once: (b) => { if (!get().books.some((o) => o.row === b.row)) set((s) => ({ books: [...s.books, b] })); },
+  flip: (b) => set((s) => ({ books: s.books.some((o) => o.row === b.row) ? s.books.filter((o) => o.row !== b.row) : [...s.books, b] })),
+  pick: (id) => set({ picked: id }),
+  clear: () => set({ books: [], steps: [] }),
+}));
+export function addBook(b) { useShelf.getState().add(b); toast('Added', { action: { label: 'Undo', onPress: () => useShelf.getState().undo() } }); }
+export function placeBook(b) { useShelf.getState().place(b); }
+export function noteBook(id, text) { useShelf.getState().note(id, text); }
+export function onceBook(b) { useShelf.getState().once(b); }
+export function flipBook(b) { useShelf.getState().flip(b); }
+export function pickBook(b) { useShelf.getState().pick(b.id); }
+export function clearAll() { useShelf.getState().clear(); }
+";
+
+#[test]
+fn which_list_each_word_is_about() {
+    let dir = app("lists");
+    std::fs::write(dir.join("lib/shelf.ts"), SHELF).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--data", "useShelf", "--all"]).output().unwrap();
+    let t = String::from_utf8(out.stdout).unwrap();
+    for line in [
+        // Undo takes back a step, and no book.
+        "addBook  adds books; adds, removes steps  ",
+        // The one that stood in that row goes, and it may be the same one.
+        "placeBook  adds, changes books  ",
+        "noteBook  adds, changes notes  ",
+        "onceBook  adds books  ",
+        "flipBook  adds, removes books  ",
+        "pickBook  writes picked  ",
+        "clearAll  empties books, steps  ",
+    ] {
+        assert!(t.contains(line), "{line}: {t}");
+    }
+    let (v, _) = run_in(&dir, &["--data", "useShelf"]);
+    let add = v["data"][0]["saved_by"].as_array().unwrap().iter().find(|s| s["id"].as_str().unwrap().ends_with(":addBook")).unwrap();
+    assert_eq!(add["lists"], serde_json::json!([{ "name": "books", "does": ["add"] }, { "name": "steps", "does": ["add", "remove"] }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

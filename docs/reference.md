@@ -1843,6 +1843,9 @@ store useOutbox  store/outbox.ts:3
 
 - The action or the function is followed through the source with three items in the list; nothing is run. One that takes
   out old items, or those of one user, `removes`; `empties` is said when all go, whatever they are.
+- With several lists in a store, each has its own words: `addBook  adds books; adds, removes steps`, where Undo takes back
+  a step and no book.
+- `adds, changes` is a save that puts one in place of the old one: `[...items.filter((o) => o.row !== item.row), item]`.
 - `writes` is the rest: other data in its place, something that is no list, or code that could not be followed.
 - For a key on the device, a function that saves through another one is listed too: `addOrder` adds, through
   `writeOrders(list)`. What a component does with a key on a press is not followed.

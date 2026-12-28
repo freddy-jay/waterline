@@ -43,6 +43,9 @@ impl Stain {
     }
 }
 
+/// What a call was given, as the `made` of a `Term`: the item, or its id.
+pub(super) const GIVEN: &str = "given";
+
 /// A field of one item, or what was made from its fields: the same for the same item at the same place.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Term {
