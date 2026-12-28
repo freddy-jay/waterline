@@ -1395,6 +1395,24 @@ download may never reach its end. Waterline does not know how many pages there a
   loop as the last page does (`if (error || !data.length) break`), or when a `catch` or `finally` uses the pages.
 - Not seen: a function that calls itself for the next page.
 
+### An item that is left out
+
+A loop that saves something for each item, and goes on to the next one when it could not read what it needs:
+
+```text
+  Skips an item
+    :5  left out without a word when the read at :4 fails, as if there were nothing to do
+    :8  left out without a word when :6 gives nothing, also when that read failed: nothing looks at its error
+```
+
+The first is `if (error || !owner) continue;`. In the second, `const { data } = await db.from('reminders').select()` leaves
+out the error, and `if (!data) continue;` treats a failed read as one that found nothing. The one to test is a read that
+fails for one item: is it tried again later, or does someone hear of it?
+
+- Said only when the loop saves something after it, and when the condition is about the read. An item that is skipped for
+  what it is (`if (o.sent) continue`) gets no line, nor does a skip that logs or counts it.
+- Not seen: a read that throws, and a `catch` that goes on to the next item.
+
 ### A merge that mixes two things
 
 `swapProduct` gives an order line another `productId`, and the line keeps its `id`. A merge of two phones finds the copies of

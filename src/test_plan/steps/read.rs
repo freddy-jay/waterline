@@ -14,7 +14,7 @@ use oxc_semantic::ScopeFlags;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::after::{Flow, names_in, names_set};
-use super::pages;
+use super::{pages, skips};
 use crate::parse::static_string;
 use crate::test_plan::paths::Lines;
 use crate::test_plan::saves::{How, chain, how, is_sql_template, writes_sql};
@@ -66,6 +66,18 @@ pub struct Function {
     pub flow: Flow,
     /// The downloads in it that keep nothing until the last page.
     pub downloads: Vec<Download>,
+    /// The items that its loops leave out when a read failed.
+    pub skips: Vec<Skip>,
+}
+
+pub struct Skip {
+    /// Of the loop.
+    pub lines: Lines,
+    pub line: u32,
+    /// What is read: its first line and its last one.
+    pub read: Lines,
+    /// The error of the read is not looked at.
+    pub unseen: bool,
 }
 
 pub struct Download {
@@ -223,6 +235,13 @@ pub fn read(path: &str, text: &str, known: &HashSet<String>) -> Vec<Function> {
         let around = r.out.iter_mut().filter(|f| f.lines.0 <= d.lines.0 && d.lines.1 <= f.lines.1);
         if let Some(f) = around.min_by_key(|f| f.lines.1 - f.lines.0) {
             f.downloads.push(d);
+        }
+    }
+    for s in skips::read(&ret.program, text, &r.errors) {
+        let s = Skip { lines: (r.line(s.of.start), r.line(s.of.end)), line: r.line(s.at), read: (r.line(s.read.start), r.line(s.read.end)), unseen: s.unseen };
+        let around = r.out.iter_mut().filter(|f| f.lines.0 <= s.lines.0 && s.lines.1 <= f.lines.1);
+        if let Some(f) = around.min_by_key(|f| f.lines.1 - f.lines.0) {
+            f.skips.push(s);
         }
     }
     r.out
@@ -511,7 +530,7 @@ impl Reader<'_> {
         let mut f = std::mem::replace(&mut self.frame, outer);
         f.flow.open_end = f.state.is_some();
         let lines = (self.line(span.start), self.line(span.end));
-        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow, downloads: Vec::new() });
+        self.out.push(Function { name, lines, nested: self.depth > 0, steps: f.steps, flow: f.flow, downloads: Vec::new(), skips: Vec::new() });
     }
 
     /// A callback that is run where it stands: its `return` ends the callback alone.
