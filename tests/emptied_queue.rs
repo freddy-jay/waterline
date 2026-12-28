@@ -169,3 +169,87 @@ export function addVisit(v) {
     assert_eq!(found[0].1, ["forgetVisits:6 openFor syncVisits"], "{found:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A log that is loaded when needed notes the start and each way out. It is written beside the work, so it is not followed:
+/// played each time, it would leave too little to see that `sync` empties the queue first.
+#[test]
+fn a_log_loaded_when_needed_takes_no_room() {
+    let dir = std::env::temp_dir().join(format!("waterline-emptied-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let busy: Vec<String> = (0..50).map(|i| format!("busy{i}")).collect();
+    let ways: String = (0..50).map(|i| format!("  if (busy{i}()) {{ note('skip{i}'); return; }}\n")).collect();
+    let notes = format!(
+        "import {{ create }} from 'zustand';
+import {{ persist }} from 'zustand/middleware';
+import {{ {} }} from 'busy';
+import {{ db }} from './db';
+import {{ note }} from './note';
+export const useNotes = create(persist(() => ({{ pending: [] }}), {{ name: 'notes' }}));
+export function wipe() {{ useNotes.setState({{ pending: [] }}); }}
+export async function sendNotes() {{
+  for (const n of useNotes.getState().pending) {{
+    const {{ error }} = await db.from('notes').upsert(n);
+    if (!error) useNotes.setState((s) => ({{ pending: s.pending.filter((x) => x.id !== n.id) }}));
+  }}
+}}
+export async function sync(owner, me) {{
+  note('start');
+{ways}  if (owner !== me) wipe();
+  await sendNotes();
+  note('end');
+}}
+",
+        busy.join(", ")
+    );
+    let recorder = "import AsyncStorage from '@react-native-async-storage/async-storage';
+import { db } from './db';
+import { useLogin } from './login';
+import { newId } from 'ids';
+let queue = null; let install = null; let timer = null;
+async function installId() {
+  if (install) return install;
+  const stored = await AsyncStorage.getItem('install').catch(() => null);
+  install = stored ?? newId();
+  if (!stored) await AsyncStorage.setItem('install', install).catch(() => undefined);
+  return install;
+}
+async function load() {
+  if (queue) return queue;
+  const raw = await AsyncStorage.getItem('events').catch(() => null);
+  try { queue = raw ? JSON.parse(raw) : []; } catch { queue = []; }
+  return queue;
+}
+async function flush() { await db.rpc('add_events', { events: queue }); queue = []; }
+export function record(name) {
+  return (async () => {
+    try {
+      const { user } = useLogin.getState();
+      const events = await load();
+      events.push({ id: newId(), install: await installId(), name, owner: user?.id ?? null });
+      queue = events.slice(-200);
+      await AsyncStorage.setItem('events', JSON.stringify(queue)).catch(() => undefined);
+      if (!timer) timer = setTimeout(() => { timer = null; void flush(); }, 10_000);
+    } catch {}
+  })();
+}
+";
+    for (f, t) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*"}}"#),
+        ("waterline.toml", "adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/notes.ts:useNotes.pending\"]\n"),
+        ("lib/db.ts", "export const db = createClient('u', 'k');\n"),
+        ("lib/login.ts", "import { create } from 'zustand';\nexport const useLogin = create((set) => ({ user: null, signIn: (user) => set({ user }) }));\n"),
+        ("lib/note.ts", "const record = (...args) => import('./recorder').then((m) => m.record(...args)).catch(() => undefined);\nexport const note = (name) => { void record(name); };\n"),
+        ("lib/recorder.ts", recorder),
+        ("lib/notes.ts", &notes),
+        ("app/index.tsx", "import { sync } from '../lib/notes';\nexport default function Page() { return <Text onPress={() => sync('a', 'b')} />; }\n"),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    }
+    let (v, code) = run_in(&dir, &["--test-plan", "lib/notes.ts:wipe"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(code, 0, "{v}");
+    let by = &v["sent_later"][0]["emptied_by"][0];
+    assert_eq!((by["id"].as_str(), by["called_by"][0].as_str()), (Some("lib/notes.ts:wipe"), Some("lib/notes.ts:sync")), "{v}");
+}
