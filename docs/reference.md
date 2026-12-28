@@ -1353,7 +1353,9 @@ A sign-out that clears the device loses what was still waiting. Under each queue
 
 - It is found the way `--data` tells what a save does to a list. A change to code that empties a queue counts as a change
   about that queue.
-- Left out: the code that sends, what only that code calls, and code that takes one out and also sends something.
+- Left out: the code that sends, what only that code calls, and code that takes one out and also sends something. A
+  function that empties it and only then starts the send is named, since nothing is left to send:
+  `if (user !== last) clearOutbox(); await flushOrders()`.
 - Not seen: `AsyncStorage.clear()`, and a limit that drops the oldest ones (`list.slice(-50)`).
 
 ### A removal that comes back

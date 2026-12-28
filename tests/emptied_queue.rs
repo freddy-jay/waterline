@@ -136,3 +136,36 @@ export async function flushMarks() {
     assert_eq!(out(&dir, "lib/marks.ts:flushMarks"), [("useMarksOutbox".to_string(), vec![], vec!["forget:10 Marks Old".to_string()])]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Emptied first, the send that follows finds nothing. Adding to it and then starting a sync takes nothing out.
+#[test]
+fn emptied_before_it_is_sent() {
+    let dir = app("first");
+    std::fs::write(dir.join("lib/visits.ts"), "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { post } from './queue';
+export const useVisits = create(persist(() => ({ pending: [], person: null }), { name: 'visits' }));
+let shown = null;
+export const forgetVisits = () => useVisits.setState({ pending: [], person: null });
+export async function flushVisits() {
+  for (const v of useVisits.getState().pending) { await post(v); useVisits.setState((s) => ({ pending: s.pending.filter((x) => x.id !== v.id) })); }
+}
+export async function openFor(person) { if (person !== shown) forgetVisits(); shown = person; await flushVisits(); }
+export async function syncVisits() {
+  const me = await whoAmI();
+  if (useVisits.getState().person !== me) forgetVisits();
+  useVisits.setState({ person: me });
+  await flushVisits();
+}
+export async function syncAgain() { await flushVisits(); forgetVisits(); }
+export function addVisit(v) {
+  useVisits.setState((s) => ({ pending: [...s.pending, v] }));
+  void syncVisits();
+}
+").unwrap();
+    std::fs::write(dir.join("app/visits.tsx"), "import { openFor, addVisit, syncAgain } from '../lib/visits';\nexport default function Visits() { return <Text onPress={() => { openFor('a'); addVisit({ id: 1 }); syncAgain(); }} />; }\n").unwrap();
+    let found = out(&dir, "lib/visits.ts");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, ["forgetVisits:6 openFor syncVisits"], "{found:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

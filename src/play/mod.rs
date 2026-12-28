@@ -269,6 +269,8 @@ pub struct Left {
     pub line: Option<u32>,
     pub choices: Vec<Choice>,
     pub unsure: bool,
+    /// Something that was in the queue was sent.
+    pub sent: bool,
 }
 
 /// Calls something that writes to the queue, and says what it leaves. Its first argument is the second item, or its id, or
@@ -288,7 +290,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
-        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
+        out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent != 0 });
         p.learn();
         (p.choices, p.written)
     });
