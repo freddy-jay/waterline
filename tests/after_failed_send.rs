@@ -471,3 +471,42 @@ LOOKUP    const { error } = await db.rpc('close_tab', { p_id: id });
         assert_eq!((f, &v["part"]), (vec![("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(line))], &json!("closing")), "{v}");
     }
 }
+
+/// `flush` sends what is changed, and then what is gone. `dirty` waits for the first send only.
+#[test]
+fn two_lists_one_after_the_other() {
+    let head = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+export const useOutbox = create(persist((set, get) => ({
+  orders: [], dirty: [], gone: [],
+  add: (o) => set((s) => ({ orders: [...s.orders, o], dirty: [...s.dirty, o.id] })),
+  drop: (id) => set((s) => ({ orders: s.orders.filter((x) => x.id !== id), gone: [...s.gone, id] })),
+}), { name: 'outbox' }));
+export async function flush() {
+  const first = useOutbox.getState();
+";
+    let list = |start: &str, send: &str, id: &str, list: &str, fails: &str| {
+        format!("  for (const {start}) {{\n    const {{ error }} = await db.from({send});\n    if (error) {fails};\n    useOutbox.setState((s) => ({{ {list}: s.{list}.filter((x) => x !== {id}) }}));\n  }}\n")
+    };
+    let changed = |fails: &str| list("o of first.orders.filter((x) => first.dirty.includes(x.id))", "'orders').upsert({ id: o.id, note: o.note }", "o.id", "dirty", fails);
+    let gone = |fails: &str| list("id of first.gone", "'gifts').upsert({ id }", "id", "gone", fails);
+    let gives_up = "{ console.warn(error); useOutbox.setState((s) => ({ dirty: s.dirty.filter((x) => x !== o.id) })); continue; }";
+    for (tag, body, dirty) in [
+        ("lists", changed("throw error") + &gone("throw error"), "kept"),
+        ("lists-turned", gone("throw error") + &changed("throw error"), "kept"),
+        ("lists-go-on", changed("continue") + &gone("continue"), "kept"),
+        ("lists-drop", changed(gives_up) + &gone("throw error"), "dropped"),
+    ] {
+        let dir = app(tag, &format!("{head}{body}}}\n"));
+        std::fs::write(dir.join("waterline.toml"), "adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/queue.ts:useOutbox.dirty\", \"lib/queue.ts:useOutbox.gone\"]\n").unwrap();
+        let (v, code) = run_in(&dir, &["--test-plan", "lib/queue.ts:flush"]);
+        assert_eq!(code, 0, "{tag}: {v}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (part, want) in [("dirty", dirty), ("gone", "kept")] {
+            let one = v["sent_later"].as_array().unwrap().iter().flat_map(|q| q["after_failed_send"].as_array().unwrap()).find(|a| a["part"] == part).unwrap_or_else(|| panic!("{tag}, {part}: {v}"));
+            let words: Vec<&str> = one["fates"].as_array().unwrap().iter().map(|f| f["item"].as_str().unwrap()).collect();
+            assert_eq!(words, [want; 3], "{tag}, {part}: {v}");
+        }
+    }
+}
