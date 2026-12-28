@@ -22,7 +22,7 @@ use oxc_span::{GetSpan, Span};
 
 use crate::parse::js_text;
 use crate::values::Text;
-pub use code::{Code, Found, Top};
+pub use code::{Code, Found, Guess, Top};
 use code::Module;
 use value::*;
 
@@ -150,6 +150,8 @@ pub struct Slot {
     pub key: Option<String>,
     /// No list: a mark, or one value.
     single: bool,
+    /// Kept by key: `{}` at the start.
+    by_key: bool,
 }
 
 pub struct Played {
@@ -212,10 +214,10 @@ struct Play<'a, 'c, 'r> {
     at: u32,
 }
 
-/// Plays the function `name` of `file` with one part of the queue filled. Also gives the sends that had the item.
+/// Plays something with one part of the queue filled. Also gives the sends that had the item.
 ///
 /// Not every combination of the unknown conditions is played: each condition goes both ways, in two contexts at most.
-pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode: Mode, fails: Option<&Send>, slot: &Slot) -> (Played, Vec<Send>) {
+pub fn play<'a>(code: &Code<'a, '_>, place: &Place, call: Call, mode: Mode, fails: Option<&Send>, slot: &Slot) -> (Played, Vec<Send>) {
     let mut out = Played { start: [BEFORE, FAILS, AFTER].map(|_| State::Unsure), ends: Vec::new(), cut: false };
     let mut sends: Vec<Send> = Vec::new();
     let (mut steps, mut short) = (0, false);
@@ -226,7 +228,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, file: &str, name: &str, mode
         }
         let mut p = Play::ready(code, place, slot, mode, fails, trace);
         out.start = p.states();
-        out.ends.extend(p.once(file, name));
+        out.ends.extend(p.once(call));
         p.learn();
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
@@ -320,17 +322,32 @@ impl Slot {
 
 /// The parts of the queue that may hold what waits.
 pub fn slots(code: &Code, place: &Place) -> Vec<Slot> {
-    let Place::Store { part, .. } = place else { return vec![Slot { key: None, single: false }] };
-    let none = Slot { key: None, single: true };
+    let Place::Store { part, .. } = place else { return if code.guess == Guess::Key { Vec::new() } else { vec![Slot { key: None, single: false, by_key: false }] } };
+    let none = Slot { key: None, single: true, by_key: false };
     let mut p = Play::new(code, place, &none, Mode::Well, None, Vec::new());
     let Some(Val::Obj(state)) = p.made() else { return Vec::new() };
-    let data: Vec<(String, bool)> = p.heap[state].props.iter().filter(|(_, v)| !matches!(v, Val::Func(_) | Val::Native(_))).map(|(k, v)| (k.to_string(), matches!(v, Val::Obj(o) if p.heap[*o].holds_many() || p.heap[*o].props.is_empty()))).collect();
-    let one = |(k, many): &(String, bool)| Slot { key: Some(k.clone()), single: !many };
+    let one = |(k, v): &(Rc<str>, Val)| {
+        let (list, empty) = if let Val::Obj(o) = v { (p.heap[*o].holds_many(), p.heap[*o].props.is_empty()) } else { (false, false) };
+        Slot { key: Some(k.to_string()), single: !list && !empty, by_key: !list && empty }
+    };
+    let data: Vec<Slot> = p.heap[state].props.iter().filter(|(_, v)| !matches!(v, Val::Func(_) | Val::Native(_))).map(one).filter(|s| s.by_key || code.guess != Guess::Key).collect();
     match part {
-        Some(part) => data.iter().filter(|d| d.0 == *part).map(one).collect(),
-        None if data.iter().any(|d| d.1) => data.iter().filter(|d| d.1).map(one).collect(),
+        Some(part) => data.into_iter().filter(|s| s.key.as_ref() == Some(part)).collect(),
+        None if data.iter().any(|s| !s.single) => data.into_iter().filter(|s| !s.single).collect(),
+        None if code.guess == Guess::Key => Vec::new(),
         None => vec![none],
     }
+}
+
+/// The actions of the store, each with its line.
+pub fn actions(code: &Code, place: &Place) -> Vec<(String, u32)> {
+    let Place::Store { file, .. } = place else { return Vec::new() };
+    let none = Slot { key: None, single: true, by_key: false };
+    let mut p = Play::new(code, place, &none, Mode::Well, None, Vec::new());
+    let Some(Val::Obj(state)) = p.made() else { return Vec::new() };
+    let module = code.module(file);
+    let line = |v: &Val| if let Val::Func(f) = v { Some(module.line(f.params.span.start)) } else { None };
+    p.heap[state].props.iter().filter_map(|(k, v)| Some((k.to_string(), line(v)?))).collect()
 }
 
 fn unquoted(text: &str) -> String {
@@ -385,35 +402,48 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         Some(self.top(m, name)).filter(|f| matches!(f, Val::Func(_)))
     }
 
+    /// What is called, and where it stands for the lines.
+    fn started(&mut self, call: Call) -> Option<Val<'a>> {
+        let name = match call {
+            Call::Function { file, name } => return self.function_of(file, name),
+            Call::Action(name) => name,
+        };
+        let Some(Val::Obj(at)) = self.state else { return None };
+        let f = self.heap[at].get(name).filter(|f| matches!(f, Val::Func(_)))?.clone();
+        if let (Place::Store { file, .. }, Val::Func(f)) = (self.place, &f) {
+            let m = self.enter(self.code.module(file));
+            let end = match f.body {
+                Body::Block(b) => b.last().map(|s| s.span().end),
+                Body::Expr(e) => Some(e.span().end),
+                Body::None => None,
+            };
+            self.own = (m, Span::new(f.params.span.start, end.unwrap_or(f.params.span.end)));
+            self.at = self.modules[m].line(f.params.span.start);
+        }
+        Some(f)
+    }
+
     /// Calls it with something given. Says whether it is unsure what it did; None when there is no such function.
     fn call_it(&mut self, call: Call, new: bool) -> Option<bool> {
-        let f = match call {
-            Call::Function { file, name } => self.function_of(file, name)?,
-            Call::Action(name) => {
-                let Some(Val::Obj(at)) = self.state else { return None };
-                let f = self.heap[at].get(name).filter(|f| matches!(f, Val::Func(_)))?.clone();
-                if let (Place::Store { file, .. }, Val::Func(f)) = (self.place, &f) {
-                    let m = self.enter(self.code.module(file));
-                    let end = match f.body {
-                        Body::Block(b) => b.last().map(|s| s.span().end),
-                        Body::Expr(e) => Some(e.span().end),
-                        Body::None => None,
-                    };
-                    self.own = (m, Span::new(f.params.span.start, end.unwrap_or(f.params.span.end)));
-                    self.at = self.modules[m].line(f.params.span.start);
-                }
-                f
-            }
-        };
+        let f = self.started(call)?;
         let given = if new { self.put(Obj { open: Some(Stain::default()), ..Obj::new(Kind::Plain) }) } else { Val::Term(Rc::new(Term { item: FAILS, made: "given".into(), id: true })) };
         let out = self.apply(&f, vec![given, Val::unknown(), Val::unknown(), Val::unknown()], None);
         Some(matches!(out, Err(Stop::Abort)) || self.unsure)
     }
 
     /// None when nothing of the queue was sent on this way.
-    fn once(&mut self, file: &str, name: &str) -> Option<End> {
-        let f = self.function_of(file, name)?;
-        let out = self.apply(&f, vec![], None);
+    fn once(&mut self, call: Call) -> Option<End> {
+        let f = self.started(call)?;
+        // What it is given is not known: `flush(userId)`. A default value counts.
+        let given = match &f {
+            Val::Func(f) => f.params.items.iter().map(|p| match self.code.guess {
+                _ if p.initializer.is_some() => Val::Undef,
+                Guess::Key => Val::Term(Rc::new(Term { item: FAILS, made: "given".into(), id: true })),
+                _ => Val::unknown(),
+            }).collect(),
+            _ => Vec::new(),
+        };
+        let out = self.apply(&f, given, None);
         let stopped = matches!(out, Err(Stop::Abort));
         let (states, states_sure) = (self.states(), !stopped);
         let lines = [0, 1, 2].map(|i| self.history.iter().rev().take_while(|h| h.1[i] == states[i]).last().map(|h| h.0));
@@ -572,7 +602,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Some(Top::Variable(d)) => {
                 let mut v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
                 // `let user = null`, `const session = { user: null }`
-                if !self.code.filled {
+                if self.code.guess != Guess::Filled {
                     // As the file says.
                 } else if matches!(v, Val::Null | Val::Undef) {
                     v = Val::unknown();

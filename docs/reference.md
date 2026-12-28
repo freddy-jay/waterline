@@ -1293,7 +1293,11 @@ the plan names the queue under **Before you rely on the tests**:
 - Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
   order later.
 - A screen or a hook that adds to the queue is left out: it does much else.
-- Not seen: one that a class keeps, one whose sender is a hook, and one that a package keeps, such as the paused mutations
+- For a queue that is named and has no sender that can be read off the code, what uses it is played (see below) to find
+  what sends from it: also through `const box = useOrderBox.getState`, a hook that hands the save to a function, or an
+  action of the store itself (`useOrderBox.send`).
+- Not seen: one that a class keeps, one whose sender is a hook when it is not named, or is a function that a hook gives
+  back, and one that a package keeps, such as the paused mutations
   of React Query. What stays after a failed send is never clear for IndexedDB and SQLite.
 
 #### What stays in the queue after a failed send

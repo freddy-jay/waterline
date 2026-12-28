@@ -17,10 +17,11 @@ use waterline_core::TYPE_ONLY;
 use super::effects::Plays;
 use super::out::{name, place, some};
 use super::same::Change;
-use super::{Data, Does, Views, after_failure, def, emptied, named_queues};
+use super::{Data, Does, Views, after_failure, def, emptied, named_queues, played};
 use crate::actions::carry::{self, Ask, Word};
 use crate::actions::results::{StoreWrite, tables};
 use crate::actions::state::StateKeys;
+use crate::play::Call;
 use crate::report::Report;
 use crate::system::sql::Kind;
 use crate::test_plan;
@@ -43,7 +44,7 @@ pub struct Later {
     /// The part of the store that waits, when the config names one.
     part: Option<String>,
     /// The functions that send what waits.
-    by: Vec<u32>,
+    by: Vec<By>,
     /// The tables that both they and the change save.
     tables: BTreeSet<u32>,
     /// The changed declarations: id and name.
@@ -52,6 +53,44 @@ pub struct Later {
     after: Vec<after_failure::After>,
     /// What takes something out without sending it.
     out: Vec<emptied::Out>,
+}
+
+/// A function that sends what waits, or an action of the store.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct By {
+    pub node: u32,
+    /// Its name, and its line.
+    pub action: Option<(String, u32)>,
+}
+
+impl By {
+    pub fn from(node: u32) -> By {
+        By { node, action: None }
+    }
+
+    fn with(&self, of: &str) -> String {
+        of.to_string() + &self.action.as_ref().map_or(String::new(), |a| format!(".{}", a.0))
+    }
+
+    pub fn name(&self, rep: &Report) -> String {
+        self.with(name(rep, self.node))
+    }
+
+    pub fn id(&self, rep: &Report) -> String {
+        self.with(&rep.decl_id(self.node))
+    }
+
+    fn line(&self, rep: &Report) -> Option<u32> {
+        self.action.as_ref().map(|a| a.1).or(rep.line_of(self.node))
+    }
+
+    pub fn call<'x>(&'x self, rep: &'x Report) -> Call<'x> {
+        let g = &rep.built.graph;
+        match &self.action {
+            Some((a, _)) => Call::Action(a),
+            None => Call::Function { file: rep.file(g.node_file[self.node as usize]), name: &g.node_name[self.node as usize] },
+        }
+    }
 }
 
 /// Whether a name has one of `WORDS` in it, at the start of a word: `retryQueue`, `useOutbox`, not `spending`.
@@ -65,15 +104,15 @@ fn has(name: &str, words: &[&str]) -> bool {
     words.iter().any(|w| low.match_indices(w).any(|(i, _)| starts(i)))
 }
 
-struct Sender {
+pub(super) struct Sender {
     /// The tables it saves, itself or in what it calls.
-    tables: BTreeSet<u32>,
+    pub tables: BTreeSet<u32>,
     /// The functions that send for it, itself included.
-    sends: BTreeSet<u32>,
+    pub sends: BTreeSet<u32>,
 }
 
 /// The functions `n` calls.
-fn calls(views: &Views, n: u32) -> Vec<u32> {
+pub(super) fn calls(views: &Views, n: u32) -> Vec<u32> {
     let rep = views.rep;
     let of = rep.engine.deps(n).filter(|d| d.1 & TYPE_ONLY == 0).map(|d| test_plan::named(rep, d.0));
     of.filter(|&d| d != n && !views.is_sql(d) && test_plan::is_function(views.name(d)) && !views.results.is_store(d)).collect()
@@ -217,8 +256,8 @@ pub(super) fn stores(views: &mut Views) -> Vec<u32> {
 struct Near<'c> {
     q: Queue,
     /// Who sends from it: those that the change has to do with, and all of them.
-    by: Vec<(Reverse<usize>, u32)>,
-    all: Vec<u32>,
+    by: Vec<(Reverse<usize>, By)>,
+    all: Vec<By>,
     /// Those, and what sends for them.
     sending: BTreeSet<u32>,
     /// The lists of the store that are sent; empty when that is not known.
@@ -284,7 +323,9 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
         }
         let writes: BTreeSet<u32> = u.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect();
         let named = u.reads.iter().filter(live).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
-        out.push(Queue { data: Data::Store(s), part: None, told: false, whole: false, readers: BTreeSet::new(), writers: BTreeSet::new(), writes: own, reads, named });
+        let told = told.is_some_and(|t| t.whole);
+        let (readers, writers) = if told { (readers, writers) } else { Default::default() };
+        out.push(Queue { data: Data::Store(s), part: None, told, whole: told, readers, writers, writes: own, reads, named });
     }
     if views.device.is_some() {
         let mut keys: BTreeMap<_, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
@@ -300,7 +341,7 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
             out.push(Queue { data: Data::Device(s, k), part: None, told, whole, readers, writers, writes: Vec::new(), reads: Vec::new(), named });
         }
     }
-    out.retain(|q| !q.readers.is_empty() && !q.writers.is_empty() || !q.named.is_empty());
+    out.retain(|q| q.told || !q.readers.is_empty() && !q.writers.is_empty() || !q.named.is_empty());
     out
 }
 
@@ -333,11 +374,16 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     let rest = queues.iter().enumerate().filter(|(i, q)| q.whole && !found.contains(i)).flat_map(around).collect();
     senders.extend(self::senders(views, &queues, &rest));
     let mut times: HashMap<u32, usize> = HashMap::default();
-    let mut from: Vec<BTreeMap<u32, Sender>> = queues.iter().map(|_| BTreeMap::new()).collect();
+    let mut from: Vec<BTreeMap<By, Sender>> = queues.iter().map(|_| BTreeMap::new()).collect();
     for ((i, n), s) in senders {
         // One that the config names is a queue for sure.
         *times.entry(n).or_default() += usize::from(!queues[i].told);
-        from[i].insert(n, s);
+        from[i].insert(By::from(n), s);
+    }
+    // The config names it, so something sends it: where the names and calls do not tell, what uses it is played.
+    let open: Vec<(usize, played::Asked)> = queues.iter().enumerate().filter(|(i, q)| q.told && from[*i].is_empty()).map(|(i, q)| (i, played::Asked { data: &q.data, part: q.part.as_deref(), near: q.readers.union(&q.writers).copied().collect() })).collect();
+    for (i, by, s) in played::find(views, &open) {
+        from[i].insert(by, s);
     }
     let is_table = |n: u32| rep.built.system.as_ref().is_some_and(|s| def(s, n) == Some(Kind::Table));
     let saved: Vec<BTreeSet<u32>> = changes.iter().zip(saved).map(|(c, t)| if is_table(c.node) { BTreeSet::from([c.node]) } else { t.keys().copied().collect() }).collect();
@@ -349,19 +395,19 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     };
     let mut near = Vec::new();
     for (q, both) in queues.into_iter().zip(from) {
-        let sending: BTreeSet<u32> = both.iter().flat_map(|(&f, s)| s.sends.iter().copied().chain([f])).collect();
-        let both: Vec<(u32, Sender)> = both.into_iter().filter(|s| q.told || times[&s.0] <= MANY_QUEUES).collect();
+        let sending: BTreeSet<u32> = both.iter().flat_map(|(f, s)| s.sends.iter().copied().chain([f.node])).collect();
+        let both: Vec<(By, Sender)> = both.into_iter().filter(|s| q.told || times[&s.0.node] <= MANY_QUEUES).collect();
         if both.is_empty() {
             continue;
         }
         let mut found = Later { queue: q.data.clone(), part: q.part.clone(), by: Vec::new(), tables: BTreeSet::new(), changed: BTreeSet::new(), after: Vec::new(), out: Vec::new() };
         // The ones that send the change itself first, then those that save the most of the same tables.
-        let mut by: Vec<(Reverse<usize>, u32)> = Vec::new();
+        let mut by: Vec<(Reverse<usize>, By)> = Vec::new();
         for (f, sender) in &both {
             let mut near = None;
             for (c, saved) in changes.iter().zip(&saved) {
                 let shared: Vec<u32> = saved.intersection(&sender.tables).copied().collect();
-                let sends = c.node == *f || sender.sends.contains(&c.node);
+                let sends = c.node == f.node || sender.sends.contains(&c.node);
                 // A screen or a hook that adds to it does much else.
                 let fills = q.writers.contains(&c.node) && test_plan::is_function(views.name(c.node)) || matches!(found.queue, Data::Store(s) if s == c.node && q.named.is_empty());
                 if shared.is_empty() && !fills && !sends {
@@ -371,10 +417,10 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
                 found.tables.extend(shared);
                 change(&mut found, c);
             }
-            by.extend(near.map(|n| (Reverse(n), *f)));
+            by.extend(near.map(|n| (Reverse(n), f.clone())));
         }
         let may = changes.iter().filter(|c| !sending.contains(&c.node) && !is_table(c.node)).collect();
-        near.push(Near { parts: q.sent(&sending, q.part.as_deref()), all: both.iter().map(|b| b.0).collect(), q, by, sending, may, found });
+        near.push(Near { parts: q.sent(&sending, q.part.as_deref()), all: both.iter().map(|b| b.0.clone()).collect(), q, by, sending, may, found });
     }
     let mut plays = Plays::new(rep);
     // Most changes are near some store and empty nothing: this is asked first, and only of what they reach.
@@ -396,10 +442,10 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
     let mut near: Vec<Near> = near.into_iter().zip(first).filter_map(|(mut n, w)| is_near(&mut n, w.as_deref()).then_some(n)).collect();
     for n in &mut near {
         if n.by.is_empty() {
-            n.by = n.all.iter().map(|&f| (Reverse(0), f)).collect();
+            n.by = n.all.iter().map(|f| (Reverse(0), f.clone())).collect();
         }
-        n.by.sort_by_key(|b| (b.0, rep.decl_id(b.1)));
-        n.found.by = n.by.iter().map(|b| b.1).collect();
+        n.by.sort_by_cached_key(|b| (b.0, b.1.id(rep)));
+        n.found.by = n.by.iter().map(|b| b.1.clone()).collect();
     }
     near.sort_by_key(|n| (!n.q.told, !n.q.whole, n.by[0].0, Reverse(n.found.tables.len())));
     // Those that the config names are all played, however many there are.
@@ -442,7 +488,7 @@ pub fn text(rep: &Report, list: &[Later], all: bool) {
     let first = if all { usize::MAX } else { FIRST };
     println!("  Waits on the device and is sent later");
     for l in list.iter().take(first) {
-        let by: Vec<String> = l.by.iter().map(|&n| format!("{} ({})", name(rep, n), place(rep, n, rep.line_of(n)))).collect();
+        let by: Vec<String> = l.by.iter().map(|n| format!("{} ({})", n.name(rep), place(rep, n.node, n.line(rep)))).collect();
         let tables: Vec<String> = l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect();
         let saves = if tables.is_empty() { String::new() } else { format!("; saves {}", some(tables, first)) };
         let changed: Vec<String> = l.changed.iter().map(|c| c.1.clone()).collect();
@@ -461,7 +507,7 @@ pub fn json(rep: &Report, list: &[Later]) -> Value {
         json!({
             "kind": l.queue.kind(),
             "name": l.name(rep),
-            "sent_by": l.by.iter().map(|&n| json!({ "id": rep.decl_id(n), "line": rep.line_of(n) })).collect::<Vec<_>>(),
+            "sent_by": l.by.iter().map(|n| json!({ "id": n.id(rep), "line": n.line(rep) })).collect::<Vec<_>>(),
             "tables": l.tables.iter().map(|&t| Data::Table(t).name(rep)).collect::<Vec<_>>(),
             "changed": l.changed.iter().map(|c| &c.0).collect::<Vec<_>>(),
             "after_failed_send": after_failure::json(rep, &l.after),

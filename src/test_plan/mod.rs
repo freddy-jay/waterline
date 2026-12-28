@@ -37,7 +37,7 @@ use crate::data_view::later::Later;
 use crate::data_view::removed::Removals;
 use crate::data_view::same;
 pub(crate) use merges::is_id;
-pub use risk::{is_function, reads, saves_itself, send_themselves};
+pub use risk::{has_line, is_function, reads, saves_itself, send_themselves};
 pub(crate) use saves::{How, how, may_save, saving};
 pub(crate) use steps::{call_names, call_verb};
 

@@ -11,10 +11,11 @@ use oxc_allocator::Allocator;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
-use super::out::{name, place, some};
+use super::later::By;
+use super::out::some;
 use super::{Data, effects};
 use crate::device_storage::Use;
-use crate::play::{self, Choice, Code, Mode, Place, State};
+use crate::play::{self, Choice, Code, Guess, Mode, Place, State};
 use crate::report::Report;
 
 const MODES: [Mode; 3] = [Mode::NoAnswer, Mode::Server, Mode::Refused];
@@ -35,7 +36,7 @@ enum Fate {
 }
 
 pub struct After {
-    by: u32,
+    by: By,
     /// The part of the store.
     part: Option<String>,
     fates: Vec<(Mode, Fate)>,
@@ -50,36 +51,41 @@ pub struct After {
 }
 
 /// What `by` leave in the queue. `uses`: every use of a key on the device.
-pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[u32], uses: &[Use]) -> Vec<After> {
+pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[By], uses: &[Use]) -> Vec<After> {
     let Some(at) = effects::place_of(rep, queue, part, uses) else { return unclear(by, false) };
     // No answer is an answer too: silence would read as if nothing was lost.
-    let one = |(i, &n): (usize, &u32)| {
-        let mut found = Vec::new();
-        for filled in [false, true] {
-            // `if (!token) return`: it only sends once the app has filled that.
-            if i < SENDERS && found.is_empty() {
-                found = of_sender(rep, &at, n, filled);
+    let one = |(i, n): (usize, &By)| {
+        let mut found: Vec<After> = Vec::new();
+        for guess in [Guess::AsWritten, Guess::Filled, Guess::Key] {
+            if i >= SENDERS || !found.is_empty() && (guess != Guess::Key || !found.iter().any(After::is_unclear)) {
+                continue;
+            }
+            for new in of_sender(rep, &at, n, guess) {
+                match found.iter_mut().find(|f| f.part == new.part) {
+                    Some(old) if old.is_unclear() => *old = new,
+                    Some(_) => {}
+                    None => found.push(new),
+                }
             }
         }
-        if found.is_empty() { unclear(&[n], i >= SENDERS) } else { found }
+        if found.is_empty() { unclear(std::slice::from_ref(n), i >= SENDERS) } else { found }
     };
     by.par_iter().enumerate().flat_map_iter(one).collect()
 }
 
 /// Senders of which it is not known. `skipped`: they are not played at all.
-pub(super) fn unclear(by: &[u32], skipped: bool) -> Vec<After> {
-    let one = |&by: &u32| After { by, part: None, fates: MODES.map(|m| (m, Fate::Unclear)).to_vec(), rest: None, again: false, verbs: BTreeSet::new(), skipped };
+pub(super) fn unclear(by: &[By], skipped: bool) -> Vec<After> {
+    let one = |by: &By| After { by: by.clone(), part: None, fates: MODES.map(|m| (m, Fate::Unclear)).to_vec(), rest: None, again: false, verbs: BTreeSet::new(), skipped };
     by.iter().map(one).collect()
 }
 
-fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
+fn of_sender(rep: &Report, at: &Place, n: &By, guess: Guess) -> Vec<After> {
     let alloc = Allocator::default();
-    let code = Code::new(rep, &alloc, filled);
-    let g = &rep.built.graph;
-    let (file, name) = (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
+    let code = Code::new(rep, &alloc, guess);
+    let call = n.call(rep);
     let mut out = Vec::new();
     // First what it sends: how much is played has a limit, and this is what the rest starts from.
-    let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, file, name, Mode::Well, None, &slot), slot)).collect();
+    let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, call, Mode::Well, None, &slot), slot)).collect();
     for ((well, sends), slot) in wells {
         // Where an item goes that was sent. Something else may go wrong after a part was sent, and then it stays with a mark:
         // when it leaves otherwise, that is no way to be done.
@@ -91,7 +97,7 @@ fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
         if sends.is_empty() {
             continue;
         }
-        let mut one = After { by: n, part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect(), skipped: false };
+        let mut one = After { by: n.clone(), part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect(), skipped: false };
         let is_done = |e: &play::End, item: usize| e.states[item] == State::Gone || done[item].contains(&e.states[item]);
         for mode in MODES {
             // Where a sent one goes is not known, so nor is it for this one.
@@ -104,7 +110,7 @@ fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
             let each = |ends: &[play::End], yes: &dyn Fn(&play::End) -> bool| !ends.is_empty() && ends.iter().all(|e| !e.unsure && yes(e));
             let mut cut = done[1].is_empty();
             for s in sends.iter().take(SENDS) {
-                let (played, _) = play::play(&code, at, file, name, mode, Some(s), &slot);
+                let (played, _) = play::play(&code, at, call, mode, Some(s), &slot);
                 cut |= played.cut;
                 if each(&played.ends, &|e| e.sent & 4 == 0 && is_done(e, 2)) && !done[2].is_empty() {
                     one.rest = one.rest.or(played.ends[0].line_of(2));
@@ -145,6 +151,10 @@ fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
 }
 
 impl After {
+    fn is_unclear(&self) -> bool {
+        self.fates.iter().all(|f| f.1 == Fate::Unclear) && self.rest.is_none() && !self.again
+    }
+
     /// The part of the store that it sends.
     pub fn part(&self) -> Option<&str> {
         self.part.as_deref()
@@ -186,9 +196,8 @@ impl Fate {
 }
 
 pub(super) fn text(rep: &Report, list: &[After], many: bool) {
-    let unclear = |a: &After| a.fates.iter().all(|f| f.1 == Fate::Unclear) && a.rest.is_none() && !a.again;
-    let by = |n: u32| if many { format!(" by {}", name(rep, n)) } else { String::new() };
-    let (none, told): (Vec<&After>, Vec<&After>) = list.iter().partition(|a| unclear(a));
+    let by = |n: &By| if many { format!(" by {}", n.name(rep)) } else { String::new() };
+    let (none, told): (Vec<&After>, Vec<&After>) = list.iter().partition(|a| a.is_unclear());
     for a in told {
         // The same fate is said once.
         let mut fates: Vec<(Vec<&str>, String)> = Vec::new();
@@ -208,7 +217,7 @@ pub(super) fn text(rep: &Report, list: &[After], many: bool) {
             said.push("the ones before it are sent again".into());
         }
         let part = a.part.as_ref().map_or(String::new(), |p| format!(" of {p}"));
-        println!("      after a failed send{part}{}  {}", by(a.by), said.join("; "));
+        println!("      after a failed send{part}{}  {}", by(&a.by), said.join("; "));
         if a.fates.iter().any(|f| f.0 == Mode::NoAnswer && f.1 == Fate::Kept) {
             let verbs = a.verbs.iter().cloned().collect::<Vec<_>>().join(", ");
             println!("      {}", rep.d(&format!("when only the answer was lost, it is sent a second time ({verbs})")));
@@ -218,7 +227,7 @@ pub(super) fn text(rep: &Report, list: &[After], many: bool) {
     for of in none.chunk_by(|a, b| a.skipped == b.skipped && (a.by == b.by || a.part.is_none() && b.part.is_none())) {
         let parts: Vec<String> = of.iter().filter_map(|a| a.part.clone()).collect();
         let part = if parts.is_empty() { String::new() } else { format!(" of {}", some(parts, FEW)) };
-        let mut names: Vec<String> = of.iter().map(|a| name(rep, a.by).to_string()).collect();
+        let mut names: Vec<String> = of.iter().map(|a| a.by.name(rep)).collect();
         names.dedup();
         let by = if many { format!(" by {}", some(names, FEW)) } else { String::new() };
         println!("      after a failed send{part}{by}  {}", if of[0].skipped { "not looked at: there are too many" } else { "not clear" });
@@ -236,8 +245,8 @@ pub(super) fn json(rep: &Report, list: &[After]) -> Value {
             json!({ "failure": how(*m).replace(' ', "_"), "item": f.word(), "line": line, "when": when, "to": to })
         };
         json!({
-            "by": rep.decl_id(a.by),
-            "file": place(rep, a.by, rep.line_of(a.by)).split(':').next(),
+            "by": a.by.id(rep),
+            "file": rep.file(rep.built.graph.node_file[a.by.node as usize]),
             "part": a.part,
             "fates": a.fates.iter().map(fate).collect::<Vec<_>>(),
             "drops_the_rest": a.rest,

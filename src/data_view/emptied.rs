@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::effects::{self, Effect, Found, Plays};
+use super::later::By;
 use super::out::{name, place, some};
 use super::{Data, Does, Views};
 use crate::actions::results::{StoreWrite, tables};
@@ -34,7 +35,7 @@ pub(super) fn may_take(writes: &[StoreWrite], parts: &BTreeSet<String>, senders:
 /// Who takes things out of `queue`. `parts`: the lists of the store that are sent; empty when that is not known.
 /// `writes`: those of the store that `may_take` gives, played already. `senders`: what sends from it, and what sends for that.
 /// `flushers`: only the first of these.
-pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<String>, writes: &[StoreWrite], readers: &BTreeSet<u32>, senders: &BTreeSet<u32>, flushers: &[u32]) -> Vec<Out> {
+pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<String>, writes: &[StoreWrite], readers: &BTreeSet<u32>, senders: &BTreeSet<u32>, flushers: &[By]) -> Vec<Out> {
     let rep = views.rep;
     let uses = views.device.as_ref().map_or(&[][..], |d| &d[..]);
     let users = |n: u32| -> Vec<u32> { views.users[n as usize].iter().copied().filter(|&u| u != n && !views.is_test(u) && !views.is_sql(u)).collect() };
@@ -60,7 +61,7 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
     // A screen that starts the queue on one button may still delete from it on another.
     let sends = |n: u32| {
         let runs = test_plan::is_function(views.name(n));
-        let near: Vec<u32> = std::iter::once(n).chain(rep.engine.deps(n).map(|d| d.0).filter(|&d| test_plan::is_function(views.name(d)) && (runs || !flushers.contains(&d)))).collect();
+        let near: Vec<u32> = std::iter::once(n).chain(rep.engine.deps(n).map(|d| d.0).filter(|&d| test_plan::is_function(views.name(d)) && (runs || !flushers.iter().any(|f| f.node == d)))).collect();
         near.iter().any(|&n| !tables::saved(rep, n).is_empty()) || test_plan::send_themselves(rep, &near).iter().any(|s| s.1)
     };
     let reads = |n: u32| readers.contains(&n) || rep.engine.deps(n).any(|d| readers.contains(&d.0));

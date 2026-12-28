@@ -11,6 +11,7 @@ mod emptied;
 mod out;
 pub mod later;
 pub mod named_queues;
+mod played;
 pub mod removed;
 pub mod same;
 

@@ -46,6 +46,19 @@ pub enum Found<'a> {
     Package(String),
 }
 
+/// What is taken for what the source does not tell. Each is tried when the one before it gives no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guess {
+    /// A variable that is empty when its file is loaded stays empty, as is right for a copy that is kept in memory
+    /// (`if (cached) return cached`).
+    AsWritten,
+    /// It has a value by now: `let token = null`, `if (!token) return`.
+    Filled,
+    /// It is empty again, and what the function is given is the key of an item: `sendNote(account)` with `notes[account]`. Only for what is
+    /// kept by key.
+    Key,
+}
+
 pub struct Code<'a, 'r> {
     alloc: &'a Allocator,
     rep: &'r Report<'r>,
@@ -55,9 +68,8 @@ pub struct Code<'a, 'r> {
     pub played: Cell<usize>,
     /// What the files set up, kept between the ways.
     pub(super) setup: RefCell<Setup<'a>>,
-    /// A variable that is empty when the file is loaded (`let token = null`) counts as not known. Else it stays empty, as is
-    /// right for a copy that is kept in memory (`if (cached) return cached`).
-    pub filled: bool,
+    /// What is taken for what the source does not tell.
+    pub guess: Guess,
 }
 
 fn declared<'a>(d: &'a Declaration<'a>, out: &mut HashMap<String, Top<'a>>) {
@@ -156,8 +168,8 @@ impl<'a> Module<'a> {
 }
 
 impl<'a, 'r> Code<'a, 'r> {
-    pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator, filled: bool) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default(), filled }
+    pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator, guess: Guess) -> Code<'a, 'r> {
+        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default(), guess }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {
