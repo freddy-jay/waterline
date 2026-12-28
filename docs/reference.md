@@ -1317,7 +1317,8 @@ store, and the errors they throw or give back.
 - `the ones after it are dropped too`: they were not sent yet. A loop that stops at the first failure and writes back only
   that item does this.
 - `the ones before it are sent again`: they arrived and stay in the queue, because it is only written at the end.
-- `not clear`: the function gives the item or the queue to code that is not followed, such as a package.
+- `not clear`: the function gives the item or the queue to code that is not followed, such as a package. Or it is too long:
+  how much is played of one function has a limit, so for one that sends many lists of a store the last ones may stay open.
 
 An answer of `fetch` with an error status is no exception: code that does not look at `ok` or `status` goes on as if it was
 sent. The same holds for a query of Supabase whose `error` is not read. An item that the database refuses because its row

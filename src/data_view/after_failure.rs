@@ -11,7 +11,7 @@ use oxc_allocator::Allocator;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
-use super::out::{name, place};
+use super::out::{name, place, some};
 use super::{Data, effects};
 use crate::device_storage::Use;
 use crate::play::{self, Choice, Code, Mode, Place, State};
@@ -21,6 +21,7 @@ const MODES: [Mode; 3] = [Mode::NoAnswer, Mode::Server, Mode::Refused];
 /// How many functions that send from one queue are played, and how many sends of each.
 const SENDERS: usize = 3;
 const SENDS: usize = 3;
+const FEW: usize = 3;
 
 /// What happens to the item whose send failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +59,9 @@ fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
     let g = &rep.built.graph;
     let (file, name) = (rep.file(g.node_file[n as usize]), g.node_name[n as usize].as_str());
     let mut out = Vec::new();
-    for slot in play::slots(&code, at) {
-        let (well, sends) = play::play(&code, at, file, name, Mode::Well, None, &slot);
+    // First what it sends: how much is played has a limit, and this is what the rest starts from.
+    let wells: Vec<_> = play::slots(&code, at).into_iter().map(|slot| (play::play(&code, at, file, name, Mode::Well, None, &slot), slot)).collect();
+    for ((well, sends), slot) in wells {
         // Where an item goes that was sent.
         let gone = |item: usize| -> BTreeSet<State> { well.ends.iter().filter(|e| !e.unsure).map(|e| e.states[item].clone()).filter(|s| *s != well.start[item] && *s != State::Unsure).collect() };
         let done = [gone(0), gone(1), gone(2)];
@@ -69,6 +71,11 @@ fn of_sender(rep: &Report, at: &Place, n: u32) -> Vec<After> {
         let mut one = After { by: n, part: slot.key.clone(), fates: Vec::new(), rest: None, again: false, verbs: sends.iter().map(|s| s.verb.clone()).collect() };
         let is_done = |e: &play::End, item: usize| e.states[item] == State::Gone || done[item].contains(&e.states[item]);
         for mode in MODES {
+            // Where a sent one goes is not known, so nor is it for this one.
+            if done[1].is_empty() {
+                one.fates.push((mode, Fate::Unclear));
+                continue;
+            }
             let mut ends = Vec::new();
             // Said only when it is so on every way through one of the sends.
             let each = |ends: &[play::End], yes: &dyn Fn(&play::End) -> bool| !ends.is_empty() && ends.iter().all(|e| !e.unsure && yes(e));
@@ -147,7 +154,10 @@ impl Fate {
 }
 
 pub(super) fn text(rep: &Report, list: &[After], many: bool) {
-    for a in list {
+    let unclear = |a: &After| a.fates.iter().all(|f| f.1 == Fate::Unclear) && a.rest.is_none() && !a.again;
+    let by = |n: u32| if many { format!(" by {}", name(rep, n)) } else { String::new() };
+    let (none, told): (Vec<&After>, Vec<&After>) = list.iter().partition(|a| unclear(a));
+    for a in told {
         // The same fate is said once.
         let mut fates: Vec<(Vec<&str>, String)> = Vec::new();
         for (m, f) in &a.fates {
@@ -165,13 +175,18 @@ pub(super) fn text(rep: &Report, list: &[After], many: bool) {
         if a.again {
             said.push("the ones before it are sent again".into());
         }
-        let by = if many { format!(" by {}", name(rep, a.by)) } else { String::new() };
         let part = a.part.as_ref().map_or(String::new(), |p| format!(" of {p}"));
-        println!("      after a failed send{part}{by}  {}", said.join("; "));
+        println!("      after a failed send{part}{}  {}", by(a.by), said.join("; "));
         if a.fates.iter().any(|f| f.0 == Mode::NoAnswer && f.1 == Fate::Kept) {
             let verbs = a.verbs.iter().cloned().collect::<Vec<_>>().join(", ");
             println!("      {}", rep.d(&format!("when only the answer was lost, it is sent a second time ({verbs})")));
         }
+    }
+    // One line for all the parts that one function sends.
+    for of in none.chunk_by(|a, b| a.by == b.by) {
+        let parts: Vec<String> = of.iter().filter_map(|a| a.part.clone()).collect();
+        let part = if parts.is_empty() { String::new() } else { format!(" of {}", some(parts, FEW)) };
+        println!("      after a failed send{part}{}  not clear", by(of[0].by));
     }
 }
 

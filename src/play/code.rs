@@ -1,6 +1,6 @@
 //! The files the played code is in, each parsed once, and where a name in one of them comes from.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use rustc_hash::FxHashMap as HashMap;
@@ -50,6 +50,8 @@ pub struct Code<'a, 'r> {
     rep: &'r Report<'r>,
     resolver: Resolver<'r>,
     modules: RefCell<HashMap<String, Rc<Module<'a>>>>,
+    /// How much was played of it.
+    pub played: Cell<usize>,
 }
 
 fn declared<'a>(d: &'a Declaration<'a>, out: &mut HashMap<String, Top<'a>>) {
@@ -149,7 +151,7 @@ impl<'a> Module<'a> {
 
 impl<'a, 'r> Code<'a, 'r> {
     pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default() }
+        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default() }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {

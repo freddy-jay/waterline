@@ -26,6 +26,8 @@ from pathlib import Path
 REPORTS = {
     "--review": (["--review", "--diff", "HEAD^"], False),
     "--test-plan": (["--test-plan", "--diff", "HEAD^"], False),
+    "--test-plan, a long send": (["--test-plan", "lib/sync.ts:sync"], False),
+    "--test-plan, near a queue": (["--test-plan", "components/Note.tsx"], False),
     "--impact": (["--impact", "--diff", "HEAD^"], False),
     "--data": (["--data"], False),
     "--screen": (["--screen", "/page7"], False),
@@ -86,6 +88,27 @@ def app():
             f"import {{ db }} from '@/lib/db';\nimport {{ useStore{s} }} from '@/lib/store{s}';\nexport async function flush{s}() {{\n"
             f"  for (const row of useStore{s}.getState().pending) await db.from('t{s * 3 % TABLES}').insert(row);\n  useStore{s}.setState({{ pending: [] }});\n}}\n"
         )
+    # One function that sends all the lists of a store, after much that depends on settings. A component is near it.
+    lists = [f"list{k}" for k in range(9)]
+    out["lib/waiting.ts"] = (
+        "import { create } from 'zustand';\nimport { persist } from 'zustand/middleware';\nexport const useWaiting = create(persist((set) => ({\n"
+        + "".join(f"  {k}: [],\n  add_{k}: (o) => set((s) => ({{ {k}: [...s.{k}, o] }})),\n  clear_{k}: () => set({{ {k}: [] }}),\n" for k in lists)
+        + "  drop: (k, id) => set((s) => ({ [k]: s[k].filter((o) => o.id !== id) })),\n}), { name: 'waiting' }));\n"
+    )
+    out["lib/sync.ts"] = (
+        "import { db } from '@/lib/db';\nimport { useWaiting } from '@/lib/waiting';\n"
+        "const lost = (e) => e.message?.includes('Network') || !navigator.onLine;\n"
+        "function kind(e) {\n  if (lost(e)) return { refused: false };\n  if (e.code?.startsWith('08') || e.status >= 500) return { refused: false };\n  return { refused: e.status >= 400 };\n}\n"
+        "async function older(user, add) {\n"
+        + "".join(f"  if (setting('a{k}') && user.b{k}) {{\n    const { '{' } data, error { '}' } = await db.from('t{k % TABLES}').select().eq('owner', user.id);\n    if (error) return;\n    for (const o of data) if (!o.gone && o.total > {k}) add(o);\n  }}\n" for k in range(30))
+        + "}\nexport async function sync() {\n  const { data } = await db.auth.getUser();\n  const s = useWaiting.getState();\n  await older(data.user, s.add_list0);\n"
+        + "".join(f"  for (const o of s.{k}) {{\n    const { '{' } error { '}' } = await db.from('t{i}').upsert(o);\n    if (error && !kind(error).refused) continue;\n    s.drop('{k}', o.id);\n  }}\n" for i, k in enumerate(lists))
+        + "}\n"
+    )
+    out["components/Note.tsx"] = (
+        "import { useWaiting } from '@/lib/waiting';\nimport { sync } from '@/lib/sync';\nexport function Note({ note }) {\n  const add = useWaiting((s) => s.add_list1);\n"
+        "  return <Text onPress={async () => { add(note); await sync(); }}>{note.text}</Text>;\n}\n"
+    )
     # What is loaded goes through helpers, some of which only choose with it, to other files that save it.
     for i in range(LOADS):
         j, s = (i * 7 + 1) % LOADS, i % STORES
