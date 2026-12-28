@@ -228,7 +228,7 @@ pub fn play<'a>(code: &Code<'a, '_>, place: &Place, call: Call, mode: Mode, fail
     let mut sends: Vec<Send> = Vec::new();
     let (mut steps, mut short) = (0, false);
     out.cut = each_way(|trace| {
-        if steps > PLAY || code.played.get() > ALL {
+        if steps > code.most || code.played.get() > ALL {
             short = true;
             return Default::default();
         }

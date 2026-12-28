@@ -384,7 +384,7 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         from[i].insert(By::from(n), s);
     }
     // The config names it, so something sends it: where the names and calls do not tell, what uses it is played.
-    let open: Vec<(usize, played::Asked)> = queues.iter().enumerate().filter(|(i, q)| q.told && from[*i].is_empty()).map(|(i, q)| (i, played::Asked { data: &q.data, part: q.part.as_deref(), near: q.readers.union(&q.writers).copied().collect() })).collect();
+    let open: Vec<(usize, played::Asked)> = queues.iter().enumerate().filter(|(i, q)| q.told && from[*i].is_empty()).map(|(i, q)| (i, played::Asked { data: &q.data, part: q.part.as_deref(), readers: &q.readers, writers: &q.writers })).collect();
     for (i, by, s) in played::find(views, &open) {
         from[i].insert(by, s);
     }

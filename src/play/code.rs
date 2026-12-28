@@ -74,6 +74,8 @@ pub struct Code<'a, 'r> {
     rep: &'r Report<'r>,
     resolver: Resolver<'r>,
     modules: RefCell<HashMap<String, Rc<Module<'a>>>>,
+    /// How much one play of a send may take.
+    pub most: usize,
     /// How much was played of it.
     pub played: Cell<usize>,
     /// What the files set up, kept between the ways.
@@ -179,7 +181,7 @@ impl<'a> Module<'a> {
 
 impl<'a, 'r> Code<'a, 'r> {
     pub fn new(rep: &'r Report<'r>, alloc: &'a Allocator, guess: Guess) -> Code<'a, 'r> {
-        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), played: Cell::default(), setup: RefCell::default(), guess }
+        Code { alloc, rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), modules: RefCell::default(), most: super::PLAY, played: Cell::default(), setup: RefCell::default(), guess }
     }
 
     pub fn module(&self, path: &str) -> Rc<Module<'a>> {
