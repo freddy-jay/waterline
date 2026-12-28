@@ -111,7 +111,7 @@ pub(super) fn find(views: &Views, queues: &[(usize, Asked)]) -> Vec<(usize, By, 
 
 /// Where it sends what waits, when it also writes the queue then.
 fn sends(rep: &Report, at: &Place, by: &By, spent: &mut usize) -> Option<BTreeSet<(String, u32)>> {
-    for guess in [Guess::AsWritten, Guess::Filled, Guess::Key] {
+    for guess in [Guess::AsWritten, Guess::Filled, Guess::Records, Guess::Key] {
         let alloc = Allocator::default();
         let code = Code::new(rep, &alloc, guess);
         let mut out = BTreeSet::new();

@@ -204,7 +204,7 @@ struct Play<'a, 'c, 'r> {
     failed: Option<Send>,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
-    /// The other lists of the store that were filled (`Guess::Filled`), each with where it is.
+    /// The other lists of the store that were filled (`Guess::Records`), each with where it is.
     others: Vec<(Rc<str>, usize)>,
     /// What the call was given is not in the queue.
     new: bool,
@@ -505,7 +505,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 let items = self.items();
                 let kept = self.put(Obj::list(Kind::Kept, items));
                 self.heap[at].put(key, kept);
-                if self.code.guess == Guess::Filled {
+                if self.code.guess == Guess::Records {
                     self.fill_others(at, key);
                 }
             }
@@ -636,7 +636,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Some(Top::Variable(d)) => {
                 let mut v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
                 // `let user = null`, `const session = { user: null }`
-                if self.code.guess != Guess::Filled {
+                if !self.code.guess.is_filled() {
                     // As the file says.
                 } else if matches!(v, Val::Null | Val::Undef) {
                     v = Val::unknown();
@@ -728,7 +728,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Val::Status(a, _) => *a > 0,
             Val::Obj(_) | Val::Func(_) | Val::Native(_) => true,
             // `!order.remoteId`: it may not have that yet.
-            Val::Term(t) if t.id && (self.code.guess != Guess::Filled || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
+            Val::Term(t) if t.id && (self.code.guess != Guess::Records || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
             v => return self.stain(v).truth.ok_or(self.stain(v)),
         })
     }

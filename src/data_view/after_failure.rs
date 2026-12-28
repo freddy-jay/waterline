@@ -56,17 +56,28 @@ pub(super) fn find(rep: &Report, queue: &Data, part: Option<&str>, by: &[By], us
     // No answer is an answer too: silence would read as if nothing was lost.
     let one = |(i, n): (usize, &By)| {
         let mut found: Vec<After> = Vec::new();
-        for guess in [Guess::AsWritten, Guess::Filled, Guess::Key] {
-            if i >= SENDERS || !found.is_empty() && (guess != Guess::Key || !found.iter().any(After::is_unclear)) {
+        // What the first one finds stands, clear or not, and only `Key` may still tell more.
+        let mut written = false;
+        for guess in [Guess::AsWritten, Guess::Filled, Guess::Records, Guess::Key] {
+            let more = match guess {
+                Guess::AsWritten | Guess::Filled => found.is_empty(),
+                Guess::Records => !written && (found.is_empty() || found.iter().any(After::is_unclear)),
+                Guess::Key => found.is_empty() || found.iter().any(After::is_unclear),
+            };
+            if i >= SENDERS || !more {
                 continue;
             }
+            let none = found.is_empty();
             for new in of_sender(rep, &at, n, guess) {
                 match found.iter_mut().find(|f| f.part == new.part) {
                     Some(old) if old.is_unclear() => *old = new,
                     Some(_) => {}
+                    // The records of the items look like a queue too, once they are there.
+                    None if guess == Guess::Records && !none => {}
                     None => found.push(new),
                 }
             }
+            written |= guess == Guess::AsWritten && !found.is_empty();
         }
         if found.is_empty() { unclear(std::slice::from_ref(n), i >= SENDERS) } else { found }
     };

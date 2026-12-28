@@ -52,12 +52,21 @@ pub enum Guess {
     /// A variable that is empty when its file is loaded stays empty, as is right for a copy that is kept in memory
     /// (`if (cached) return cached`).
     AsWritten,
-    /// It has a value by now: `let token = null`, `if (!token) return`. So have the other lists of the store, with the
-    /// same items, and an item may have no `remoteId` yet.
+    /// It has a value by now: `let token = null`, `if (!token) return`.
     Filled,
+    /// So have the other lists of the store, with the same items, and an item may have no `remoteId` yet. A step of its own:
+    /// where the queue alone is enough, those say less about it.
+    Records,
     /// It is empty again, and what the function is given is the key of an item: `sendNote(account)` with `notes[account]`. Only for what is
     /// kept by key.
     Key,
+}
+
+impl Guess {
+    /// The variables of a file have a value.
+    pub fn is_filled(self) -> bool {
+        matches!(self, Guess::Filled | Guess::Records)
+    }
 }
 
 pub struct Code<'a, 'r> {
