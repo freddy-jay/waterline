@@ -264,10 +264,24 @@ fn many_queues() {
     };
     let some = looked(&dir);
     assert_eq!((some.len(), some.iter().filter(|s| **s).count()), (12, 8), "{some:?}");
-    let names: Vec<String> = (10..22).map(|i| format!("\"AsyncStorage 'queue-{i}'\"")).collect();
-    std::fs::write(dir.join("waterline.toml"), format!("adapter = \"expo-router\"\n[verify]\nqueues = [{}]\n", names.join(", "))).unwrap();
-    let all = looked(&dir);
-    assert_eq!((all.len(), all.iter().filter(|s| **s).count()), (12, 12), "{all:?}");
+    // The named ones take no room from the others: 8 beside them.
+    for (named, want) in [(12, 12), (2, 10)] {
+        let names: Vec<String> = (10..10 + named).map(|i| format!("\"AsyncStorage 'queue-{i}'\"")).collect();
+        std::fs::write(dir.join("waterline.toml"), format!("adapter = \"expo-router\"\n[verify]\nqueues = [{}]\n", names.join(", "))).unwrap();
+        let all = looked(&dir);
+        assert_eq!((all.len(), all.iter().filter(|s| **s).count()), (12, want), "{all:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `useOutbox` is a queue by its name. Once the config names its list, that is the queue, and it is there once.
+#[test]
+fn a_named_part_is_listed_once() {
+    let dir = app("once", &in_store("  for (const o of items) {\n    const { error } = await db.from('orders').insert(o);\n    if (error) return;\n    remove(o.id);\n  }"));
+    let names = || run_in(&dir, &["--test-plan", "lib/queue.ts"]).0["sent_later"].as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(), ["useOutbox"]);
+    std::fs::write(dir.join("waterline.toml"), "adapter = \"expo-router\"\n[verify]\nqueues = [\"lib/queue.ts:useOutbox.items\"]\n").unwrap();
+    assert_eq!(names(), ["useOutbox.items"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

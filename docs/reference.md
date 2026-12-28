@@ -1290,6 +1290,8 @@ the plan names the queue under **Before you rely on the tests**:
   ]
   ```
 
+  Of a store with a part named here, only that part counts, whatever the store is called. Another part counts by its own name.
+
 - Only what is sent from the queue counts. A function that adds a photo to a queue and then saves the order sends no
   order later.
 - A screen or a hook that adds to the queue is left out: it does much else.
@@ -1325,8 +1327,8 @@ store, and the errors they throw or give back.
 - `not clear`: the function gives the item or the queue to code that is not followed, such as a package. Or it is too long:
   how much is played of one function has a limit, so for one that sends many lists of a store the last ones may stay open.
   Each queue gets an answer or this line: read it as a question that is still open, not as one that went well.
-- `not looked at: there are too many`: only the first three functions that send from a queue are played, and only the first
-  eight queues. Those that the config names under `queues` come first and are all played.
+- `not looked at: there are too many`: only the first three functions that send from a queue are played, and only eight
+  queues beside those that the config names under `queues`, which come first and are all played.
 
 An answer of `fetch` with an error status is no exception: code that does not look at `ok` or `status` goes on as if it was
 sent. The same holds for a query of Supabase whose `error` is not read. An item that the database refuses because its row

@@ -35,7 +35,7 @@ const MANY_QUEUES: usize = 3;
 /// What more functions call than this is a log or a client: it says nothing about what waits.
 const MANY_USERS: usize = 25;
 const FIRST: usize = 3;
-/// Of how many queues it says what stays after a failed send, when the config names fewer.
+/// Of how many queues it says what stays after a failed send, beside those that the config names.
 const PLAYED: usize = 8;
 
 /// One queue that the change has to do with.
@@ -313,7 +313,9 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
             let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && w.keys.named.contains(part)).map(|w| w.node).collect();
             out.push(Queue { data: Data::Store(s), part: Some(part.clone()), told: true, whole: true, readers, writers, writes: own.clone(), reads: reads.clone(), named: BTreeSet::new() });
         }
-        let whole = says(views.name(s)) || told.is_some_and(|t| t.whole);
+        // Once the config names lists of a store, its name says nothing about the others.
+        let some = told.is_some_and(|t| !t.parts.is_empty() && !t.whole);
+        let whole = !some && (says(views.name(s)) || told.is_some_and(|t| t.whole));
         let ok = |k: &StateKeys| if whole { !k.is_empty() } else { k.named.iter().any(|k| says(k) && told.is_none_or(|t| !t.parts.contains(k))) };
         let readers: BTreeSet<u32> = u.reads.iter().filter(live).filter(|r| ok(&r.keys)).map(|r| r.node).collect();
         let writers: BTreeSet<u32> = u.writes.iter().filter(|w| w.node != s && ok(&w.keys)).map(|w| w.node).collect();
@@ -322,7 +324,8 @@ fn queues(views: &mut Views, stores: &[u32]) -> Vec<Queue> {
             continue;
         }
         let writes: BTreeSet<u32> = u.writes.iter().filter(|w| !w.keys.is_empty()).map(|w| w.node).collect();
-        let named = u.reads.iter().filter(live).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
+        let other = |k: &StateKeys| !some || !k.any && k.named.iter().any(|k| told.is_none_or(|t| !t.parts.contains(k)));
+        let named = u.reads.iter().filter(live).filter(|r| other(&r.keys)).map(|r| r.node).filter(|&n| writes.contains(&n) && sends_waiting(views, n)).collect();
         let told = told.is_some_and(|t| t.whole);
         let (readers, writers) = if told { (readers, writers) } else { Default::default() };
         out.push(Queue { data: Data::Store(s), part: None, told, whole: told, readers, writers, writes: own, reads, named });
@@ -448,11 +451,11 @@ pub(super) fn find(views: &mut Views, changes: &[Change], saved: &[BTreeMap<u32,
         n.found.by = n.by.iter().map(|b| b.1.clone()).collect();
     }
     near.sort_by_key(|n| (!n.q.told, !n.q.whole, n.by[0].0, Reverse(n.found.tables.len())));
-    // Those that the config names are all played, however many there are.
+    // Those that the config names are all played, however many there are, and take no room from the others.
     let named = near.iter().filter(|n| n.q.told).count();
     near.par_iter_mut().enumerate().for_each(|(i, n)| {
         let l = &mut n.found;
-        l.after = if i < named.max(PLAYED) { after_failure::find(rep, &l.queue, l.part.as_deref(), &l.by, uses) } else { after_failure::unclear(&l.by, true) };
+        l.after = if i < named + PLAYED { after_failure::find(rep, &l.queue, l.part.as_deref(), &l.by, uses) } else { after_failure::unclear(&l.by, true) };
         let told: BTreeSet<String> = l.after.iter().filter_map(|a| a.part()).map(String::from).collect();
         // Not told by the play: what the ones that send read.
         if !told.is_empty() {
