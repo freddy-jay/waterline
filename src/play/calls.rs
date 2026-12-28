@@ -7,7 +7,7 @@ use oxc_span::GetSpan;
 
 use super::eval::text_of;
 use super::value::*;
-use super::{Got, MANY, Mode, Place, Play, Send, Stop};
+use super::{Got, MANY, Mode, Place, Play, Send, State, Stop};
 use crate::test_plan::{How, call_names, call_verb, how};
 
 /// The class of what a call to Supabase gives.
@@ -116,7 +116,7 @@ impl<'a> Play<'a, '_, '_> {
         let args = self.arguments(&c.arguments, env)?;
         if self.asks && waited && matches!(f, Val::Unknown(s) if s.items == 0) && matches!(c.callee.get_inner_expression(), Expression::Identifier(i) if self.is_local(i.name.as_str(), env)) {
             let given = args.iter().fold(0, |s, a| s | self.stain(a).items);
-            self.passed |= ITEMS.iter().filter(|&&i| matches!(self.state_of(i), super::State::There(_))).fold(0, |s, &i| s | bit(i)) & given;
+            self.passed |= ITEMS.iter().filter(|&&i| matches!(self.state_of(i), State::There(_))).fold(0, |s, &i| s | bit(i)) & given;
         }
         let asks = self.failed.is_some() && names.last().is_some_and(|n| asks_for_network(n)) && args.iter().any(|a| self.stain(a).failed);
         Ok(match self.called(&f, args, this, c, &names)? {
@@ -400,6 +400,12 @@ impl<'a> Play<'a, '_, '_> {
         let m = &self.modules[self.scopes[env].module];
         let send = Send { file: m.path.clone(), line: m.line(c.callee.span().end.saturating_sub(1)), at: c.span.start, verb };
         if s.items == 0 || self.slot.not_its.contains(&send) {
+            // It failed here, was put in that other list, and goes on from there.
+            if self.failed.is_some() && s.has(FAILS)
+                && let State::Moved(k) = self.state_of(FAILS)
+            {
+                self.moved.get_or_insert(k);
+            }
             return Ok(self.answer(is_fetch, gives, true, s));
         }
         if s.has(FAILS) && !self.sends.contains(&send) {

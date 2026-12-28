@@ -494,7 +494,11 @@ export async function flush() {
     let changed = |fails: &str| list("o of first.orders.filter((x) => first.dirty.includes(x.id))", "'orders').upsert({ id: o.id, note: o.note }", "o.id", "dirty", fails);
     let gone = |fails: &str| list("id of first.gone", "'gifts').upsert({ id }", "id", "gone", fails);
     let gives_up = "{ console.warn(error); useOutbox.setState((s) => ({ dirty: s.dirty.filter((x) => x !== o.id) })); continue; }";
+    let moves = "{ useOutbox.setState((s) => ({ dirty: s.dirty.filter((x) => x !== o.id), gone: [...s.gone, o.id] })); continue; }";
     for (tag, body, dirty) in [
+        // What was put in the list that is sent next is not dropped when that sends it.
+        ("lists-move", changed(moves) + &gone("throw error"), "moved"),
+        ("lists-move-fresh", changed(moves) + &gone("throw error").replace("first.gone", "useOutbox.getState().gone"), "moved"),
         ("lists", changed("throw error") + &gone("throw error"), "kept"),
         ("lists-turned", gone("throw error") + &changed("throw error"), "kept"),
         ("lists-go-on", changed("continue") + &gone("continue"), "kept"),
