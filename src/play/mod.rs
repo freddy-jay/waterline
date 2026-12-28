@@ -276,10 +276,16 @@ pub struct Left {
 /// Calls something that writes to the queue, and says what it leaves. Its first argument is the second item, or its id, or
 /// with `new` something that is not in the queue.
 pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, new: bool) -> Vec<Left> {
-    let mut out = Vec::new();
+    leaves_until(code, place, call, slot, new, |_| false)
+}
+
+/// The same, and no more ways than it takes until `done` says so.
+pub fn leaves_until<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, new: bool, done: impl Fn(&Left) -> bool) -> Vec<Left> {
+    let mut out: Vec<Left> = Vec::new();
     let mut steps = 0;
+    let mut stop = false;
     each_way(|trace| {
-        if steps > BUDGET {
+        if steps > BUDGET || stop {
             return Default::default();
         }
         let mut p = Play::ready(code, place, slot, Mode::Well, None, trace);
@@ -291,6 +297,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
         out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent != 0 });
+        stop = out.last().is_some_and(&done);
         p.learn();
         (p.choices, p.written)
     });
