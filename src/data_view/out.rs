@@ -137,9 +137,18 @@ impl Start {
 impl Saver {
     fn text(&self, rep: &Report, locale: Option<&Value>, all: bool) {
         let first = |n: usize| if all { usize::MAX } else { n };
-        let does: Vec<String> = self.does.iter().map(|d| if *d == "empty" { "empties".into() } else { format!("{d}{}", if d.ends_with("sh") { "es" } else { "s" }) }).collect();
-        let keys = if self.keys.is_empty() { String::new() } else { format!(" {}", some(self.keys.iter().cloned().collect(), first(FIRST_URLS))) };
-        println!("    {}  {}{keys}  {}", rep.b(name(rep, self.node)), does.join(", "), rep.d(&place(rep, self.node, rep.line_of(self.node))));
+        let words = |does: &[&str]| does.iter().map(|d| if *d == "empty" { "empties".into() } else { format!("{d}{}", if d.ends_with("sh") { "es" } else { "s" }) }).collect::<Vec<String>>().join(", ");
+        let named = |keys: Vec<String>| if keys.is_empty() { String::new() } else { format!(" {}", some(keys, first(FIRST_URLS))) };
+        // `adds items; adds, removes steps`: the lists with the same words together.
+        let mut same: Vec<(&[&str], Vec<String>)> = Vec::new();
+        for (list, does) in &self.lists {
+            match same.iter_mut().find(|s| s.0 == does.as_slice()) {
+                Some(s) => s.1.push(list.clone()),
+                None => same.push((does, vec![list.clone()])),
+            }
+        }
+        let does = if same.is_empty() { format!("{}{}", words(&self.does), named(self.keys.iter().cloned().collect())) } else { same.into_iter().map(|(does, lists)| format!("{}{}", words(does), named(lists))).collect::<Vec<_>>().join("; ") };
+        println!("    {}  {does}  {}", rep.b(name(rep, self.node)), rep.d(&place(rep, self.node, rep.line_of(self.node))));
         for s in self.starts.iter().take(first(FIRST)) {
             println!("      started by  {}", s.text(rep, locale, first(FIRST_URLS)));
         }
@@ -207,6 +216,7 @@ impl View {
                 "id": rep.decl_id(s.node),
                 "line": rep.line_of(s.node),
                 "does": s.does,
+                "lists": s.lists.iter().map(|(name, does)| json!({ "name": name, "does": does })).collect::<Vec<_>>(),
                 "keys": s.keys,
                 "started_by": s.starts.iter().map(|x| x.json(rep, locale)).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),

@@ -95,6 +95,8 @@ pub struct Saver {
     pub node: u32,
     /// `insert`, `update`, `delete`, `write` for a store, `refresh` for a query, `give` for the provider of a context.
     pub does: Vec<&'static str>,
+    /// The same for each list or value of a store, where it is known.
+    pub lists: Vec<(String, Vec<&'static str>)>,
     /// The keys of the store or of the query cache; else empty.
     pub keys: BTreeSet<String>,
     pub starts: Vec<Start>,
@@ -479,7 +481,7 @@ impl<'r> Views<'r> {
                 for (node, ops) in self.table_savers(t) {
                     let does = op::SAVES.iter().filter(|(o, _)| ops & o != 0).map(|(_, w)| *w).collect();
                     let starts = self.starts(node, Words::text(key));
-                    savers.push(Saver { node, does, keys: BTreeSet::new(), starts });
+                    savers.push(Saver { node, does, lists: Vec::new(), keys: BTreeSet::new(), starts });
                 }
                 reads.extend(self.table_readers(t).into_iter().map(|n| (n, (BTreeSet::new(), false))));
             }
@@ -490,7 +492,7 @@ impl<'r> Views<'r> {
                 let found = effects::on_store(self.rep, s, &writes);
                 for w in &writes {
                     let starts = self.store_starts(s, w, false);
-                    savers.push(Saver { node: w.node, does: effects::words(found.get(&w.node), &BTreeSet::from([Does::Write])), keys: any(&w.keys), starts });
+                    savers.push(Saver { node: w.node, does: effects::words(found.get(&w.node).map(|f| &f.0), &BTreeSet::from([Does::Write])), lists: found.get(&w.node).map_or(Vec::new(), |f| f.1.iter().map(|(k, f)| (k.clone(), effects::words(Some(f), &BTreeSet::new()))).collect()), keys: any(&w.keys), starts });
                 }
                 for r in used.reads.iter().filter(|r| !self.is_test(r.node)) {
                     let e = reads.entry(r.node).or_default();
@@ -500,7 +502,7 @@ impl<'r> Views<'r> {
             }
             &Data::Context(c) => {
                 let (givers, takers) = self.around(c);
-                savers.extend(givers.into_iter().map(|node| Saver { node, does: vec!["give"], keys: BTreeSet::new(), starts: Vec::new() }));
+                savers.extend(givers.into_iter().map(|node| Saver { node, does: vec!["give"], lists: Vec::new(), keys: BTreeSet::new(), starts: Vec::new() }));
                 reads.extend(takers.into_iter().map(|n| (n, (BTreeSet::new(), true))));
             }
             Data::Device(shelf, key) => {
@@ -517,7 +519,7 @@ impl<'r> Views<'r> {
                     let does = effects::words(found.get(&node), &uses.iter().map(|u| u.does).collect());
                     let keys = uses.iter().map(|u| u.key.to_string()).filter(|k| *k != key.to_string()).collect();
                     let starts = self.starts(node, Words { at: uses.iter().map(|u| u.at.1).collect(), ..Default::default() });
-                    savers.push(Saver { node, does, keys, starts });
+                    savers.push(Saver { node, does, lists: Vec::new(), keys, starts });
                 }
                 for u in self.device_uses(*shelf, key, false) {
                     let e = reads.entry(u.node).or_default();
@@ -546,7 +548,7 @@ impl<'r> Views<'r> {
                 for (node, writes) in by {
                     let keys = writes.iter().map(|w| w.what.name()).collect();
                     let starts = self.starts(node, Words { at: writes.iter().map(|w| w.at).collect(), ..Default::default() });
-                    savers.push(Saver { node, does: vec!["refresh"], keys, starts });
+                    savers.push(Saver { node, does: vec!["refresh"], lists: Vec::new(), keys, starts });
                 }
             }
         }

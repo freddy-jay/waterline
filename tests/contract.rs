@@ -134,7 +134,7 @@ fn data() {
     let d = &v["data"][0];
     assert_eq!(keys(d), ["kind", "name", "id", "line", "saved_by", "read_by", "on_device", "unread"]);
     let saver = &d["saved_by"][1];
-    assert_eq!(keys(saver), ["id", "line", "does", "keys", "started_by"]);
+    assert_eq!(keys(saver), ["id", "line", "does", "lists", "keys", "started_by"]);
     assert_eq!(keys(&saver["started_by"][0]), ["kind", "id", "line", "element", "prop", "label", "key", "entry", "screens", "layouts"]);
     assert_eq!(keys(&d["read_by"][0]), ["id", "line", "keys", "live", "screens", "later", "layouts", "entries"]);
 }

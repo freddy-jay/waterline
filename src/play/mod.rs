@@ -204,6 +204,8 @@ struct Play<'a, 'c, 'r> {
     failed: Option<Send>,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
+    /// What the call was given is not in the queue.
+    new: bool,
     unsure: bool,
     /// The item was given to something this does not play, after its send failed.
     handed: bool,
@@ -277,6 +279,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         let mut p = Play::ready(code, place, slot, Mode::Well, None, trace);
         let (before, many) = (p.states(), p.count());
         p.asks = true;
+        p.new = new;
         let Some(unsure) = p.call_it(call, new) else { return Default::default() };
         steps += p.steps;
         code.played.set(code.played.get() + p.steps);
@@ -378,6 +381,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             sends: Vec::new(),
             failed: None,
             asks: false,
+            new: false,
             unsure: false,
             handed: false,
             moved: None,
@@ -426,7 +430,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
     /// Calls it with something given. Says whether it is unsure what it did; None when there is no such function.
     fn call_it(&mut self, call: Call, new: bool) -> Option<bool> {
         let f = self.started(call)?;
-        let given = if new { self.put(Obj { open: Some(Stain::default()), ..Obj::new(Kind::Plain) }) } else { Val::Term(Rc::new(Term { item: FAILS, made: "given".into(), id: true })) };
+        let given = if new { self.put(Obj { open: Some(Stain::default()), ..Obj::new(Kind::Plain) }) } else { Val::Term(Rc::new(Term { item: FAILS, made: GIVEN.into(), id: true })) };
         let out = self.apply(&f, vec![given, Val::unknown(), Val::unknown(), Val::unknown()], None);
         Some(matches!(out, Err(Stop::Abort)) || self.unsure)
     }
@@ -438,7 +442,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
         let given = match &f {
             Val::Func(f) => f.params.items.iter().map(|p| match self.code.guess {
                 _ if p.initializer.is_some() => Val::Undef,
-                Guess::Key => Val::Term(Rc::new(Term { item: FAILS, made: "given".into(), id: true })),
+                Guess::Key => Val::Term(Rc::new(Term { item: FAILS, made: GIVEN.into(), id: true })),
                 _ => Val::unknown(),
             }).collect(),
             _ => Vec::new(),

@@ -266,6 +266,8 @@ impl<'a> Play<'a, '_, '_> {
                     to.put(&k, v);
                 }
             }
+            // `{ ...item, at: Date.now() }`: still that item.
+            Val::Term(t) if t.made == GIVEN => self.heap[at].item = self.heap[at].item.or(Some(t.item)),
             Val::Term(_) | Val::Unknown(_) => {
                 let s = self.stain(v);
                 let to = &mut self.heap[at];
@@ -392,6 +394,8 @@ impl<'a> Play<'a, '_, '_> {
                     _ => Val::Unknown(self.stain(v).join(self.stain(k))),
                 }
             }
+            // A field of the item that the call was given: the same as that of the one in the list.
+            (Val::Term(t), Some(n)) if t.made == GIVEN => Val::Term(Rc::new(Term { item: t.item, made: n.to_string(), id: is_id(n) })),
             (Val::Term(t), Some(n)) => Val::Term(Rc::new(Term { item: t.item, made: format!("{}.{n}", t.made), id: is_id(n) })),
             (Val::Unknown(s), Some(n)) => self.special(*s, n),
             (Val::Str(_) | Val::Num(_), Some(n)) => self.method(v, n),
@@ -445,6 +449,8 @@ impl<'a> Play<'a, '_, '_> {
                     None => o.list.push(x),
                 }
             }
+            // `{ ...s.notes, [id]: note }`, with an id that is not there yet.
+            _ if self.new && self.heap[*at].kind == Kind::Kept => self.heap[*at].list.push(x),
             _ => {
                 let s = self.stain(&x).join(self.stain(k));
                 self.heap[*at].open = Some(self.heap[*at].open.map_or(s, |o| o.join(s)));
