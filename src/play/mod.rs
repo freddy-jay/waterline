@@ -803,10 +803,14 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Val::Str(s) => !s.is_empty(),
             Val::Status(a, _) => *a > 0,
             Val::Obj(_) | Val::Func(_) | Val::Native(_) => true,
-            // `!order.remoteId`: it may not have that yet.
-            Val::Term(t) if t.id && (self.code.guess != Guess::Records || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
+            Val::Term(t) if self.is_there(t) => true,
             v => return self.stain(v).truth.ok_or(self.stain(v)),
         })
+    }
+
+    /// An id that each has: its own. `order.remoteId` it may not have yet.
+    fn is_there(&self, t: &Term) -> bool {
+        t.id && (self.code.guess != Guess::Records || !t.made.ends_with("Id") && !t.made.ends_with("_id"))
     }
 
     fn is_true(&mut self, v: &Val<'a>, span: Span, env: usize) -> bool {
