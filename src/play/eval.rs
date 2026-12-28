@@ -89,7 +89,21 @@ impl<'a> Play<'a, '_, '_> {
             Expression::ClassExpression(c) => Val::Native(Rc::new(Native::Class(c, env))),
             Expression::AssignmentExpression(a) => self.assignment(a, env)?,
             Expression::AwaitExpression(a) => {
-                let v = self.eval(&a.argument, env)?;
+                let v = match a.argument.get_inner_expression() {
+                    Expression::ImportExpression(i) => self.import(i, env)?,
+                    Expression::CallExpression(c) => match imports_of(c) {
+                        Some(list) => {
+                            let mut out = Vec::new();
+                            for e in list {
+                                out.push(if let Expression::ImportExpression(i) = e { self.import(i, env)? } else { self.eval(e, env)? });
+                            }
+                            let list = self.list(out);
+                            self.built_in(&Val::Native(Rc::new(Native::Global("Promise"))), "all", vec![list], c.span.start)?
+                        }
+                        None => self.eval(&a.argument, env)?,
+                    },
+                    _ => self.eval(&a.argument, env)?,
+                };
                 self.awaited(v)?
             }
             Expression::BinaryExpression(b) => {
@@ -163,11 +177,6 @@ impl<'a> Play<'a, '_, '_> {
                 self.chain -= 1;
                 out?
             }
-            Expression::ImportExpression(i) => {
-                let from = text_of(&self.eval(&i.source, env)?);
-                let found = from.and_then(|f| self.code.imported(&self.modules[self.scopes[env].module], &f));
-                self.found(found).unwrap_or(Val::unknown())
-            }
             Expression::ParenthesizedExpression(p) => self.eval(&p.expression, env)?,
             Expression::TSAsExpression(t) => self.eval(&t.expression, env)?,
             Expression::TSSatisfiesExpression(t) => self.eval(&t.expression, env)?,
@@ -186,6 +195,14 @@ impl<'a> Play<'a, '_, '_> {
                 None => Val::unknown(),
             },
         })
+    }
+
+    /// `await import('./c')`. Only what is waited for is followed: `import('./log').then((m) => m.note(name))` writes a log
+    /// beside the work, and playing that each time leaves too little for the rest.
+    fn import(&mut self, i: &'a ImportExpression<'a>, env: usize) -> Got<'a> {
+        let from = text_of(&self.eval(&i.source, env)?);
+        let found = from.and_then(|f| self.code.imported(&self.modules[self.scopes[env].module], &f));
+        Ok(self.found(found).unwrap_or(Val::unknown()))
     }
 
     fn this(&self, env: usize) -> Val<'a> {
@@ -772,6 +789,15 @@ impl<'a> Play<'a, '_, '_> {
             None => Val::Unknown(s),
         }
     }
+}
+
+/// The list of `Promise.all([import('./a'), load()])`, when there is an import in it.
+fn imports_of<'a>(c: &'a CallExpression<'a>) -> Option<Vec<&'a Expression<'a>>> {
+    let m = c.callee.get_inner_expression().as_member_expression()?;
+    let is_all = m.static_property_name().is_some_and(|n| n.as_str() == Some("all")) && matches!(m.object().get_inner_expression(), Expression::Identifier(i) if i.name == "Promise");
+    let Expression::ArrayExpression(a) = c.arguments.first().filter(|_| is_all)?.as_expression()?.get_inner_expression() else { return None };
+    let list: Vec<&Expression> = a.elements.iter().map(|e| Some(e.as_expression()?.get_inner_expression())).collect::<Option<_>>()?;
+    list.iter().any(|e| matches!(e, Expression::ImportExpression(_))).then_some(list)
 }
 
 fn range(v: &Val) -> Option<(f64, f64)> {

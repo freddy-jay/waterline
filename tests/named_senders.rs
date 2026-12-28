@@ -246,4 +246,6 @@ function follow(id, cancel) { cancelAndForget(id, cancel); }
 export function resumeSlots(cancel = cancelSlot) { for (const { id } of useSlots.getState().items) follow(id, cancel); }
 ";
     stays("import", "useSlots.items", code, "resumeSlots", "resumeSlots");
+    let two = code.replace("const { dropSlot } = await import('./slots')", "const [{ dropSlot }] = await Promise.all([import('./slots'), sleep(1)])");
+    stays("import-all", "useSlots.items", &two, "resumeSlots", "resumeSlots");
 }
