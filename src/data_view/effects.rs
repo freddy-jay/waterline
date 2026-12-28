@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oxc_allocator::Allocator;
 use rayon::prelude::*;
 
+use super::first::First;
 use super::{Data, Does};
 use crate::actions::results::StoreWrite;
 use crate::device_storage::Use;
@@ -133,23 +134,6 @@ fn of_function(rep: &Report, at: &Place, n: u32, asks: &dyn Fn(&str) -> bool) ->
     of_call(&Code::new(rep, &alloc, Guess::AsWritten), at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, asks)
 }
 
-/// Whether a function that also sends may empty it first, so that nothing is left to send: `forget(); await flush()`. Only
-/// when it is seen to send on another way, or `flush` by itself: else its send may be one that the play does not know.
-pub(super) fn empties_first(rep: &Report, at: &Place, n: u32, flush: Call, parts: &Keys) -> bool {
-    let g = &rep.built.graph;
-    let name = g.node_name[n as usize].as_str();
-    if !test_plan::is_function(name) {
-        return false;
-    }
-    let alloc = Allocator::default();
-    let code = Code::new(rep, &alloc, Guess::AsWritten);
-    play::slots(&code, at).into_iter().filter(|s| s.is_list() && s.key.as_ref().is_none_or(|k| parts.is_empty() || parts.contains(k))).any(|slot| {
-        let ways = play::leaves(&code, at, Call::Function { file: rep.file(g.node_file[n as usize]), name }, &slot, false);
-        let gone = |w: &Left| !w.unsure && !w.sent && w.after.iter().all(|s| *s == State::Gone);
-        ways.iter().any(gone) && (ways.iter().any(|w| w.sent) || play::leaves(&code, at, flush, &slot, false).iter().any(|w| w.sent))
-    })
-}
-
 /// What each function does to a key on the device, for those that the play can tell. `write(list)` only saves what it is
 /// given: then it is what calls it that adds or removes (`callers`).
 pub(super) fn on_device(rep: &Report, data: &Data, nodes: &BTreeSet<u32>, uses: &[Use], callers: impl Fn(u32) -> Vec<u32>) -> BTreeMap<u32, Found> {
@@ -196,11 +180,12 @@ impl Played {
 pub(super) struct Plays<'r> {
     rep: &'r Report<'r>,
     done: BTreeMap<(u32, Writer), Played>,
+    pub first: First,
 }
 
 impl<'r> Plays<'r> {
     pub fn new(rep: &'r Report<'r>) -> Plays<'r> {
-        Plays { rep, done: BTreeMap::new() }
+        Plays { rep, done: BTreeMap::new(), first: First::default() }
     }
 
     /// Plays the writes to the `keys` of a store, those that were not yet. A write is only played with the lists that it

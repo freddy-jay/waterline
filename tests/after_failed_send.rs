@@ -439,3 +439,35 @@ fn a_check_for_no_answer() {
         assert_eq!(v["fates"][1]["when"], Value::Null, "{tag}: {v}");
     }
 }
+
+/// The lists beside it, which the sender writes too, are no queues: also when it first asks who is signed in.
+#[test]
+fn a_store_with_other_lists() {
+    let store = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { db } from './db';
+const shop = { me: null };
+export const useTabs = create(persist(() => ({ tabs: {}, closing: [], owners: {}, auto: [] }), { name: 'tabs-outbox' }));
+export function setTab(id, tab) {
+  useTabs.setState((s) => {
+    const tabs = { ...s.tabs };
+    if (tab) { tabs[id] = tab; return { tabs }; }
+    delete tabs[id];
+    return { tabs };
+  });
+}
+export async function flush() {
+  if (!shop.me) return;
+  for (const id of useTabs.getState().closing) {
+LOOKUP    const { error } = await db.rpc('close_tab', { p_id: id });
+    if (error && error.code !== '42501') return;
+    useTabs.setState((s) => ({ closing: s.closing.filter((x) => x !== id) }));
+    setTab(id, null);
+  }
+}
+";
+    for (tag, lookup, line) in [("beside", "", 19), ("beside-lookup", "    const tab = useTabs.getState().tabs[id];\n    if (!tab) continue;\n", 21)] {
+        let (f, v) = fates(tag, &store.replace("LOOKUP", lookup));
+        assert_eq!((f, &v["part"]), (vec![("kept".into(), None), ("kept".into(), None), ("dropped".into(), Some(line))], &json!("closing")), "{v}");
+    }
+}

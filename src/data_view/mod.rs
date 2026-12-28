@@ -8,6 +8,7 @@ mod after_failure;
 mod control;
 mod effects;
 mod emptied;
+mod first;
 mod out;
 pub mod later;
 pub mod named_queues;

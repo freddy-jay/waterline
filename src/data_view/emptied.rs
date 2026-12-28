@@ -69,9 +69,9 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
     let own_send = |n: u32, all: bool| senders.contains(&n) || (!all || test_plan::is_function(views.name(n)) && reads(n)) && sends(n);
     // `forget(); await flush()`: what it sends then is nothing.
     let at = effects::place_of(rep, queue, None, uses);
-    let first = |n: u32, all: bool| {
+    let first = |n: u32, all: bool, empties: Option<u32>| {
         let flush = flushers.iter().find(|f| all && f.node != n && !senders.contains(&n) && calls(views, n).contains(&f.node));
-        flush.zip(at.as_ref()).is_some_and(|(f, at)| effects::empties_first(rep, at, n, f.call(rep), parts))
+        flush.zip(at.as_ref()).is_some_and(|(f, at)| plays.first.empties(rep, (queue, at), parts, n, empties, f))
     };
     // `add` starts a sync, and that empties it for another user: said of what does it, not of what adds.
     let within = |node: u32, f: &Found| {
@@ -86,7 +86,7 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
     let mut out = Vec::new();
     for (&node, f) in &found {
         let all = f.contains_key(&Effect::Empties);
-        if all && within(node, f) || own_send(node, all) && !first(node, all) {
+        if all && within(node, f) || own_send(node, all) && !first(node, all, None) {
             continue;
         }
         let mut callers = Vec::new();
@@ -95,7 +95,7 @@ pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<
             callers.retain(|&u| {
                 // `flush` calls `done`, and that calls this.
                 let up = users(u);
-                (!own_send(u, all) || first(u, all)) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
+                (!own_send(u, all) || first(u, all, Some(node))) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
             });
             if callers.is_empty() {
                 continue;

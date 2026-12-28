@@ -204,7 +204,7 @@ struct Play<'a, 'c, 'r> {
     failed: Option<Send>,
     /// No send is played: a test of an item in the queue goes both ways too.
     asks: bool,
-    /// The other lists of the store that were filled (`Guess::Filled`), each with where it is.
+    /// The other lists of the store that were filled (`Guess::Records`), each with where it is.
     others: Vec<(Rc<str>, usize)>,
     /// What the call was given is not in the queue.
     new: bool,
@@ -276,10 +276,16 @@ pub struct Left {
 /// Calls something that writes to the queue, and says what it leaves. Its first argument is the second item, or its id, or
 /// with `new` something that is not in the queue.
 pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, new: bool) -> Vec<Left> {
-    let mut out = Vec::new();
+    leaves_until(code, place, call, slot, new, |_| false)
+}
+
+/// The same, and no more ways than it takes until `done` says so.
+pub fn leaves_until<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, new: bool, done: impl Fn(&Left) -> bool) -> Vec<Left> {
+    let mut out: Vec<Left> = Vec::new();
     let mut steps = 0;
+    let mut stop = false;
     each_way(|trace| {
-        if steps > BUDGET {
+        if steps > BUDGET || stop {
             return Default::default();
         }
         let mut p = Play::ready(code, place, slot, Mode::Well, None, trace);
@@ -291,6 +297,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
         out.push(Left { before, after, count: now, grew: now > many || many.is_some_and(|n| p.most > n), line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure, sent: p.sent != 0 });
+        stop = out.last().is_some_and(&done);
         p.learn();
         (p.choices, p.written)
     });
@@ -505,7 +512,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
                 let items = self.items();
                 let kept = self.put(Obj::list(Kind::Kept, items));
                 self.heap[at].put(key, kept);
-                if self.code.guess == Guess::Filled {
+                if self.code.guess == Guess::Records {
                     self.fill_others(at, key);
                 }
             }
@@ -636,7 +643,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Some(Top::Variable(d)) => {
                 let mut v = d.init.as_ref().map_or(Ok(Val::Undef), |e| self.eval(e, env)).unwrap_or(Val::unknown());
                 // `let user = null`, `const session = { user: null }`
-                if self.code.guess != Guess::Filled {
+                if !self.code.guess.is_filled() {
                     // As the file says.
                 } else if matches!(v, Val::Null | Val::Undef) {
                     v = Val::unknown();
@@ -728,7 +735,7 @@ impl<'a, 'c, 'r> Play<'a, 'c, 'r> {
             Val::Status(a, _) => *a > 0,
             Val::Obj(_) | Val::Func(_) | Val::Native(_) => true,
             // `!order.remoteId`: it may not have that yet.
-            Val::Term(t) if t.id && (self.code.guess != Guess::Filled || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
+            Val::Term(t) if t.id && (self.code.guess != Guess::Records || !t.made.ends_with("Id") && !t.made.ends_with("_id")) => true,
             v => return self.stain(v).truth.ok_or(self.stain(v)),
         })
     }
