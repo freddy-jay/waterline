@@ -144,6 +144,13 @@ fn of_sender(rep: &Report, at: &Place, n: u32, filled: bool) -> Vec<After> {
     out
 }
 
+impl After {
+    /// The part of the store that it sends.
+    pub fn part(&self) -> Option<&str> {
+        self.part.as_deref()
+    }
+}
+
 fn how(m: Mode) -> &'static str {
     match m {
         Mode::NoAnswer => "no answer",

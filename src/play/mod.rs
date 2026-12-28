@@ -31,7 +31,7 @@ const WAYS: usize = 96;
 const CONTEXTS: u8 = 2;
 const STEPS: usize = 12_000;
 /// How much is played of one call of `leaves`, all ways together: a long function that writes many things has too many.
-const BUDGET: usize = 60_000;
+pub const BUDGET: usize = 60_000;
 /// How many calls deep, and how many times around a loop that says no end.
 const DEPTH: usize = 24;
 /// How much is played of one call of `play`, all ways together, and of all those with the same `Code`: a long function
@@ -127,9 +127,10 @@ impl End {
 }
 
 impl Choice {
-    /// The same condition, gone the other way.
+    /// The same condition, gone the other way. Asked about an item, it is another one than about something else:
+    /// `(id) => !ids.includes(id)` in an action that is called for two lists.
     pub fn is_opposite(&self, o: &Choice) -> bool {
-        self.took != o.took && self.line == o.line && self.text == o.text && self.file == o.file
+        self.took != o.took && self.of_item == o.of_item && self.line == o.line && self.text == o.text && self.file == o.file
     }
 
     /// It has to do with the failure, or comes after it.
@@ -276,6 +277,7 @@ pub fn leaves<'a>(code: &Code<'a, '_>, place: &Place, call: Call, slot: &Slot, n
         p.asks = true;
         let Some(unsure) = p.call_it(call, new) else { return Default::default() };
         steps += p.steps;
+        code.played.set(code.played.get() + p.steps);
         let (after, now) = (p.states(), p.count());
         out.push(Left { before, after, count: now, grew: now > many, line: p.history.last().map(|h| h.0), choices: p.choices.clone(), unsure });
         p.learn();

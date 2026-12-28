@@ -1,0 +1,117 @@
+//! What takes something out of a queue that was not sent: a sign-out that empties it, a button that deletes one. For
+//! `--test-plan`. What each function does to the queue comes from `effects`; what is left out here is the code that
+//! sends, and what only that code calls.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+
+use super::effects::{self, Effect, Found, Plays};
+use super::out::{name, place, some};
+use super::{Data, Does, Views};
+use crate::actions::results::{StoreWrite, tables};
+use crate::report::Report;
+use crate::test_plan;
+
+/// One place that takes things out without sending them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Out {
+    /// All of them, or some.
+    all: bool,
+    node: u32,
+    /// Where it does so.
+    line: Option<u32>,
+    /// What calls it, the code that sends left out.
+    callers: Vec<u32>,
+}
+
+/// The writes that are worth playing: not what sends, nor what writes other parts of the store. `near`: only these.
+pub(super) fn may_take(writes: &[StoreWrite], parts: &BTreeSet<String>, senders: &BTreeSet<u32>, near: Option<&BTreeSet<u32>>) -> Vec<StoreWrite> {
+    let may = |w: &&StoreWrite| !senders.contains(&w.node) && near.is_none_or(|n| n.contains(&w.node)) && (parts.is_empty() || w.keys.any || !parts.is_disjoint(&w.keys.named));
+    writes.iter().filter(may).cloned().collect()
+}
+
+/// Who takes things out of `queue`. `parts`: the lists of the store that are sent; empty when that is not known.
+/// `writes`: those of the store that `may_take` gives, played already. `senders`: what sends from it, and what sends for that.
+/// `flushers`: only the first of these.
+pub(super) fn find(views: &Views, plays: &Plays, queue: &Data, parts: &BTreeSet<String>, writes: &[StoreWrite], readers: &BTreeSet<u32>, senders: &BTreeSet<u32>, flushers: &[u32]) -> Vec<Out> {
+    let rep = views.rep;
+    let uses = views.device.as_ref().map_or(&[][..], |d| &d[..]);
+    let users = |n: u32| -> Vec<u32> { views.users[n as usize].iter().copied().filter(|&u| u != n && !views.is_test(u) && !views.is_sql(u)).collect() };
+    let mut found: BTreeMap<u32, Found> = match queue {
+        Data::Store(s) => plays.of(*s, writes, parts),
+        // Which rows a call takes out is not known.
+        Data::Device(shelf, _) if shelf.is_database() => return Vec::new(),
+        Data::Device(shelf, key) => {
+            let own = || uses.iter().filter(|u| u.shelf == *shelf && u.key == *key && u.does != Does::Read);
+            let mut found = effects::on_device(rep, queue, &own().map(|u| u.node).collect(), uses, users);
+            // In a component, only the call itself says it.
+            for u in own().filter(|u| u.does == Does::Remove) {
+                found.entry(u.node).or_insert_with(|| Found::from([(Effect::Empties, Some(u.at.0))]));
+            }
+            found
+        }
+        _ => return Vec::new(),
+    };
+    found.retain(|n, f| !senders.contains(n) && (f.contains_key(&Effect::Empties) || f.contains_key(&Effect::Removes)));
+    if found.is_empty() {
+        return Vec::new();
+    }
+    // A screen that starts the queue on one button may still delete from it on another.
+    let sends = |n: u32| {
+        let runs = test_plan::is_function(views.name(n));
+        let near: Vec<u32> = std::iter::once(n).chain(rep.engine.deps(n).map(|d| d.0).filter(|&d| test_plan::is_function(views.name(d)) && (runs || !flushers.contains(&d)))).collect();
+        near.iter().any(|&n| !tables::saved(rep, n).is_empty()) || test_plan::send_themselves(rep, &near).iter().any(|s| s.1)
+    };
+    let reads = |n: u32| readers.contains(&n) || rep.engine.deps(n).any(|d| readers.contains(&d.0));
+    // One that sends too takes out what it sent. Emptying is another matter: an account that is deleted sends that.
+    let own_send = |n: u32, all: bool| senders.contains(&n) || (!all || test_plan::is_function(views.name(n)) && reads(n)) && sends(n);
+    let mut out = Vec::new();
+    for (&node, f) in &found {
+        let all = f.contains_key(&Effect::Empties);
+        if own_send(node, all) {
+            continue;
+        }
+        let mut callers = Vec::new();
+        if test_plan::is_function(views.name(node)) {
+            callers = users(node);
+            callers.retain(|&u| {
+                // `flush` calls `done`, and that calls this.
+                let up = users(u);
+                !own_send(u, all) && !(test_plan::is_function(views.name(u)) && !up.is_empty() && up.iter().all(|u| senders.contains(u)))
+            });
+            if callers.is_empty() {
+                continue;
+            }
+            callers.sort_by_key(|&u| rep.decl_id(u));
+        }
+        // The line in an action of the store is in another file.
+        let line = f.get(if all { &Effect::Empties } else { &Effect::Removes }).copied().flatten().filter(|_| matches!(queue, Data::Device(..)));
+        out.push(Out { all, node, line: line.or(rep.line_of(node)), callers });
+    }
+    out.sort_by_key(|o| (!o.all, rep.decl_id(o.node)));
+    out
+}
+
+impl Out {
+    pub fn empties(&self, n: u32) -> bool {
+        self.all && (self.node == n || self.callers.contains(&n))
+    }
+}
+
+pub(super) fn text(rep: &Report, list: &[Out], first: usize) {
+    for (all, head) in [(true, "emptied without sending by"), (false, "one taken out without sending by")] {
+        let of: Vec<&Out> = list.iter().filter(|o| o.all == all).collect();
+        for o in of.iter().take(first) {
+            let callers = if o.callers.is_empty() { String::new() } else { format!(", called by {}", some(o.callers.iter().map(|&u| name(rep, u).to_string()).collect(), first)) };
+            println!("      {head} {} ({}){callers}", name(rep, o.node), place(rep, o.node, o.line));
+        }
+        if of.len() > first {
+            println!("      {}", rep.d(&format!("+{} more (--all lists them)", of.len() - first)));
+        }
+    }
+}
+
+pub(super) fn json(rep: &Report, list: &[Out], all: bool) -> Value {
+    list.iter().filter(|o| o.all == all).map(|o| json!({ "id": rep.decl_id(o.node), "line": o.line, "called_by": o.callers.iter().map(|&u| rep.decl_id(u)).collect::<Vec<_>>() })).collect()
+}

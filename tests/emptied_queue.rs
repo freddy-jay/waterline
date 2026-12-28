@@ -1,0 +1,138 @@
+//! `--test-plan` on a queue on the device: what takes items out that were not sent.
+
+mod common;
+use common::run_in;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const KEYS: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';
+const KEY = 'order-queue';
+const read = async () => JSON.parse((await AsyncStorage.getItem(KEY)) ?? '[]');
+const write = (list) => AsyncStorage.setItem(KEY, JSON.stringify(list));
+export async function add(o) { await write([...(await read()), o]); }
+export async function remove(id) { await write((await read()).filter((o) => o.id !== id)); }
+export async function clearQueue() { for (const o of await read()) { if (o.photo) forget(o.photo); } await write([]); }
+export const post = (o) => fetch('/api', { method: 'POST', body: JSON.stringify(o) });
+export async function flush() { for (const o of await read()) { await post(o); await remove(o.id); } }
+export async function sendOne(o) { await post(o); await remove(o.id); }
+";
+
+const STORE: &str = "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { post } from './queue';
+export const useOutbox = create(persist((set) => ({
+  items: [],
+  notes: [],
+  remove: (id) => set((s) => ({ items: s.items.filter((o) => o.id !== id) })),
+  reset: () => set({ items: [], notes: [] }),
+  clearNotes: () => set({ notes: [] }),
+}), { name: 'outbox' }));
+export async function flushOutbox() {
+  const { items, remove } = useOutbox.getState();
+  for (const o of items) { await post(o); remove(o.id); }
+}
+";
+
+const AUTH: &str = "import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearQueue } from './queue';
+import { useOutbox } from './store';
+export async function signOut() { await clearQueue(); useOutbox.getState().reset(); }
+export async function deleteAccount() {
+  await fetch('/me', { method: 'DELETE' });
+  await AsyncStorage.removeItem('order-queue');
+}
+export const rename = (name) => fetch('/me', { method: 'PATCH', body: name });
+";
+
+const PAGE: &str = "import { flush, remove, sendOne } from '../lib/queue';
+import { useOutbox, flushOutbox } from '../lib/store';
+import { signOut, deleteAccount } from '../lib/auth';
+export default function Page() { return <><Text onPress={flush} /><Text onPress={flushOutbox} /><Text onPress={signOut} /><Text onPress={deleteAccount} /></>; }
+export function Row({ o }) { return <Text onPress={() => remove(o.id)} />; }
+export function Retry({ o }) { return <Text onPress={() => sendOne(o)} />; }
+export function Notes() { const clearNotes = useOutbox((s) => s.clearNotes); return <Text onPress={clearNotes} />; }
+";
+
+fn app(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("waterline-emptied-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, t) in [
+        ("package.json", r#"{"dependencies":{"expo-router":"*","zustand":"*","@react-native-async-storage/async-storage":"*"}}"#),
+        ("waterline.toml", "adapter = \"expo-router\"\n"),
+        ("lib/queue.ts", KEYS),
+        ("lib/store.ts", STORE),
+        ("lib/auth.ts", AUTH),
+        ("app/index.tsx", PAGE),
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, t).unwrap();
+    }
+    dir
+}
+
+/// What empties each queue that the change is about, and what takes one out: `name:line callers`.
+fn out(dir: &Path, change: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let (v, code) = run_in(dir, &["--test-plan", change]);
+    assert_eq!(code, 0, "{v}");
+    let short = |v: &Value| v.as_str().map(|s| s.rsplit(':').next().unwrap().to_string());
+    let of = |l: &Value| l.as_array().unwrap().iter().map(|o| format!("{}:{} {}", short(&o["id"]).unwrap(), o["line"], o["called_by"].as_array().unwrap().iter().filter_map(short).collect::<Vec<_>>().join(" "))).collect();
+    v["sent_later"].as_array().unwrap().iter().map(|q| (q["name"].as_str().unwrap().to_string(), of(&q["emptied_by"]), of(&q["taken_out_by"]))).collect()
+}
+
+#[test]
+fn a_key_on_the_device() {
+    let dir = app("key");
+    let want = [("AsyncStorage 'order-queue'".to_string(), vec!["deleteAccount:7 Page".to_string(), "clearQueue:7 signOut".into()], vec!["remove:6 Row".to_string()])];
+    // `sendOne` takes out what it sent.
+    assert_eq!(out(&dir, "lib/queue.ts:flush"), want);
+    assert_eq!(out(&dir, "lib/auth.ts:deleteAccount"), want);
+    assert_eq!(out(&dir, "lib/auth.ts:rename"), []);
+    let t = Command::new(env!("CARGO_BIN_EXE_waterline")).arg("--repo").arg(&dir).args(["--test-plan", "lib/queue.ts:flush"]).output().unwrap();
+    let t = String::from_utf8(t.stdout).unwrap();
+    let want = "      emptied without sending by deleteAccount (lib/auth.ts:7), called by Page\n      emptied without sending by clearQueue (lib/queue.ts:7), called by signOut\n      one taken out without sending by remove (lib/queue.ts:6), called by Row\n";
+    assert!(t.contains(want), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_store() {
+    let dir = app("store");
+    // The notes are no part of what is sent.
+    assert_eq!(out(&dir, "lib/store.ts:flushOutbox"), [("useOutbox".to_string(), vec!["signOut:4 Page".to_string()], vec![])]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One action for several lists, called for two of them: what it asks about the items of one is not what it asks about the
+/// ids in the other.
+#[test]
+fn an_action_for_two_lists() {
+    let dir = app("two");
+    std::fs::write(
+        dir.join("lib/marks.ts"),
+        "import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { post } from './queue';
+export const useMarksOutbox = create(persist((set, get) => ({
+  edited: [],
+  unsure: [],
+  add: (key, ids) => { if (ids.length) set({ [key]: [...get()[key], ...ids] }); },
+  drop: (key, ids) => { if (ids.length) set({ [key]: get()[key].filter((id) => !ids.includes(id)) }); },
+}), { name: 'marks' }));
+export function forget(rows, old) {
+  const ids = old.map((o) => o.id);
+  useMarksOutbox.getState().add('edited', rows.map((o) => o.id));
+  useMarksOutbox.getState().drop('unsure', ids);
+  useMarksOutbox.getState().drop('edited', ids);
+}
+export async function flushMarks() {
+  for (const id of useMarksOutbox.getState().unsure) { await post(id); useMarksOutbox.getState().drop('unsure', [id]); }
+}
+",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app/marks.tsx"), "import { forget, flushMarks } from '../lib/marks';\nexport default function Marks() { return <><Text onPress={flushMarks} /><Text onPress={() => forget([], [])} /></>; }\nexport function Old({ rows }) { return <Text onPress={() => forget([], rows)} />; }\n").unwrap();
+    assert_eq!(out(&dir, "lib/marks.ts:flushMarks"), [("useMarksOutbox".to_string(), vec![], vec!["forget:10 Marks Old".to_string()])]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
