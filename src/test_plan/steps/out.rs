@@ -132,7 +132,8 @@ impl Sequence {
             let mut returns: Vec<String> = Vec::new();
             // Of several calls in one step, which one.
             let of = |c: &Save| c.write.target.as_ref().filter(|_| s.saves.len() > 1).map_or(String::new(), |t| format!("{t} "));
-            for r in s.saves.iter().flat_map(|c| c.returns.iter().map(move |r| of(c) + &r.text(rep, own))) {
+            let few = limit.min(3);
+            for r in s.saves.iter().flat_map(|c| returns::lines(rep, own, c.returns.iter(), few, limit == usize::MAX).into_iter().map(|l| of(c) + &l).collect::<Vec<_>>()) {
                 if !returns.contains(&r) {
                     returns.push(r);
                 }
@@ -143,12 +144,8 @@ impl Sequence {
                 _ => left,
             };
             println!("    {}  {}{}", rep.d(&format!(":{}", s.line)), s.what(rep, own), beside.map_or(String::new(), |l| format!("   {}", rep.d(&l))));
-            let few = limit.min(3);
-            for r in returns.iter().take(few) {
+            for r in &returns {
                 println!("         {}", rep.d(r));
-            }
-            if returns.len() > few {
-                println!("         {}", rep.d(&format!("+{} more returns without saving (--all lists them)", returns.len() - few)));
             }
         }
         if self.steps.len() > limit {

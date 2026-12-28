@@ -172,11 +172,8 @@ impl Item {
             println!("    {}  {}", rep.d(&format!(":{}", p.line)), p.text());
         }
         let own = g.node_file[self.node as usize];
-        for r in self.returns.iter().take(limit(8)) {
-            println!("    {}", r.text(rep, own));
-        }
-        if self.returns.len() > limit(8) {
-            println!("    {}", rep.d(&format!("+{} more returns without saving (--all lists them)", self.returns.len() - 8)));
+        for l in super::returns::lines(rep, own, self.returns.iter(), limit(8), all) {
+            println!("    {l}");
         }
         self.tests_text(rep, Kind::Direct, "tested by", limit(4), limit(8));
         if self.of(Kind::Direct).next().is_none() {

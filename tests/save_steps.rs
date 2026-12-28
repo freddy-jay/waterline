@@ -321,13 +321,54 @@ export function handlers(order) {
     // Several calls in one step, and a call in a function of its own.
     assert!(t.contains(&format!("    :11  payAndNote: insert notes, call pay_order (:7)   pay_order {why}\n")), "{t}");
     assert!(t.contains(&format!("  Saves  save :14\n    :14  call pay_order   {why}\n")) && !t.contains("the function at :15"), "{t}");
-    let returns = json!([{ "when": "v.closed_at is not null", "file": "supabase/migrations/1.sql", "line": 7 }]);
+    let returns = json!([{ "when": "v.closed_at is not null", "why": "unsaid", "file": "supabase/migrations/1.sql", "line": 7 }]);
     let v = plan(&dir, &["lib/pay.ts:pay"]);
     assert_eq!(v["plan"][0]["saves"][0]["steps"][0]["saves"][0]["returns_unsaved"], returns);
     // The function itself. What a trigger function returns is saved after it.
     let t = text(&dir, "supabase/migrations/1.sql");
     assert!(t.contains("    returns without saving when v.closed_at is not null (:7)\n"), "{t}");
     assert!(!t.contains("new.id is null"), "{t}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The ones that nothing explains come first, and the others are only counted.
+#[test]
+fn returns_that_need_a_look() {
+    let dir = app("likely");
+    std::fs::create_dir_all(dir.join("supabase/migrations")).unwrap();
+    std::fs::write(
+        dir.join("supabase/migrations/1.sql"),
+        "create table orders (id text primary key, state text, closed_at timestamptz);
+create function close_order(p_order text, p_lines text[]) returns jsonb language plpgsql as $$
+declare v orders;
+begin
+  if p_lines is null then return null; end if;
+  select * into v from orders where id = p_order;
+  if not found then return jsonb_build_object('ok', false); end if;
+  if v.closed_at is not null then return to_jsonb(v); end if;
+  if v.state = 'held' then return to_jsonb(v); end if;
+  update orders set closed_at = now() where id = p_order;
+  return to_jsonb(v);
+end $$;
+create function hold_order(p_order text) returns text language plpgsql as $$
+begin
+  if p_order = 'x' then return 'no such order'; end if;
+  update orders set state = 'held' where id = p_order;
+  return p_order;
+end $$;
+",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/close.ts"), "import { db } from './db';\nexport const close = (o) => db.rpc('close_order', { p_order: o });\nexport const hold = (o) => db.rpc('hold_order', { p_order: o });\n").unwrap();
+    let t = text(&dir, "supabase/migrations/1.sql");
+    let want = "    returns without saving when v.state = 'held' (:9)\n    3 more returns without saving: 1 tells the caller, 1 done already, 1 given nothing (--all lists them)\n";
+    assert!(t.contains(want), "{t}");
+    let t = text(&dir, "lib/close.ts");
+    assert!(t.contains("         returns without saving when v.state = 'held' (supabase/migrations/1.sql:9)\n         3 more returns without saving: 1 tells"), "{t}");
+    assert!(t.contains("call hold_order   1 return without saving: tells the caller (--all lists it)\n"), "{t}");
+    let v = plan(&dir, &["lib/close.ts:close"]);
+    let why: Vec<&str> = v["plan"][0]["saves"][0]["steps"][0]["saves"][0]["returns_unsaved"].as_array().unwrap().iter().map(|r| r["why"].as_str().unwrap()).collect();
+    assert_eq!(why, ["nothing_given", "told", "done_already", "unsaid"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

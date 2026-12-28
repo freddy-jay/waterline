@@ -1432,6 +1432,16 @@ function that saves, the plan lists those returns, on the function and on each c
 
 It may be right: the order was paid already. The one to test is a call with something new to save in that state.
 
+Listed are the returns that nothing in the source explains. The others are only counted, and `--all` lists them with the reason:
+
+```text
+    3 more returns without saving: 1 tells the caller, 1 done already, 1 given nothing (--all lists them)
+```
+
+- `tells the caller`: the answer is `false`, `0` or a text, or it has an error or a reason in it.
+- `done already`: the row that the function would add was found, or the column that it sets has that value.
+- `given nothing`: an empty list, or a parameter that is `null`.
+
 - A return counts under a condition (`if`, `case`, or an `exception` handler, which takes back what its block saved), when
   nothing was saved on the way to it. A `raise` does not count: the caller sees an error.
 - When the function hands over to another one (`return pay_order_locked(...)`), the returns of that one count too, at most
