@@ -19,6 +19,7 @@ use crate::{diff, report, routes, rust};
 
 mod focus;
 mod merge;
+mod progress;
 mod prs;
 mod relies;
 mod snapshot;
@@ -1005,8 +1006,10 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         let have = if names.is_empty() { String::new() } else { format!(" (planned: {})", names.join(", ")) };
         bail!("--focus {f}: name what it changes with --set {f}=FILE[:SYMBOL]{have}");
     }
+    let progress = progress::Progress::start("listing the worktrees and branches");
     let fetched = match pick.prs {
         Some(named) => {
+            progress.now("listing and fetching the pull requests".into());
             prs::prune(&diff::common_dir(root)?);
             // `base` in waterline.toml wins over the remote's default branch, as in every other command.
             let set = if base.is_some_and(|b| !b.is_empty()) { None } else { crate::config::base(root, config)? };
@@ -1170,7 +1173,14 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     };
     let mut mine = None;
     let mut focus = None;
-    for (wi, (wt, got)) in chosen.iter().zip(pool(&chosen, read, |_| {})).enumerate() {
+    let reading = |done: usize| {
+        let what = if chosen.iter().all(|w| w.pr.is_some()) { "pull requests" } else { "change sets" };
+        progress.now(format!("reading {what}, {done} of {} done", chosen.len()));
+    };
+    reading(0);
+    let got = pool(&chosen, read, |so_far| reading(so_far.iter().flatten().count()));
+    progress.now(format!("comparing {} change sets", chosen.len() + planned.len()));
+    for (wi, (wt, got)) in chosen.iter().zip(got).enumerate() {
         let shown = wt.shown();
         match got {
             Ok(Some(Left::Set(s))) => {
