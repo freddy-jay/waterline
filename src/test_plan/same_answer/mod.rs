@@ -8,6 +8,7 @@
 mod acts;
 mod answers;
 mod callers;
+mod gained;
 mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +27,7 @@ use crate::resolve::Resolver;
 use acts::{Act, Does};
 use answers::{Answer, No};
 use callers::{Ask, Use};
+pub use gained::{Gained, find as find_gained, json as gained_json, text as gained_text};
 
 /// How many functions may stand between the function and the caller that acts: `const allowed = () => ensureAgreed()`.
 const THROUGH: usize = 2;
@@ -98,6 +100,10 @@ struct Finder<'r> {
 }
 
 impl<'r> Finder<'r> {
+    fn new(rep: &'r Report<'r>, users: &'r [Vec<u32>]) -> Self {
+        Finder { rep, users, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), texts: HashMap::default(), exported: HashMap::default() }
+    }
+
     fn file(&self, n: u32) -> u32 {
         self.rep.built.graph.node_file[n as usize]
     }
@@ -210,7 +216,7 @@ pub(super) fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Op
     if changed.is_empty() {
         return Vec::new();
     }
-    let mut fd = Finder { rep, users, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), texts: HashMap::default(), exported: HashMap::default() };
+    let mut fd = Finder::new(rep, users);
     let called = changed.iter().flat_map(|&n| rep.engine.deps(n)).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(to, _)| named(rep, to));
     let nodes: BTreeSet<u32> = changed.iter().copied().chain(called).filter(|&n| asked(rep, n)).collect();
     let found: Vec<(u32, Vec<Answer>)> = fd.answers(nodes).into_iter().collect();

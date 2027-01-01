@@ -1,13 +1,15 @@
 //! The reasons for which a function gives one of the values that say "no": `false`, `null` or `undefined`. A reason is a
 //! failure when the value is returned in a `catch`, or in an `if` that holds after an error (`if (error)`, `if (!res.ok)`).
 
+use std::collections::BTreeMap;
+
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
 use oxc_semantic::NodeId;
 use oxc_span::{GetSpan, Span};
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::actions::read::{File, with_file};
+use crate::actions::read::{File, identifier, with_file};
 use crate::parse::static_string;
 use crate::test_plan::is_function as is_function_name;
 use crate::test_plan::saves::{How, how};
@@ -449,6 +451,132 @@ fn table(c: &CallExpression) -> Option<String> {
 /// The names that other files import a declaration by.
 pub fn exports(path: &str, text: &str, name: &str) -> Vec<String> {
     with_file(path, text, |f| exported(f, name)).unwrap_or_default()
+}
+
+/// Every "no" that a function can give, whatever the reason, each with the first line that gives it.
+pub type Kinds = BTreeMap<No, u32>;
+
+/// In the order of `names`. None for one that the file does not have, or that is no function.
+pub fn kinds(path: &str, text: &str, names: &[&str]) -> Vec<Option<Kinds>> {
+    let all = with_file(path, text, |f| {
+        // What failed does not matter here.
+        let errors = HashSet::default();
+        names.iter().map(|n| f.function_of(n).map(|(_, at)| Function { f, text, at, errors: &errors }.kinds())).collect()
+    });
+    all.unwrap_or_else(|| names.iter().map(|_| None).collect())
+}
+
+/// The "no" kinds of a type: `boolean | null`, `Promise<boolean>`.
+fn of_type(t: &TSType, out: &mut Vec<No>) {
+    match t {
+        TSType::TSBooleanKeyword(_) => out.push(No::False),
+        TSType::TSNullKeyword(_) => out.push(No::Null),
+        TSType::TSUndefinedKeyword(_) => out.push(No::Undefined),
+        TSType::TSLiteralType(l) if matches!(&l.literal, TSLiteral::BooleanLiteral(b) if !b.value) => out.push(No::False),
+        TSType::TSUnionType(u) => u.types.iter().for_each(|t| of_type(t, out)),
+        TSType::TSParenthesizedType(p) => of_type(&p.type_annotation, out),
+        TSType::TSTypeReference(r) if matches!(&r.type_name, TSTypeName::IdentifierReference(n) if n.name == "Promise") => {
+            r.type_arguments.iter().flat_map(|a| &a.params).for_each(|t| of_type(t, out));
+        }
+        _ => {}
+    }
+}
+
+impl<'a, 'b> Function<'a, 'b, '_> {
+    fn kinds(&self) -> Kinds {
+        let nodes = self.f.nodes;
+        let told = match nodes.kind(self.at) {
+            AstKind::Function(x) => x.return_type.as_ref(),
+            AstKind::ArrowFunctionExpression(x) => x.return_type.as_ref(),
+            _ => None,
+        };
+        let (mut found, mut gives) = (Vec::new(), false);
+        if let AstKind::ArrowFunctionExpression(a) = nodes.kind(self.at)
+            && let Some(e) = a.body.as_expression()
+        {
+            self.gives(e, self.f.line(e.span().start), &mut found);
+        }
+        for n in nodes.iter() {
+            let AstKind::ReturnStatement(r) = n.kind() else { continue };
+            if around(self.f, n.id()) != Some(self.at) {
+                continue;
+            }
+            let line = self.f.line(r.span.start);
+            match &r.argument {
+                Some(e) => {
+                    gives = true;
+                    self.gives(e, line, &mut found);
+                }
+                None => found.push((No::Undefined, line)),
+            }
+        }
+        if !gives {
+            found.retain(|f| f.0 != No::Undefined);
+        }
+        let mut given: BTreeMap<No, u32> = BTreeMap::new();
+        for (no, line) in found {
+            let at = given.entry(no).or_insert(line);
+            *at = line.min(*at);
+        }
+        // A type is all that the callers know of, and TypeScript holds the code to it.
+        let Some(t) = told else { return given };
+        let mut nos = Vec::new();
+        of_type(&t.type_annotation, &mut nos);
+        nos.into_iter().map(|n| (n, given.get(&n).copied().unwrap_or(self.f.line(t.span.start)))).collect()
+    }
+
+    /// The same as `given`, and what a variable or a state was set to.
+    fn gives(&self, e: &Expression<'a>, line: u32, out: &mut Vec<(No, u32)>) {
+        let mut all = Vec::new();
+        self.split(e, line, &[], DEPTH, &mut all);
+        out.extend(all.into_iter().map(|(no, r)| (no, r.line)));
+        let Expression::Identifier(i) = e.get_inner_expression() else { return };
+        let Some(sym) = self.f.scoping.get_reference(i.reference_id()).symbol_id() else { return };
+        let nodes = self.f.nodes;
+        let at = self.f.scoping.symbol_declaration(sym);
+        let Some(AstKind::VariableDeclarator(d)) = std::iter::once(at).chain(nodes.ancestor_ids(at)).map(|a| nodes.kind(a)).find(|k| matches!(k, AstKind::VariableDeclarator(_) | AstKind::FormalParameter(_))) else { return };
+        let mut add = |e: &Expression<'a>| {
+            let mut all = Vec::new();
+            self.split(e, self.f.line(e.span().start), &[], DEPTH, &mut all);
+            out.extend(all.into_iter().map(|(no, r)| (no, r.line)));
+        };
+        match &d.id {
+            // `let agreed = null; ... agreed = false`
+            BindingPattern::BindingIdentifier(_) if self.f.scoping.symbol_is_mutated(sym) => {
+                d.init.iter().for_each(&mut add);
+                for r in self.f.scoping.get_resolved_references(sym).filter(|r| r.is_write()) {
+                    if let AstKind::AssignmentExpression(a) = nodes.parent_kind(r.node_id()) {
+                        add(&a.right);
+                    }
+                }
+            }
+            // `const [agreed, setAgreed] = useState<boolean | null>()`
+            BindingPattern::ArrayPattern(p) => {
+                let Some(Expression::CallExpression(c)) = d.init.as_ref().map(|e| e.get_inner_expression()) else { return };
+                let is = |i: usize| p.elements.get(i).and_then(|e| e.as_binding_pattern()).and_then(identifier);
+                if c.callee_name() != Some("useState") || is(0) != Some(sym) {
+                    return;
+                }
+                c.arguments.first().and_then(|a| a.as_expression()).into_iter().for_each(&mut add);
+                for r in is(1).map(|s| self.f.refs(s)).unwrap_or_default() {
+                    if let AstKind::CallExpression(c) = nodes.parent_kind(r)
+                        && c.callee.span() == nodes.kind(r).span()
+                        && let Some(e) = c.arguments.first().and_then(|a| a.as_expression())
+                    {
+                        add(e);
+                    }
+                }
+                let first = self.f.line(c.span.start);
+                if c.arguments.is_empty() {
+                    out.push((No::Undefined, first));
+                }
+                let mut nos = Vec::new();
+                c.type_arguments.iter().flat_map(|a| &a.params).for_each(|t| of_type(t, &mut nos));
+                out.extend(nos.into_iter().map(|n| (n, first)));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

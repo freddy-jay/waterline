@@ -42,6 +42,8 @@ pub struct Act {
     pub offered: bool,
     /// The caller compares the answer with `true` or `false`.
     pub named: bool,
+    /// The condition that decides it, and its line.
+    pub test: (String, u32),
     /// A function of the code that may save: it counts only if it does.
     pub check: Option<String>,
 }
@@ -69,7 +71,7 @@ fn is_bare(name: &str) -> bool {
 pub fn of(f: &File, text: &str, at: NodeId, c: &CallExpression) -> Option<Act> {
     let names = call_names(c);
     let last = names.last()?.as_str();
-    let mut act = Act { does: Does::Saves, what: last.to_string(), line: f.line(c.span.start), offered: offered(f, at), named: false, check: None };
+    let mut act = Act { does: Does::Saves, what: last.to_string(), line: f.line(c.span.start), offered: offered(f, at), named: false, test: Default::default(), check: None };
     if asks(c, &names) {
         act.does = Does::Asks;
         act.what = c.arguments.first().map_or(last.to_string(), |a| short(text, a.span()));

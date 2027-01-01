@@ -443,6 +443,10 @@ With `--compact` the rows have no `chain`.
   `callers[]`: `id`, `file`, `gets` (the "no" that it gets), `through[]` (ids of the functions that hand it on), `loses`
   (whether it deletes, clears or signs out) and `acts[]` (`does`: `removes`, `empties`, `saves` or `asks`; `what`, `line`,
   `offered` when only a button of a question runs it, `compared_by_name` for `=== false`)
+- `new_answer[]`: with a diff, functions that the change lets give a "no" that they did not give before, with a caller that it
+  leaves as it is and that takes the value for an older one: `id`, `file`, `line`, `answer` and `callers[]`: `id`, `file`,
+  `takes_it_for[]` (the older values), `through[]`, `loses` and `acts[]` as in `same_answer[]`, with the `condition` that decides
+  and its `condition_line`
 - `same_data[]`: each table, store or key on the device the change saves that other code uses too: `kind` (`table`, `store`, `device`), `name`, `keys[]`
   (what the change writes in a store, `*` for any), `changed[]` (`id`, `does[]`), `saved_by[]` (`id`, `line`, `does[]`:
   `insert`, `update`, `delete` or `write`, `screens[]`: URLs, `tests_with_both`: the test files that run it together with
