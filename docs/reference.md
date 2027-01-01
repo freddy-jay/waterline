@@ -2020,6 +2020,12 @@ One send leaves out a step the others take
 - A step counts wherever it is: in the caller, or in the function that makes what is sent, which then covers all its callers.
   With `friend ? withoutGiftNote(o) : o` the code has thought of it: the line says `taken out in some cases by withoutGiftNote`,
   and no test plan calls it forgotten.
+- `Taken out first` stands only where every part of what is sent was read to its end and the field is gone from each. Anything that
+  was not read counts as not known: what a request or a function of a package gives back, `any`, a type of a package, a key that
+  is worked out, a value that is changed by another function, a type that goes deeper than waterline reads. The line then says
+  `may carry it  taken out of a part, the rest is not known`. Types, and the functions in `removed_by`, are taken at their word.
+- When a value comes from an earlier send, as in `const saved = await openOrder(order)`, the step that ran for that send does not
+  count as the step of the next one.
 - A function that sends what it is given is told by who calls it, up to four calls away. When all of them send the field, only
   the function itself is listed.
 - Waterline sees a step that takes the key out, leaves it out of the object, or sets it to nothing. For one that it can't read,

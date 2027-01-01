@@ -489,7 +489,8 @@ With `--compact` the rows have no `chain`.
   (`orders.removed`), `type` and `heard[]` (`file`, `line`)
 - `private`: the fields of [`[[private]]`](reference.md#where-a-private-field-leaves-private) that the change has to do with, both lists
   empty without them. `skips[]`: a place that some code sends to with the field while other code takes it out first: `field`, `kind`, `to`,
-  `taken_out[]` and `leaves[]` (both as in [`--data`](#data-waterline---data-name)). `never[]`: where a changed declaration lets a field go
+  `taken_out[]` and `leaves[]` (both as in [`--data`](#data-waterline---data-name)), `sometimes_taken_out[]` (as in `leaves[]`: sends that
+  take it out in some cases or of a part). `never[]`: where a changed declaration lets a field go
   that the config says must not: as in `leaves[]`, with `field`. `unasked[]`: the same, where nothing from `asked_by` is asked first
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
@@ -673,7 +674,8 @@ them are places where it must not go) and `also_named` (how many other declarati
 With a name: `private[]` (empty when it is no field of `[[private]]`), with `field` and `leaves[]`: `kind` (`request`, `database`,
 `error report`, `event` or `log`), `to` (an address, a table, or the call), `under[]` (the keys it is sent under, such as a column), `id`, `file`,
 `line`, `through[]` (the functions it goes through after `id`, the last one sends it), `named` (`false` when only its type says that it
-may be there), `sometimes_taken_out_by[]` (what takes it out on another way through the same code), `may` (`never`, `allowed`, or
+may be there), `sometimes_taken_out_by[]` (what takes it out on another way through the same code),
+`partly_taken_out_by[]` (what takes it out of a part, while the rest is not known), `may` (`never`, `allowed`, or
 `unsaid` when the config says nothing), `asked` (`false` when a way leads there on which no function from `asked_by` is asked first;
 `null` without `asked_by`, and for a send that is allowed or sometimes takes it out) and `unasked_from[]` (the declarations where those
 ways begin, `id` itself when nothing that asks leads to it). `taken_out[]`: the sends that it is taken out of first, with `kind`, `to`, `id`, `file`, `line`,

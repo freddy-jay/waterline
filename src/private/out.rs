@@ -57,13 +57,18 @@ impl Leaves {
         let through = if self.through.is_empty() { String::new() } else { format!(" through {}", names(rep, &self.through)) };
         let maybe = if self.named { "" } else { "  may carry it" };
         let some = if self.sometimes.is_empty() { String::new() } else if self.sometimes == [self.node] { "  taken out in some cases".into() } else { format!("  taken out in some cases by {}", names(rep, &self.sometimes)) };
+        let part = match self.partly.as_slice() {
+            [] => String::new(),
+            [n] if *n == self.node => "  taken out of a part, the rest is not known".into(),
+            l => format!("  taken out of a part by {}, the rest is not known", names(rep, l)),
+        };
         let asked = match &self.unasked {
             None => String::new(),
             Some(l) if l.is_empty() => "  asks first".into(),
             Some(l) if *l == [self.node] => "  nothing asks first".into(),
             Some(l) => format!("  nothing asks first when it comes from {}", crate::test_plan::some(&l.iter().map(|&n| g.node_name[n as usize].as_str()).collect::<Vec<_>>(), 2)),
         };
-        println!("      {}  {}{through}  {}{maybe}{some}{asked}{may}", self.place(), rep.b(name), rep.d(&at));
+        println!("      {}  {}{through}  {}{maybe}{some}{part}{asked}{may}", self.place(), rep.b(name), rep.d(&at));
     }
 }
 
@@ -160,7 +165,7 @@ fn ids(rep: &Report, list: &[u32]) -> Vec<String> {
 
 pub(super) fn leaf(rep: &Report, l: &Leaves) -> Value {
     let file = rep.file(rep.built.graph.node_file[l.node as usize]);
-    json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": file, "line": l.line, "through": ids(rep, &l.through), "named": l.named, "sometimes_taken_out_by": ids(rep, &l.sometimes), "may": l.may.word(), "asked": l.unasked.as_ref().map(Vec::is_empty), "unasked_from": ids(rep, l.unasked.as_deref().unwrap_or(&[])) })
+    json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": file, "line": l.line, "through": ids(rep, &l.through), "named": l.named, "sometimes_taken_out_by": ids(rep, &l.sometimes), "partly_taken_out_by": ids(rep, &l.partly), "may": l.may.word(), "asked": l.unasked.as_ref().map(Vec::is_empty), "unasked_from": ids(rep, l.unasked.as_deref().unwrap_or(&[])) })
 }
 
 pub(super) fn clean(rep: &Report, c: &Clean) -> Value {

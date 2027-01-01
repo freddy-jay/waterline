@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Field;
-use super::has::{self, Has, Way};
+use super::has::{self, Has, Open, Way};
 use super::outs::Kind;
 use super::asks::Mask;
 use super::read::{self, Ex, Place, Read, Site, Ty};
@@ -27,6 +27,12 @@ const CALLERS: usize = 200;
 const STEPS: usize = 5_000;
 /// How many things may be open at once, so that a long chain does not run out of stack.
 const OPEN: usize = 250;
+/// Types of the language that hold nothing of the app.
+const KNOWN: [&str; 8] = ["Function", "Date", "URL", "RegExp", "Blob", "File", "Uint8Array", "AbortSignal"];
+/// How many keys deep a type is read. Where it stops with more to come, the rest counts as not read.
+const KEYS: usize = 5;
+/// A type that leads to more types than that is not looked through.
+const TYPES: usize = 400;
 /// How often functions that call each other are gone through. Most settle in two.
 const ROUNDS: usize = 4;
 
@@ -187,6 +193,42 @@ impl<'r> World<'r> {
             }
             _ => None,
         }
+    }
+
+    /// Whether that function is the only one it can be, and what it gives back comes back as it is.
+    fn only_one(&self, file: u32, e: &Ex, depth: u8) -> bool {
+        let Some(read) = self.read(file).filter(|_| depth <= 8) else { return false };
+        match e {
+            Ex::Fn(_) => true,
+            Ex::Local(i) => self.only_one(file, &read.locals[*i].from, depth + 1),
+            Ex::Typed(e, _) => self.only_one(file, e, depth + 1),
+            Ex::Any(list) | Ex::Choice(list) => list.len() == 1 && self.only_one(file, &list[0], depth + 1),
+            Ex::Top(name) => self.find(file, name).is_some_and(|(file, name)| {
+                self.read(file).is_some_and(|r| r.fixed.contains(&name) && match r.tops.get(&name) {
+                    Some(Ex::Top(n)) if *n == name => false,
+                    Some(e) => self.only_one(file, e, depth + 1),
+                    None => false,
+                })
+            }),
+            Ex::Member(of, key) => match self.holder(file, of, depth + 1) {
+                Some((file, decl)) if decl == "*" => self.exported_here(file, key).is_some_and(|(file, name)| self.only_one(file, &Ex::Top(name), depth + 1)),
+                Some((file, decl)) => self.read(file).is_some_and(|r| {
+                    let of_key = |l: &Vec<(Option<String>, Ex)>| l.iter().all(|k| k.0.is_some()) && matches!(l.iter().filter(|k| k.0.as_ref() == Some(key)).collect::<Vec<_>>().as_slice(), [(_, Ex::Fn(i))] if r.members.get(&(decl.clone(), key.clone())) == Some(i));
+                    matches!(r.tops.get(&decl), Some(Ex::Object(l)) if of_key(l))
+                }),
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether the declaration of a function sends something, itself or through what it calls.
+    fn sends(&self, file: u32, decl: &str, depth: u8) -> bool {
+        let Some(read) = self.read(file) else { return false };
+        read.sites.iter().filter(|s| s.decl == decl).any(|s| {
+            s.out.as_ref().is_some_and(|o| matches!(o.kind, Kind::Database | Kind::Request))
+                || depth < 3 && self.function(file, &s.callee, 0).is_some_and(|(f, i)| self.read(f).is_some_and(|r| (f != file || r.funs[i].decl != decl) && self.sends(f, &r.funs[i].decl, depth + 1)))
+        })
     }
 
     fn exported_here(&self, file: u32, name: &str) -> Option<(u32, String)> {
@@ -364,8 +406,36 @@ enum Key {
 pub struct Known {
     done: RwLock<HashMap<Key, Arc<Has>>>,
     /// The ways in a type, by how deep it stands.
-    types: RwLock<HashMap<(u32, String, usize), Arc<BTreeSet<Way>>>>,
+    types: RwLock<HashMap<(u32, String, usize), Arc<Inside>>>,
+    /// Whether everything that a type leads to was read, and has no such field.
+    barren: RwLock<HashMap<(u32, String), bool>>,
+    /// Whether a declaration sends something.
+    sends: RwLock<HashMap<(u32, String), bool>>,
     callers: RwLock<HashMap<At, Arc<Vec<At>>>>,
+}
+
+/// What a type has of a field: the keys that lead to it, and what was not read.
+#[derive(Debug, Default, Clone)]
+struct Inside {
+    ways: BTreeSet<Way>,
+    open: Open,
+}
+
+impl Inside {
+    fn open() -> Inside {
+        Inside { ways: BTreeSet::new(), open: Open::itself() }
+    }
+
+    fn join(&mut self, o: Inside) {
+        self.ways.extend(o.ways);
+        self.open.join(o.open);
+    }
+
+    /// Each way, and each part that was not read, as `f` leaves it.
+    fn each(self, f: impl Fn(Way) -> Option<Way>) -> Inside {
+        let Open { at, lost, choice } = self.open;
+        Inside { ways: self.ways.into_iter().filter_map(&f).collect(), open: Open { at: at.into_iter().filter_map(&f).collect(), lost, choice } }
+    }
 }
 
 pub struct Flow<'w, 'r> {
@@ -383,6 +453,8 @@ pub struct Flow<'w, 'r> {
     cut: bool,
     round: HashMap<Key, Arc<Has>>,
     last: HashMap<Key, Arc<Has>>,
+    /// The types that are being read, by how deep they stand.
+    reading: Vec<(u32, String, usize)>,
     /// Calls that were followed up from the send at hand.
     steps: usize,
     /// What was found for a function on the way up from that send, by what it has and how far up it stands.
@@ -391,7 +463,7 @@ pub struct Flow<'w, 'r> {
 
 impl<'w, 'r> Flow<'w, 'r> {
     pub fn new(w: &'w World<'r>, field: &'w Field, removed_by: &'w [String], near: &'w HashSet<u32>, known: &'w Known) -> Self {
-        Flow { w, field, removed_by, near, known, open: HashSet::default(), cut: false, round: HashMap::default(), last: HashMap::default(), steps: 0, ups: HashMap::default() }
+        Flow { w, field, removed_by, near, known, open: HashSet::default(), cut: false, round: HashMap::default(), last: HashMap::default(), reading: Vec::new(), steps: 0, ups: HashMap::default() }
     }
 
     /// Follows one thing once, and keeps the answer.
@@ -428,7 +500,16 @@ impl<'w, 'r> Flow<'w, 'r> {
                 return (*out).clone();
             }
             let now = std::mem::take(&mut self.round);
-            if now == self.last || round == ROUNDS {
+            let same = now == self.last;
+            if same || round == ROUNDS {
+                // It still changed in the last round: not all is known.
+                if !same {
+                    let now = now.into_iter().map(|(k, h)| (k, Arc::new((*h).clone().not_all())));
+                    self.known.done.write().unwrap().extend(now);
+                    self.last.clear();
+                    self.cut = false;
+                    return (*out).clone().not_all();
+                }
                 self.known.done.write().unwrap().extend(now);
                 self.last.clear();
                 self.cut = false;
@@ -453,20 +534,37 @@ impl<'w, 'r> Flow<'w, 'r> {
             Ex::Top(name) => {
                 let Some((at, name)) = self.w.find(file, name) else { return Has::unknown() };
                 let Some(read) = self.w.read(at) else { return Has::unknown() };
-                match read.tops.get(&name) {
+                let fixed = read.fixed.contains(&name);
+                let found = match read.tops.get(&name) {
+                    // A number, a fixed text.
+                    Some(Ex::No) if fixed => Has { unknown: true, ..Has::default() },
                     Some(e @ (Ex::Object(_) | Ex::Any(_) | Ex::Typed(..) | Ex::Text(_))) => {
                         let decl = self.w.node(at, &name).unwrap_or(decl);
-                        self.once(Key::Top(at, name), &|me| me.has(at, decl, e))
+                        self.once(Key::Top(at, name.clone()), &|me| me.has(at, decl, e))
                     }
-                    _ => Has::unknown(),
-                }
+                    _ => return Has::unknown(),
+                };
+                // What is at the top of a file can be changed from anywhere, a text can't.
+                if fixed && matches!(read.tops.get(&name), Some(Ex::No | Ex::Text(_))) { found } else { found.not_all() }
             }
             Ex::Typed(e, t) => {
-                let mut out = self.has(file, decl, e);
-                if std::mem::take(&mut out.unknown) {
-                    out.join(self.by_type(file, t));
+                let found = self.has(file, decl, e);
+                self.typed(found, file, t)
+            }
+            Ex::Unread => Has::unread(),
+            Ex::Part(of) => {
+                let found = self.has(file, decl, of);
+                // Which part it is, is not known.
+                if found.ways.keys().any(|w| !w.is_empty()) || !found.args.is_empty() || found.open.any() { found.not_all() } else { found }
+            }
+            Ex::Helper { call, keys, whole } => {
+                let own = self.w.read(file).is_some_and(|r| self.w.function(file, &r.sites[*call].callee, 0).is_some());
+                match (own, *whole) {
+                    (false, _) => self.has(file, decl, keys),
+                    // One of the app with the name and the arguments of the known one.
+                    (true, true) => self.has(file, decl, keys).not_all(),
+                    (true, false) => self.has(file, decl, &Ex::Call(*call)),
                 }
-                out
             }
             Ex::Member(of, k) => {
                 // `user.birthday` says it, whatever `user` is.
@@ -563,7 +661,13 @@ impl<'w, 'r> Flow<'w, 'r> {
         }
         if let Some(f) = self.w.function(file, &s.callee, 0) {
             let gives = self.gives(f);
-            return self.pass(file, decl, s, f, &gives);
+            let mut out = self.pass(file, decl, s, f, &gives);
+            if !out.all_steps().is_empty() && self.sends(f) {
+                // `const saved = await openOrder(order)`: what it took out was for its own send.
+                let own = s.args.iter().flat_map(|a| self.has(file, decl, a).all_steps()).collect();
+                out = out.earlier(&own);
+            }
+            return if self.w.only_one(file, &s.callee, 0) { out } else { out.not_all() };
         }
         // `useQuery({ queryFn: () => loadOrders() })`
         if s.name.ends_with("Query")
@@ -571,7 +675,10 @@ impl<'w, 'r> Flow<'w, 'r> {
             && let Some((_, f)) = keys.iter().find(|k| k.0.as_deref() == Some("queryFn"))
             && let Some(f) = self.w.function(file, f, 0)
         {
-            return self.gives(f).under("data");
+            // `select` makes something else of it.
+            let plain = s.name == "useQuery" && keys.iter().all(|k| k.0.as_deref().is_some_and(|k| !matches!(k, "select" | "initialData" | "placeholderData")));
+            let out = self.gives(f).under("data");
+            return if plain { out } else { out.not_all() };
         }
         if let Some(t) = s.types.first().filter(|_| s.waited) {
             return self.by_type(file, t);
@@ -580,10 +687,27 @@ impl<'w, 'r> Flow<'w, 'r> {
             return Has::unknown();
         }
         // `short(user.birthday)`: most likely made of it. What it does with an object is not known here.
-        let mut out = all(self).text();
-        out.steps.clear();
-        out.unknown = true;
-        out
+        all(self).text().made()
+    }
+
+    fn sends(&self, (file, f): At) -> bool {
+        let Some(read) = self.w.read(file) else { return false };
+        let key = (file, read.funs[f].decl.clone());
+        if let Some(&s) = self.known.sends.read().unwrap().get(&key) {
+            return s;
+        }
+        let found = self.w.sends(file, &key.1, 0);
+        self.known.sends.write().unwrap().insert(key, found);
+        found
+    }
+
+    /// A value that is not known, by the type that the source gives it.
+    fn typed(&mut self, mut v: Has, file: u32, t: &Ty) -> Has {
+        if std::mem::take(&mut v.unknown) {
+            v = v.settled();
+            v.join(self.by_type(file, t));
+        }
+        v
     }
 
     /// Whether what this function gives back has the field by its name.
@@ -598,12 +722,11 @@ impl<'w, 'r> Flow<'w, 'r> {
         let fun = &read.funs[i];
         let Some(decl) = self.w.node(file, &fun.decl) else { return Has::unknown() };
         self.once(Key::Gives(file, i), &|me| {
-            let mut out = me.has(file, decl, &fun.gives);
-            if let Some(t) = fun.gives_type.as_ref().filter(|_| out.unknown) {
-                out.unknown = false;
-                out.join(me.by_type(file, t));
+            let out = me.has(file, decl, &fun.gives);
+            match &fun.gives_type {
+                Some(t) => me.typed(out, file, t),
+                None => out,
             }
-            out
         })
     }
 
@@ -613,24 +736,25 @@ impl<'w, 'r> Flow<'w, 'r> {
         let mut args: BTreeMap<usize, Has> = BTreeMap::new();
         what.given(fun, field, |i| {
             args.entry(i).or_insert_with(|| {
-                let v = s.args.get(i).map_or(Has::default(), |a| self.has(file, decl, a));
+                let of = if s.spread { &s.args[..] } else { s.args.get(i..=i).unwrap_or_default() };
+                let mut v = Has::default();
+                of.iter().for_each(|a| v.join(self.has(file, decl, a)));
+                // `send(...all, order)`: which one it gets is not known.
+                let v = if s.spread { v.not_all() } else { v };
                 self.with_type(fun, i, v)
             }).clone()
         })
     }
 
     /// An argument, by the type of the parameter where the value is not known.
-    fn with_type(&mut self, (file, fun): At, place: usize, mut v: Has) -> Has {
+    fn with_type(&mut self, (file, fun): At, place: usize, v: Has) -> Has {
         let Some(read) = self.w.read(file) else { return v };
         let Some(Some(t)) = read.funs[fun].params.get(place) else { return v };
         if *t == Ty::Text {
             // An id is no object, whatever it was taken from.
-            return v.text();
+            return if v.unknown { v.text().settled() } else { v.text() };
         }
-        if v.unknown {
-            v.join(self.by_type(file, t));
-        }
-        v
+        self.typed(v, file, t)
     }
 
     /// What a store holds: by its type, or by what it starts with.
@@ -653,7 +777,8 @@ impl<'w, 'r> Flow<'w, 'r> {
         }
         for _ in 0..4 {
             match s.args.first()? {
-                Ex::Fn(f) => return Some(self.gives((file, *f))),
+                // What it starts with. What is put there later is not seen.
+                Ex::Fn(f) => return Some(self.gives((file, *f)).not_all()),
                 Ex::Call(inner) => s = &read.sites[*inner],
                 _ => return None,
             }
@@ -662,61 +787,146 @@ impl<'w, 'r> Flow<'w, 'r> {
     }
 
     fn by_type(&mut self, file: u32, t: &Ty) -> Has {
-        let ways = self.ways(file, t, 0);
+        let Inside { ways, open } = self.inside(file, t, 0);
         // A type that has no such field can still be given one that does: nothing is known then.
-        Has { unknown: ways.is_empty() && !matches!(t, Ty::No), ..Has::of(ways, false) }
+        let unknown = ways.is_empty() && !matches!(t, Ty::No);
+        let mut out = Has { unknown, ..Has::of(ways, false) };
+        out.open.join(open);
+        // No type says what is from a table.
+        if self.field.table.is_some() && !matches!(t, Ty::No | Ty::Text) { out.not_all() } else { out }
     }
 
     /// A type is looked at once for each depth, which ends by itself: one that holds itself has no end. Of many ways the shortest stay.
-    fn type_once(&mut self, key: (u32, String, usize), find: &dyn Fn(&mut Self) -> BTreeSet<Way>) -> Arc<BTreeSet<Way>> {
+    fn type_once(&mut self, key: (u32, String, usize), find: &dyn Fn(&mut Self) -> Inside) -> Arc<Inside> {
         if let Some(w) = self.known.types.read().unwrap().get(&key) {
             return w.clone();
         }
-        let found = Arc::new(has::shortest(find(self)));
-        self.known.types.write().unwrap().entry(key).or_insert(found).clone()
+        // `type Tree = string | Tree[]` has nothing more than it has. Through another one, the rest is not known.
+        if self.reading.contains(&key) {
+            return Arc::new(if self.reading.last() == Some(&key) { Inside::default() } else { Inside::open() });
+        }
+        self.reading.push(key.clone());
+        let mut found = find(self);
+        self.reading.pop();
+        let all = found.ways.len();
+        found.ways = has::shortest(found.ways);
+        found.open.lost |= found.ways.len() < all;
+        self.known.types.write().unwrap().entry(key).or_insert(Arc::new(found)).clone()
     }
 
-    /// The ways to the field in a type.
-    fn ways(&mut self, file: u32, t: &Ty, depth: usize) -> BTreeSet<Way> {
-        let none = BTreeSet::new();
-        if depth > 5 {
-            return none;
-        }
+    /// Whether a type and all that it leads to was read, and has no such field: then it does not matter how deep it goes.
+    fn barren(&self, file: u32, t: &Ty, seen: &mut HashSet<(u32, String)>) -> bool {
         match t {
-            Ty::No | Ty::Text | Ty::Plain => none,
-            Ty::Any(list) => list.iter().flat_map(|t| self.ways(file, t, depth)).collect(),
+            Ty::No | Ty::Text => true,
+            Ty::Plain | Ty::Of(_) => false,
+            Ty::Any(list) => list.iter().all(|t| self.barren(file, t, seen)),
+            Ty::Object(keys) => keys.iter().all(|(k, t)| !self.field.names(k) && self.barren(file, t, seen)),
+            Ty::Without(of, _) | Ty::Only(of, _) | Ty::At(of, _) => self.barren(file, of, seen),
+            Ty::Name(n, args) => {
+                if !args.iter().all(|t| self.barren(file, t, seen)) {
+                    return false;
+                }
+                if KNOWN.contains(&n.as_str()) {
+                    return true;
+                }
+                let Some(key) = self.w.find(file, n) else { return false };
+                if let Some(&b) = self.known.barren.read().unwrap().get(&key) {
+                    return b;
+                }
+                if seen.contains(&key) {
+                    return true;
+                }
+                if seen.len() > TYPES || self.field.under(&key.1).next().is_some() {
+                    return false;
+                }
+                seen.insert(key.clone());
+                let outer = seen.len() == 1;
+                let found = self.w.read(key.0).and_then(|r| r.types.get(&key.1).cloned()).is_some_and(|t| self.barren(key.0, &t, seen));
+                // Inside another one, a yes may rest on that one.
+                if outer || !found {
+                    self.known.barren.write().unwrap().insert(key, found);
+                }
+                found
+            }
+        }
+    }
+
+    /// The ways to the field in a type. Only keys count as depth, as `extends` and `Omit` lead no deeper.
+    fn inside(&mut self, file: u32, t: &Ty, depth: usize) -> Inside {
+        match t {
+            Ty::No | Ty::Text => Inside::default(),
+            Ty::Plain => Inside::open(),
+            _ if depth > KEYS => if self.barren(file, t, &mut HashSet::default()) { Inside::default() } else { Inside::open() },
+            Ty::Any(list) => {
+                let mut out = Inside::default();
+                list.iter().for_each(|t| out.join(self.inside(file, t, depth)));
+                out
+            }
             Ty::Object(keys) => {
-                let mut out = none;
+                let mut out = Inside::default();
                 for (k, t) in keys {
                     if self.field.is(k) {
-                        out.extend((*t != Ty::No).then(|| vec![k.clone()]));
-                    } else {
-                        out.extend(self.ways(file, t, depth + 1).into_iter().map(|w| std::iter::once(k.clone()).chain(w).collect::<Way>()));
+                        out.ways.extend((*t != Ty::No).then(|| vec![k.clone()]));
+                        continue;
                     }
+                    // `note`, where only the one of an order is private: whether this is one is not known.
+                    if self.field.names(k) {
+                        out.open.at.insert(vec![k.clone()]);
+                    }
+                    out.join(self.inside(file, t, depth + 1).each(|w| Some(std::iter::once(k.clone()).chain(w).collect())));
                 }
                 out
             }
-            Ty::Without(of, keys) => self.ways(file, of, depth).into_iter().filter(|w| !w.first().is_some_and(|k| keys.contains(k))).collect(),
-            Ty::Only(of, keys) => self.ways(file, of, depth).into_iter().filter(|w| w.first().is_none_or(|k| keys.contains(k))).collect(),
-            Ty::At(of, key) => self.ways(file, of, depth).into_iter().filter(|w| w.first() == Some(key)).map(|w| w[1..].to_vec()).collect(),
+            Ty::Without(of, keys) => self.inside(file, of, depth).each(|w| (!w.first().is_some_and(|k| keys.contains(k))).then_some(w)),
+            Ty::Only(of, keys) => self.inside(file, of, depth).each(|w| w.first().is_none_or(|k| keys.contains(k)).then_some(w)),
+            Ty::At(of, key) => {
+                let Inside { ways, open } = self.inside(file, of, depth);
+                let ways = ways.into_iter().filter(|w| w.first() == Some(key)).collect();
+                Inside { ways, open }.each(|w| match w.first() {
+                    Some(k) => (k == key).then(|| w[1..].to_vec()),
+                    None => Some(w),
+                })
+            }
+            Ty::Name(n, _) if KNOWN.contains(&n.as_str()) => Inside::default(),
             Ty::Name(name, args) => {
                 // `Paged<Order>`: what it is made for.
-                let mut out: BTreeSet<Way> = args.iter().flat_map(|t| self.ways(file, t, depth + 1)).collect();
-                let Some((at, name)) = self.w.find(file, name) else { return out };
+                let mut out = Inside::default();
+                args.iter().for_each(|t| out.join(self.inside(file, t, depth)));
+                let Some((at, name)) = self.w.find(file, name) else {
+                    out.join(Inside::open());
+                    return out;
+                };
                 let found = self.type_once((at, name.clone(), depth), &|me| {
-                    let found = me.w.read(at).and_then(|r| r.types.get(&name).cloned()).map(|t| me.ways(at, &t, depth + 1)).unwrap_or_default();
-                    found.into_iter().chain(me.field.under(&name)).collect()
+                    let t = me.w.read(at).and_then(|r| r.types.get(&name).cloned());
+                    let mut found = t.map_or_else(Inside::open, |t| me.inside(at, &t, depth));
+                    found.ways.extend(me.field.under(&name));
+                    found
                 });
-                out.extend(found.iter().cloned());
+                out.join((*found).clone());
                 out
             }
             Ty::Of(name) => {
-                let Some((file, name)) = self.w.find(file, name) else { return none };
-                let Some(read) = self.w.read(file) else { return none };
-                let Some(e) = read.tops.get(&name) else { return none };
-                // No type has this name.
-                self.type_once((file, format!("typeof {name}"), depth), &|me| me.schema(file, e, depth + 1)).as_ref().clone()
+                let none = Inside::open;
+                let Some((file, name)) = self.w.find(file, name) else { return none() };
+                let Some(read) = self.w.read(file) else { return none() };
+                let Some(e) = read.tops.get(&name) else { return none() };
+                if self.fixed_texts(e) {
+                    return Inside::default();
+                }
+                // No type has this name. A description is read for what it has, not for what it lacks.
+                let found = self.type_once((file, format!("typeof {name}"), depth), &|me| Inside { ways: me.schema(file, e, depth + 1), open: Open::itself() });
+                (*found).clone()
             }
+        }
+    }
+
+    /// Only fixed texts and numbers, as in `const KINDS = ['gift', 'plain'] as const`.
+    fn fixed_texts(&self, e: &Ex) -> bool {
+        match e {
+            Ex::No => true,
+            Ex::Any(list) => list.iter().all(|e| self.fixed_texts(e)),
+            Ex::Object(list) => list.iter().all(|(k, e)| k.as_ref().is_some_and(|k| !self.field.names(k)) && self.fixed_texts(e)),
+            _ => false,
         }
     }
 
@@ -734,7 +944,7 @@ impl<'w, 'r> Flow<'w, 'r> {
                 None => self.schema(file, v, depth + 1),
             }).collect(),
             Ex::Member(of, _) | Ex::Typed(of, _) => self.schema(file, of, depth + 1),
-            Ex::Top(n) => self.w.find(file, n).filter(|(f, n2)| *f != file || n2 != n || depth < 3).map_or(none, |(f, n)| self.ways(f, &Ty::Of(n), depth + 1)),
+            Ex::Top(n) => self.w.find(file, n).filter(|(f, n2)| *f != file || n2 != n || depth < 3).map_or(none, |(f, n)| self.inside(f, &Ty::Of(n), depth + 1).ways),
             Ex::Call(c) => {
                 let s = &read.sites[*c];
                 let keys: Vec<&String> = s.args.iter().filter_map(|a| if let Ex::Object(l) = a { Some(l) } else { None }).flatten().filter_map(|k| k.0.as_ref()).collect();
@@ -755,7 +965,10 @@ impl<'w, 'r> Flow<'w, 'r> {
         let s = &read.sites[i];
         let (Some(out), Some(node)) = (&s.out, self.w.node(file, &s.decl)) else { return Vec::new() };
         let mut has = Has::default();
-        s.args.iter().skip(out.skip).for_each(|a| has.join(self.has(file, node, a)));
+        for a in s.args.iter().skip(out.skip) {
+            let v = self.has(file, node, a);
+            has.join(v);
+        }
         self.steps = 0;
         self.ups.clear();
         self.up(Verdict { node, line: s.line, through: Vec::new(), has, at: s.at.clone(), more: false }, &mut HashSet::default(), 0)
@@ -786,6 +999,8 @@ impl<'w, 'r> Flow<'w, 'r> {
         let callers = if !stop && depth < DEPTH && seen.insert(fun) { self.callers(fun) } else { Arc::default() };
         let more = stop || callers.len() > CALLERS;
         let mut found = Vec::new();
+        // Another way through the same code was not read to its end, and has no sign of the field.
+        let mut loose = Open::default();
         for &(file, i) in callers.iter().take(CALLERS) {
             self.steps += 1;
             let Some(read) = self.w.read(file) else { continue };
@@ -796,6 +1011,9 @@ impl<'w, 'r> Flow<'w, 'r> {
             }
             let Some(node) = self.w.node(file, &s.decl) else { continue };
             let has = self.pass(file, node, s, fun, &v.has);
+            if node == v.node && has.is_empty() {
+                loose.join(has.open.clone());
+            }
             let at = Place { funs: s.at.funs.clone(), asked: s.at.asked | v.at.asked };
             let next = if node == v.node { Verdict { has, at, ..v.clone() } } else { Verdict { node, line: s.line, through: std::iter::once(v.node).chain(v.through.iter().copied()).collect(), has, at, more: false } };
             found.extend(self.up(next, seen, depth + 1));
@@ -803,7 +1021,7 @@ impl<'w, 'r> Flow<'w, 'r> {
         seen.remove(&fun);
         let leaks = |v: &Verdict| v.has.ways.values().any(|m| !m.handled);
         // The function itself says enough when all that call it do the same.
-        let same = if leaks(&here) { found.iter().all(leaks) } else { here.has.ways.is_empty() && found.iter().all(|v| v.has.ways.is_empty() && v.has.steps == here.has.steps) };
+        let same = if leaks(&here) { found.iter().all(leaks) } else { here.has.ways.is_empty() && !here.has.open.any() && found.iter().all(|v| v.has.ways.is_empty() && !v.has.open.any() && (&v.has.steps, &v.has.rests) == (&here.has.steps, &here.has.rests)) };
         if found.is_empty() || !v.has.ways.is_empty() || same {
             let mut out = self.up(here.clone(), seen, depth + 1);
             if more && out.is_empty() {
@@ -813,6 +1031,7 @@ impl<'w, 'r> Flow<'w, 'r> {
         } else if more {
             found.push(here);
         }
+        found.iter_mut().filter(|f| f.node == v.node).for_each(|f| f.has.open.join(loose.clone()));
         // What was found is right, but there may be more.
         if let Some(last) = found.last_mut() {
             last.more |= more;
