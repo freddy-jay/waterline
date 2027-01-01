@@ -21,6 +21,7 @@ mod focus;
 mod merge;
 mod prs;
 mod snapshot;
+mod sql;
 
 /// The levels a `--fail-on` can name, weakest last.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,6 +43,8 @@ pub struct Set {
     outside: Option<usize>,
     /// With `--prs`: the files git cannot merge into the base.
     base_clash: Vec<String>,
+    /// How many SQL files it changes.
+    sql: usize,
     /// Ids of the declarations it changes.
     changed: BTreeSet<String>,
     /// Those of `changed` that pick a command or a route.
@@ -129,6 +132,8 @@ enum Conflict {
     Screen { a: usize, b: usize, screens: Vec<String>, layout: Option<(Option<usize>, String, Option<String>)> },
     /// Git cannot merge these files of the two: written by hand, and generated.
     Merge { a: usize, b: usize, files: Vec<String>, generated: Vec<String> },
+    /// Two migrations define the same database object, of two sets or of a set and the base.
+    Sql(Box<sql::Found>),
     /// `upper`'s branch holds every commit of `lower`'s: it is stacked on it. Nothing else is compared for the pair.
     Stacked { upper: usize, lower: usize },
 }
@@ -349,6 +354,7 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, new: Option<Vec<Str
         pr: o.pr,
         outside: p.outside,
         base_clash: Vec::new(),
+        sql: 0,
         changed: p.changed,
         picks: p.picks,
         removed: p.removed,
@@ -1214,7 +1220,16 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             })
             .collect();
         let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
-        match merge::find(&repo, &sides, skip) {
+        let mut sql_files: Vec<(usize, usize)> = Vec::new();
+        let found = merge::read(&repo, &sides).and_then(|read| {
+            sql_files = sides.iter().map(|s| s.set).zip(sql::counts(&read.files)).collect();
+            conflicts.extend(sql::find(&repo, &sides, &read, skip, |s| mine.is_none_or(|m| s == m))?);
+            merge::find(&repo, &sides, &read, skip)
+        });
+        for (i, n) in sql_files {
+            sets[i].sql = n;
+        }
+        match found {
             Ok(found) => {
                 conflicts.extend(found.pairs);
                 for (i, files) in found.base {
@@ -1222,7 +1237,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
                 }
             }
             // The rest of the comparison still says something.
-            Err(e) if pr_list.is_none() => eprintln!("waterline: files that git cannot merge were not looked for. {e:#}"),
+            Err(e) if pr_list.is_none() => eprintln!("waterline: files that git cannot merge, and migrations that replace each other, were not looked for. {e:#}"),
             Err(e) => return Err(e),
         }
     }
@@ -1240,13 +1255,13 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
     Ok(run)
 }
 
-/// Takes out the worktrees that change nothing in the graph and that git merges with all others: name, path, files.
+/// Takes out the worktrees that change nothing in the graph, no SQL, and that git merges with all others: name, path, files.
 fn leave_out(sets: &mut Vec<Set>, conflicts: &mut Vec<Conflict>, mine: &mut Option<usize>) -> Vec<(String, String, usize)> {
     let met: HashSet<usize> = conflicts.iter().filter_map(|c| if let Conflict::Merge { a, b, .. } = c { Some([*a, *b]) } else { None }).flatten().collect();
     let (mut place, mut out, mut kept) = (Vec::new(), Vec::new(), Vec::new());
     for (i, s) in std::mem::take(sets).into_iter().enumerate() {
         match s.outside {
-            Some(files) if !met.contains(&i) => {
+            Some(files) if s.sql == 0 && !met.contains(&i) => {
                 out.push((s.name, s.path.unwrap_or_default(), files));
                 place.push(None);
             }
@@ -1260,6 +1275,7 @@ fn leave_out(sets: &mut Vec<Set>, conflicts: &mut Vec<Conflict>, mine: &mut Opti
     *mine = mine.and_then(|m| place[m]);
     conflicts.retain_mut(|c| {
         let of: Vec<&mut usize> = match c {
+            Conflict::Sql(f) => f.sets.iter_mut().flatten().collect(),
             Conflict::Same { a, b, .. } | Conflict::Shared { a, b, .. } | Conflict::Merge { a, b, .. } => vec![a, b],
             Conflict::BuildsOn { set: a, on: b, .. } | Conflict::Stacked { upper: a, lower: b } => vec![a, b],
             Conflict::Screen { a, b, layout, .. } => [a, b].into_iter().chain(layout.as_mut().and_then(|l| l.0.as_mut())).collect(),
@@ -1431,6 +1447,11 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
                 before[*set].insert(*on);
             }
             Conflict::BuildsOn { .. } => {}
+            Conflict::Sql(f) => {
+                if let [Some(a), Some(b)] = f.sets {
+                    coord.extend([a, b]);
+                }
+            }
             Conflict::Stacked { upper, lower } => {
                 before[*upper].insert(*lower);
             }
@@ -1482,7 +1503,7 @@ impl Run {
     /// A worktree that could not be read also fails the gate: its conflicts are unknown.
     pub fn fails(&self, level: Level) -> bool {
         !self.skipped.is_empty() || self.conflicts.iter().any(|c| match c {
-            Conflict::Same { .. } | Conflict::Merge { .. } => true,
+            Conflict::Same { .. } | Conflict::Merge { .. } | Conflict::Sql(_) => true,
             Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && note.is_none(),
             Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => false,
         })
@@ -1537,6 +1558,7 @@ impl Run {
                     linked.insert(*a);
                     linked.insert(*b);
                 }
+                Conflict::Sql(f) => linked.extend(f.sets.iter().flatten()),
                 Conflict::Screen { .. } => {}
             }
         }
@@ -1565,8 +1587,9 @@ impl Run {
                 line.push_str("; ");
             }
             line.push_str(&format!(
-                "coordinate {} (same declaration, or each builds on the other)",
-                self.names(&self.coordinate)
+                "coordinate {} (same declaration{}, or each builds on the other)",
+                self.names(&self.coordinate),
+                if self.sql().any(|f| f.sets[1].is_some() && f.sets[0].is_some()) { " or database object" } else { "" }
             ));
             if !self.after.is_empty() {
                 let waits: Vec<String> = self.after.iter().map(|l| self.names(l)).collect();
@@ -1578,6 +1601,22 @@ impl Run {
         }
         line.push_str(" (advisory: a chain proves use, not that landing first is safe)");
         Some(line)
+    }
+
+    fn sql(&self) -> impl Iterator<Item = &sql::Found> {
+        self.conflicts.iter().filter_map(|c| if let Conflict::Sql(f) = c { Some(&**f) } else { None })
+    }
+
+    fn sql_text(&self) {
+        let n = self.sql().count();
+        if n > 0 {
+            println!("\nSame database object in two migrations, which Git merges without a word: {n}");
+            for f in self.sql() {
+                for l in f.lines(|i| self.sets[i].name.clone(), &self.base) {
+                    println!("{l}");
+                }
+            }
+        }
     }
 
     /// What to run instead when `--mine` has no change to compare: the plan is checked with `--focus`.
@@ -1607,7 +1646,8 @@ impl Run {
             (None, None) => "declared".to_string(),
         };
         if let Some(files) = s.outside {
-            println!("  {:w$}  {from}  {files} changed files, none in the graph: checked only for merge conflicts", s.name);
+            let sql = if s.sql > 0 { " and for SQL objects that two sets define" } else { "" };
+            println!("  {:w$}  {from}  {files} changed files, none in the graph: checked only for merge conflicts{sql}", s.name);
             return;
         }
         let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
@@ -1659,6 +1699,7 @@ impl Run {
             return;
         }
         if self.sets.len() < 2 {
+            self.sql_text();
             match self.focus {
                 Some(f) => println!("\nNo other change set to compare {} with: nothing was checked.", self.sets[f].name),
                 None => println!("\nFewer than two change sets: nothing to compare."),
@@ -1708,6 +1749,7 @@ impl Run {
                 println!("  {}   {}", s.name, cut(&s.base_clash, 5));
             }
         }
+        self.sql_text();
         println!("\nSame declaration: {}", same.len());
         for c in same {
             if let Conflict::Same { a, b, ids, picks } = c {
@@ -1746,9 +1788,12 @@ impl Run {
             Some(l) => println!("\n{l}"),
             None => println!(),
         }
-        let free = self.independent();
+        let (sql, free): (Vec<usize>, Vec<usize>) = self.independent().into_iter().partition(|&i| self.sets[i].sql > 0);
         if !free.is_empty() {
             println!("Independent (no shared code found): {}", self.names(&free));
+        }
+        if !sql.is_empty() {
+            println!("No clash found, but SQL was only partly compared (objects that two sets define, not what else uses them): {}", self.names(&sql));
         }
     }
 
@@ -1779,6 +1824,11 @@ impl Run {
                     let all: Vec<String> = files.iter().cloned().chain(generated.iter().map(|f| format!("{f} (generated)"))).collect();
                     println!("waterline: git cannot merge {} and {}: {}", self.sets[*a].name, self.sets[*b].name, cut(&all, 3));
                 }
+                Conflict::Sql(f) => {
+                    println!("waterline: {}", f.brief(|i| self.sets[i].name.clone(), &self.base));
+                    any |= f.sets.iter().all(Option::is_some);
+                    continue;
+                }
                 Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => continue,
             }
             any = true;
@@ -1799,7 +1849,7 @@ impl Run {
                 json!({
                     "name": s.name, "source": s.source, "branch": s.branch, "path": s.path, "head": s.head,
                     "pr": s.pr.as_ref().map(|p| json!({ "number": p.number, "url": p.url, "draft": p.draft })),
-                    "outside_files": s.outside, "base_conflicts": s.base_clash,
+                    "outside_files": s.outside, "sql_files": s.sql, "base_conflicts": s.base_clash,
                     "changed": s.changed, "removed": s.removed, "same": s.same, "screens": s.screens.len(),
                     "graph": { "files": s.graph[0], "declarations": s.graph[1], "unresolved": s.graph[2],
                                "parse_errors": s.graph[3], "ms": s.graph[4], "cached": s.cached },
@@ -1835,6 +1885,7 @@ impl Run {
                 Conflict::Merge { a, b, files, generated } => json!({
                     "kind": "merge", "sets": [name(a), name(b)], "files": files, "generated": generated,
                 }),
+                Conflict::Sql(f) => f.json(|i| name(&i)),
                 Conflict::Stacked { upper, lower } => json!({ "kind": "stacked", "set": name(upper), "on": name(lower) }),
             })
             .collect();
@@ -1855,7 +1906,8 @@ impl Run {
                 "advisory": true, "layers": order,
                 "coordinate": self.coordinate.iter().map(name).collect::<Vec<_>>(),
                 "after": self.after.iter().map(|l| l.iter().map(name).collect::<Vec<_>>()).collect::<Vec<_>>(),
-                "independent": self.independent().iter().map(name).collect::<Vec<_>>(),
+                "independent": self.independent().iter().filter(|&&i| self.sets[i].sql == 0).map(name).collect::<Vec<_>>(),
+                "partly": self.independent().iter().filter(|&&i| self.sets[i].sql > 0).map(name).collect::<Vec<_>>(),
             },
             "uncertain": self.uncertain().iter().map(|(i, r)| json!({ "set": name(i), "reason": r })).collect::<Vec<_>>(),
         });

@@ -760,7 +760,7 @@ With sets picked:
   change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms` (build time when it was built),
   `cached` (`true` when the summary came from the cache and no graph was built in this run). `pr`: for a pull request,
   its `number`, `url` and `draft` (both `null` when it was named, not listed); else `null`. `outside_files`: how
-  many files the set changes when none is in the graph; else `null`. Without `--prs`, such a worktree is here only when
+  many files the set changes when none is in the graph; else `null`. `sql_files`: how many SQL files it changes. Without `--prs`, such a worktree is here only when
   Git cannot merge it with another one, else in `outside`. `base_conflicts`:
   with `--prs`, the files Git cannot merge into the base as it is now.
 - `prs`: with `--prs`, `repo` (`owner/repo`, or the remote when they were named), `count` (how many are compared),
@@ -787,11 +787,18 @@ With sets picked:
     from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
     `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`,
     `only through a choice of command or route`); `more` counts the other declarations of `on` it also uses.
+  - `sql`: two migrations define one database object. `sets`: the one whose change is lost and the one that stays, where
+    `null` is the base. `object` (as shown), `type` (`function`, `view`, `policy`, `trigger`, `constraint`, `table`,
+    `column`), `problem` (`replaced`; `back`: dropped, then defined again; `dropped`: defined, then dropped; `twice`: both
+    add it) and `definitions` (`file` and `line` of each, in the order of `sets`). For `replaced`: `start` (where the lost one
+    began, or `null`), `missing` (`text` and `line` of what it added) and `back` (text it took out that the other still
+    has). `by_name`: `false` when the one that stays runs last only on a database that already has the other.
   - `screen`: `sets` and `screens` (ids) that both draw on a platform they share (an iOS-only and a web-only change never meet), with no strong chain between them. `layout` is `null`, or
     `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
     other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.
 - `order`: `advisory` (always `true`), `layers` (lists of set names; each layer can run in parallel), `coordinate`,
-  `after` (layers of sets that wait on the ones that coordinate) and `independent`.
+  `after` (layers of sets that wait on the ones that coordinate), `independent`, and `partly` (no finding, but they change
+  SQL, which is only partly compared).
 - `uncertain`: each `set` and `reason`, when its graph has unresolved imports or parse errors.
 
 ## Architecture: `waterline --architecture`

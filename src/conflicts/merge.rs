@@ -33,18 +33,30 @@ pub struct Found {
     pub base: Vec<(usize, Vec<String>)>,
 }
 
-/// Compares every pair that `skip` does not leave out.
-pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) -> Result<Found> {
-    let base = repo.base_rev();
-    // Reads one thing about each side or pair, in parallel.
-    fn all<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
-        pool(items, |_, x| f(x), |_| {}).into_iter().collect()
-    }
+/// Each side as it is now: a commit that holds its uncommitted work too, and the files it changes.
+pub struct Read {
+    pub heads: Vec<String>,
+    pub files: Vec<BTreeSet<String>>,
+}
+
+/// Reads one thing about each side or pair, in parallel.
+fn all<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Result<Vec<R>> {
+    pool(items, |_, x| f(x), |_| {}).into_iter().collect()
+}
+
+pub fn read(repo: &Repo, sides: &[Side]) -> Result<Read> {
     let heads = all(sides, |s| match s.disk {
         Some((d, new)) => snapshot::take(d, s.head, new),
         None => Ok(s.head.to_string()),
     })?;
     let files = all(&heads, |h| changed(repo, h))?;
+    Ok(Read { heads, files })
+}
+
+/// Compares every pair that `skip` does not leave out.
+pub fn find(repo: &Repo, sides: &[Side], read: &Read, skip: impl Fn(usize, usize) -> bool) -> Result<Found> {
+    let base = repo.base_rev();
+    let Read { heads, files } = read;
     // A pair with no changed file in common merges: only the others are asked of git.
     let mut pairs = Vec::new();
     for (i, a) in sides.iter().enumerate() {
@@ -55,7 +67,7 @@ pub fn find(repo: &Repo, sides: &[Side], skip: impl Fn(usize, usize) -> bool) ->
         }
     }
     let prs = sides.iter().any(|s| s.pr);
-    let clash = all(&heads, |h| {
+    let clash = all(heads, |h| {
         if !prs {
             return Ok(Vec::new());
         }
@@ -116,7 +128,12 @@ fn kept(repo: &Repo, key: &[&[u8]], make: impl FnOnce() -> Result<Vec<String>>) 
 /// The files `head` changes since it forked from the base; a rename counts under both names.
 fn changed(repo: &Repo, head: &str) -> Result<BTreeSet<String>> {
     let Some(from) = repo.merge_base(head) else { return Ok(BTreeSet::new()) };
-    let text = diff::git(&repo.root, &["diff", "--no-renames", "--name-only", "-z", &from, head])?;
+    between(repo, &from, head)
+}
+
+/// The files that differ between two commits.
+pub fn between(repo: &Repo, from: &str, to: &str) -> Result<BTreeSet<String>> {
+    let text = diff::git(&repo.root, &["diff", "--no-renames", "--name-only", "-z", from, to])?;
     Ok(text.split('\0').filter(|f| !f.is_empty()).map(String::from).collect())
 }
 
