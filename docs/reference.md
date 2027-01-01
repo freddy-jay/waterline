@@ -2912,6 +2912,10 @@ Same database object in two migrations, which Git merges without a word: 1
 - **The base too.** An open branch is also compared with what the base got since the branch began.
 - **Dropped and back.** One branch drops an object and the other defines it again, or the other way round. Two that add the
   same table or column are listed too: the second one fails, or `if not exists` skips it.
+- **Refused.** `create or replace` can't change what a function gives back. When the two give back other columns or another type, and the
+  later one doesn't drop the function first, the finding says that Postgres refuses it: the migration stops there.
+- **A branch that is behind.** When it holds a migration that the base has by now with another text, the branch is listed once as
+  behind, and the base's text is what the other branches are compared with. Rebase it and run again.
 - **Quiet** when nothing is lost: the later text holds what the earlier one changed, the functions take other arguments, the
   file is a way back (`.down.sql`, `-- +goose Down`), or many migrations were joined into one. Also when the later file first
   renames the function (`alter function save_order rename to save_before_coupon`) and its new text calls it by that name.

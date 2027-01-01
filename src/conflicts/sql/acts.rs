@@ -60,6 +60,8 @@ pub struct Act {
     pub place: String,
     /// The name that the file gives the version before it, when this one goes on to use that: nothing of it is lost.
     pub wraps: Option<String>,
+    /// The file drops the one before it first, so this one can look different.
+    pub afresh: bool,
 }
 
 impl Act {
@@ -123,6 +125,47 @@ impl Act {
     }
 }
 
+/// What a function gives back: its type, or the name and type of each column. `None` when the text doesn't tell.
+pub fn gives(a: &Act) -> Option<Vec<String>> {
+    let w: Vec<String> = words(&a.text).into_iter().map(|w| w.text).collect();
+    let mut depth = 0;
+    let at = w.iter().take_while(|w| *w != "$$").position(|w| {
+        depth += match w.as_str() {
+            "(" => 1,
+            ")" => -1,
+            _ => 0,
+        };
+        depth == 0 && w == "returns"
+    })?;
+    let rest = &w[at + 1..];
+    let (columns, rest) = if rest.first()? == "table" { (true, rest.get(2..)?) } else { (false, rest) };
+    let (mut out, mut one, mut depth) = (Vec::new(), Vec::new(), 0);
+    for w in rest {
+        match w.as_str() {
+            ")" if depth == 0 => break,
+            "," if depth == 0 => {
+                out.push(std::mem::take(&mut one));
+                continue;
+            }
+            "as" | "language" | "security" | "stable" | "immutable" | "volatile" | "strict" | "cost" | "rows" | "parallel" | "set" | "called" | "leakproof" | "window" | "return" | "begin" | "$$"
+                if !columns =>
+            {
+                break;
+            }
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        one.push(w.clone());
+    }
+    out.push(one);
+    // `returns null on null input` is no type, and the columns of a record are told elsewhere.
+    if matches!(out[0].first().map(String::as_str), None | Some("null" | "record")) {
+        return None;
+    }
+    Some(out.iter().map(|o| if columns && o.len() > 1 { format!("{} {}", o[0], short(&o[1..])) } else { short(o) }).collect())
+}
+
 /// A path as tools order migrations: `V2__a` before `V10__b`, `20260101_a` before `20260102_b`.
 fn by_name(file: &str) -> Vec<(u8, u128, String)> {
     let mut out = Vec::new();
@@ -176,6 +219,10 @@ pub fn read(file: &str, text: &str) -> Vec<Act> {
         if words(&a.text).iter().skip(1).any(|w| w.text == *new) {
             a.wraps = Some(new.clone());
         }
+    }
+    for i in 0..r.out.len() {
+        let (earlier, rest) = r.out.split_at_mut(i);
+        rest[0].afresh = earlier.iter().any(|o| o.does == Does::Drop && o.same_object(&rest[0]));
     }
     // From the last one back: what a later one covers is left out.
     let mut later: HashMap<(u8, String), Vec<Act>> = HashMap::default();
@@ -262,7 +309,7 @@ impl Reader<'_> {
         }
         let text = self.text[text.0..text.1].trim_end().to_string();
         let (file, nth) = (self.file.to_string(), self.out.len());
-        self.out.push(Act { kind, does, name, args, optional, file, line, nth, text, place: self.place.clone(), wraps: None });
+        self.out.push(Act { kind, does, name, args, optional, file, line, nth, text, place: self.place.clone(), wraps: None, afresh: false });
     }
 
     fn statement(&mut self, t: &[Token], from: usize, to: usize) {

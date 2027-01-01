@@ -62,6 +62,8 @@ pub struct Found {
     left: Left,
     /// The one that stays is not last by name: it runs last only on a database that already has the other.
     late: bool,
+    /// Postgres refuses the one that stays: `create or replace` can't change what a function gives back.
+    refused: bool,
 }
 
 /// The migrations a set or the base changes, and what they do.
@@ -100,6 +102,8 @@ pub fn counts(files: &[BTreeSet<String>]) -> Vec<usize> {
 pub struct All {
     pub conflicts: Vec<Conflict>,
     pub lines: Vec<(usize, String, u32)>,
+    /// The sets that hold migrations which are in the base with another text, and those.
+    pub behind: Vec<(usize, Vec<String>)>,
 }
 
 /// Compares every pair that `skip` does not leave out, and each side that `alone` takes with the base.
@@ -112,28 +116,38 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
     // Each side with what the base did since it began.
     let got = pool(
         &with,
-        |_, &i| -> Result<Option<(Side, Option<Side>)>> {
+        |_, &i| -> Result<Option<(Side, Option<Side>, Vec<String>)>> {
             let Some(from) = repo.merge_base(sides[i].head) else { return Ok(None) };
-            let mine = side(repo, Some(sides[i].set), &from, &read.heads[i], &sql(&read.files[i]))?;
+            let mut mine = side(repo, Some(sides[i].set), &from, &read.heads[i], &sql(&read.files[i]))?;
             let base = repo.base_rev();
             if mine.acts.is_empty() || from == base || !alone(sides[i].set) {
-                return Ok(Some((mine, None)));
+                return Ok(Some((mine, None, Vec::new())));
             }
             let files = merge::between(repo, &from, base)?;
             let theirs = side(repo, None, &from, base, &sql(&files))?;
-            Ok(Some((mine, Some(theirs))))
+            // A migration that the base has too by now is an earlier form of that one: the base's is what the others meet.
+            let both: Vec<String> = sql(&read.files[i]).into_iter().filter(|f| files.contains(f)).collect();
+            let names: Vec<&str> = both.iter().map(String::as_str).collect();
+            let texts = diff::blobs(&repo.root, &read.heads[i], &names)?.into_iter().zip(diff::blobs(&repo.root, base, &names)?);
+            let old: Vec<String> = both.iter().zip(texts).filter(|(_, (a, b))| a.is_some() && b.is_some() && a != b).map(|(f, _)| f.clone()).collect();
+            let landed: BTreeSet<&String> = theirs.acts.iter().map(|a| &a.file).collect();
+            mine.acts.retain(|a| !landed.contains(&a.file));
+            Ok(Some((mine, Some(theirs), old)))
         },
         |_| {},
     );
-    let got: Vec<(Side, Option<Side>)> = got.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
+    let got: Vec<(Side, Option<Side>, Vec<String>)> = got.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     let older = Older::default();
     let mut out = Vec::new();
     let mut all = All::default();
-    for (i, (a, base)) in got.iter().enumerate() {
+    for (i, (a, base, old)) in got.iter().enumerate() {
+        if let (Some(s), false) = (a.set, old.is_empty()) {
+            all.behind.push((s, old.clone()));
+        }
         if let Some(b) = base {
             pair(repo, &older, a, b, &mut out)?;
         }
-        for (b, _) in &got[i + 1..] {
+        for (b, ..) in &got[i + 1..] {
             if let (Some(x), Some(y)) = (a.set, b.set)
                 && !skip(x, y)
             {
@@ -209,6 +223,11 @@ fn clash(repo: &Repo, older: &Older, first: (&Side, &Act), then: (&Side, &Act), 
         problem,
         left,
         late,
+        refused: x.kind == Kind::Function
+            && problem == Problem::Replaced
+            && !y.afresh
+            && !then.0.acts.iter().any(|d| d.does == Does::Drop && d.same_object(y) && d.before(y))
+            && acts::gives(x).zip(acts::gives(y)).is_some_and(|(x, y)| x != y),
     };
     let mut start = None;
     let mut left = Left::default();
@@ -293,7 +312,11 @@ impl Found {
         };
         match self.problem {
             Problem::Replaced => {
-                out.push(format!("      {when}: it replaces the other, without what {lost} changed"));
+                if self.refused {
+                    out.push(format!("      {when}: Postgres refuses it, because what it gives back differs from what the other gives (it must drop that one first)"));
+                } else {
+                    out.push(format!("      {when}: it replaces the other, without what {lost} changed"));
+                }
                 if let Some((text, line)) = self.left.missing.first() {
                     let more = more(self.left.missing.len());
                     out.push(format!("      missing there: {text}  ({}:{line}){more}", x.0));
@@ -317,6 +340,7 @@ impl Found {
         let [lost, stays] = self.who(name, base);
         let what = &self.object;
         match self.problem {
+            Problem::Replaced if self.refused => format!("{stays} redefines {what} after {lost} changed what it gives back, and Postgres refuses that"),
             Problem::Replaced => format!("{stays} replaces {what} without what {lost} changed in it, and git merges both"),
             Problem::Back => format!("{lost} drops {what} and {stays} defines it again, and git merges both"),
             Problem::Dropped => format!("{stays} drops {what} that {lost} defines, and git merges both"),
@@ -331,7 +355,7 @@ impl Found {
             "kind": "sql", "sets": named, "object": self.object, "type": self.kind.word(), "problem": self.problem.word(),
             "definitions": self.at.iter().map(|(f, l)| json!({ "file": f, "line": l })).collect::<Vec<_>>(),
             "start": self.start.as_ref().map(|(f, l)| json!({ "file": f, "line": l })),
-            "missing": missing, "back": self.left.again, "by_name": !self.late,
+            "missing": missing, "back": self.left.again, "by_name": !self.late, "refused": self.refused,
         })
     }
 }
