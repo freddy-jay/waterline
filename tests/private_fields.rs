@@ -548,6 +548,16 @@ export async function drop(id: string) { await db.rpc('finish', { p: books[id] a
     }
 }
 
+#[test]
+fn the_list_and_the_plan_agree_on_the_step() {
+    let code = "export async function takes(o: Flat, kind: string) { let row = o; if (kind === 'gift') row = flat(o) as Flat; await db.from('b').update(row); }
+export async function forgets(o: Flat) { await db.from('b').update({ old: flat(o), now: o }); }
+";
+    let v = deep("agree", code, &["--data", "giftNote"]);
+    let by: Vec<(&str, usize)> = v[0]["leaves"].as_array().unwrap().iter().map(|l| (l["id"].as_str().unwrap(), l["sometimes_taken_out_by"].as_array().unwrap().len())).collect();
+    assert_eq!(by, [("lib/orders.ts:forgets", 0), ("lib/orders.ts:takes", 1)], "{v}");
+}
+
 /// However a type is put together, the field in it is seen. Where the reading stops, nothing is called gone.
 #[test]
 fn a_type_is_read_to_its_end_or_counts_as_not_known() {
