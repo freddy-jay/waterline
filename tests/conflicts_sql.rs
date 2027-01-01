@@ -172,11 +172,35 @@ fn a_function_that_calls_what_the_other_branch_changes() {
             "chain": [{ "id": "supabase/migrations/20270103_coupon.sql:save_order()", "line": 1 }, { "id": "order_total()", "line": null }],
         })]
     );
-    assert_eq!(builds(&["coupon", "gone"])[0]["on"], "gone");
+    assert_eq!(builds(&["coupon", "gone"]).len(), 0, "no order helps when it is dropped");
     assert_eq!(builds(&["coupon", "path"]).len(), 0, "the same answer, found by a safer path");
     assert_eq!(builds(&["gift", "cents"]).len(), 0, "save_order() calls it, and no branch changes save_order()");
     let (text, _) = s.text(&["coupon", "cents"], &[]);
     assert!(text.contains("Suggested order: cents, then coupon"), "{text}");
+}
+
+#[test]
+fn what_one_drops_and_the_other_uses_has_no_order() {
+    let s = Shop::new("sql-drops");
+    s.commit("20270102_note.sql", "alter table orders add column note text;\ncreate function total(p int) returns int language sql as $$ select p $$;\n");
+    s.branch("no-note", "20270103_no_note.sql", "alter table orders drop column note;\n");
+    s.branch("notes", "20270104_notes.sql", "create view order_notes as select o.note from orders o;\n");
+    s.branch("taxed", "20270105_taxed.sql", "drop function total(int);\ncreate function total(p int, tax int default 0) returns int language sql as $$ select p + tax $$;\n");
+    s.branch("calls", "20270106_calls.sql", "create view totals as select total(o.id) from orders o;\n");
+    let (v, _) = run_in(&s.0, &Shop::args(&["no-note", "notes"]));
+    assert_eq!(
+        v["conflicts"],
+        json!([{
+            "kind": "relies", "reason": "dropped", "set": "notes", "on": "no-note", "subject": "column orders.note", "field": "note", "in": "view order_notes",
+            "changed": { "file": "supabase/migrations/20270103_no_note.sql", "line": 1 },
+            "relies": { "file": "supabase/migrations/20270104_notes.sql", "line": 1 },
+        }])
+    );
+    assert_eq!((&v["order"]["coordinate"], &v["order"]["layers"]), (&json!(["no-note", "notes"]), &json!([])));
+    let (text, code) = s.text(&["no-note", "notes"], &["--fail-on", "builds-on"]);
+    assert!(code == 2 && text.contains("notes uses it in view order_notes (supabase/migrations/20270104_notes.sql:1): whichever runs first"), "{text}");
+    let (v, _) = run_in(&s.0, &Shop::args(&["taxed", "calls"]));
+    assert_eq!((v["conflicts"].as_array().unwrap().len(), &v["conflicts"][0]["kind"]), (1, &json!("builds_on")), "the new one takes the call");
 }
 
 #[test]
