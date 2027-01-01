@@ -821,8 +821,8 @@ With sets picked:
     `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
     other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.
 - `order`: `advisory` (always `true`), `layers` (lists of set names; each layer can run in parallel), `coordinate`,
-  `after` (layers of sets that wait on the ones that coordinate), `independent`, and `partly` (no finding, but they change
-  SQL, which is only partly compared).
+  `after` (layers of sets that wait on the ones that coordinate), `independent`, and `partly` (they change SQL, which is
+  only partly compared, and have no finding or are in one layer with another set that changes SQL).
 - `uncertain`: each `set` and `reason`, when its graph has unresolved imports or parse errors.
 
 ## Architecture: `waterline --architecture`
