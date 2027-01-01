@@ -25,7 +25,7 @@ use crate::report::Report;
 use crate::system::sql;
 pub use after::names_in;
 pub use out::run_twice;
-pub use read::{callee as call_names, call_verb};
+pub use read::{always, call_said, callee as call_names, call_verb, errors_in, reads_error};
 use read::{Act, Function, Write};
 
 /// How many calls may stand between the function and the save.

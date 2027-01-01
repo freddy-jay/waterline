@@ -193,7 +193,7 @@ struct Named {
 
 /// Which of `names` (file, exported name) an import stands for: `imported` from what `resolve` finds, `*` for any of
 /// them. A file imports many names and few of them are asked for, so only those are resolved.
-pub(super) fn imported_as(names: &HashSet<(String, String)>, imported: &str, resolve: impl FnOnce() -> Vec<String>) -> Vec<String> {
+pub(crate) fn imported_as(names: &HashSet<(String, String)>, imported: &str, resolve: impl FnOnce() -> Vec<String>) -> Vec<String> {
     let mut of = names.iter().filter(|(_, n)| imported == "*" || n == imported).peekable();
     if of.peek().is_none() {
         return Vec::new();
@@ -219,9 +219,9 @@ pub(super) struct Read<'a, 'b> {
 }
 
 /// A function's parameters and its node.
-pub(super) type Func<'a, 'b> = (&'b FormalParameters<'a>, NodeId);
+pub(crate) type Func<'a, 'b> = (&'b FormalParameters<'a>, NodeId);
 
-pub(super) fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
+pub(crate) fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
     match e.get_inner_expression() {
         Expression::ArrowFunctionExpression(a) => Some((&a.params, a.node_id.get())),
         Expression::FunctionExpression(f) => Some((&f.params, f.node_id.get())),
@@ -233,7 +233,7 @@ pub(crate) fn key_of(k: &PropertyKey) -> Option<String> {
     k.static_name().and_then(|n| n.as_str().map(String::from))
 }
 
-pub(super) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
+pub(crate) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
     match p {
         BindingPattern::BindingIdentifier(id) => Some(id.symbol_id()),
         _ => None,
@@ -467,7 +467,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     /// The function a top-level declaration is, also inside a call: `debounce((rows) => ...)`.
-    pub(super) fn function_of(&self, name: &str) -> Option<Func<'a, 'b>> {
+    pub(crate) fn function_of(&self, name: &str) -> Option<Func<'a, 'b>> {
         match self.top(name)? {
             Top::Func(f) => Some((&f.params, f.node_id.get())),
             Top::Expr(e) => {

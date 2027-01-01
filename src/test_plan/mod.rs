@@ -28,6 +28,7 @@ mod paths;
 mod realtime;
 mod returns;
 mod risk;
+mod same_answer;
 mod saved_by;
 mod saves;
 mod steps;
@@ -178,6 +179,8 @@ pub struct Plan {
     /// Packages the change uses that its tests mock.
     pub packages: Vec<packages::Package>,
     pub risk: risk::Risk,
+    /// Functions that say "no" after a failure too, and the callers that act on it.
+    pub same_answer: Vec<same_answer::Same>,
     /// What else touches the data the change saves.
     pub same_data: Vec<same::Same>,
     /// Queues on the device that send the same data later.
@@ -378,9 +381,9 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
         let returns: Vec<_> = items.iter().map(|it| returned(rep, &source, it)).collect();
         (risk, saves, returns, source.functions())
     };
-    let ((risk, saves, returns, functions), ((mixed, saved_by), (packages, device, old_copies))) = rayon::join(risks, || {
+    let ((risk, saves, returns, functions), ((mixed, (saved_by, same_answer)), (packages, device, old_copies))) = rayon::join(risks, || {
         rayon::join(
-            || rayon::join(|| merges::find(rep, &items, &users, touched), || saved_by::find(rep, &items)),
+            || rayon::join(|| merges::find(rep, &items, &users, touched), || rayon::join(|| saved_by::find(rep, &items), || same_answer::find(rep, &items, &users, touched))),
             || (packages::find(rep, &items, &said), device::find(rep, &items, &said), old_copies::find(rep, &items, &types, touched, diff)),
         )
     });
@@ -391,7 +394,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
     let realtime = realtime::find(rep, &items);
     let over = overwrites::find(rep, &items, touched);
     items.iter_mut().zip(over).for_each(|(it, o)| it.overwrites = o);
-    Plan { items, realtime, same_data: Vec::new(), sent_later: Vec::new(), removed: None, private: Default::default(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
+    Plan { items, realtime, same_answer, same_data: Vec::new(), sent_later: Vec::new(), removed: None, private: Default::default(), packages, device, old_copies, risk, types, screens, layouts, guards, playwright, end_to_end, covered: None }
 }
 
 /// The test files with some way to `node`: the ones that use it themselves (through re-exports), then the others, nearest

@@ -358,6 +358,7 @@ impl Plan {
             println!("  Nothing here to test: no declaration changed.");
             return;
         }
+        super::same_answer::text(rep, &self.same_answer, all);
         crate::data_view::same::text(rep, &self.same_data, all);
         self.private.text(rep, all);
         println!("\n{}", rep.b("End to end"));
@@ -413,6 +414,7 @@ impl Plan {
             "playwright": self.playwright.json(rep),
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
+            "same_answer": super::same_answer::json(rep, &self.same_answer),
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "sent_later": crate::data_view::later::json(rep, &self.sent_later),
             "removes": self.removed.as_ref().map_or(json!([]), |r| crate::data_view::removed::json(rep, r)),
