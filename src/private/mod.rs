@@ -167,6 +167,13 @@ pub struct Leaves {
     pub named: bool,
     /// What takes it out on another way through the same code.
     pub sometimes: Vec<u32>,
+    /// What took it out of a part, while another part is not known: it may still be there.
+    pub partly: Vec<u32>,
+    /// The code takes out the field itself on the way, if not in every case. Else what took it out did so for an earlier send, or
+    /// took out something else that had it.
+    pub step: bool,
+    /// Everything that took it out on the way.
+    pub by: Vec<u32>,
     /// The keys it is sent under, such as the column of a table. Empty when it is sent as it is, or in a text.
     pub under: BTreeSet<String>,
     pub may: May,
@@ -278,9 +285,17 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
                 f.more.insert((v.through.last().copied().unwrap_or(v.node), v.line));
             }
             v.has.ways.retain(|w, _| !w.first().is_some_and(|k| outs::says_which(to.kind, k)));
-            let (node, line, through, steps) = (v.node, v.line, v.through, v.has.steps.into_iter().collect::<Vec<_>>());
+            v.has.open.at.retain(|w| !w.first().is_some_and(|k| outs::says_which(to.kind, k)));
+            let (node, line, through, steps) = (v.node, v.line, v.through, v.has.steps.iter().chain(&v.has.rests).map(|s| s.1).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>());
             if v.has.ways.is_empty() {
-                if !steps.is_empty() {
+                // It is gone only when all of it was read.
+                if !steps.is_empty() && (v.has.open.any() || v.more) {
+                    let by = steps.clone();
+                    let (sometimes, partly) = if v.has.open.choice { (steps, Vec::new()) } else { (Vec::new(), steps) };
+                    let (may, checks) = (May::of(group, &to, &BTreeSet::new()), w.checks(&group.asked_by));
+                    let unasked = (checks != 0 && may != May::Allowed && sometimes.is_empty()).then(|| w.unasked(node, &v.at, checks));
+                    f.list.push(Leaves { node, line, through, may, unasked, under: BTreeSet::new(), out: to, named: false, sometimes, partly, step: !v.has.steps.is_empty(), by });
+                } else if !steps.is_empty() {
                     f.clean.push(Clean { node, line, through, out: to, by: steps });
                 }
                 continue;
@@ -290,10 +305,12 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
             let may = May::of(group, &to, &under);
             let handled = v.has.ways.values().all(|m| m.handled);
             let named = v.has.ways.values().any(|m| m.named);
+            // `if (friend) row = withoutNote(row)`: the step is there, but not on every way to the same part.
+            let step = handled || v.has.ways.keys().all(|w| v.has.steps.iter().any(|s| w.split_last().is_some_and(|l| l.1 == s.0)));
             let checks = w.checks(&group.asked_by);
             // What is taken out in some cases was thought of.
             let unasked = (checks != 0 && may != May::Allowed && !handled).then(|| w.unasked(node, &v.at, checks));
-            f.list.push(Leaves { node, line, through, may, unasked, under, out: to, named, sometimes: if handled { steps } else { Vec::new() } });
+            f.list.push(Leaves { node, line, through, may, unasked, under, out: to, named, sometimes: if handled { steps.clone() } else { Vec::new() }, partly: Vec::new(), step, by: steps });
         }
         f.list.sort_by_cached_key(|l| (l.may, l.out.kind, rep.decl_id(l.node), l.line));
         f.clean.sort_by_cached_key(|l| (l.out.clone(), rep.decl_id(l.node), l.line));

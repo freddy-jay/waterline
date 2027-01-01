@@ -34,9 +34,11 @@ pub struct Arg {
     at: Way,
     /// The keys that were taken from it.
     took: Way,
-    /// The keys that were taken out of that, and by what. None: every private field.
-    gone: BTreeSet<(Option<String>, Step)>,
+    /// The keys that were taken out of that (None: every private field), and by what (None: something else is put there).
+    gone: BTreeSet<(Option<String>, Option<Step>)>,
     text: bool,
+    /// Those of them that did so for an earlier send.
+    before: BTreeSet<Step>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -44,10 +46,44 @@ pub struct Has {
     pub ways: BTreeMap<Way, Mark>,
     /// Each with whether another way through the code takes the field out.
     pub args: BTreeMap<Arg, bool>,
-    /// What took the field out on the way.
-    pub steps: BTreeSet<Step>,
+    /// What took the field out on the way, and the keys to what it was taken out of.
+    pub steps: BTreeSet<(Way, Step)>,
+    /// What took out something else that had it: a snapshot of the order.
+    pub rests: BTreeSet<(Way, Step)>,
     /// A part of it could not be followed.
     pub unknown: bool,
+    /// What was not read to its end. The field is gone only when this is empty.
+    pub open: Open,
+}
+
+/// The parts of a value that were not read to their end: they may still have the field, whatever was taken out.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Open {
+    /// The keys to each: none for the value itself.
+    pub at: BTreeSet<Way>,
+    /// More than is kept here: nothing says any longer where.
+    pub lost: bool,
+    /// One of several ways takes the field out, and another is not known.
+    pub choice: bool,
+}
+
+impl Open {
+    pub fn itself() -> Open {
+        Open { at: BTreeSet::from([Vec::new()]), ..Default::default() }
+    }
+
+    pub fn any(&self) -> bool {
+        self.lost || !self.at.is_empty()
+    }
+
+    pub fn join(&mut self, o: Open) {
+        self.at.extend(o.at);
+        self.lost |= o.lost || self.at.len() > MANY;
+        self.choice |= o.choice;
+        while self.at.len() > MANY {
+            self.at.pop_last();
+        }
+    }
 }
 
 /// The shortest of them, when there are more than say something new.
@@ -63,7 +99,54 @@ pub fn shortest(ways: BTreeSet<Way>) -> BTreeSet<Way> {
 
 impl Has {
     pub fn unknown() -> Has {
-        Has { unknown: true, ..Default::default() }
+        Has { unknown: true, open: Open::itself(), ..Default::default() }
+    }
+
+    /// Not read, and the source does not say that it has the field.
+    pub fn unread() -> Has {
+        Has { open: Open::itself(), ..Default::default() }
+    }
+
+    /// The same, where not all of it was read.
+    pub fn not_all(mut self) -> Has {
+        self.open.at.insert(Vec::new());
+        self
+    }
+
+    /// What a function gives back that is not known, made of this.
+    pub fn made(mut self) -> Has {
+        self.open = Open::itself();
+        self.steps.clear();
+        self.rests.clear();
+        self.unknown = true;
+        self
+    }
+
+    /// The value itself is no longer a question: a type or a name says what it is.
+    pub fn settled(mut self) -> Has {
+        self.open.at.remove(&Vec::new());
+        self
+    }
+
+    /// What took the field out did so for an earlier send. `own`: the steps that were there before that one.
+    pub fn earlier(mut self, own: &BTreeSet<Step>) -> Has {
+        self.move_to_rests(|by| !own.contains(by));
+        self.args = self.args.into_iter().map(|(mut a, m)| {
+            a.before.extend(a.gone.iter().filter_map(|g| g.1).filter(|by| !own.contains(by)));
+            (a, m)
+        }).collect();
+        self
+    }
+
+    fn move_to_rests(&mut self, is: impl Fn(&Step) -> bool) {
+        let (before, own) = std::mem::take(&mut self.steps).into_iter().partition(|s| is(&s.1));
+        self.steps = own;
+        self.rests.extend::<BTreeSet<_>>(before);
+    }
+
+    /// Everything that takes the field out of it, also where that is not known yet.
+    pub fn all_steps(&self) -> BTreeSet<Step> {
+        self.steps.iter().map(|s| s.1).chain(self.args.keys().flat_map(|a| &a.gone).filter_map(|g| g.1)).collect()
     }
 
     pub fn itself() -> Has {
@@ -71,21 +154,25 @@ impl Has {
     }
 
     pub fn of(ways: impl IntoIterator<Item = Way>, named: bool) -> Has {
-        Has { ways: shortest(ways.into_iter().collect()).into_iter().map(|w| (w, Mark { named, handled: false })).collect(), ..Default::default() }
+        let all: BTreeSet<Way> = ways.into_iter().collect();
+        let open = Open { lost: all.len() > MANY, ..Default::default() };
+        Has { ways: shortest(all).into_iter().map(|w| (w, Mark { named, handled: false })).collect(), open, ..Default::default() }
     }
 
     pub fn arg(fun: (u32, usize), place: usize) -> Has {
-        Has { args: BTreeMap::from([(Arg { fun, place, at: Vec::new(), took: Vec::new(), gone: BTreeSet::new(), text: false }, false)]), ..Default::default() }
+        Has { args: BTreeMap::from([(Arg { fun, place, at: Vec::new(), took: Vec::new(), gone: BTreeSet::new(), text: false, before: BTreeSet::new() }, false)]), ..Default::default() }
     }
 
     /// Nothing is known to be in it, and nothing was taken out.
     pub fn is_empty(&self) -> bool {
-        self.ways.is_empty() && self.args.is_empty() && self.steps.is_empty()
+        self.ways.is_empty() && self.args.is_empty() && self.steps.is_empty() && self.rests.is_empty()
     }
 
     pub fn join(&mut self, o: Has) {
         self.unknown |= o.unknown;
+        self.open.join(o.open);
         self.steps.extend(o.steps);
+        self.rests.extend(o.rests);
         for (w, m) in o.ways {
             if let Some(own) = self.ways.get_mut(&w) {
                 *own = Mark { named: own.named || m.named, handled: own.handled && m.handled };
@@ -97,6 +184,7 @@ impl Has {
             && let Some(w) = self.ways.keys().max_by_key(|w| (w.len(), *w)).cloned()
         {
             self.ways.remove(&w);
+            self.open.lost = true;
         }
         for (a, handled) in o.args {
             if let Some(own) = self.args.get_mut(&a) {
@@ -110,6 +198,7 @@ impl Has {
             && let Some(a) = self.args.keys().max_by_key(|a| (a.at.len() + a.took.len() + a.gone.len(), *a)).cloned()
         {
             self.args.remove(&a);
+            self.open.lost = true;
         }
     }
 
@@ -122,6 +211,7 @@ impl Has {
             if any && !strips(&h) {
                 h.ways.values_mut().for_each(|m| m.handled = true);
                 h.args.values_mut().for_each(|m| *m = true);
+                h.open.choice |= h.open.any();
             }
             out.join(h);
         }
@@ -130,30 +220,44 @@ impl Has {
 
     pub fn under(self, key: &str) -> Has {
         let put = |w: Way| std::iter::once(key.to_string()).chain(w).collect::<Way>();
+        let mut open = self.open;
+        open.lost |= self.ways.keys().chain(self.args.keys().map(|a| &a.at)).chain(&open.at).any(|w| w.len() >= DEEP);
+        open.at = open.at.into_iter().filter(|w| w.len() < DEEP).map(put).collect();
         let ways = self.ways.into_iter().filter(|w| w.0.len() < DEEP).map(|(w, m)| (put(w), m)).collect();
         let args = self.args.into_iter().filter(|a| a.0.at.len() < DEEP).map(|(a, m)| (Arg { at: put(a.at), ..a }, m)).collect();
-        // The object is known, what stands under the key is not.
-        Has { ways, args, steps: self.steps, unknown: false }
+        let steps = |l: BTreeSet<(Way, Step)>| l.into_iter().filter(|s| s.0.len() < DEEP).map(|(w, by)| (put(w), by)).collect();
+        Has { ways, args, steps: steps(self.steps), rests: steps(self.rests), unknown: false, open }
     }
 
     pub fn member(self, key: &str) -> Has {
+        let counts = matches!(key, "length" | "size" | "count" | "status");
         let ways = self.ways.into_iter().filter_map(|(w, m)| match w.first() {
             Some(first) => (first == key).then(|| (w[1..].to_vec(), m)),
             // A part of the field. Its length is none.
-            None => (!matches!(key, "length" | "size" | "error" | "count" | "status")).then_some((w, m)),
+            None => (!counts && key != "error").then_some((w, m)),
         });
-        let args = self.args.into_iter().filter_map(|(mut a, m)| {
+        // What was taken out of the whole says nothing of one part: `bare(order).id`.
+        let steps = |l: BTreeSet<(Way, Step)>| l.into_iter().filter(|s| s.0.first().is_some_and(|k| k == key)).map(|(w, by)| (w[1..].to_vec(), by)).collect();
+        let mut open = self.open;
+        open.at = open.at.into_iter().filter_map(|w| match w.first() {
+            Some(first) => (first == key).then(|| w[1..].to_vec()),
+            None => (!counts).then_some(w),
+        }).collect();
+        let mut args = BTreeMap::new();
+        for (mut a, m) in self.args {
             if !a.at.is_empty() {
-                return (a.at.remove(0) == key).then_some((a, m));
+                if a.at.remove(0) == key {
+                    args.insert(a, m);
+                }
+            } else if a.took.len() >= DEEP {
+                open.lost = true;
+            } else if key != "length" && !a.gone.iter().any(|g| g.0.as_deref() == Some(key)) {
+                a.took.push(key.to_string());
+                a.gone.retain(|g| g.0.is_none());
+                args.insert(a, m);
             }
-            if a.gone.iter().any(|g| g.0.as_deref() == Some(key)) || a.took.len() >= DEEP || key == "length" {
-                return None;
-            }
-            a.took.push(key.to_string());
-            a.gone.retain(|g| g.0.is_none());
-            Some((a, m))
-        });
-        Has { ways: ways.collect(), args: args.collect(), steps: self.steps, unknown: self.unknown }
+        }
+        Has { ways: ways.collect(), args, steps: steps(self.steps), rests: steps(self.rests), unknown: self.unknown, open }
     }
 
     /// Without some keys. `by`: the declaration that takes them out.
@@ -161,10 +265,16 @@ impl Has {
         let is = |k: &String| gone.contains(k);
         let before = self.ways.len();
         self.ways.retain(|w, _| !w.first().is_some_and(is));
+        // What the value itself has besides is no less open than before.
+        self.open.at.retain(|w| !w.first().is_some_and(is));
         if let Some(by) = by {
             // Of something that is not known, the name says it.
-            if self.ways.len() < before || self.unknown && gone.iter().any(|k| field.names(k)) {
-                self.steps.insert(by);
+            let named = gone.iter().any(|k| field.names(k));
+            if self.ways.len() < before || self.unknown && named {
+                if named { &mut self.steps } else { &mut self.rests }.insert((Vec::new(), by));
+            }
+            if named {
+                self.unknown = false;
             }
         }
         let mut args = BTreeMap::new();
@@ -172,7 +282,7 @@ impl Has {
             if a.at.first().is_some_and(is) {
                 continue;
             }
-            if a.at.is_empty() && let Some(by) = by {
+            if a.at.is_empty() {
                 gone.iter().for_each(|k| a.lose(Some(k), by));
             }
             args.insert(a, m);
@@ -182,10 +292,12 @@ impl Has {
     }
 
     pub fn only(self, keys: &[String], by: Step, field: &Field) -> Has {
-        let mut out = Has { unknown: false, steps: self.steps.clone(), ..Default::default() };
+        let mut out = Has { ..Default::default() };
+        let whole = |l: &BTreeSet<(Way, Step)>| l.iter().filter(|s| s.0.is_empty()).cloned().collect();
+        (out.steps, out.rests) = (whole(&self.steps), whole(&self.rests));
         let lost = |w: &Way| w.first().is_some_and(|k| !keys.contains(k));
         if self.ways.keys().any(lost) || (self.unknown || !self.args.is_empty()) && !keys.iter().any(|k| field.names(k)) {
-            out.steps.insert(by);
+            out.steps.insert((Vec::new(), by));
         }
         for k in keys {
             out.join(self.clone().member(k).under(k));
@@ -196,10 +308,14 @@ impl Has {
     /// Without the field, by a function that the config names.
     pub fn clean(mut self, by: Step) -> Has {
         if !self.ways.is_empty() || self.unknown {
-            self.steps.insert(by);
+            self.steps.insert((Vec::new(), by));
         }
+        // Each part that had it: `clean(order).state`.
+        self.steps.extend(self.ways.keys().filter(|w| w.len() > 1).map(|w| (w[..w.len() - 1].to_vec(), by)));
+        self.unknown = false;
+        self.open = Open::default();
         self.ways.clear();
-        self.args = std::mem::take(&mut self.args).into_iter().map(|(mut a, m)| { a.lose(None, by); (a, m) }).collect();
+        self.args = std::mem::take(&mut self.args).into_iter().map(|(mut a, m)| { a.lose(None, Some(by)); (a, m) }).collect();
         self
     }
 
@@ -207,12 +323,14 @@ impl Has {
     pub fn text(mut self) -> Has {
         self.ways.retain(|w, _| w.is_empty());
         let args = self.args.into_iter().filter(|a| a.0.at.is_empty()).map(|(a, m)| (Arg { text: true, ..a }, m)).collect();
-        Has { args, ..self }
+        let whole = |l: BTreeSet<(Way, Step)>| l.into_iter().filter(|s| s.0.is_empty()).collect();
+        let open = Open { at: self.open.at.into_iter().filter(Vec::is_empty).collect(), ..self.open };
+        Has { args, open, steps: whole(self.steps), rests: whole(self.rests), ..self }
     }
 
     /// The same, where the arguments of `fun` are known.
     pub fn given(&self, fun: (u32, usize), field: &Field, mut with: impl FnMut(usize) -> Has) -> Has {
-        let mut out = Has { ways: self.ways.clone(), steps: self.steps.clone(), unknown: self.unknown, args: BTreeMap::new() };
+        let mut out = Has { ways: self.ways.clone(), steps: self.steps.clone(), rests: self.rests.clone(), unknown: self.unknown, open: self.open.clone(), args: BTreeMap::new() };
         for (a, &handled) in &self.args {
             if a.fun == fun {
                 out.join(a.of(with(a.place), handled, field));
@@ -226,25 +344,29 @@ impl Has {
 
 impl Arg {
     /// What is gone already can't be taken out again: the first step counts.
-    fn lose(&mut self, key: Option<&String>, by: Step) {
-        if !self.gone.iter().any(|g| g.0.as_ref() == key) {
+    fn lose(&mut self, key: Option<&String>, by: Option<Step>) {
+        // Of many keys with another value, the first are enough: the others only count as still there.
+        if (by.is_some() || self.gone.len() < MANY) && !self.gone.iter().any(|g| g.0.as_ref() == key) {
             self.gone.insert((key.cloned(), by));
         }
     }
 
     /// Whether the field is taken out of it, as far as its name tells.
     fn strips(&self, field: &Field) -> bool {
-        self.gone.iter().any(|g| g.0.as_ref().is_none_or(|k| field.names(k)))
+        self.gone.iter().any(|g| g.1.is_some() && g.0.as_ref().is_none_or(|k| field.names(k)))
     }
 
     /// This part of a value.
     fn of(&self, v: Has, handled: bool, field: &Field) -> Has {
         let mut v = self.took.iter().fold(v, |v, k| v.member(k));
         for (k, by) in &self.gone {
-            v = match k {
-                Some(k) => v.without(std::slice::from_ref(k), Some(*by), field),
-                None => v.clean(*by),
+            v = match (k, by) {
+                (None, Some(by)) => v.clean(*by),
+                (k, by) => v.without(k.as_slice(), *by, field),
             };
+        }
+        if !self.before.is_empty() {
+            v.move_to_rests(|by| self.before.contains(by));
         }
         if self.text {
             v = v.text();
@@ -253,6 +375,7 @@ impl Arg {
         if handled {
             v.ways.values_mut().for_each(|m| m.handled = true);
             v.args.values_mut().for_each(|m| *m = true);
+            v.open.choice |= v.open.any();
         }
         v
     }

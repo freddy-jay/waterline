@@ -17,6 +17,8 @@ struct Skip<'f> {
     field: &'f str,
     /// They take it out first.
     clean: Vec<&'f Clean>,
+    /// They take it out in some cases, or of a part.
+    some: Vec<&'f Leaves>,
     leaves: Vec<&'f Leaves>,
 }
 
@@ -42,16 +44,17 @@ impl Skips {
         let mut out = Vec::new();
         for f in &self.found {
             let mut by: BTreeMap<(Kind, &str), Skip> = BTreeMap::new();
-            let new = || Skip { field: &f.field.name, clean: Vec::new(), leaves: Vec::new() };
+            let new = || Skip { field: &f.field.name, clean: Vec::new(), some: Vec::new(), leaves: Vec::new() };
             for c in &f.clean {
                 by.entry((c.out.kind, &c.out.to)).or_insert_with(new).clean.push(c);
             }
-            for l in f.list.iter().filter(|l| l.may != May::Allowed && l.sometimes.is_empty()) {
-                by.entry((l.out.kind, &l.out.to)).or_insert_with(new).leaves.push(l);
+            for l in f.list.iter().filter(|l| l.may != May::Allowed) {
+                let s = by.entry((l.out.kind, &l.out.to)).or_insert_with(new);
+                if l.step { &mut s.some } else { &mut s.leaves }.push(l);
             }
             // Where most send it with the field, the ones that take it out are the exception.
-            let own = |s: &Skip| s.clean.iter().any(|c| touches(&self.changed, c.node, &c.through, &c.by)) || s.leaves.iter().any(|l| touches(&self.changed, l.node, &l.through, &[]));
-            out.extend(by.into_values().filter(|s| !s.clean.is_empty() && !s.leaves.is_empty() && s.leaves.len() <= s.clean.len() && own(s)));
+            let own = |s: &Skip| s.clean.iter().any(|c| touches(&self.changed, c.node, &c.through, &c.by)) || s.some.iter().any(|l| touches(&self.changed, l.node, &l.through, &l.by)) || s.leaves.iter().any(|l| touches(&self.changed, l.node, &l.through, &[]));
+            out.extend(by.into_values().filter(|s| !s.leaves.is_empty() && s.leaves.len() <= s.clean.len() + s.some.len() && own(s)));
         }
         out
     }
@@ -81,11 +84,11 @@ impl Skips {
         let some = |l: BTreeSet<&str>| crate::test_plan::some(&l.into_iter().collect::<Vec<_>>(), first);
         let (skips, never, unasked) = (self.skips(), self.never(), self.unasked());
         for s in skips.iter().take(first) {
-            let of: BTreeSet<&str> = s.clean.iter().map(|c| name(c.node)).collect();
+            let of: BTreeSet<&str> = s.clean.iter().map(|c| c.node).chain(s.some.iter().map(|l| l.node)).map(name).collect();
             let strong = of.len() > 1 && s.leaves.len() < of.len();
             println!("\n{}", rep.b(if strong { "One send leaves out a step the others take" } else { "Not every send takes out a private field" }));
-            let by: BTreeSet<u32> = s.clean.iter().flat_map(|c| &c.by).copied().collect();
-            let own = s.clean.iter().all(|c| c.by == [c.node]);
+            let by: BTreeSet<u32> = s.clean.iter().flat_map(|c| &c.by).chain(s.some.iter().flat_map(|l| &l.by)).copied().collect();
+            let own = s.clean.iter().all(|c| c.by == [c.node]) && s.some.iter().all(|l| l.by == [l.node]);
             let to = &s.leaves[0].out.to;
             let one = of.len() == 1;
             let verb = match (own, one) {
@@ -96,9 +99,11 @@ impl Skips {
                     format!("{} {} through {}, which takes out", if one { "sends" } else { "send" }, to, by.join(", "))
                 }
             };
-            println!("  {} {verb} {}", some(of), s.field);
+            // None of them always does.
+            let cases = if s.clean.is_empty() { ", in some cases or of a part" } else { "" };
+            println!("  {} {verb} {}{cases}", some(of), s.field);
             for l in s.leaves.iter().take(first) {
-                println!("  {} sends {} with it  {}", rep.b(name(l.node)), l.place(), rep.d(&at(l.node, Some(l.line))));
+                println!("  {} {} {} with it  {}", rep.b(name(l.node)), if l.partly.is_empty() { "sends" } else { "may send" }, l.place(), rep.d(&at(l.node, Some(l.line))));
             }
             more(s.leaves.len());
             let senders: BTreeSet<&str> = s.leaves.iter().map(|l| name(l.node)).collect();
@@ -133,6 +138,7 @@ impl Skips {
             "kind": s.leaves[0].out.kind.word(),
             "to": s.leaves[0].out.to,
             "taken_out": s.clean.iter().map(|c| super::out::clean(rep, c)).collect::<Vec<_>>(),
+            "sometimes_taken_out": s.some.iter().map(|l| super::out::leaf(rep, l)).collect::<Vec<_>>(),
             "leaves": s.leaves.iter().map(|l| super::out::leaf(rep, l)).collect::<Vec<_>>(),
         }));
         let with_field = |(field, l): (&str, &Leaves)| {

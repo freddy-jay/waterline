@@ -149,7 +149,8 @@ fn shop(tag: &str, toml: &str, field: &str, orders: &str) -> Vec<String> {
     let name = |v: &Value| v.as_str().unwrap().rsplit(':').next().unwrap().to_string();
     let all = |v: &Value| v.as_array().unwrap().iter().map(name).collect::<Vec<_>>().join(",");
     let leaves = f["leaves"].as_array().unwrap_or_else(|| panic!("{tag}: {v}")).iter().map(|l| {
-        let some = all(&l["sometimes_taken_out_by"]);
+        let (some, part) = (all(&l["sometimes_taken_out_by"]), all(&l["partly_taken_out_by"]));
+        let some = if part.is_empty() { some } else { format!("partly {part}") };
         format!("{} {}{}{}", name(&l["id"]), l["to"].as_str().unwrap(), l["through"].as_array().unwrap().iter().map(|t| format!(" > {}", name(t))).collect::<String>(), if some.is_empty() { some } else { format!(" but {some}") })
     });
     leaves.chain(f["taken_out"].as_array().unwrap().iter().map(|c| format!("{} without, by {}", name(&c["id"]), all(&c["taken_out_by"])))).collect()
@@ -381,4 +382,163 @@ export function useLast() { const last = useOrders((s) => s.waiting); load(last 
 export function useAll() { const list = useOrders(useShallow((s) => s.waiting)); void db.from('orders').insert(list); }
 ";
     assert_eq!(shop("ids", ONE, "giftNote", code), ["useAll orders"]);
+}
+
+/// `load()` is not known here, and neither is what it gives back.
+#[test]
+fn it_is_gone_only_when_no_part_may_have_it() {
+    let code = "import { db } from './db';
+import type { Order } from './types';
+export function bare(o) { const { giftNote: _g, ...rest } = o; return rest; }
+export async function a(friend: boolean) { const o = await load(); await db.from('orders').insert(friend ? bare(o) : o); }
+export async function b() { const o = await load(); await db.from('orders').insert({ ...o, lines: o.lines.map(({ giftNote: _g, ...l }) => l) }); }
+export async function c(q: { snapshot: Order; body: any }) { const { snapshot: _s, ...rest } = q; await db.from('orders').insert(rest); }
+export async function d(f: boolean) { const o = await load(); let r = o; if (f) r = bare(o); await db.from('orders').insert(r); }
+export async function e() { await db.from('orders').insert({ state: await load(), old: bare(await load()) }); }
+export async function f(friend: boolean) { const m = merge(); await db.from('orders').insert(friend ? bare(m) : m); }
+export async function g(o) { const m = merge(o); const { id, ...rest } = m; await db.from('orders').insert(o.friend ? bare(rest) : rest); }
+export async function v() { const o = await load(); await db.from('orders').insert({ id: o.id, at: new Date().toISOString(), key: uuid(), state: bare(o) }); }
+export async function w(q: { snapshot: Order; id: string }) { const { snapshot: _s, ...rest } = q; await db.from('orders').insert(rest); }
+export async function x() { const o = await load(); await fetch(url(), { method: 'POST', body: JSON.stringify(bare(o)) }); }
+export async function y(l: Order[]) { await db.from('orders').insert(l.map((o) => ({ ...bare(o), n: l.length }))); }
+";
+    let want = ["x fetch but partly bare", "a orders but bare", "b orders but partly b", "c orders but partly c", "d orders but partly bare", "e orders but partly bare", "f orders but bare", "g orders but bare", "v orders but partly bare", "w without, by w", "y without, by bare"];
+    assert_eq!(shop("gone", ONE, "giftNote", code), want);
+}
+
+/// No send always takes it out, and one runs no such step at all.
+#[test]
+fn the_plan_counts_a_step_that_runs_in_some_cases() {
+    let code = "import { db } from './db';
+import type { Order } from './types';
+export function bare(o) { const { giftNote: _g, ...rest } = o; return rest; }
+export async function one(friend: boolean) { const m = merge(); await db.from('orders').insert(friend ? bare(m) : m); }
+export async function two(q: { snapshot: Order; body: any }) { const { snapshot: _s, ...rest } = q; await db.from('orders').insert(rest); }
+";
+    let v = app("plan-some", ONE, &[("lib/types.ts", TYPES), ("lib/orders.ts", code)], &["--test-plan", "lib/orders.ts:two"]).0["private"]["skips"][0].clone();
+    assert_eq!((v["leaves"][0]["id"].as_str(), v["sometimes_taken_out"][0]["id"].as_str()), (Some("lib/orders.ts:two"), Some("lib/orders.ts:one")), "{v}");
+}
+
+const DEEP: &str = "export interface Part { id: string; giftNote?: string }
+export interface Line { id: string; parts: Part[] }
+export interface Order { id: string; kind: Kind; lines: Line[]; tags: Tree }
+export enum Kind { Gift, Plain }
+export type Tree = string | { below: Tree[] };
+export interface Saved extends Order { title: string }
+export interface Again extends Omit<Saved, 'title'> { more: string }
+export interface Far { a: { b: { c: { d: { e: { f: { g: { giftNote: string } } } } } } } }
+export interface Flat { id: string; giftNote?: string; tags: Tree; kind: Kind }
+export interface Open extends Flat { extra: Record<string, string> }
+";
+const BARE: &str = "import { db } from './db';
+import { v4 as uuid } from 'uuid';
+import type { Order, Saved, Again, Far, Flat, Open } from './types';
+export const bare = (o: Order) => ({ ...o, lines: o.lines.map((l) => ({ ...l, parts: l.parts.map(({ giftNote: _g, ...p }) => p) })) });
+export function flat(o: Flat) { const { giftNote: _g, ...rest } = o; return rest; }
+";
+
+fn deep(tag: &str, code: &str, args: &[&str]) -> Value {
+    app(tag, ONE, &[("lib/types.ts", DEEP), ("lib/orders.ts", &format!("{BARE}{code}"))], args).0["private"].clone()
+}
+
+/// The names that leave, and those that take it out first.
+fn sides(v: &Value) -> (Vec<String>, Vec<String>) {
+    let names = |v: &Value| {
+        let mut l: Vec<String> = v.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().rsplit(':').next().unwrap().to_string()).collect();
+        l.sort();
+        l
+    };
+    (names(&v[0]["leaves"]), names(&v[0]["taken_out"]))
+}
+
+/// A value that comes in from anywhere else, in any of these ways, is not known.
+#[test]
+fn what_is_not_read_is_never_called_gone() {
+    let head = "export function pick(local, remote) { const out = {}; for (const k of Object.keys(remote)) out[k] = remote[k] ?? local[k]; return out; }
+function join(local, remote) { return { order: { ...pick(local, remote), n: 1 } }; }
+const keep = (o) => o;
+const both = (o: Flat, friend: boolean) => { const f = friend ? flat : keep; return f(o); };
+function fill(row) { row.giftNote = latest(); }
+declare function latest(): any;
+function* all(o: Flat) { yield o; }
+const cache = {};
+";
+    for (i, body) in [
+        "const { data } = await db.from('orders').select('*'); SEND(join(flat(o), data).order);",
+        "SEND({ ...flat(o), more: latest() });",
+        "const row = flat(o); fill(row); SEND(row); done(row);",
+        "const row: any = { ...o }; delete row.giftNote; row.giftNote = latest(); SEND(row);",
+        "const row: any = { ...flat(o), state: {} }; row.state.x = latest(); SEND(row);",
+        "const row: any = { ...flat(o), list: [] }; row.list.push(latest()); SEND(row);",
+        "const row: any = flat(o); Object.assign(row, latest()); SEND(row);",
+        "SEND(both(o, true));",
+        "SEND({ ...flat(o), more: [...all(latest())] });",
+        "SEND({ ...flat(o), more: cache });",
+        "SEND({ ...flat(o), get more() { return latest(); } });",
+        "const [more, setMore] = useState(null); SEND({ ...flat(o), more });",
+        "SEND({ ...flat(o), more: index.search('x') });",
+        "SEND({ ...flat(o), more: await load().catch(() => null) });",
+        "SEND({ ...flat(o), more: new Order(1) });",
+        "SEND({ ...flat(o), more: `${latest()}` });",
+        "SEND([1].reduce((to, n) => ({ ...to, n }), flat(o)));",
+        "const { more = latest() } = { more: 1 }; SEND({ ...flat(o), more });",
+        "const rest = [latest(), 1]; SEND(keep(...rest, flat(o)));",
+        "SEND({ ...flat(o), more: await import(latest()) });",
+    ].into_iter().enumerate()
+    {
+        let code = format!("{head}export async function send(o: Flat) {{ {} }}\n", body.replace("SEND", "await db.from('b').insert"));
+        let v = deep(&format!("unread{i}"), &code, &["--data", "giftNote"]);
+        assert_eq!(sides(&v), (vec!["send".to_string()], vec![]), "{body} {v}");
+    }
+}
+
+/// Times, ids, places in a list and settings are no reason to doubt.
+#[test]
+fn what_is_read_to_its_end_is_called_gone() {
+    let code = "const TABLE = 'b';
+const API = `${process.env.API_URL}/orders`;
+export async function one(o: Flat) { await db.from(TABLE).insert({ ...flat(o), id: uuid(), at: new Date().toISOString(), n: Math.random(), on: Date.now() }); }
+export async function two(l: Flat[]) { await db.from(TABLE).insert(l.map((o, i) => ({ ...flat(o), i }))); }
+export async function three(o: Flat, kind: string) { await fetch(`${API}/${kind}/${o.id}`, { method: 'POST', body: JSON.stringify(flat(o)) }); }
+export async function four(o: Flat, friend: boolean) { const row = friend ? flat(o) : { id: o.id }; await db.from(TABLE).upsert(row, { onConflict: 'id' }); }
+export async function five(l: Flat[]) { for (let i = 0; i < l.length; i++) await db.from(TABLE).insert(flat(l[i])); }
+";
+    let v = deep("read", code, &["--data", "giftNote"]);
+    assert_eq!(sides(&v), (vec![], ["five", "four", "one", "three", "two"].map(String::from).to_vec()), "{v}");
+}
+
+/// The step that `begin` runs is for its own send. What `forgets` adds to the answer never went through one.
+#[test]
+fn a_step_of_an_earlier_send_is_not_the_step_of_this_one() {
+    let code = "async function begin(o: Flat) { const row = flat(o); await db.from('b').insert(row); return row; }
+export async function takes(o: Flat, kind: string) { let row = o; if (kind === 'gift') row = flat(o) as Flat; await db.from('b').update(row); }
+export async function always(o: Flat) { await db.from('b').update(flat(o)); }
+export async function forgets(o: Flat) { const saved = await begin(o); await db.from('b').update({ ...saved, now: o }); }
+export async function unsure(o: Flat) { const saved = await begin(o); await db.from('b').update({ ...saved, now: await load(o.id) }); }
+";
+    for name in ["forgets", "unsure"] {
+        let other = if name == "forgets" { "unsure" } else { "forgets" };
+        let code: String = code.lines().filter(|l| !l.contains(&format!("function {other}"))).map(|l| format!("{l}\n")).collect();
+        let v = deep(&format!("earlier-{name}"), &code, &["--test-plan", &format!("lib/orders.ts:{name}")]);
+        let ids = |v: &Value| v.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().rsplit(':').next().unwrap().to_string()).collect::<Vec<_>>();
+        let skip = &v["skips"][0];
+        assert!(skip.is_object(), "{name} {v}");
+        assert_eq!((ids(&skip["leaves"]), ids(&skip["sometimes_taken_out"])), (vec![name.to_string()], vec!["takes".to_string()]), "{v}");
+    }
+}
+
+/// However a type is put together, the field in it is seen. Where the reading stops, nothing is called gone.
+#[test]
+fn a_type_is_read_to_its_end_or_counts_as_not_known() {
+    let code = "export async function a(o: Order) { await db.from('a').insert(o); }
+export async function b(o: Saved) { await db.from('a').insert(o); }
+export async function c(o: Again) { await db.from('a').insert(o); }
+export async function d(o: Order) { await db.from('a').insert(bare(o)); }
+export async function e(o: Flat & { far: Far }) { await db.from('b').insert(flat(o)); }
+export async function f(o: Open) { await db.from('b').insert(flat(o)); }
+export async function g(o: Flat) { await db.from('b').insert(flat(o)); }
+";
+    let v = deep("type-deep", code, &["--data", "giftNote"]);
+    assert_eq!(sides(&v).0, ["a", "b", "c", "e", "f"].map(String::from), "{v}");
+    assert_eq!(sides(&v).1, ["d", "g"].map(String::from), "{v}");
 }
