@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use oxc_ast::ast::PropertyKey;
 use serde_json::{Value, json};
 
 use super::{Conflict, Repo, merge, pool};
@@ -12,6 +13,7 @@ use crate::config::is_test_file;
 use crate::diff;
 use crate::resolve::CODE_EXT;
 
+mod left_out;
 mod whole;
 
 /// A file and its line.
@@ -33,6 +35,8 @@ impl std::fmt::Display for At {
 pub enum Why {
     /// `set` compares whole objects of a type, and `on` adds a field that is written after the object was made.
     Whole { kind: String, written: At, without: BTreeSet<String> },
+    /// `on` makes a function leave the field out of its result, and `set` newly passes that result `to` a call that saves.
+    LeftOut { function: String, to: String },
 }
 
 pub struct Found {
@@ -52,6 +56,24 @@ pub struct File {
     pub was: Option<String>,
 }
 
+/// The name of a key that the source tells.
+fn named(k: &PropertyKey) -> Option<String> {
+    k.static_name()?.as_str().map(String::from)
+}
+
+/// Where each line starts.
+fn starts(text: &str) -> Vec<u32> {
+    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1)).collect()
+}
+
+/// What a side changes, for each of the checks.
+#[derive(Default)]
+struct Changed {
+    files: Vec<File>,
+    whole: whole::Facts,
+    left: Vec<left_out::Left>,
+}
+
 /// Compares every pair that `skip` does not leave out.
 pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl Fn(usize, usize) -> bool) -> Result<Vec<Conflict>> {
     let code = |f: &&String| f.rsplit_once('.').is_some_and(|(_, e)| CODE_EXT.contains(&e)) && !f.ends_with(".d.ts") && !is_test_file(f);
@@ -61,18 +83,18 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
     }
     let facts = pool(
         &with,
-        |_, &i| -> Result<(usize, whole::Facts)> {
+        |_, &i| -> Result<(usize, Changed)> {
             let names: Vec<&str> = read.files[i].iter().filter(code).map(String::as_str).collect();
             let now = diff::blobs(&repo.root, &read.heads[i], &names)?;
-            let Some(from) = repo.merge_base(sides[i].head) else { return Ok((i, whole::Facts::default())) };
+            let Some(from) = repo.merge_base(sides[i].head) else { return Ok((i, Changed::default())) };
             let was = diff::blobs(&repo.root, &from, &names)?;
             let files: Vec<File> =
                 names.iter().zip(now).zip(was).filter_map(|((n, now), was)| Some(File { name: n.to_string(), now: now?, was })).collect();
-            Ok((i, whole::read(&files)))
+            Ok((i, Changed { whole: whole::read(&files), left: left_out::read(&files), files }))
         },
         |_| {},
     );
-    let facts: Vec<(usize, whole::Facts)> = facts.into_iter().collect::<Result<_>>()?;
+    let facts: Vec<(usize, Changed)> = facts.into_iter().collect::<Result<_>>()?;
     let mut out = Vec::new();
     for (i, (a, fa)) in facts.iter().enumerate() {
         for (b, fb) in &facts[i + 1..] {
@@ -80,8 +102,10 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
             if skip(a, b) {
                 continue;
             }
-            out.extend(whole::clash(a, fa, b, fb));
-            out.extend(whole::clash(b, fb, a, fa));
+            for (set, mine, on, theirs) in [(a, fa, b, fb), (b, fb, a, fa)] {
+                out.extend(whole::clash(set, &mine.whole, on, &theirs.whole));
+                out.extend(left_out::clash(set, &mine.files, on, &theirs.left));
+            }
         }
     }
     Ok(out.into_iter().map(|f| Conflict::Relies(Box::new(f))).collect())
@@ -91,6 +115,7 @@ impl Found {
     fn subject(&self) -> String {
         match &self.why {
             Why::Whole { kind, .. } => format!("{kind}.{}", self.field),
+            Why::LeftOut { function, .. } => format!("{function}()"),
         }
     }
 
@@ -106,6 +131,11 @@ impl Found {
                     out.push(format!("      it leaves out {}: should `{f}` be left out too?", all.join(", ")));
                 }
             }
+            Why::LeftOut { function, to } => {
+                out.push(format!("      {on} leaves `{f}` out of what {function}() gives back ({})", self.changed));
+                out.push(format!("      {set} newly passes that result to {to} ({}), so `{f}` is missing there", self.relies));
+                out.push(format!("      test on the joined code: one with `{f}` arrives whole"));
+            }
         }
         out
     }
@@ -114,6 +144,7 @@ impl Found {
         let (set, on, f) = (name(self.set), name(self.on), &self.field);
         match &self.why {
             Why::Whole { kind, .. } => format!("{set} compares whole {kind} objects and {on} adds `{f}` to them ({})", self.relies),
+            Why::LeftOut { function, to } => format!("{set} passes what {function}() gives back to {to}, and {on} leaves `{f}` out of it ({})", self.relies),
         }
     }
 
@@ -127,6 +158,10 @@ impl Found {
                 v["reason"] = json!("whole_object");
                 v["written"] = written.json();
                 v["without"] = json!(without);
+            }
+            Why::LeftOut { to, .. } => {
+                v["reason"] = json!("left_out");
+                v["to"] = json!(to);
             }
         }
         v

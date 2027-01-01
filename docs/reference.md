@@ -2898,6 +2898,9 @@ Each works alone, but not together, in any merge order: 1
 - **Whole objects.** One branch adds a field to a type and sets it later, and the other newly compares whole objects of that type: as
   text (`JSON.stringify`, a hash) or with a deep equal. Quiet when the text is only saved or sent, when named fields are
   compared, and when the field is only set as the object is made.
+- **A field left out.** One branch makes a shared function leave a field out of its result (`{ later, ...rest }`, `delete`, `omit`,
+  `later: undefined`), and the other newly passes that result to a call that saves or sends (`insert`, `save`, `fetch` and the
+  like). Quiet when it saved the result before, or names the field itself.
 
 Only the TypeScript and JavaScript that the two branches change is read, and a type must be named where it is used (`(o: Order)`). So
 a clash through an inferred type isn't seen. The two coordinate, and `--fail-on builds-on` counts the finding.
