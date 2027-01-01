@@ -131,6 +131,36 @@ fn what_loses_nothing_is_quiet() {
 }
 
 #[test]
+fn a_function_that_calls_what_the_other_branch_changes() {
+    const TOTAL: &str = "create or replace function order_total(p jsonb) returns int language sql as $$ select 1 $$;\n";
+    let s = Shop::new("sql-calls");
+    s.commit("20270102_total.sql", TOTAL);
+    let calls = |more: &str| save(&format!("  perform order_total(p);\n{more}"));
+    s.branch("coupon", "20270103_coupon.sql", &calls(COUPON));
+    s.branch("cents", "20270104_cents.sql", &TOTAL.replace("select 1", "select 100"));
+    s.branch("path", "20270105_path.sql", &TOTAL.replace(" as $$", " set search_path = '' as $$"));
+    s.branch("gone", "20270106_gone.sql", "drop function order_total(jsonb);\n");
+    s.branch("gift", "20270107_gift.sql", "create function wrap(p jsonb) returns void language sql as $$ select 1 $$;\n");
+    let builds = |names: &[&str]| -> Vec<Value> {
+        let (v, _) = run_in(&s.0, &Shop::args(names));
+        v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == "builds_on").cloned().collect()
+    };
+    assert_eq!(
+        builds(&["coupon", "cents"]),
+        [json!({
+            "kind": "builds_on", "set": "coupon", "on": "cents", "note": null, "more": 0,
+            "declaration": { "id": "supabase/migrations/20270104_cents.sql:order_total()", "line": 1 },
+            "chain": [{ "id": "supabase/migrations/20270103_coupon.sql:save_order()", "line": 1 }, { "id": "order_total()", "line": null }],
+        })]
+    );
+    assert_eq!(builds(&["coupon", "gone"])[0]["on"], "gone");
+    assert_eq!(builds(&["coupon", "path"]).len(), 0, "the same answer, found by a safer path");
+    assert_eq!(builds(&["gift", "cents"]).len(), 0, "save_order() calls it, and no branch changes save_order()");
+    let (text, _) = s.text(&["coupon", "cents"], &[]);
+    assert!(text.contains("Suggested order: cents, then coupon"), "{text}");
+}
+
+#[test]
 fn many_migrations_joined_into_one_are_no_change() {
     let s = Shop::new("sql-joined");
     s.branch("gift", "20270105_gift.sql", &save(GIFT));

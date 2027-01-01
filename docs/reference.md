@@ -2875,7 +2875,10 @@ Same database object in two migrations, which Git merges without a word: 1
 - **Quiet** when nothing is lost: the later text holds what the earlier one changed, the functions take other arguments, the
   file is a way back (`.down.sql`, `-- +goose Down`), or many migrations were joined into one.
 - It reads every changed `.sql` file, with no config. Files in one directory run by name, numbers in order.
-- Not seen: SQL inside code (Knex, TypeORM), in a `do $$` block, and a function that one branch changes and the other only calls.
+- **Calls.** A branch that defines a function, view, policy or trigger that calls a function the other branch changes is listed under
+  "Builds on another set's change", and so is one that names a table, view or column the other drops. A change of
+  `search_path` alone is none. A caller that no branch changes is not listed: `--impact` shows it.
+- Not seen: SQL inside code (Knex, TypeORM) and in a `do $$` block.
 
 It sets no order, the two coordinate, and `--fail-on` counts it.
 

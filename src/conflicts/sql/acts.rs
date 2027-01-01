@@ -70,6 +70,31 @@ impl Act {
             }
     }
 
+    /// `save_order()`, as the id of a declaration ends.
+    pub fn id(&self) -> String {
+        let name = match (self.kind, self.name.split_once('/')) {
+            (Kind::Function, _) => format!("{}()", self.name),
+            (Kind::Column, Some((t, n))) => format!("{t}.{n}"),
+            (_, Some((t, n))) => format!("{n} on {t}"),
+            _ => self.name.clone(),
+        };
+        format!("{}:{name}", self.file)
+    }
+
+    /// How many arguments a function takes, when its list is known.
+    pub fn arity(&self) -> Option<usize> {
+        self.args.as_ref().map(Vec::len)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The table a column or a policy belongs to.
+    pub fn table(&self) -> Option<&str> {
+        self.name.split_once('/').map(|n| n.0)
+    }
+
     /// It runs before `o`: migrations run by name.
     pub fn before(&self, o: &Act) -> bool {
         (by_name(&self.file), self.nth) < (by_name(&o.file), o.nth)

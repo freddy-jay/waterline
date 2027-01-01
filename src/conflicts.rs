@@ -1243,13 +1243,18 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             .collect();
         let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
         let mut sql_files: Vec<(usize, usize)> = Vec::new();
+        let mut in_sql = sql::All::default();
         let found = merge::read(&repo, &sides).and_then(|read| {
             sql_files = sides.iter().map(|s| s.set).zip(sql::counts(&read.files)).collect();
-            conflicts.extend(sql::find(&repo, &sides, &read, skip, |s| mine.is_none_or(|m| s == m))?);
+            in_sql = sql::find(&repo, &sides, &read, skip, |s| mine.is_none_or(|m| s == m))?;
             merge::find(&repo, &sides, &read, skip)
         });
         for (i, n) in sql_files {
             sets[i].sql = n;
+        }
+        conflicts.extend(in_sql.conflicts);
+        for (i, id, line) in in_sql.lines {
+            sets[i].lines.entry(id).or_insert(line);
         }
         match found {
             Ok(found) => {
@@ -1816,7 +1821,7 @@ impl Run {
             println!("Independent (no shared code found): {}", self.names(&free));
         }
         if !sql.is_empty() {
-            println!("No clash found, but SQL was only partly compared (objects that two sets define, not what else uses them): {}", self.names(&sql));
+            println!("No clash found, but SQL was only partly compared (objects that two sets define, and calls between them): {}", self.names(&sql));
         }
     }
 
