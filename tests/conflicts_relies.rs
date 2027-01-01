@@ -135,12 +135,12 @@ fn a_field_left_out_of_a_result_that_is_saved_as_complete() {
         found,
         [json!({
             "kind": "relies", "reason": "left_out", "set": "handover", "on": "later", "subject": "stamped()", "field": "later",
-            "changed": { "file": "src/lib/order.ts", "line": 3 }, "relies": { "file": "src/lib/send.ts", "line": 4 }, "to": "insert",
+            "changed": { "file": "src/lib/order.ts", "line": 3 }, "relies": { "file": "src/lib/send.ts", "line": 4 }, "to": "insert", "part": "lines",
         })],
         "{text}"
     );
     assert_eq!(order["coordinate"], json!(["handover", "later"]), "no order brings the field back");
-    assert!(text.contains("handover newly passes that result to insert (src/lib/send.ts:4), so `later` is missing there"), "{text}");
+    assert!(text.contains("handover newly passes that result to insert as `lines` (src/lib/send.ts:4), so `later` is missing there"), "{text}");
 }
 
 #[test]
@@ -188,4 +188,31 @@ fn branches_that_hold_the_same_work_are_quiet() {
     let (found, _, text, _) = s.run("builds-on");
     let pairs: Vec<(&str, &str)> = found.iter().map(|f| (f["set"].as_str().unwrap(), f["on"].as_str().unwrap())).collect();
     assert_eq!(pairs, [("relies", "changes"); 3], "{text}");
+}
+
+#[test]
+fn a_result_that_waits_in_a_stored_list() {
+    let order = "import { stamp } from './stamp';\nexport const stamped = (o: Order) => stamp({ ...o, endedAt: 1 });\n";
+    let send = "import { stamped } from './order';\nimport { clean } from './clean';\nimport { useQueue } from './queue';\nexport function close(o: Order) {\n  const whole = clean(stamped(o));\n  useQueue.getState().add({ id: whole.id });\n}\n";
+    let queue = "export const useQueue = create<Queue>()(persist((set) => ({ items: [], add: (i) => set((s) => ({ items: [...s.items, i] })) }), { name: 'queue' }));\n";
+    let handover = send.replace("whole.id });", "whole.id, open: whole.lines });");
+    let stamped = order.replace("{ ...o,", "{ ...o, lines: withoutLater(o.lines),").replace("import", "import { withoutLater } from './lines';\nimport");
+    let lines = "export const withoutLater = (lines: Line[]): Line[] => lines.map(({ later: _later, ...l }) => l);\n";
+    let run = |tag: &str, queue: &str, clean: &str| {
+        let files = [("order.ts", order), ("send.ts", send), ("queue.ts", queue), ("clean.ts", clean), ("stamp.ts", "export const stamp = (o) => ({ ...o, at: 1 });\n")];
+        Shop::new(tag, &files, &[("later", &[("order.ts", &stamped), ("lines.ts", lines)]), ("handover", &[("send.ts", &handover)])]).run("builds-on")
+    };
+    let clean = "export function clean<W extends object>(w: W): W {\n  return tidy(w);\n}\n";
+    let (found, order, text, code) = run("relies-queue", queue, clean);
+    assert_eq!(
+        found,
+        [json!({
+            "kind": "relies", "reason": "left_out", "set": "handover", "on": "later", "subject": "stamped()", "field": "later", "to": "useQueue.add", "part": "open",
+            "changed": { "file": "src/lib/order.ts", "line": 3 }, "relies": { "file": "src/lib/send.ts", "line": 6 },
+        })]
+    );
+    assert_eq!((code, &order["coordinate"]), (2, &json!(["handover", "later"])));
+    assert!(text.contains("handover newly passes that result to useQueue.add as `open` (src/lib/send.ts:6)"), "{text}");
+    assert_eq!(run("relies-queue-memory", &queue.replace("persist(", "("), clean).0, [] as [Value; 0], "gone when the app closes");
+    assert_eq!(run("relies-queue-other", queue, "export const clean = (o) => summary(o);\n").0, [] as [Value; 0], "no longer the order");
 }
