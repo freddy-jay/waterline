@@ -19,6 +19,7 @@ mod cases;
 mod coverage;
 mod database;
 mod device;
+mod given;
 mod merges;
 mod old_copies;
 mod out;

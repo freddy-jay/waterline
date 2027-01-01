@@ -368,7 +368,8 @@ With `--compact` the rows have no `chain`.
     `catch`, `default` for a default value, `compare` for an order comparison outside a condition), `text` and `line` as
     written, `parts` (the operands when a condition joins several), `cases` and `has_default` (of a `switch`; else empty
     and `null`), `bounds[]` (order comparisons: `left`, `op`, `right`), `ends` (for an `if` or a `catch`: `returns`,
-    `throws`, `continues`, `breaks` or `null`), `returns` (the value it returns there as written, cut to 60 characters;
+    `throws`, `continues`, `breaks` or `null`), `returns` (the value it returns there as written; over 40 characters in a
+    short form, such as `<Loading …>` or `res.status(404).json(…)`;
     `null` when there is none), `changed` (`null` without a diff), `coverage`
   - `paths[].coverage`: with `--coverage`: `state` (`run`: every outcome the report tells apart ran, `partly`,
     `not run`) and `missing[]` (the outcomes that never ran: `holds`, `does not hold`, an operand or case as written,

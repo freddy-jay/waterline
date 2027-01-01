@@ -14,6 +14,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 
 use super::by_position::{self, ByPosition};
 use super::callbacks::{self, Call};
+use super::given;
 
 /// First and last line, 1-based.
 pub type Lines = (u32, u32);
@@ -89,7 +90,7 @@ pub struct PathPoint {
     pub bounds: Vec<Bound>,
     /// For an `if` or a `catch`: how its block leaves, `returns`, `throws`, `continues` or `breaks`.
     pub ends: Option<&'static str>,
-    /// What it returns there, as written. None for a `return` alone.
+    /// What it returns there, a long value in its short form. None for a `return` alone.
     pub gives: Option<String>,
     /// A changed line is in it, or in the code it decides on and in no nearer path. None without a diff.
     pub changed: Option<bool>,
@@ -124,11 +125,10 @@ pub struct Want<'a> {
     pub touched: Option<Option<&'a [u32]>>,
 }
 
-/// Longest text of a condition kept, and of a returned value.
+/// Longest text of a condition kept.
 const MAX: usize = 120;
-const MAX_GIVEN: usize = 60;
 
-fn one_line(text: &str, s: Span, max: usize) -> String {
+pub(super) fn one_line(text: &str, s: Span, max: usize) -> String {
     let t = text[s.start as usize..s.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() <= max { t } else { t.chars().take(max - 1).chain(['…']).collect() }
 }
@@ -155,9 +155,9 @@ fn plain(e: &Expression) -> bool {
 }
 
 /// How a statement leaves, and the value it returns.
-fn leaves(s: &Statement) -> Option<(&'static str, Option<Span>)> {
+fn leaves<'a, 'b>(s: &'b Statement<'a>) -> Option<(&'static str, Option<&'b Expression<'a>>)> {
     match s {
-        Statement::ReturnStatement(r) => Some(("returns", r.argument.as_ref().map(|e| e.without_parentheses().span()))),
+        Statement::ReturnStatement(r) => Some(("returns", r.argument.as_ref())),
         Statement::ThrowStatement(_) => Some(("throws", None)),
         Statement::ContinueStatement(_) => Some(("continues", None)),
         Statement::BreakStatement(_) => Some(("breaks", None)),
@@ -226,9 +226,9 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
             }
             p
         };
-        let end = |p: &mut PathPoint, last: Option<(&'static str, Option<Span>)>| {
+        let end = |p: &mut PathPoint, last: Option<(&'static str, Option<&Expression>)>| {
             p.ends = last.map(|l| l.0);
-            p.gives = last.and_then(|l| l.1).map(|s| one_line(text, s, MAX_GIVEN));
+            p.gives = last.and_then(|l| l.1).map(|e| given::short(text, e));
         };
         let repeat = |test: Span, whole: Span, body: &Statement| {
             let mut p = point(Kind::Loop, test, test, whole);
@@ -433,7 +433,7 @@ mod tests {
     fn how_a_block_leaves() {
         let text = "function f(a) {\n  if (a.x) return;\n  if (a.y) { go(); return (\n    false\n  ); }\n  if (a.z) throw a;\n  try { go() } catch { return null }\n  try { go() } catch (e) { log(e) }\n  if (a.w) return 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';\n}";
         let got: Vec<_> = shape(text, None).paths.into_iter().map(|p| (p.ends, p.gives)).collect();
-        let long = format!("'{}…", "a".repeat(58));
+        let long = format!("'{}…", "a".repeat(38));
         let want = [(Some("returns"), None), (Some("returns"), Some("false")), (Some("throws"), None), (Some("returns"), Some("null")), (None, None), (Some("returns"), Some(long.as_str()))];
         assert_eq!(got, want.map(|(e, g)| (e, g.map(String::from))));
     }
