@@ -12,7 +12,7 @@ pub mod carry;
 mod drawn;
 mod excerpt;
 mod promise;
-mod read;
+pub(crate) mod read;
 pub mod results;
 pub mod state;
 

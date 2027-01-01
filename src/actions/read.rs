@@ -116,14 +116,14 @@ pub struct Ask<'q> {
     pub parts: &'q [String],
 }
 
-pub(super) struct File<'a, 'b> {
-    pub(super) nodes: &'b AstNodes<'a>,
-    pub(super) scoping: &'b Scoping,
-    pub(super) program: &'b Program<'a>,
+pub(crate) struct File<'a, 'b> {
+    pub(crate) nodes: &'b AstNodes<'a>,
+    pub(crate) scoping: &'b Scoping,
+    pub(crate) program: &'b Program<'a>,
     line_starts: &'b [u32],
 }
 
-pub(super) fn with_file<R>(path: &str, text: &str, f: impl FnOnce(&File) -> R) -> Option<R> {
+pub(crate) fn with_file<R>(path: &str, text: &str, f: impl FnOnce(&File) -> R) -> Option<R> {
     parsed(path, text, false, f)
 }
 
@@ -229,7 +229,7 @@ pub(super) fn func_of<'a, 'b>(e: &'b Expression<'a>) -> Option<Func<'a, 'b>> {
     }
 }
 
-pub(super) fn key_of(k: &PropertyKey) -> Option<String> {
+pub(crate) fn key_of(k: &PropertyKey) -> Option<String> {
     k.static_name().and_then(|n| n.as_str().map(String::from))
 }
 
@@ -241,7 +241,7 @@ pub(super) fn identifier(p: &BindingPattern) -> Option<SymbolId> {
 }
 
 impl<'a, 'b> File<'a, 'b> {
-    pub(super) fn line(&self, pos: u32) -> u32 {
+    pub(crate) fn line(&self, pos: u32) -> u32 {
         self.line_starts.partition_point(|&s| s <= pos) as u32
     }
 
@@ -310,7 +310,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     /// The places that read a name.
-    pub(super) fn refs(&self, sym: SymbolId) -> Vec<NodeId> {
+    pub(crate) fn refs(&self, sym: SymbolId) -> Vec<NodeId> {
         self.scoping
             .get_resolved_reference_ids(sym)
             .iter()
@@ -481,7 +481,7 @@ impl<'a, 'b> File<'a, 'b> {
     }
 
     /// The top-level declaration a node is in, by its name in the graph.
-    pub(super) fn decl_of(&self, at: NodeId) -> String {
+    pub(crate) fn decl_of(&self, at: NodeId) -> String {
         let mut name = None;
         for a in self.nodes.ancestor_ids(at) {
             match self.nodes.kind(a) {

@@ -652,7 +652,14 @@ Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `st
 not known), `storages[]` (`AsyncStorage`, `IndexedDB`, or what the code calls a storage that is not known), `version` (`0` when none is
 written, `null` when not known), `migrate` and `merge` (whether there is one, `null` when not known).
 
-With a name: `data[]`, one for each kind that has it:
+`private[]`: the fields of `[[private]]`, with `field`, `leaves` (in how many places it leaves the device) and `never` (how many of
+them are places where it must not go).
+
+With a name: `private[]` (empty when it is no field of `[[private]]`), with `field` and `leaves[]`: `kind` (`request`, `database`,
+`error report`, `event` or `log`), `to` (an address, a table, or the call), `under[]` (the keys it is sent under, such as a column), `id`, `file`,
+`line`, `may` (`never`, `allowed`, or `unsaid` when the config says nothing).
+
+And `data[]`, one for each kind that has it (empty for a private field that is nothing else):
 
 - `kind` (`table`, `store`, `context`, `query` or `device`), `name`, `id`, `line`
 - `saved_by[]`: `id`, `line`, `does[]` (`insert`, `update`, `delete`; `add`, `change`, `remove`, `empty` or `write` for a store, `refresh` for a query, `give` for the provider of a context,
@@ -715,7 +722,8 @@ With `--diff BASE`, only the screens and popups with a change of their own:
 - `screens[]`: the URLs found
 - `warnings[]`: what to fix, such as no screens found, or a `[[layout]]` that names no source file or wraps no screen,
   or an `[addresses]` entry that matches no screen, or a `[verify.shown_on]` entry that names no store or no screen,
-  or a `[verify]` `queues` entry that names no store or key
+  or a `[verify]` `queues` entry that names no store or key, or a field, place or function under `[[private]]` or `[wrappers]`
+  that does not exist
 - `no_known_opener` (when there are screens): `screens_not_linked` (URLs no code links to), `screens_without_control`
   (URLs in the code of another screen, with no known move) and `popups_without_opener` (surface ids)
 - `system` (with `[system]`, or server code that was detected): `detected` (what it was found by; empty when

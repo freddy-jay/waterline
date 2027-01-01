@@ -127,7 +127,7 @@ impl Facts {
 }
 
 /// `a.b.c` as its names, through calls and parentheses: `db.from('t').insert` is `[db, from, insert]`.
-pub(super) fn chain(e: &Expression, out: &mut Vec<String>) {
+pub(crate) fn chain(e: &Expression, out: &mut Vec<String>) {
     match e.get_inner_expression() {
         Expression::Identifier(i) => out.push(i.name.to_string()),
         Expression::ThisExpression(_) => out.push("this".into()),
@@ -190,7 +190,7 @@ pub(super) fn is_sql_save(text: &str) -> bool {
 }
 
 /// The same for a template, by all that is written in it.
-pub(super) fn is_sql_template(t: &TemplateLiteral) -> bool {
+pub(crate) fn is_sql_template(t: &TemplateLiteral) -> bool {
     t.quasis.first().is_some_and(|q| writes_sql(q.value.raw.as_str())) && is_sql_save(&t.quasis.iter().map(|q| q.value.raw.as_str()).collect::<Vec<_>>().join(" "))
 }
 

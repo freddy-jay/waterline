@@ -609,18 +609,29 @@ pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
     let mut views = Views::new(rep, &actions, &files);
     let print = |v: serde_json::Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     if name.is_empty() {
+        let private = crate::private::all(rep);
         let rows = views.list();
-        if json { print(out::list_json(rep, &rows)) } else { out::list_text(rep, &rows) }
+        if json {
+            let mut v = out::list_json(rep, &rows);
+            v["private"] = crate::private::list_json(&private);
+            print(v);
+        } else {
+            out::list_text(rep, &rows);
+            crate::private::list_text(rep, &private);
+        }
         return Ok(());
     }
     let found = views.named(name);
-    if found.is_empty() {
-        bail!("no table, store, key or context {name}: `waterline --data` lists them");
+    let private = crate::private::find(rep, &crate::private::named(rep, name).into_iter().collect::<Vec<_>>());
+    if found.is_empty() && private.is_empty() {
+        bail!("no table, store, key or context {name}: `waterline --data` lists them. To see where a field of that name leaves the device, name it under [[private]] in waterline.toml");
     }
     let found: Vec<View> = found.into_iter().map(|d| views.view(d)).collect();
     let locale = crate::surfaces::locale(rep);
     if json {
-        print(out::views_json(rep, &found, locale.as_ref()));
+        let mut v = out::views_json(rep, &found, locale.as_ref());
+        v["private"] = crate::private::json(rep, &private);
+        print(v);
         return Ok(());
     }
     for (i, v) in found.iter().enumerate() {
@@ -629,5 +640,6 @@ pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
         }
         v.text(rep, locale.as_ref(), all);
     }
+    crate::private::text(rep, &private, all, !found.is_empty());
     Ok(())
 }

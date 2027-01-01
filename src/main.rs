@@ -38,6 +38,7 @@ mod play;
 mod passed_text;
 mod persisted;
 mod playwright;
+mod private;
 mod props;
 mod query_cache;
 mod reads_source;
@@ -130,7 +131,7 @@ struct Cli {
     covers: Option<PathBuf>,
     /// One piece of data and everything around it: who saves a table, a store or a key of the query cache, which control
     /// starts that save, and which screens show it. NAME: `orders`, `db:orders`, `useCart`, `FILE:useCart`, or a key as
-    /// `--data` prints it. Without a name: everything the app keeps, with how many save and read it. Works with --json and --all.
+    /// `--data` prints it; or a field of `[[private]]` in waterline.toml, to see where it leaves the device. Without a name: everything the app keeps, with how many save and read it. Works with --json and --all.
     #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "",
         conflicts_with_all = ["targets", "diff", "review", "compact", "brief", "html", "screen", "top", "doctor", "conflicts", "architecture", "surfaces", "surface", "journeys", "covers", "tests", "lookalikes", "impact", "scenarios", "test_plan", "fail_over"])]
     data: Option<String>,

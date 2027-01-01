@@ -51,6 +51,9 @@ pub struct FileConfig {
     pub tests: Option<crate::end_to_end::Rules>,
     /// For `--scenarios`: what the source cannot say about checking a screen (see `scenarios`).
     pub verify: Option<crate::scenarios::config::Verify>,
+    /// For `--data`: fields that should not go just anywhere, and the app's own functions that send (see `private`).
+    pub private: Option<Vec<crate::private::Group>>,
+    pub wrappers: Option<crate::private::Wrappers>,
     /// For `--review`: the dictionaries and the functions that read them, to match changed keys (see `translations`).
     pub translations: Option<crate::translations::RulesFile>,
     /// Whether `--review` asks React Compiler about the change (see `compiler::review`).
@@ -131,6 +134,9 @@ pub struct Config {
     pub end_to_end: crate::end_to_end::Rules,
     /// `[verify]`, or its defaults.
     pub verify: crate::scenarios::config::Verify,
+    /// `[[private]]` tables, in file order, and `[wrappers]`.
+    pub private: Vec<crate::private::Group>,
+    pub wrappers: crate::private::Wrappers,
     /// `[translations]`. None when the file has none.
     pub translations: Option<crate::translations::Rules>,
     /// `[compiler]`, or its defaults.
@@ -298,6 +304,7 @@ impl Config {
         let guards = crate::guards::from_file(fc.guard)?;
         let end_to_end = fc.tests.unwrap_or_default().check()?;
         let verify = fc.verify.unwrap_or_default().check()?;
+        let private = crate::private::check(fc.private.unwrap_or_default())?;
         let layouts = crate::routes::glob::from_file(fc.layout, &adapter)?;
         let addresses = crate::routes::addresses::from_file(fc.addresses, &adapter)?;
         let translations = fc.translations.map(crate::translations::Rules::from_file).transpose()?;
@@ -331,6 +338,8 @@ impl Config {
             guards,
             end_to_end,
             verify,
+            private,
+            wrappers: fc.wrappers.unwrap_or_default(),
             translations,
             compiler: fc.compiler.unwrap_or_default(),
         })
