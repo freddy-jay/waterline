@@ -107,6 +107,10 @@ type Note = Option<&'static str>;
 /// Why the same declaration in two sets sets no order.
 const PICKS: &str = "a choice of command or route";
 
+/// The note of SQL that calls a function which another set changes. The database ends up the same whichever lands first,
+/// so the two coordinate.
+const ANY_ORDER: &str = "in any order";
+
 /// The notes a use can carry, kept in the cache by their text.
 const NOTES: [&str; 8] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED, rust::CHOICE];
 
@@ -1493,6 +1497,7 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
             Conflict::BuildsOn { set, on, note: None, .. } => {
                 before[*set].insert(*on);
             }
+            Conflict::BuildsOn { set, on, note: Some(ANY_ORDER), .. } => coord.extend([*set, *on]),
             Conflict::BuildsOn { .. } => {}
             Conflict::Sql(f) => {
                 if let [Some(a), Some(b)] = f.sets {
@@ -1554,7 +1559,7 @@ impl Run {
         !self.skipped.is_empty() || self.conflicts.iter().any(|c| match c {
             Conflict::Same { .. } | Conflict::Merge { .. } | Conflict::Sql(_) => true,
             Conflict::Relies(_) => level == Level::BuildsOn,
-            Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && note.is_none(),
+            Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && matches!(note, None | Some(ANY_ORDER)),
             Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => false,
         })
     }
@@ -1832,10 +1837,14 @@ impl Run {
         for c in builds {
             if let Conflict::BuildsOn { set, on, id, chain, note, more } = c {
                 let more = if *more > 0 { format!("  (+{more} more)") } else { String::new() };
-                let note = note.map(|n| format!("  [{n}]")).unwrap_or_default();
+                let together = *note == Some(ANY_ORDER);
+                let note = note.filter(|_| !together).map(|n| format!("  [{n}]")).unwrap_or_default();
                 println!("  {} builds on {}   {}{more}{note}", self.sets[*set].name, self.sets[*on].name, self.at(*on, id));
                 let hops: Vec<String> = chain.iter().map(|h| self.at(*set, h)).collect();
                 println!("      {}", hops.join("  >  "));
+                if let (true, [user, used]) = (together, chain.as_slice()) {
+                    println!("      {}", sql::advice(user, used));
+                }
             }
         }
         println!("\nSame screens, no chain between the changes: {}", screens.len());
@@ -1890,6 +1899,10 @@ impl Run {
                 }
                 Conflict::BuildsOn { set, on, id, note: None, .. } => {
                     println!("waterline: {} builds on {}'s change to {id}", self.sets[*set].name, self.sets[*on].name);
+                }
+                Conflict::BuildsOn { set, on, id, chain, note: Some(ANY_ORDER), .. } => {
+                    let advice = if let [user, used] = chain.as_slice() { format!("; {}", sql::advice(user, used)) } else { String::new() };
+                    println!("waterline: {} builds on {}'s change to {id}{advice}", self.sets[*set].name, self.sets[*on].name);
                 }
                 Conflict::Merge { a, b, files, generated } => {
                     let all: Vec<String> = files.iter().cloned().chain(generated.iter().map(|f| format!("{f} (generated)"))).collect();

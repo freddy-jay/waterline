@@ -808,7 +808,8 @@ With sets picked:
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
     from the changed declaration to it (for a call between two branches' SQL, the last `id` is the name alone); `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
     `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`,
-    `only through a choice of command or route`); `more` counts the other declarations of `on` it also uses.
+    `only through a choice of command or route`), or `in any order` for SQL that calls a function `on` changes: the two
+    coordinate, and `--fail-on builds-on` counts it; `more` counts the other declarations of `on` it also uses.
   - `sql`: two migrations define one database object. `sets`: the one whose change is lost and the one that stays, where
     `null` is the base. `object` (as shown), `type` (`function`, `view`, `policy`, `trigger`, `constraint`, `table`,
     `column`), `problem` (`replaced`; `back`: dropped, then defined again; `dropped`: defined, then dropped; `twice`: both

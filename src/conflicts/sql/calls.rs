@@ -4,7 +4,7 @@
 use anyhow::Result;
 
 use super::super::relies::{At, Found};
-use super::super::{Conflict, Repo};
+use super::super::{ANY_ORDER, Conflict, Repo};
 use super::acts::{Act, Does, Kind, Word, words};
 use super::{All, Older, Side, before, last, restates};
 
@@ -49,8 +49,13 @@ pub fn find(repo: &Repo, older: &Older, on: &Side, set: &Side, all: &mut All) ->
     all.lines.push((s, user.clone(), x.line));
     // In the other branch the used one is known by its name alone: its file is not there.
     let short = used.rsplit_once(':').map_or(used.clone(), |n| n.1.to_string());
-    all.conflicts.push(Conflict::BuildsOn { set: s, on: o, id: used, chain: vec![user, short], note: None, more: hits.len() - 1 });
+    all.conflicts.push(Conflict::BuildsOn { set: s, on: o, id: used, chain: vec![user, short], note: Some(ANY_ORDER), more: hits.len() - 1 });
     Ok(())
+}
+
+/// What to do about it, from the id of the caller and the name of what it calls.
+pub fn advice(user: &str, used: &str) -> String {
+    format!("no merge order helps: test {} with the new {used}", user.rsplit_once(':').map_or(user, |n| n.1))
 }
 
 /// Whether the text calls the function `y`, or names the table, view or column.

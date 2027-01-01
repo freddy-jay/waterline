@@ -2905,8 +2905,10 @@ Same database object in two migrations, which Git merges without a word: 1
   renames the function (`alter function save_order rename to save_before_coupon`) and its new text calls it by that name.
 - It reads every changed `.sql` file, with no config. Files in one directory run by name, numbers in order.
 - **Calls.** A branch that defines a function, view, policy or trigger that calls a function the other branch changes is listed under
-  "Builds on another set's change". One that uses a table, view, column or function that the other drops is listed under "Each
-  works alone, but not together", without an order: whichever runs first, the other fails. A change of `search_path` alone is none. A caller that no branch changes is not listed: `--impact` shows it.
+  "Builds on another set's change", with what to test: the database ends up the same whichever lands first, so no order helps and
+  the two coordinate. One that uses a table, view, column or function that the other drops is listed under "Each
+  works alone, but not together", without an order: whichever runs first, the other fails. A change of `search_path` alone is none. A
+  caller that no branch changes is not listed: `--impact` shows it.
 - Not seen: SQL inside code (Knex, TypeORM) and in a `do $$` block.
 
 It sets no order, the two coordinate, and `--fail-on` counts it.
