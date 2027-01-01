@@ -3,10 +3,14 @@
 use serde_json::{Value, json};
 
 use super::outs::{KINDS, Kind};
-use super::{Found, Leaves, May};
+use super::{Clean, Found, Leaves, May};
 use crate::report::Report;
 
 const FIRST: usize = 8;
+
+pub(super) fn names(rep: &Report, list: &[u32]) -> String {
+    list.iter().map(|&n| rep.built.graph.node_name[n as usize].as_str()).collect::<Vec<_>>().join(", ")
+}
 
 fn places(n: usize) -> String {
     format!("{n} place{}", if n == 1 { "" } else { "s" })
@@ -24,7 +28,7 @@ impl May {
 
 impl Leaves {
     /// `console.log`, or `orders.state` for a column.
-    fn place(&self) -> String {
+    pub(super) fn place(&self) -> String {
         if self.out.kind != Kind::Database || self.under.is_empty() {
             return self.out.to.clone();
         }
@@ -43,7 +47,10 @@ impl Leaves {
             May::Unsaid => "",
             May::Allowed => "  allowed",
         };
-        println!("      {}  {}  {}{may}", self.place(), rep.b(name), rep.d(&at));
+        let through = if self.through.is_empty() { String::new() } else { format!(" through {}", names(rep, &self.through)) };
+        let maybe = if self.named { "" } else { "  may carry it" };
+        let some = if self.sometimes.is_empty() { String::new() } else if self.sometimes == [self.node] { "  taken out in some cases".into() } else { format!("  taken out in some cases by {}", names(rep, &self.sometimes)) };
+        println!("      {}  {}{through}  {}{maybe}{some}{may}", self.place(), rep.b(name), rep.d(&at));
     }
 }
 
@@ -55,31 +62,62 @@ pub fn text(rep: &Report, list: &[Found], all: bool, after: bool) {
         }
         println!("{}", rep.b(&format!("private field {}", f.field.name)));
         if f.list.is_empty() {
-            println!("  No log, report, request or save that names it was found");
-            continue;
+            println!("  No log, report, request or save that gets it was found");
         }
-        let never = f.list.iter().filter(|l| l.may == May::Never).count();
-        let note = if never > 0 { format!(", {never} where it must not") } else { String::new() };
-        println!("  Leaves the device in {}{note}", places(f.list.len()));
-        for kind in KINDS {
-            let of: Vec<&Leaves> = f.list.iter().filter(|l| l.out.kind == kind).collect();
-            if of.is_empty() {
-                continue;
-            }
-            println!("    {}", kind.many());
+        if !f.list.is_empty() {
+            leaves(rep, f, all);
+        }
+        if !f.clean.is_empty() {
+            println!("  Taken out first in {}", places(f.clean.len()));
             let first = if all { usize::MAX } else { FIRST };
-            of.iter().take(first).for_each(|l| l.text(rep));
-            if of.len() > first {
-                println!("      {}", rep.d(&format!("+{} more (--all lists them)", of.len() - first)));
+            for c in f.clean.iter().take(first) {
+                let by = if c.by == [c.node] { "by itself".to_string() } else { format!("by {}", names(rep, &c.by)) };
+                let g = &rep.built.graph;
+                let at = format!("{}:{}", rep.short(rep.file(g.node_file[c.node as usize])), c.line);
+                println!("      {}  {} {by}  {}", c.out.to, rep.b(&g.node_name[c.node as usize]), rep.d(&at));
+            }
+            if f.clean.len() > first {
+                println!("      {}", rep.d(&format!("+{} more (--all lists them)", f.clean.len() - first)));
             }
         }
     }
 }
 
+fn leaves(rep: &Report, f: &Found, all: bool) {
+    let never = f.list.iter().filter(|l| l.may == May::Never).count();
+    let note = if never > 0 { format!(", {never} where it must not") } else { String::new() };
+    println!("  Leaves the device in {}{note}", places(f.list.len()));
+    for kind in KINDS {
+        let of: Vec<&Leaves> = f.list.iter().filter(|l| l.out.kind == kind).collect();
+        if of.is_empty() {
+            continue;
+        }
+        println!("    {}", kind.many());
+        let first = if all { usize::MAX } else { FIRST };
+        of.iter().take(first).for_each(|l| l.text(rep));
+        if of.len() > first {
+            println!("      {}", rep.d(&format!("+{} more (--all lists them)", of.len() - first)));
+        }
+    }
+}
+
+fn ids(rep: &Report, list: &[u32]) -> Vec<String> {
+    list.iter().map(|&n| rep.decl_id(n)).collect()
+}
+
+pub(super) fn leaf(rep: &Report, l: &Leaves) -> Value {
+    let file = rep.file(rep.built.graph.node_file[l.node as usize]);
+    json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": file, "line": l.line, "through": ids(rep, &l.through), "named": l.named, "sometimes_taken_out_by": ids(rep, &l.sometimes), "may": l.may.word() })
+}
+
+pub(super) fn clean(rep: &Report, c: &Clean) -> Value {
+    let file = rep.file(rep.built.graph.node_file[c.node as usize]);
+    json!({ "kind": c.out.kind.word(), "to": c.out.to, "id": rep.decl_id(c.node), "file": file, "line": c.line, "through": ids(rep, &c.through), "taken_out_by": ids(rep, &c.by) })
+}
+
 pub fn json(rep: &Report, list: &[Found]) -> Value {
-    let g = &rep.built.graph;
-    let one = |l: &Leaves| json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": rep.file(g.node_file[l.node as usize]), "line": l.line, "may": l.may.word() });
-    list.iter().map(|f| json!({ "field": f.field.name, "leaves": f.list.iter().map(one).collect::<Vec<_>>() })).collect()
+    let one = |f: &Found| json!({ "field": f.field.name, "leaves": f.list.iter().map(|l| leaf(rep, l)).collect::<Vec<_>>(), "taken_out": f.clean.iter().map(|c| clean(rep, c)).collect::<Vec<_>>() });
+    list.iter().map(one).collect()
 }
 
 pub fn list_json(list: &[Found]) -> Value {
@@ -93,7 +131,7 @@ pub fn list_text(rep: &Report, list: &[Found]) {
     println!("{}  {}", rep.b("Private fields"), list.len());
     for f in list {
         let kinds: Vec<String> = KINDS.iter().filter_map(|k| Some((k, f.list.iter().filter(|l| l.out.kind == *k).count())).filter(|k| k.1 > 0)).map(|(k, n)| format!("{} {n}", k.many())).collect();
-        let where_ = if kinds.is_empty() { "named in no log, report, request or save".to_string() } else { format!("leaves through {}", kinds.join(", ")) };
+        let where_ = if kinds.is_empty() { "gets into no log, report, request or save that was found".to_string() } else { format!("leaves through {}", kinds.join(", ")) };
         println!("  {}  {}", f.field.name, rep.d(&where_));
     }
 }

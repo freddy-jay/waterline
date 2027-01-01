@@ -86,6 +86,7 @@ fn what_stays_quiet() {
 
 #[test]
 fn a_key_taken_out_in_one_case_may_still_be_there() {
+    // What takes it out in some cases is told with it.
     assert_eq!(leaves("some", "const row = { giftNote: order.giftNote }; if (user.on) { delete row.giftNote; } await db.from('orders').insert(row);"), ["database orders giftNote"]);
 }
 
@@ -119,4 +120,135 @@ fn the_doctor_names_slips() {
     let said: Vec<&str> = v["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).filter(|w| w.starts_with("private") || w.starts_with("wrappers")).collect();
     assert_eq!(said.len(), 3, "{said:?}");
     assert!(said[0].contains("\"orders\"") && said[1].contains("lib/orders.ts:track") && said[2].contains("nickname"), "{said:?}");
+}
+
+const TYPES: &str = "export interface Line { id: string; note?: string }
+export interface Order { id: string; giftNote?: string; lines: Line[] }
+";
+const ORDERS: &str = "import { db } from './db';
+import type { Order } from './types';
+import { useOrders } from './store';
+export function withoutGiftNote(o: Order) { const { giftNote, ...rest } = o; return rest; }
+export const orderPayload = (o: Order) => ({ id: o.id, state: o });
+export async function openOrder(o: Order) { await db.from('orders').insert(orderPayload(withoutGiftNote(o))); }
+export async function changeOrder(o: Order) { await db.from('orders').update(orderPayload(withoutGiftNote(o))).eq('id', o.id); }
+export async function sendWaiting() {
+  for (const o of useOrders.getState().waiting) await db.from('orders').upsert(orderPayload(o));
+}
+";
+const STORE: &str = "import { create } from 'zustand';
+import type { Order } from './types';
+interface State { waiting: Order[]; add: (o: Order) => void }
+export const useOrders = create<State>()((set) => ({ waiting: [], add: (o) => set((s) => ({ waiting: [...s.waiting, o] })) }));
+";
+
+/// `LEAVES by through` and `OUT by`, for the shop with `orders` as its lib/orders.ts.
+fn shop(tag: &str, toml: &str, field: &str, orders: &str) -> Vec<String> {
+    let (v, _) = app(tag, toml, &[("lib/types.ts", TYPES), ("lib/store.ts", STORE), ("lib/orders.ts", orders)], &["--data", field]);
+    let f = &v["private"][0];
+    let name = |v: &Value| v.as_str().unwrap().rsplit(':').next().unwrap().to_string();
+    let all = |v: &Value| v.as_array().unwrap().iter().map(name).collect::<Vec<_>>().join(",");
+    let leaves = f["leaves"].as_array().unwrap_or_else(|| panic!("{tag}: {v}")).iter().map(|l| {
+        let some = all(&l["sometimes_taken_out_by"]);
+        format!("{} {}{}{}", name(&l["id"]), l["to"].as_str().unwrap(), l["through"].as_array().unwrap().iter().map(|t| format!(" > {}", name(t))).collect::<String>(), if some.is_empty() { some } else { format!(" but {some}") })
+    });
+    leaves.chain(f["taken_out"].as_array().unwrap().iter().map(|c| format!("{} without, by {}", name(&c["id"]), all(&c["taken_out_by"])))).collect()
+}
+
+#[test]
+fn a_whole_object_is_followed_by_its_type() {
+    assert_eq!(shop("whole", ONE, "giftNote", ORDERS), ["sendWaiting orders", "changeOrder without, by withoutGiftNote", "openOrder without, by withoutGiftNote"]);
+}
+
+#[test]
+fn a_shared_sender_is_told_by_who_calls_it() {
+    let head = "import { db } from './db';\nimport type { Order } from './types';\nconst strip = (o: Order) => { const { giftNote, ...rest } = o; return rest; };\nasync function post(o: Order) { await db.from('orders').insert(o); }\n";
+    for (tag, rest, want) in [
+        ("mixed", "export const a = (o: Order) => post(strip(o));\nexport const b = (o: Order) => post(o);", vec!["b orders > post", "a without, by strip"]),
+        ("all", "export const a = (o: Order) => post(o);\nexport const b = (o: Order) => post(o);", vec!["post orders"]),
+        ("none", "export const a = (o: Order) => post(strip(o));", vec!["a without, by strip"]),
+        // It sends only other fields.
+        ("fields", "export const a = (o: Order) => post({ id: o.id, lines: [] });\nexport const b = (o: Order) => post(strip(o));", vec!["b without, by strip"]),
+        ("friend", "export const a = (o: Order, friend: boolean) => post(friend ? strip(o) : o);", vec!["a orders > post but strip"]),
+        ("list", "export const a = (l: Order[]) => l.map(strip).forEach((o) => post(o));", vec!["a without, by strip"]),
+        ("far", "const mid = (x: unknown) => post(x as any);\nexport const a = (o: Order) => mid(o);\nexport const b = (o: Order) => mid(strip(o));", vec!["a orders > mid > post", "b without, by strip"]),
+    ] {
+        assert_eq!(shop(tag, ONE, "giftNote", &format!("{head}{rest}\n")), want, "{rest}");
+    }
+}
+
+#[test]
+fn the_sender_takes_it_out_itself() {
+    let orders = ORDERS.replace("state: o }", "state: withoutGiftNote(o) }").replace("(withoutGiftNote(o))", "(o)");
+    assert_eq!(shop("itself", ONE, "giftNote", &orders), ["changeOrder without, by withoutGiftNote", "openOrder without, by withoutGiftNote", "sendWaiting without, by withoutGiftNote"]);
+}
+
+#[test]
+fn a_field_of_one_type_and_a_table() {
+    let toml = "[[private]]\nfields = [\"Order.lines.note\", \"db:allergies\"]\n";
+    let code = "import { db } from './db';
+import type { Line, Order } from './types';
+export async function one(o: Order) { await db.from('orders').insert({ lines: o.lines }); }
+export async function two(line: Line) { console.log(line.note); }
+export async function three(user: { note: string }) { console.log(user.note); }
+export async function four(o: Order) { console.log(o.lines.map((l) => l.id)); }
+export async function five() { const { data, error } = await db.from('allergies').select('*').eq('on', true); if (error) console.error(error); console.log(data); }
+export async function six(o: Order) { await db.from('orders').insert({ lines: o.lines.map(({ note, ...l }) => l) }); }
+";
+    assert_eq!(shop("type", toml, "Order.lines.note", code), ["one orders", "two console.log", "six without, by six"]);
+    assert_eq!(shop("table", toml, "db:allergies", code), ["five console.log"]);
+}
+
+#[test]
+fn a_function_that_the_config_names_takes_it_out() {
+    let code = "import { db } from './db';
+import { clean } from 'cleaner';
+import type { Order } from './types';
+export async function one(o: Order) { await db.from('orders').insert(clean(o)); }
+export async function two(o: Order) { await db.from('orders').insert(o); }
+";
+    let toml = format!("{ONE}removed_by = [\"clean\"]\n");
+    assert_eq!(shop("named", &toml, "giftNote", code), ["two orders", "one without, by one"]);
+}
+
+#[test]
+fn what_stands_around_a_send_changes_nothing() {
+    let code = "import { db } from './db';
+import { traceCall, recordFailure } from './report';
+import type { Order } from './types';
+const sb = () => db;
+const strip = (o: Order) => { const { giftNote, ...rest } = o; return rest; };
+export async function watched(o: Order) { await traceCall('open', db.from('orders').insert(o)); }
+export async function short(o: Order) { await sb().from('orders').insert(strip(o)); }
+export async function details(o: Order) { try { await short(o); } catch (e) { recordFailure(e, { order: o }); } }
+export async function some(o: Order, friend: boolean) { const row = { ...o }; if (friend) delete row.giftNote; await db.from('orders').insert(row); }
+export async function wiped(o: Order) { await db.from('orders').insert({ ...o, giftNote: undefined }); }
+";
+    let toml = format!("{ONE}[wrappers]\nrequests = [\"traceCall\"]\nerror_reports = [\"recordFailure\"]\n");
+    assert_eq!(shop("around", &toml, "giftNote", code), ["some orders but some", "watched orders", "details recordFailure", "short without, by strip", "wiped without, by wiped"]);
+}
+
+#[test]
+fn the_plan_names_the_send_that_skips_the_step() {
+    let files = [("lib/types.ts", TYPES), ("lib/store.ts", STORE), ("lib/orders.ts", ORDERS)];
+    let plan = |tag: &str, toml: &str, target: &str| app(tag, toml, &files, &["--test-plan", target]).0["private"].clone();
+    let v = plan("plan", ONE, "lib/orders.ts:sendWaiting");
+    assert_eq!(v["skips"][0]["leaves"][0]["id"], "lib/orders.ts:sendWaiting", "{v}");
+    assert_eq!(v["skips"][0]["leaves"][0]["under"], serde_json::json!(["state"]), "{v}");
+    assert_eq!(v["skips"][0]["taken_out"].as_array().unwrap().len(), 2, "{v}");
+    // The step itself changed.
+    assert_eq!(plan("plan-step", ONE, "lib/orders.ts:withoutGiftNote")["skips"].as_array().unwrap().len(), 1);
+    // Nothing to do with it, or allowed there.
+    assert_eq!(plan("plan-db", ONE, "app/index.tsx"), serde_json::json!({ "skips": [], "never": [] }));
+    assert_eq!(plan("plan-allowed", &format!("{ONE}allowed = [\"db:orders\"]\n"), "lib/orders.ts:sendWaiting"), serde_json::json!({ "skips": [], "never": [] }));
+}
+
+#[test]
+fn the_plan_names_a_place_where_it_must_not_go() {
+    let code = "import type { Order } from './types';\nexport function tell(o: Order) { console.log(o); }\nexport function other(o: Order) { console.warn(o.id); }\n";
+    let toml = format!("{ONE}never = [\"logs\"]\n");
+    let plan = |tag: &str, target: &str| app(tag, &toml, &[("lib/types.ts", TYPES), ("lib/tell.ts", code)], &["--test-plan", target]).0["private"]["never"].clone();
+    let v = plan("never", "lib/tell.ts:tell");
+    assert_eq!((v[0]["to"].as_str(), v[0]["field"].as_str(), v[0]["named"].as_bool()), (Some("console.log"), Some("giftNote"), Some(false)), "{v}");
+    assert_eq!(plan("never-other", "lib/tell.ts:other"), serde_json::json!([]));
 }

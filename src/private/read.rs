@@ -1,6 +1,6 @@
-//! What a file gives to the calls that let data out (`outs`), as far as a value can be followed inside one declaration:
-//! through local names, objects, lists, texts and callbacks. The answer is a small tree (`Ex`) that says which keys a
-//! value has, so that one reading of a file answers for every field.
+//! What a file says of its values, for `flow`: what each call is given, what each function gives back, and the types that
+//! are written down. A value is a small tree (`Ex`) that says which keys it has, so that one reading of a file answers for
+//! every field.
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -22,17 +22,48 @@ pub enum Ex {
     Unknown,
     /// A local name, by its place in `Read::locals`.
     Local(usize),
+    /// What a function of this file (by its place in `Read::funs`) is called with, and at which place.
+    Param(usize, usize),
+    /// A name at the top of the file, its own or an imported one.
+    Top(String),
+    /// A function of this file.
+    Fn(usize),
+    /// What a call gives back, by its place in `Read::sites`.
+    Call(usize),
+    /// The rows that are read from a table.
+    Rows(String),
     Member(Box<Ex>, String),
     /// The keys in their order; None for a spread.
     Object(Vec<(Option<String>, Ex)>),
-    /// One of these, or all of them: a choice, a list.
+    /// All of them: a list, a text of several parts.
     Any(Vec<Ex>),
+    /// One of them: `friend ? withoutNote(order) : order`.
+    Choice(Vec<Ex>),
     /// Without these keys: `const { giftNote, ...rest } = order`.
     Without(Box<Ex>, Vec<String>),
     /// With these keys alone.
     Only(Box<Ex>, Vec<String>),
     /// A text made of it. An object in a text says nothing.
     Text(Box<Ex>),
+    /// The type that the source gives it.
+    Typed(Box<Ex>, Ty),
+}
+
+/// A type, as far as it can hold a field.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ty {
+    /// `boolean`, `never`, a function.
+    No,
+    /// A text, a number, or one that is not read.
+    Plain,
+    Name(String, Vec<Ty>),
+    Object(Vec<(String, Ty)>),
+    Any(Vec<Ty>),
+    Without(Box<Ty>, Vec<String>),
+    Only(Box<Ty>, Vec<String>),
+    At(Box<Ty>, String),
+    /// Of the value of this name: `z.infer<typeof order>`.
+    Of(String),
 }
 
 pub struct Local {
@@ -40,18 +71,45 @@ pub struct Local {
     pub from: Ex,
 }
 
-/// One call that lets data out.
-pub struct Call {
+pub struct Fun {
+    /// The declaration it is in.
+    pub decl: String,
+    pub params: Vec<Option<Ty>>,
+    pub gives: Ex,
+    pub gives_type: Option<Ty>,
+}
+
+/// One call.
+pub struct Site {
     pub decl: String,
     pub line: u32,
-    pub out: Out,
-    pub given: Ex,
+    pub callee: Ex,
+    /// The last name of what is called.
+    pub name: String,
+    pub types: Vec<Ty>,
+    pub args: Vec<Ex>,
+    /// It is waited for: what it gives back is an answer.
+    pub waited: bool,
+    /// Where it lets its arguments out.
+    pub out: Option<Out>,
 }
 
 #[derive(Default)]
 pub struct Read {
     pub locals: Vec<Local>,
-    pub calls: Vec<Call>,
+    pub funs: Vec<Fun>,
+    /// The functions that are a key of a declaration: an action of a store, a method, what a hook gives back.
+    pub members: HashMap<(String, String), usize>,
+    pub sites: Vec<Site>,
+    /// The values of the names at the top of the file.
+    pub tops: HashMap<String, Ex>,
+    pub types: HashMap<String, Ty>,
+    /// By the local name, the file or package it comes from and its name there.
+    pub imports: HashMap<String, (String, String)>,
+    /// By the name other files use: the local name, or a file and the name there.
+    pub exports: HashMap<String, (Option<String>, String)>,
+    /// `export * from`.
+    pub all_of: Vec<String>,
 }
 
 pub type Wrapper<'w> = &'w dyn Fn(Option<&str>, &str, &str) -> Option<Kind>;
@@ -60,29 +118,32 @@ pub type Wrapper<'w> = &'w dyn Fn(Option<&str>, &str, &str) -> Option<Kind>;
 /// name with what is called on it.
 pub fn read(path: &str, text: &str, wrapper: Wrapper) -> Option<Read> {
     with_file(path, text, |f| {
-        let mut l = Lower { f, imports: imports(f), known: HashMap::default(), returns: returns(f), out: Read::default() };
+        let out = Read { imports: imports(f), ..Default::default() };
+        let mut l = Lower { f, known: HashMap::default(), funs: HashMap::default(), sites: HashMap::default(), returns: returns(f), out };
+        l.tops();
         for n in f.nodes.iter() {
-            let found = match n.kind() {
+            match n.kind() {
                 AstKind::CallExpression(c) => {
-                    let import = |name: &str| l.imports.get(name).cloned();
-                    let wrapper = |root: &str, whole: &str| {
-                        let from = l.imports.get(root);
-                        wrapper(from.map(|i| i.0.as_str()), from.map_or(root, |i| i.1.as_str()), whole)
+                    let out = {
+                        let imports = &l.out.imports;
+                        let import = |name: &str| imports.get(name).cloned();
+                        let wrapper = |root: &str, whole: &str| {
+                            let from = imports.get(root);
+                            wrapper(from.map(|i| i.0.as_str()), from.map_or(root, |i| i.1.as_str()), whole)
+                        };
+                        outs::of(c, &Around { import: &import, wrapper: &wrapper })
                     };
-                    outs::of(c, &Around { import: &import, wrapper: &wrapper }).map(|out| {
-                        let given = Ex::Any(c.arguments.iter().skip(out.skip).map(|a| l.argument(a)).collect());
-                        (c.callee.span().end.saturating_sub(1), out, given)
-                    })
+                    let i = l.site(c);
+                    l.out.sites[i].out = out;
                 }
                 // db`insert into orders values (${note})`
                 AstKind::TaggedTemplateExpression(t) if is_sql_template(&t.quasi) => {
                     let out = Out { kind: Kind::Database, to: outs::sql_table(&t.quasi).unwrap_or_default(), skip: 0 };
-                    Some((t.span.start, out, Ex::Any(t.quasi.expressions.iter().map(|e| l.ex(e)).collect())))
+                    let args = t.quasi.expressions.iter().map(|e| l.ex(e)).collect();
+                    l.out.sites.push(Site { decl: f.decl_of(n.id()), line: f.line(t.span.start), callee: Ex::Unknown, name: String::new(), types: Vec::new(), args, waited: true, out: Some(out) });
                 }
-                _ => None,
-            };
-            if let Some((pos, out, given)) = found {
-                l.out.calls.push(Call { decl: f.decl_of(n.id()), line: f.line(pos), out, given });
+                AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => drop(l.fun(n.id())),
+                _ => {}
             }
         }
         l.out
@@ -128,10 +189,15 @@ const ASKS: [&str; 16] = ["includes", "startsWith", "endsWith", "some", "every",
 /// Words in the name of a function whose answer hides what it was given.
 const HIDES: [&str; 7] = ["hash", "encrypt", "redact", "mask", "anonym", "pseudonym", "hmac"];
 
+/// Functions that give back a function they are given.
+const KEEPS: [&str; 5] = ["useCallback", "memo", "useMemo", "useEffectEvent", "useEvent"];
+const WRITES: [&str; 6] = ["insert", "upsert", "update", "delete", "create", "rpc"];
+
 struct Lower<'f, 'a, 'b> {
     f: &'f File<'a, 'b>,
-    imports: HashMap<String, (String, String)>,
     known: HashMap<SymbolId, usize>,
+    funs: HashMap<NodeId, usize>,
+    sites: HashMap<NodeId, usize>,
     returns: HashMap<NodeId, Vec<NodeId>>,
     out: Read,
 }
@@ -151,8 +217,188 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
         Ex::Any(list.into_iter().map(|e| self.ex(e)).collect())
     }
 
+    /// The values, types and exports at the top of the file.
+    fn tops(&mut self) {
+        let f = self.f;
+        for st in &f.program.body {
+            let of = |me: &mut Self, d: &Declaration<'a>, export: bool| {
+                let names = me.top(d);
+                if export {
+                    me.out.exports.extend(names.into_iter().map(|n| (n.clone(), (None, n))));
+                }
+            };
+            match st {
+                Statement::ExportDeclaration(d) => of(self, &d.declaration, true),
+                Statement::ExportNamedDeclaration(d) => self.out.exports.extend(d.specifiers.iter().map(|s| (s.exported.name().to_string(), (None, s.local.name().to_string())))),
+                Statement::ExportFromDeclaration(d) => self.out.exports.extend(d.specifiers.iter().map(|s| (s.exported.name().to_string(), (Some(js_text(d.source.value)), s.local.name().to_string())))),
+                Statement::ExportAllDeclaration(d) if d.exported.is_none() => self.out.all_of.push(js_text(d.source.value)),
+                Statement::ExportDefaultDeclaration(d) => {
+                    let (name, value) = match &d.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(x) => (x.id.as_ref().map_or("default", |i| i.name.as_str()).to_string(), Ex::Fn(self.fun(x.node_id.get()))),
+                        ExportDefaultDeclarationKind::ClassDeclaration(x) => (x.id.as_ref().map_or("default", |i| i.name.as_str()).to_string(), Ex::Unknown),
+                        e => match e.as_expression() {
+                            Some(Expression::Identifier(i)) => {
+                                self.out.exports.insert("default".into(), (None, i.name.to_string()));
+                                continue;
+                            }
+                            Some(e) => ("default".to_string(), self.ex(e)),
+                            None => continue,
+                        },
+                    };
+                    self.out.exports.insert("default".into(), (None, name.clone()));
+                    self.out.tops.insert(name, value);
+                }
+                st => {
+                    if let Some(d) = st.as_declaration() {
+                        of(self, d, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn top(&mut self, d: &Declaration<'a>) -> Vec<String> {
+        match d {
+            Declaration::VariableDeclaration(v) => {
+                let mut out = Vec::new();
+                for d in &v.declarations {
+                    let Some(name) = d.id.get_binding_identifier().map(|i| i.name.to_string()) else { continue };
+                    let value = d.init.as_ref().map_or(Ex::Unknown, |e| self.ex(e));
+                    let value = typed(value, d.type_annotation.as_deref());
+                    self.out.tops.insert(name.clone(), value);
+                    out.push(name);
+                }
+                out
+            }
+            Declaration::FunctionDeclaration(x) => {
+                let Some(name) = x.id.as_ref().map(|i| i.name.to_string()) else { return Vec::new() };
+                let value = Ex::Fn(self.fun(x.node_id.get()));
+                // The last of several is the one with the body.
+                self.out.tops.insert(name.clone(), value);
+                vec![name]
+            }
+            Declaration::ClassDeclaration(x) => x.id.as_ref().map(|i| i.name.to_string()).into_iter().inspect(|n| drop(self.out.tops.insert(n.clone(), Ex::Unknown))).collect(),
+            Declaration::TSTypeAliasDeclaration(t) => {
+                self.out.types.insert(t.id.name.to_string(), ty(&t.type_annotation));
+                vec![t.id.name.to_string()]
+            }
+            Declaration::TSInterfaceDeclaration(t) => {
+                let mut all = vec![signatures(&t.body.body)];
+                all.extend(t.extends.iter().filter_map(|h| Some(Ty::Name(type_name(&h.type_name)?, h.type_arguments.iter().flat_map(|a| &a.params).map(ty).collect()))));
+                // An interface may be written in parts.
+                let name = t.id.name.to_string();
+                all.extend(self.out.types.remove(&name));
+                self.out.types.insert(name.clone(), Ty::Any(all));
+                vec![name]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A function, by its place in `Read::funs`.
+    fn fun(&mut self, id: NodeId) -> usize {
+        if let Some(&i) = self.funs.get(&id) {
+            return i;
+        }
+        let (f, nodes) = (self.f, self.f.nodes);
+        let i = self.out.funs.len();
+        self.funs.insert(id, i);
+        let (params, gives_type) = match nodes.kind(id) {
+            AstKind::Function(x) => (Some(&x.params), x.return_type.as_deref()),
+            AstKind::ArrowFunctionExpression(x) => (Some(&x.params), x.return_type.as_deref()),
+            _ => (None, None),
+        };
+        let params = params.map_or(Vec::new(), |p| p.items.iter().map(|p| p.type_annotation.as_deref().map(|t| ty(&t.type_annotation))).collect());
+        // Inside it: a function at the top of a file is its own declaration.
+        let decl = f.decl_of(match nodes.kind(id) {
+            AstKind::Function(x) => x.body.as_ref().map_or(id, |b| b.node_id.get()),
+            _ => id,
+        });
+        self.out.funs.push(Fun { decl: decl.clone(), params, gives: Ex::Unknown, gives_type: gives_type.map(|t| ty(&t.type_annotation)) });
+        if let Some(key) = self.key(id) {
+            self.out.members.entry((decl, key)).or_insert(i);
+        }
+        self.out.funs[i].gives = self.gives(id);
+        i
+    }
+
+    /// The key that a function stands under in the object of its declaration, or the object that its declaration gives back.
+    fn key(&self, id: NodeId) -> Option<String> {
+        let nodes = self.f.nodes;
+        let mut around = nodes.ancestor_kinds(id);
+        let key = match around.next()? {
+            AstKind::ObjectProperty(p) => key_of(&p.key)?,
+            AstKind::ObjectMethodProperty(p) => key_of(&p.key)?,
+            AstKind::MethodDefinition(p) => key_of(&p.key)?,
+            AstKind::PropertyDefinition(p) => key_of(&p.key)?,
+            AstKind::VariableDeclarator(d) => d.id.get_binding_identifier()?.name.to_string(),
+            // `send: useCallback((order) => ...)`
+            AstKind::CallExpression(_) => match around.next()? {
+                AstKind::ObjectProperty(p) => key_of(&p.key)?,
+                AstKind::VariableDeclarator(d) => d.id.get_binding_identifier()?.name.to_string(),
+                _ => return None,
+            },
+            AstKind::Function(_) | AstKind::FunctionBody(_) | AstKind::ArrowFunctionExpression(_) => match nodes.kind(id) {
+                AstKind::Function(x) => x.id.as_ref()?.name.to_string(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (nodes.ancestor_kinds(id).filter(|k| is_function(*k)).count() <= 1).then_some(key)
+    }
+
+    /// A call, by its place in `Read::sites`.
+    fn site(&mut self, c: &CallExpression<'a>) -> usize {
+        let id = c.node_id.get();
+        if let Some(&i) = self.sites.get(&id) {
+            return i;
+        }
+        let i = self.out.sites.len();
+        self.sites.insert(id, i);
+        let waited = matches!(self.f.nodes.parent_kind(id), AstKind::AwaitExpression(_));
+        let types = c.type_arguments.iter().flat_map(|t| &t.params).map(ty).collect();
+        let line = self.f.line(c.callee.span().end.saturating_sub(1));
+        self.out.sites.push(Site { decl: self.f.decl_of(id), line, callee: Ex::Unknown, name: c.callee_name().unwrap_or_default().to_string(), types, args: Vec::new(), waited, out: None });
+        let callee = self.ex(&c.callee);
+        let args = c.arguments.iter().map(|a| self.argument(a)).collect();
+        self.out.sites[i].callee = callee;
+        self.out.sites[i].args = args;
+        i
+    }
+
+    /// The table that a chain of calls reads: `db.from('orders').select('*').eq('id', id)`, `prisma.order.findMany()`.
+    fn rows(&self, c: &CallExpression<'a>) -> Option<String> {
+        let mut c = c;
+        let mut table = None;
+        loop {
+            let Expression::StaticMemberExpression(m) = c.callee.get_inner_expression() else { return None };
+            let name = m.property.name.as_str();
+            if WRITES.iter().any(|w| name.starts_with(w)) {
+                return None;
+            }
+            if name == "from" {
+                table = c.arguments.first().and_then(|a| a.as_expression()).and_then(|e| match e.get_inner_expression() {
+                    Expression::Identifier(i) => Some(i.name.to_string()),
+                    e => static_string(e),
+                });
+            }
+            match m.object.get_inner_expression() {
+                Expression::CallExpression(inner) => c = inner,
+                Expression::StaticMemberExpression(t) if name.starts_with("find") && matches!(t.object.get_inner_expression(), Expression::Identifier(i) if matches!(i.name.as_str(), "prisma" | "db" | "tx")) => return Some(t.property.name.to_string()),
+                _ => return table,
+            }
+        }
+    }
+
     fn ex(&mut self, e: &Expression<'a>) -> Ex {
+        match e {
+            Expression::TSAsExpression(t) if !is_const(&t.type_annotation) => return Ex::Typed(Box::new(self.ex(&t.expression)), ty(&t.type_annotation)),
+            Expression::TSSatisfiesExpression(t) => return Ex::Typed(Box::new(self.ex(&t.expression)), ty(&t.type_annotation)),
+            _ => {}
+        }
         match e.get_inner_expression() {
+            Expression::ArrowFunctionExpression(f) => Ex::Fn(self.fun(f.node_id.get())),
+            Expression::FunctionExpression(f) => Ex::Fn(self.fun(f.node_id.get())),
             Expression::Identifier(id) if id.name == "undefined" => Ex::No,
             Expression::Identifier(id) => self.name(id),
             Expression::ObjectExpression(o) => self.object(o),
@@ -167,7 +413,7 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
             ),
             Expression::TemplateLiteral(t) => Ex::Text(Box::new(self.any(&t.expressions))),
             Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => Ex::Text(Box::new(self.any([&b.left, &b.right]))),
-            Expression::ConditionalExpression(c) => self.any([&c.consequent, &c.alternate]),
+            Expression::ConditionalExpression(c) => Ex::Choice(vec![self.ex(&c.consequent), self.ex(&c.alternate)]),
             Expression::LogicalExpression(l) if l.operator.is_and() => self.ex(&l.right),
             Expression::LogicalExpression(l) => self.any([&l.left, &l.right]),
             Expression::SequenceExpression(s) => s.expressions.last().map_or(Ex::No, |e| self.ex(e)),
@@ -212,11 +458,14 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
     }
 
     fn call(&mut self, c: &CallExpression<'a>, waited: bool) -> Ex {
-        let Some(name) = c.callee_name() else { return Ex::Unknown };
+        let Some(name) = c.callee_name() else { return Ex::Call(self.site(c)) };
         let arg = |i: usize| c.arguments.get(i).and_then(|a| a.as_expression());
         let hidden = { let n = name.to_ascii_lowercase(); HIDES.iter().any(|h| n.contains(h)) };
         if hidden {
             return Ex::No;
+        }
+        if let Some(t) = self.rows(c) {
+            return Ex::Rows(t);
         }
         if matches!(name, "omit" | "pick") && c.arguments.len() > 1 {
             let keys: Vec<String> = c.arguments.iter().skip(1).filter_map(|a| a.as_expression()).flat_map(texts).collect();
@@ -226,6 +475,17 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
         let on = match c.callee.get_inner_expression() {
             Expression::StaticMemberExpression(m) => Some(&m.object),
             Expression::Identifier(_) if matches!(name, "structuredClone" | "String") => return arg(0).map_or(Ex::No, |e| self.ex(e)),
+            // `const [order, setOrder] = useState<Order>()`.
+            Expression::Identifier(_) if matches!(name, "useState" | "useRef") => {
+                let first = arg(0).map_or(Ex::Unknown, |e| self.ex(e));
+                let first = match c.type_arguments.as_ref().and_then(|t| t.params.first()) {
+                    Some(t) => Ex::Typed(Box::new(Ex::Unknown), ty(t)),
+                    None => first,
+                };
+                return if name == "useRef" { Ex::Object(vec![(Some("current".into()), first)]) } else { first };
+            }
+            Expression::Identifier(_) if name == "useMemo" => return arg(0).map_or(Ex::Unknown, |e| self.answer(e)),
+            Expression::Identifier(_) if KEEPS.contains(&name) => return arg(0).map_or(Ex::Unknown, |e| self.ex(e)),
             Expression::Identifier(_) if matches!(name, "Boolean" | "Number" | "parseInt" | "parseFloat") => return Ex::No,
             _ => None,
         };
@@ -242,7 +502,15 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
                 _ if RUNS.contains(&name) => {
                     return match arg(0) {
                         Some(f) if self.is_given(f) => self.answer(f),
-                        _ => Ex::Unknown,
+                        // `orders.map(withoutNote)`
+                        Some(f) => {
+                            let (callee, args) = (self.ex(f), vec![self.ex(on)]);
+                            let name = f.get_inner_expression().get_identifier_reference().map_or(String::new(), |i| i.name.to_string());
+                            let line = self.f.line(f.span().start);
+                            self.out.sites.push(Site { decl: self.f.decl_of(c.node_id.get()), line, callee, name, types: Vec::new(), args, waited: false, out: None });
+                            Ex::Call(self.out.sites.len() - 1)
+                        }
+                        None => Ex::Unknown,
                     };
                 }
                 ("", "concat" | "join" | "replace" | "replaceAll" | "split" | "padEnd" | "padStart" | "substring") | (_, "concat" | "join" | "replace" | "replaceAll" | "split" | "padEnd" | "padStart" | "substring") => {
@@ -252,11 +520,9 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
                 _ => {}
             }
         }
-        if waited {
-            return Ex::Unknown;
-        }
-        // `short(user.birthday)`: most likely made of it. What it does with an object is not known here.
-        Ex::Any(vec![Ex::Unknown, Ex::Text(Box::new(Ex::Any(c.arguments.iter().map(|a| self.argument(a)).collect())))])
+        let i = self.site(c);
+        self.out.sites[i].waited |= waited;
+        Ex::Call(i)
     }
 
     /// Whether it is a function that is written there.
@@ -266,31 +532,42 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
 
     /// What a function that is written there gives back.
     fn answer(&mut self, f: &Expression<'a>) -> Ex {
-        let id = match f.get_inner_expression() {
-            Expression::ArrowFunctionExpression(a) => match a.body.as_expression() {
-                Some(e) => return self.ex(e),
-                None => a.node_id.get(),
-            },
-            Expression::FunctionExpression(f) => f.node_id.get(),
-            _ => return Ex::Unknown,
-        };
+        match f.get_inner_expression() {
+            Expression::ArrowFunctionExpression(a) => self.gives(a.node_id.get()),
+            Expression::FunctionExpression(f) => self.gives(f.node_id.get()),
+            _ => Ex::Unknown,
+        }
+    }
+
+    fn gives(&mut self, id: NodeId) -> Ex {
         let nodes = self.f.nodes;
+        if let AstKind::ArrowFunctionExpression(a) = nodes.kind(id)
+            && let Some(e) = a.body.as_expression()
+        {
+            return self.ex(e);
+        }
         let list = self.returns.get(&id).cloned().unwrap_or_default();
-        Ex::Any(list.into_iter().filter_map(|r| if let AstKind::ReturnStatement(r) = nodes.kind(r) { r.argument.as_ref() } else { None }).map(|e| self.ex(e)).collect())
+        let mut all: Vec<Ex> = list.into_iter().filter_map(|r| if let AstKind::ReturnStatement(r) = nodes.kind(r) { r.argument.as_ref() } else { None }).map(|e| self.ex(e)).collect();
+        if all.len() == 1 { all.remove(0) } else { Ex::Choice(all) }
     }
 
     /// A name that is read: where a key was taken out of it before, without that key.
     fn name(&mut self, id: &IdentifierReference<'a>) -> Ex {
-        let Some(sym) = self.f.scoping.get_reference(id.reference_id()).symbol_id() else { return Ex::Unknown };
+        let scoping = self.f.scoping;
+        let Some(sym) = scoping.get_reference(id.reference_id()).symbol_id() else { return Ex::Top(id.name.to_string()) };
+        if scoping.symbol_scope_id(sym) == scoping.root_scope_id() {
+            return Ex::Top(id.name.to_string());
+        }
         let local = Ex::Local(self.local(sym));
-        let gone = self.taken_out(sym, id.span);
-        if gone.is_empty() { local } else { Ex::Without(Box::new(local), gone) }
+        let (gone, some) = self.taken_out(sym, id.span);
+        let local = if gone.is_empty() { local } else { Ex::Without(Box::new(local), gone) };
+        if some.is_empty() { local } else { Ex::Choice(vec![Ex::Without(Box::new(local.clone()), some), local]) }
     }
 
-    /// The keys that `delete x.key` or `x.key = undefined` took out on every way to `at`.
-    fn taken_out(&self, sym: SymbolId, at: Span) -> Vec<String> {
+    /// The keys that `delete x.key` or `x.key = undefined` took out on every way to `at`, and those on some ways.
+    fn taken_out(&self, sym: SymbolId, at: Span) -> (Vec<String>, Vec<String>) {
         let (f, nodes) = (self.f, self.f.nodes);
-        let mut out = Vec::new();
+        let (mut out, mut some) = (Vec::new(), Vec::new());
         for n in f.refs(sym) {
             if nodes.kind(n).span().start >= at.start {
                 continue;
@@ -305,11 +582,12 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
             let statement = nodes.parent_id(nodes.parent_id(member));
             let around = nodes.parent_kind(statement);
             let always = matches!(nodes.kind(statement), AstKind::ExpressionStatement(_)) && matches!(around, AstKind::BlockStatement(_) | AstKind::FunctionBody(_));
-            if gone && always && around.span().contains_inclusive(at) {
-                out.push(m.property.name.to_string());
+            if gone {
+                let to = if always && around.span().contains_inclusive(at) { &mut out } else { &mut some };
+                to.push(m.property.name.to_string());
             }
         }
-        out
+        (out, some)
     }
 
     fn local(&mut self, sym: SymbolId) -> usize {
@@ -332,15 +610,17 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
         match nodes.kind(decl) {
             AstKind::VariableDeclarator(d) => match (&d.init, nodes.parent_kind(nodes.parent_id(decl))) {
                 (Some(init), _) => {
-                    let from = self.ex(init);
+                    let from = typed(self.ex(init), d.type_annotation.as_deref());
                     out.push(taken(&d.id, sym, from).unwrap_or(Ex::Unknown));
                 }
                 (None, AstKind::ForOfStatement(s)) => {
                     let from = self.ex(&s.right);
                     out.push(taken(&d.id, sym, from).unwrap_or(Ex::Unknown));
                 }
-                _ => {}
+                // `let row: Order;`
+                _ => out.extend(d.type_annotation.as_deref().map(|t| typed(Ex::Unknown, Some(t)))),
             },
+            AstKind::Function(x) => out.push(Ex::Fn(self.fun(x.node_id.get()))),
             AstKind::FormalParameter(p) => {
                 let from = self.handed(decl);
                 out.push(taken(&p.pattern, sym, from).unwrap_or(Ex::Unknown));
@@ -381,7 +661,12 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
                 return self.ex(&m.object);
             }
         }
-        Ex::Unknown
+        let place = match nodes.kind(f) {
+            AstKind::Function(f) => f.params.items.iter().position(|p| p.span == at),
+            AstKind::ArrowFunctionExpression(f) => f.params.items.iter().position(|p| p.span == at),
+            _ => None,
+        };
+        place.map_or(Ex::Unknown, |i| Ex::Param(self.fun(f), i))
     }
 
     /// What is put in an object or a list where `of` reads it: `row.note = x`, `rows.push(x)`, `form.append('note', x)`.
@@ -459,4 +744,73 @@ fn taken(p: &BindingPattern, sym: SymbolId, from: Ex) -> Option<Ex> {
 
 fn has(p: &BindingPattern, sym: SymbolId) -> bool {
     p.get_binding_identifiers().iter().any(|i| i.symbol_id() == sym)
+}
+
+fn typed(e: Ex, t: Option<&TSTypeAnnotation>) -> Ex {
+    match t {
+        Some(t) => Ex::Typed(Box::new(e), ty(&t.type_annotation)),
+        None => e,
+    }
+}
+
+fn is_const(t: &TSType) -> bool {
+    matches!(t, TSType::TSTypeReference(r) if type_name(&r.type_name).as_deref() == Some("const"))
+}
+
+fn type_name(n: &TSTypeName) -> Option<String> {
+    match n {
+        TSTypeName::IdentifierReference(i) => Some(i.name.to_string()),
+        TSTypeName::QualifiedName(q) => Some(format!("{}.{}", type_name(&q.left)?, q.right.name)),
+        _ => None,
+    }
+}
+
+fn signatures(list: &[TSSignature]) -> Ty {
+    let one = |s: &TSSignature| if let TSSignature::TSPropertySignature(p) = s { Some((key_of(&p.key)?, p.type_annotation.as_ref().map_or(Ty::Plain, |t| ty(&t.type_annotation)))) } else { None };
+    Ty::Object(list.iter().filter_map(one).collect())
+}
+
+/// The texts of `'a' | 'b'`.
+fn keys(t: &TSType) -> Vec<String> {
+    match t {
+        TSType::TSUnionType(u) => u.types.iter().flat_map(keys).collect(),
+        TSType::TSParenthesizedType(p) => keys(&p.type_annotation),
+        TSType::TSLiteralType(l) => if let TSLiteral::StringLiteral(s) = &l.literal { vec![js_text(s.value)] } else { Vec::new() },
+        _ => Vec::new(),
+    }
+}
+
+fn ty(t: &TSType) -> Ty {
+    match t {
+        TSType::TSBooleanKeyword(_) | TSType::TSNeverKeyword(_) | TSType::TSNullKeyword(_) | TSType::TSUndefinedKeyword(_) | TSType::TSVoidKeyword(_) | TSType::TSFunctionType(_) | TSType::TSLiteralType(_) => Ty::No,
+        TSType::TSArrayType(a) => ty(&a.element_type),
+        TSType::TSParenthesizedType(p) => ty(&p.type_annotation),
+        TSType::TSTypeOperatorType(o) => ty(&o.type_annotation),
+        TSType::TSUnionType(u) => Ty::Any(u.types.iter().map(ty).collect()),
+        TSType::TSIntersectionType(u) => Ty::Any(u.types.iter().map(ty).collect()),
+        TSType::TSTupleType(u) => Ty::Any(u.element_types.iter().filter_map(|e| e.as_ts_type()).map(ty).collect()),
+        TSType::TSTypeLiteral(l) => signatures(&l.members),
+        TSType::TSIndexedAccessType(i) => match keys(&i.index_type).as_slice() {
+            [k] => Ty::At(Box::new(ty(&i.object_type)), k.clone()),
+            // `Order['lines'][number]`
+            _ => ty(&i.object_type),
+        },
+        TSType::TSTypeQuery(q) => match q.expr_name.as_ts_type_name().and_then(type_name) {
+            // `typeof orders.$inferSelect`
+            Some(n) => Ty::Of(n.split('.').next().unwrap_or(&n).to_string()),
+            None => Ty::Plain,
+        },
+        TSType::TSTypeReference(r) => {
+            let Some(name) = type_name(&r.type_name) else { return Ty::Plain };
+            let args: Vec<&TSType> = r.type_arguments.iter().flat_map(|a| &a.params).collect();
+            match (name.as_str(), args.as_slice()) {
+                ("Omit", [of, k]) => Ty::Without(Box::new(ty(of)), keys(k)),
+                ("Pick", [of, k]) => Ty::Only(Box::new(ty(of)), keys(k)),
+                ("Record" | "Map", [_, v]) => ty(v),
+                ("Promise" | "Array" | "ReadonlyArray" | "Readonly" | "Partial" | "Required" | "NonNullable" | "Awaited" | "Set" | "PropsWithChildren" | "z.infer" | "z.output" | "z.input" | "infer" | "InferSelectModel" | "InferInsertModel", [of]) => ty(of),
+                _ => Ty::Name(name, args.into_iter().map(ty).collect()),
+            }
+        }
+        _ => Ty::Plain,
+    }
 }

@@ -609,7 +609,7 @@ pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
     let mut views = Views::new(rep, &actions, &files);
     let print = |v: serde_json::Value| println!("{}", serde_json::to_string_pretty(&v).unwrap());
     if name.is_empty() {
-        let private = crate::private::all(rep);
+        let private = crate::private::all(rep, None);
         let rows = views.list();
         if json {
             let mut v = out::list_json(rep, &rows);
@@ -622,7 +622,7 @@ pub fn run(rep: &Report, name: &str, json: bool, all: bool) -> Result<()> {
         return Ok(());
     }
     let found = views.named(name);
-    let private = crate::private::find(rep, &crate::private::named(rep, name).into_iter().collect::<Vec<_>>());
+    let private = crate::private::find(rep, &crate::private::named(rep, name).into_iter().collect::<Vec<_>>(), None);
     if found.is_empty() && private.is_empty() {
         bail!("no table, store, key or context {name}: `waterline --data` lists them. To see where a field of that name leaves the device, name it under [[private]] in waterline.toml");
     }
