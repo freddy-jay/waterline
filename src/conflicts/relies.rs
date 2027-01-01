@@ -14,6 +14,7 @@ use crate::diff;
 use crate::resolve::CODE_EXT;
 
 mod left_out;
+mod stored;
 mod whole;
 
 /// A file and its line.
@@ -37,6 +38,8 @@ pub enum Why {
     Whole { kind: String, written: At, without: BTreeSet<String> },
     /// `on` makes a function leave the field out of its result, and `set` newly passes that result `to` a call that saves.
     LeftOut { function: String, to: String },
+    /// `on` no longer writes the field under this key of a store, and `set` newly reads it there.
+    Stored { key: String, instead: BTreeSet<String> },
 }
 
 pub struct Found {
@@ -72,6 +75,7 @@ struct Changed {
     files: Vec<File>,
     whole: whole::Facts,
     left: Vec<left_out::Left>,
+    gone: Vec<stored::Gone>,
 }
 
 /// Compares every pair that `skip` does not leave out.
@@ -90,7 +94,7 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
             let was = diff::blobs(&repo.root, &from, &names)?;
             let files: Vec<File> =
                 names.iter().zip(now).zip(was).filter_map(|((n, now), was)| Some(File { name: n.to_string(), now: now?, was })).collect();
-            Ok((i, Changed { whole: whole::read(&files), left: left_out::read(&files), files }))
+            Ok((i, Changed { whole: whole::read(&files), left: left_out::read(&files), gone: stored::gone(&files), files }))
         },
         |_| {},
     );
@@ -105,6 +109,7 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
             for (set, mine, on, theirs) in [(a, fa, b, fb), (b, fb, a, fa)] {
                 out.extend(whole::clash(set, &mine.whole, on, &theirs.whole));
                 out.extend(left_out::clash(set, &mine.files, on, &theirs.left));
+                out.extend(stored::clash(set, &mine.files, on, &theirs.gone));
             }
         }
     }
@@ -116,6 +121,7 @@ impl Found {
         match &self.why {
             Why::Whole { kind, .. } => format!("{kind}.{}", self.field),
             Why::LeftOut { function, .. } => format!("{function}()"),
+            Why::Stored { key, .. } => format!("'{key}' in a store"),
         }
     }
 
@@ -136,6 +142,12 @@ impl Found {
                 out.push(format!("      {set} newly passes that result to {to} ({}), so `{f}` is missing there", self.relies));
                 out.push(format!("      test on the joined code: one with `{f}` arrives whole"));
             }
+            Why::Stored { key, instead } => {
+                let new: Vec<String> = instead.iter().map(|w| format!("`{w}`")).collect();
+                let new = if new.is_empty() { String::new() } else { format!("; new there: {}", new.join(", ")) };
+                out.push(format!("      {on} no longer stores `{f}` under '{key}' ({}){new}", self.changed));
+                out.push(format!("      {set} newly reads `{f}` from there ({}), which is then undefined", self.relies));
+            }
         }
         out
     }
@@ -145,6 +157,7 @@ impl Found {
         match &self.why {
             Why::Whole { kind, .. } => format!("{set} compares whole {kind} objects and {on} adds `{f}` to them ({})", self.relies),
             Why::LeftOut { function, to } => format!("{set} passes what {function}() gives back to {to}, and {on} leaves `{f}` out of it ({})", self.relies),
+            Why::Stored { key, .. } => format!("{set} reads `{f}` from '{key}' in a store, and {on} no longer writes it there ({})", self.relies),
         }
     }
 
@@ -162,6 +175,11 @@ impl Found {
             Why::LeftOut { to, .. } => {
                 v["reason"] = json!("left_out");
                 v["to"] = json!(to);
+            }
+            Why::Stored { key, instead } => {
+                v["reason"] = json!("stored_shape");
+                v["key"] = json!(key);
+                v["new_fields"] = json!(instead);
             }
         }
         v
