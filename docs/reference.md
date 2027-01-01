@@ -1522,16 +1522,21 @@ past that check, so the line names the check:
     useOfferCleanup: null gets past agreed !== undefined (:8), which waits for an answer, and then: empties useOrders  lib/useOfferCleanup.ts:11
 ```
 
-Said only with something that is deleted, cleared or signed out behind the check. Whether the other condition (`!may`) holds
+The check may be one part of a condition: with `!user || agreed !== undefined`, a guest has nothing to wait for. Said only with
+something that is deleted, cleared or signed out behind it. A store is also cleared with a constant that is `[]`, `{}`, `null`
+or `''` (`NO_ORDERS`), from the same file or another one. Whether the other condition (`!may`) holds
 for `null` is not read, so it may be fine.
 
 This needs the change itself: `--diff`, or `--test-plan` alone on a branch. What a function gives is read from its type, or
 without one from what it returns and what a `useState` in it is set to.
 
-Nothing is said of a caller that the change touches too, that has a branch for the new value, that compares with `=== true` or
-`=== false`, or that does nothing that matters: the same list as [above](#a-no-that-hides-a-failure). A function that never
-said "no" before is left out, as TypeScript then points at the callers. Not seen: a new value of a field in an object, and a type
-with a name (`type Agreed = boolean | null`).
+A caller that the change touches too comes after the others, marked `(changed too, and doesn't ask for null)`. It is left out
+when it now asks for the value (`== null`, `=== null`, `=== false`, `??`), or when the call itself is new.
+
+Nothing is said of a caller that has a branch for the new value, that compares with `=== true` or `=== false`, or that does
+nothing that matters: the same list as [above](#a-no-that-hides-a-failure). A function that never said "no" before is left
+out, as TypeScript then points at the callers. Not seen: a new value of a field in an object, and a type with a name
+(`type Agreed = boolean | null`).
 
 ### A database function that saves nothing
 

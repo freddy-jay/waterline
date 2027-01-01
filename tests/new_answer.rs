@@ -38,6 +38,7 @@ fn app(tag: &str, before: &str, after: &str, cleanup: &str) -> PathBuf {
         ("waterline.toml", "adapter = \"expo-router\"\n"),
         ("lib/newsletter.ts", before),
         ("lib/query.ts", "export const useQuery = (key) => ({ data: read(key), error: null });\n"),
+        ("lib/none.ts", "export const NO_ORDERS: string[] = [];\nexport const FIRST: string[] = ['a'];\n"),
         ("lib/store.ts", "import { create } from 'zustand';\nexport const useOrders = create(() => ({ orders: [] }));\n"),
         ("lib/useOfferCleanup.ts", cleanup),
         ("app/index.tsx", "import { useOfferCleanup } from '../lib/useOfferCleanup';\nexport default function Home() { useOfferCleanup(); return <View />; }\n"),
@@ -117,11 +118,6 @@ fn nothing_new_for_the_callers() {
         assert_eq!(found(&dir), json!([]), "{after}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    // The caller is changed along.
-    let dir = app("along", BEFORE, AFTER, &cleanup(TAKES));
-    std::fs::write(dir.join("lib/useOfferCleanup.ts"), cleanup(&TAKES.replace("!agreed)", "!agreed && agreed !== undefined)"))).unwrap();
-    assert_eq!(found(&dir), json!([]));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `useAgreed` is asked for a second time in `useMayKeep`, so `may` is false for `null`.
@@ -151,6 +147,12 @@ fn other_ways_to_wait() {
     for (i, (body, hit)) in [
         (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed !== undefined && !may) {clear}; }}, []);"), true),
         (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed === undefined || may) return; {clear}; }}, []);"), true),
+        // A guest has nothing to wait for.
+        (format!("  const may = useMayKeep();\n  const known = !user || agreed !== undefined;\n  useEffect(() => {{ if (!known) return; if (!may) {clear}; }}, []);"), true),
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (user && agreed === undefined) return; if (!may) {clear}; }}, []);"), true),
+        // `null` is kept out while `undefined` is not.
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (user && agreed !== undefined) return; if (!may) {clear}; }}, []);"), false),
+        (format!("  const may = useMayKeep();\n  const known = !user || agreed != null;\n  useEffect(() => {{ if (!known) return; if (!may) {clear}; }}, []);"), false),
         // `null` is kept out too, or has its own branch.
         (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed == null) return; if (!may) {clear}; }}, []);"), false),
         (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed === undefined) return; if (agreed === null) report(); if (!may) {clear}; }}, []);"), false),
@@ -168,5 +170,55 @@ fn other_ways_to_wait() {
         let dir = app(&format!("wait{i}"), BEFORE, AFTER, &second(body));
         assert_eq!(found(&dir) != json!([]), *hit, "{body}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The same with a named constant that is empty, from another file and from this one.
+#[test]
+fn a_store_emptied_with_a_constant() {
+    for (i, (head, value, hit)) in [
+        ("import { NO_ORDERS } from './none';", "NO_ORDERS", true),
+        ("import { NO_ORDERS as NONE } from './none';", "NONE", true),
+        ("const NONE = Object.freeze({});", "NONE", true),
+        ("const NONE = '';", "NONE", true),
+        ("import { FIRST } from './none';", "FIRST", false),
+        ("const kept = [];\nkept.push('a');", "kept", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = app(&format!("empty{i}"), BEFORE, AFTER, &format!("{head}\n{}", second(&SECOND.replace("orders: []", &format!("orders: {value}")))));
+        assert_eq!(found(&dir) != json!([]), *hit, "{head}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    // A list that is filled before it is kept.
+    let dir = app("filled", BEFORE, AFTER, &second(&SECOND.replace("if (!may) ", "const left = []; for (const o of all()) left.push(o); if (!may) ").replace("orders: []", "orders: left")));
+    assert_eq!(found(&dir), json!([]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The change touches the caller too. It is listed after the others, unless it now asks for the new value.
+#[test]
+fn a_caller_that_is_changed_along() {
+    let waits = second(SECOND);
+    for (i, (was, now, hit)) in [
+        (cleanup(TAKES), cleanup(TAKES).replace("useAgreed();", "useAgreed(); void loading;"), true),
+        (cleanup(TAKES), cleanup(&TAKES.replace("!agreed)", "!agreed && agreed !== undefined)")), true),
+        (waits.clone(), waits.replace("useAgreed();\n ", "useAgreed(); void loading;\n "), true),
+        (cleanup(TAKES), cleanup(&TAKES.replace("!agreed", "agreed === false")), false),
+        (cleanup(TAKES), cleanup(&TAKES.replace("=== undefined", "== null")), false),
+        (waits.clone(), waits.replace("agreed !== undefined", "(agreed ?? undefined) !== undefined"), false),
+        // A call that the change adds.
+        (waits.replace("useAgreed", "useOther"), waits.clone(), false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = app(&format!("along{i}"), BEFORE, AFTER, was);
+        std::fs::write(dir.join("lib/useOfferCleanup.ts"), now).unwrap();
+        let v = found(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(v != json!([]), *hit, "{now}");
+        assert!(!hit || v[0]["callers"][0]["changed"] == json!(true), "{v}");
     }
 }

@@ -64,7 +64,16 @@ impl Answer<'_, '_, '_> {
 
     /// Whether a condition asks for `false` or `true` by name: who wrote it thought of other values.
     pub fn names_it(&self, e: &Expression) -> bool {
-        let span = e.span();
+        self.compares(e.span())
+    }
+
+    /// The same anywhere in `span`, or a value for when there is none: `agreed ?? true`.
+    pub fn names_one(&self, span: Span) -> bool {
+        let instead = |k: AstKind| matches!(k, AstKind::LogicalExpression(l) if l.operator == LogicalOperator::Coalesce && self.value(&l.left, Val::Other, DEPTH) == Val::Other && self.value(&l.left, Val::Any, DEPTH) == Val::Any);
+        self.compares(span) || self.f.nodes.iter().any(|n| span.contains_inclusive(n.span()) && instead(n.kind()))
+    }
+
+    fn compares(&self, span: Span) -> bool {
         self.f.nodes.iter().filter(|n| span.contains_inclusive(n.span())).any(|n| {
             let AstKind::BinaryExpression(b) = n.kind() else { return false };
             b.operator.is_equality()
