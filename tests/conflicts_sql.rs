@@ -198,3 +198,23 @@ fn a_dropped_object_and_a_column_added_twice() {
     let brief: Vec<(&Value, &Value)> = found.iter().map(|f| (&f["problem"], &f["object"])).collect();
     assert_eq!(brief, [(&json!("back"), &json!("policy members read on hooks")), (&json!("twice"), &json!("column orders.note"))]);
 }
+
+#[test]
+fn two_sets_of_migrations_in_parallel_are_only_partly_compared() {
+    let s = Shop::new("sql-parallel");
+    let lib = s.0.join("src/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("total.ts"), "export const total = (n: number) => n;\n").unwrap();
+    s.commit("20270102_x.sql", "grant usage on schema public to app;\n");
+    s.branch("cents", "20270103_cents.sql", "grant usage on schema public to app;\n");
+    let dir = |name: &str| s.0.with_extension(name);
+    std::fs::remove_file(dir("cents").join(DIR).join("20270103_cents.sql")).unwrap();
+    std::fs::write(dir("cents").join("src/lib/total.ts"), "export const total = (n: number) => n * 100;\n").unwrap();
+    for name in ["gift", "coupon"] {
+        s.branch(name, &format!("20270104_{name}.sql"), &format!("create function {name}() returns int language sql as $$ select 1 $$;\n"));
+        std::fs::write(dir(name).join(format!("src/lib/{name}.ts")), format!("import {{ total }} from './total';\nexport const {name} = () => total(1);\n")).unwrap();
+    }
+    let (text, _) = s.text(&["cents", "gift", "coupon"], &[]);
+    assert!(text.contains("Suggested order: cents, then gift and coupon in parallel"), "{text}");
+    assert!(text.contains("SQL was only partly compared (objects that two sets define, and calls between them): gift and coupon"), "{text}");
+}

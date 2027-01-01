@@ -1607,6 +1607,20 @@ impl Run {
         (0..self.sets.len()).filter(|i| !linked.contains(i) && self.focus.is_none_or(|f| f == *i)).collect()
     }
 
+    /// Sets that change SQL and that the report would let go ahead: independent, or in parallel with another such set.
+    fn partly(&self) -> Vec<usize> {
+        let sql = |i: &usize| self.sets[*i].sql > 0;
+        let mut out: BTreeSet<usize> = self.independent().into_iter().filter(sql).collect();
+        for l in self.order.iter().chain(&self.after) {
+            let both: Vec<usize> = l.iter().copied().filter(sql).collect();
+            // With `--focus`, the others are not compared with each other.
+            if both.len() > 1 && self.focus.is_none_or(|f| both.contains(&f)) {
+                out.extend(both);
+            }
+        }
+        out.into_iter().collect()
+    }
+
     fn order_line(&self) -> Option<String> {
         if self.sets.len() < 2 {
             return None;
@@ -1834,12 +1848,13 @@ impl Run {
             Some(l) => println!("\n{l}"),
             None => println!(),
         }
-        let (sql, free): (Vec<usize>, Vec<usize>) = self.independent().into_iter().partition(|&i| self.sets[i].sql > 0);
+        let sql = self.partly();
+        let free: Vec<usize> = self.independent().into_iter().filter(|i| !sql.contains(i)).collect();
         if !free.is_empty() {
             println!("Independent (no shared code found): {}", self.names(&free));
         }
         if !sql.is_empty() {
-            println!("No clash found, but SQL was only partly compared (objects that two sets define, and calls between them): {}", self.names(&sql));
+            println!("SQL was only partly compared (objects that two sets define, and calls between them): {}", self.names(&sql));
         }
     }
 
@@ -1955,7 +1970,7 @@ impl Run {
                 "coordinate": self.coordinate.iter().map(name).collect::<Vec<_>>(),
                 "after": self.after.iter().map(|l| l.iter().map(name).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "independent": self.independent().iter().filter(|&&i| self.sets[i].sql == 0).map(name).collect::<Vec<_>>(),
-                "partly": self.independent().iter().filter(|&&i| self.sets[i].sql > 0).map(name).collect::<Vec<_>>(),
+                "partly": self.partly().iter().map(name).collect::<Vec<_>>(),
             },
             "uncertain": self.uncertain().iter().map(|(i, r)| json!({ "set": name(i), "reason": r })).collect::<Vec<_>>(),
         });

@@ -2861,7 +2861,7 @@ the base, it compares changes after their fork point.
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
 Sets without findings are independent in the graph. One that changes SQL is not called independent, as SQL is only partly
-compared. Parse errors and unresolved imports make results uncertain.
+compared, and the report says so for every two of them that it puts in parallel. Parse errors and unresolved imports make results uncertain.
 
 `--brief` prints declarations to coordinate, dependencies that set an order and worktrees that couldn't be read. With
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
