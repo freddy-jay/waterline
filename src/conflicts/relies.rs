@@ -104,30 +104,35 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
         |_| {},
     );
     let facts: Vec<(usize, Changed)> = facts.into_iter().collect::<Result<_>>()?;
+    let names: BTreeSet<&str> = facts.iter().flat_map(|(_, c)| left_out::names(&c.left)).collect();
+    let sent: Vec<Vec<left_out::Sent>> =
+        if names.is_empty() { facts.iter().map(|_| Vec::new()).collect() } else { pool(&facts, |_, (_, c)| left_out::sent(&c.files, &names), |_| {}).into_iter().collect() };
     let mut out = Vec::new();
     for (i, (a, fa)) in facts.iter().enumerate() {
-        for (b, fb) in &facts[i + 1..] {
+        for (j, (b, fb)) in facts.iter().enumerate().skip(i + 1) {
             let (a, b) = (sides[*a].set, sides[*b].set);
             if skip(a, b) {
                 continue;
             }
-            for (set, mine, on, theirs) in [(a, fa, b, fb), (b, fb, a, fa)] {
+            for (set, mine, sent, on, theirs) in [(a, fa, &sent[i], b, fb), (b, fb, &sent[j], a, fa)] {
                 out.extend(whole::clash(set, &mine.whole, on, &theirs.whole));
-                out.extend(left_out::clash(set, &mine.files, on, &theirs.left));
+                out.extend(left_out::clash(set, sent, on, &theirs.left));
                 out.extend(stored::clash(set, &mine.files, on, &theirs.gone));
             }
         }
     }
     let head: HashMap<usize, &String> = sides.iter().zip(&read.heads).map(|(s, h)| (s.set, h)).collect();
     let theirs: HashMap<usize, &Changed> = facts.iter().map(|(i, c)| (sides[*i].set, c)).collect();
-    let out = unknown(repo, out, &head, |on, file| theirs.get(&on)?.files.iter().find(|f| f.name == file))?;
+    let files = |set: usize| theirs.get(&set).map_or(&[][..], |c| &c.files[..]);
+    let out = unknown(repo, out, &head, files)?;
     Ok(out.into_iter().map(|f| Conflict::Relies(Box::new(f))).collect())
 }
 
 /// Leaves out what one of the two has seen together: `set` has the change of `on` too, or `on` has the code of `set` that
 /// relies on it. So it is between branches that hold the same work, or when one began after the other's part landed.
-fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, began: impl Fn(usize, &str) -> Option<&'a File>) -> Result<Vec<Found>> {
-    let found = looked_up(repo, found, head)?;
+fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, files: impl Fn(usize) -> &'a [File]) -> Result<Vec<Found>> {
+    let found = looked_up(repo, found, &files)?;
+    let began = |on: usize, file: &str| files(on).iter().find(|f| f.name == file);
     let mut ask: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
     for f in &found {
         if let Why::LeftOut { files, .. } = &f.why {
@@ -137,12 +142,15 @@ fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, b
         ask.entry(f.on).or_default().insert(&f.relies.0);
     }
     let mut texts: HashMap<(usize, String), String> = HashMap::default();
-    for (set, files) in ask {
-        let files: Vec<&str> = files.into_iter().collect();
-        for (f, text) in files.iter().zip(diff::blobs(&repo.root, head[&set], &files)?) {
-            texts.extend(text.map(|t| ((set, f.to_string()), t)));
+    let ask: Vec<(usize, Vec<&str>)> = ask.into_iter().map(|(set, files)| (set, files.into_iter().collect())).collect();
+    for ((set, files), now) in ask.iter().zip(pool(&ask, |_, (set, files)| diff::blobs(&repo.root, head[set], files), |_| {})) {
+        for (f, text) in files.iter().zip(now?) {
+            texts.extend(text.map(|t| ((*set, f.to_string()), t)));
         }
     }
+    // Many pairs hold the same work: the same texts are read once for all of them.
+    let mut seen: HashMap<(String, &str, [&str; 2], Vec<Option<&str>>), bool> = HashMap::default();
+    let text = |set: usize, file: &String| texts.get(&(set, file.clone())).map(String::as_str);
     let known = |f: &Found| {
         let changed = texts.get(&(f.set, f.changed.0.clone())).map(String::as_str);
         let relies = texts.get(&(f.on, f.relies.0.clone())).map(String::as_str);
@@ -156,19 +164,36 @@ fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, b
             Why::Dropped { .. } => false,
         }
     };
-    let keep: Vec<bool> = found.iter().map(|f| !known(f)).collect();
+    let keep: Vec<bool> = found
+        .iter()
+        .map(|f| {
+            let mut of = vec![text(f.set, &f.changed.0), text(f.on, &f.relies.0)];
+            match &f.why {
+                Why::LeftOut { files, .. } => of.extend(files.iter().map(|n| text(f.set, n))),
+                Why::Stored { .. } => of.extend(began(f.on, &f.changed.0).iter().flat_map(|b| [Some(b.now.as_str()), b.was.as_deref()])),
+                _ => {}
+            }
+            let what = match &f.why {
+                Why::Whole { owner, .. } => format!("{} {owner}", f.subject()),
+                Why::LeftOut { to, part, .. } => format!("{} {to} {part:?}", f.subject()),
+                _ => f.subject(),
+            };
+            !*seen.entry((what, f.field.as_str(), [f.changed.0.as_str(), f.relies.0.as_str()], of)).or_insert_with(|| known(f))
+        })
+        .collect();
     Ok(found.into_iter().zip(keep).filter(|(_, k)| *k).map(|(f, _)| f).collect())
 }
 
 /// Leaves out the findings that take something for granted which the code of `set` does not meet, and those said twice.
-fn looked_up(repo: &Repo, mut found: Vec<Found>, head: &HashMap<usize, &String>) -> Result<Vec<Found>> {
+fn looked_up<'a>(repo: &Repo, mut found: Vec<Found>, files: impl Fn(usize) -> &'a [File]) -> Result<Vec<Found>> {
     let mut ask: BTreeMap<usize, BTreeSet<left_out::Need>> = BTreeMap::new();
     for f in &found {
         if let Why::LeftOut { needs, .. } = &f.why {
             ask.entry(f.set).or_default().extend(needs.iter().cloned());
         }
     }
-    let met: BTreeMap<usize, _> = ask.into_iter().map(|(set, needs)| Ok((set, left_out::met(&repo.root, head[&set], &needs)?))).collect::<Result<_>>()?;
+    let definitions = left_out::Definitions::read(&repo.root, repo.base_rev(), &ask.values().flatten().cloned().collect())?;
+    let met: BTreeMap<usize, _> = ask.into_iter().map(|(set, needs)| (set, definitions.met(&needs, files(set)))).collect();
     let mut said = BTreeSet::new();
     found.retain(|f| match &f.why {
         Why::LeftOut { needs, .. } => needs.iter().all(|n| met[&f.set].contains(n)) && said.insert((f.set, f.on, f.relies.0.clone(), f.relies.1, f.field.clone())),

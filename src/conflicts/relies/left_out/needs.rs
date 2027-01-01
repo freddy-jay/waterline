@@ -9,7 +9,7 @@ use oxc_ast_visit::Visit;
 use oxc_semantic::ScopeFlags;
 use oxc_span::GetSpan;
 
-use super::{Function2, each};
+use super::{File, Function2, each};
 use crate::diff;
 use crate::resolve::CODE_EXT;
 
@@ -29,34 +29,61 @@ impl Need {
     }
 }
 
-/// Which of `needs` the code at `rev` meets.
-pub fn met(root: &Path, rev: &str, needs: &BTreeSet<Need>) -> Result<BTreeSet<Need>> {
-    let names: BTreeSet<&str> = needs.iter().map(Need::name).collect();
-    if names.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let any = names.iter().map(|n| n.replace('$', "[$]")).collect::<Vec<_>>().join("|");
-    let pattern = format!("(const|let|var|function) +({any})([^A-Za-z0-9_$]|$)");
-    let only: Vec<String> = CODE_EXT.iter().map(|e| format!("*.{e}")).collect();
-    let mut args = vec!["grep", "-lzE", &pattern, rev, "--"];
-    args.extend(only.iter().map(String::as_str));
-    // Git says "nothing found" with an error.
-    let found = diff::git(root, &args).unwrap_or_default();
-    let files: Vec<&str> = found.split('\0').filter_map(|l| Some(l.split_once(':')?.1)).collect();
-    let mut all: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-    for (path, text) in files.iter().zip(diff::blobs(root, rev, &files)?) {
-        let Some(text) = text else { continue };
-        each(path, &text, |name, f, _, _| {
-            if names.contains(name.as_str()) {
-                let span = f.span();
-                let stored = text[span.start as usize..span.end as usize].contains("persist(");
-                let e = all.entry(name).or_default();
-                *e = (e.0 || hands_on(&f, &text), e.1 || stored);
+/// What is known of a name: the file that defines it, whether it hands on what it is given, and whether it is a stored store.
+type Definition = (String, bool, bool);
+
+/// The definitions of the names that findings need, in the base. The branches differ from it only in the files they
+/// change, so Git searches the whole tree once, however many branches there are.
+pub struct Definitions(BTreeMap<String, Vec<Definition>>);
+
+impl Definitions {
+    pub fn read(root: &Path, base: &str, needs: &BTreeSet<Need>) -> Result<Definitions> {
+        let names: BTreeSet<&str> = needs.iter().map(Need::name).collect();
+        let mut out = BTreeMap::new();
+        if names.is_empty() {
+            return Ok(Definitions(out));
+        }
+        let any = names.iter().map(|n| n.replace('$', "[$]")).collect::<Vec<_>>().join("|");
+        let pattern = format!("(const|let|var|function) +({any})([^A-Za-z0-9_$]|$)");
+        let only: Vec<String> = CODE_EXT.iter().map(|e| format!("*.{e}")).collect();
+        let mut args = vec!["grep", "-lzE", &pattern, base, "--"];
+        args.extend(only.iter().map(String::as_str));
+        // Git says "nothing found" with an error.
+        let found = diff::git(root, &args).unwrap_or_default();
+        let files: Vec<&str> = found.split('\0').filter_map(|l| Some(l.split_once(':')?.1)).collect();
+        for (path, text) in files.iter().zip(diff::blobs(root, base, &files)?) {
+            if let Some(text) = text {
+                define(path, &text, &names, &mut out);
             }
-        });
+        }
+        Ok(Definitions(out))
     }
-    let is = |n: &Need| all.get(n.name()).is_some_and(|(on, stored)| if matches!(n, Need::Stored(_)) { *stored } else { *on });
-    Ok(needs.iter().filter(|n| is(n)).cloned().collect())
+
+    /// Which of `needs` a branch meets that changes `files`.
+    pub fn met(&self, needs: &BTreeSet<Need>, files: &[File]) -> BTreeSet<Need> {
+        let names: BTreeSet<&str> = needs.iter().map(Need::name).collect();
+        let mut own = BTreeMap::new();
+        for f in files.iter().filter(|f| names.iter().any(|n| f.now.contains(n))) {
+            define(&f.name, &f.now, &names, &mut own);
+        }
+        let is = |n: &Need| {
+            let yes = |d: &Definition| if matches!(n, Need::Stored(_)) { d.2 } else { d.1 };
+            own.get(n.name()).is_some_and(|all| all.iter().any(yes))
+                || self.0.get(n.name()).is_some_and(|all| all.iter().any(|d| yes(d) && !files.iter().any(|f| f.name == d.0)))
+        };
+        needs.iter().filter(|n| is(n)).cloned().collect()
+    }
+}
+
+/// Adds the definitions of `names` at the top of a file.
+fn define(path: &str, text: &str, names: &BTreeSet<&str>, out: &mut BTreeMap<String, Vec<Definition>>) {
+    each(path, text, |name, f, _, _| {
+        if names.contains(name.as_str()) {
+            let span = f.span();
+            let stored = text[span.start as usize..span.end as usize].contains("persist(");
+            out.entry(name).or_default().push((path.to_string(), hands_on(&f, text), stored));
+        }
+    });
 }
 
 /// Whether a function gives back its first argument: the types say so (`(w: W): W`), or it returns it or a copy of it.
