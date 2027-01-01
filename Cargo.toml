@@ -29,7 +29,7 @@ rayon = "1.12.0"
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm"] }
 rustc-hash = "2.1.1"
 # Released together: an exact version, so an installed CLI never gets another release's engine.
-waterline-core = { version = "=0.1.53", path = "core" }
+waterline-core = { version = "=0.1.54", path = "core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"
