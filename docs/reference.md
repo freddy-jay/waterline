@@ -2867,6 +2867,8 @@ compared, and the report says so for every two of them that it puts in parallel.
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
 See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
 
+A run that takes more than five seconds says on stderr what it is doing, every five seconds.
+
 Only checked-out branches participate, those named with `--branch`, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
 A rename Git misses appears as a removal and new code.
 
