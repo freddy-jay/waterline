@@ -22,7 +22,7 @@ use serde::Deserialize;
 use waterline_core::INIT;
 
 use crate::report::Report;
-use flow::{Flow, Verdict, World};
+use flow::{Flow, Known, Verdict, World};
 pub use out::{json, list_json, list_text, text};
 pub use skips::Skips;
 use trail::Trail;
@@ -231,6 +231,8 @@ pub struct Found {
     pub clean: Vec<Clean>,
     /// Other code that names it. Only looked for when the whole app is asked for.
     pub trails: Vec<Trail>,
+    /// Sends with more ways in than were followed: the declaration and the line.
+    pub more: BTreeSet<(u32, u32)>,
 }
 
 fn fields<'r>(rep: &'r Report) -> impl Iterator<Item = &'r String> {
@@ -245,7 +247,7 @@ pub fn named<'r>(rep: &'r Report, name: &str) -> Option<&'r str> {
 /// Where each of these fields leaves the device. `changed`: only the fields that one of these declarations may have to do with.
 pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec<Found> {
     let g = &rep.built.graph;
-    let mut out: Vec<Found> = names.iter().map(|n| Found { field: Field::new(n), list: Vec::new(), clean: Vec::new(), trails: Vec::new() }).collect();
+    let mut out: Vec<Found> = names.iter().map(|n| Found { field: Field::new(n), list: Vec::new(), clean: Vec::new(), trails: Vec::new(), more: BTreeSet::new() }).collect();
     if out.is_empty() {
         return out;
     }
@@ -263,15 +265,18 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
             continue;
         }
         let files: BTreeSet<u32> = near.iter().map(|&n| g.node_file[n as usize]).filter(|f| sending.contains(f)).collect();
-        let field = &f.field;
+        let (field, known) = (&f.field, Known::default());
         let of_file = |file: u32| {
             let Some(read) = w.read(file) else { return Vec::new() };
-            let mut flow = Flow::new(&w, field, &group.removed_by, &near);
+            let mut flow = Flow::new(&w, field, &group.removed_by, &near, &known);
             let sends = read.sites.iter().enumerate().filter(|s| s.1.out.is_some());
             sends.flat_map(|(i, s)| flow::told(flow.verdicts(file, i)).into_iter().filter_map(|v| Some((s.out.clone()?, v))).collect::<Vec<_>>()).collect::<Vec<_>>()
         };
         let all: Vec<(Out, Verdict)> = files.into_iter().collect::<Vec<_>>().into_par_iter().flat_map_iter(of_file).collect();
         for (to, mut v) in all {
+            if v.more {
+                f.more.insert((v.through.last().copied().unwrap_or(v.node), v.line));
+            }
             v.has.ways.retain(|w, _| !w.first().is_some_and(|k| outs::says_which(to.kind, k)));
             let (node, line, through, steps) = (v.node, v.line, v.through, v.has.steps.into_iter().collect::<Vec<_>>());
             if v.has.ways.is_empty() {
@@ -293,7 +298,7 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
         f.list.sort_by_cached_key(|l| (l.may, l.out.kind, rep.decl_id(l.node), l.line));
         f.clean.sort_by_cached_key(|l| (l.out.clone(), rep.decl_id(l.node), l.line));
         if changed.is_none() {
-            f.trails = trail::find(&w, f, &group.removed_by, &near, &texts);
+            f.trails = trail::find(&w, f, &group.removed_by, &near, &known, &texts);
         }
     }
     out

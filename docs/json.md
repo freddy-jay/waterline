@@ -677,7 +677,8 @@ may be there), `sometimes_taken_out_by[]` (what takes it out on another way thro
 `unsaid` when the config says nothing), `asked` (`false` when a way leads there on which no function from `asked_by` is asked first;
 `null` without `asked_by`, and for a send that is allowed or sometimes takes it out) and `unasked_from[]` (the declarations where those
 ways begin, `id` itself when nothing that asks leads to it). `taken_out[]`: the sends that it is taken out of first, with `kind`, `to`, `id`, `file`, `line`,
-`through[]` and `taken_out_by[]` (the declarations that do it; `id` itself when it does). `also_named[]`: other code that names the field
+`through[]` and `taken_out_by[]` (the declarations that do it; `id` itself when it does). `not_followed[]`: functions that send and are called from more places than were followed.
+`also_named[]`: other code that names the field
 and was not followed to a send, with `id`, `file`, `line`, `gives` (it gives the field back, so what uses it has it) and `used_by[]`.
 
 And `data[]`, one for each kind that has it (empty for a private field that is nothing else):

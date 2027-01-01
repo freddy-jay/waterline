@@ -2,12 +2,12 @@
 //! its type where nothing else is known.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Field;
-use super::has::{Has, Way};
+use super::has::{self, Has, Way};
 use super::outs::Kind;
 use super::asks::Mask;
 use super::read::{self, Ex, Place, Read, Site, Ty};
@@ -23,6 +23,13 @@ const DEPTH: usize = 4;
 /// More callers than that belong to a helper that says nothing of one field.
 const CALLERS: usize = 200;
 
+/// How many calls are followed up from one send. A helper that everything uses has more ways in than anyone reads.
+const STEPS: usize = 5_000;
+/// How many things may be open at once, so that a long chain does not run out of stack.
+const OPEN: usize = 250;
+/// How often functions that call each other are gone through. Most settle in two.
+const ROUNDS: usize = 4;
+
 /// The files that were read, and who calls whom.
 pub struct World<'r> {
     rep: &'r Report<'r>,
@@ -34,7 +41,12 @@ pub struct World<'r> {
     pub users: Vec<Vec<u32>>,
     reads: Mutex<HashMap<u32, Option<Arc<Read>>>>,
     callers: Mutex<HashMap<u32, Arc<Callers>>>,
+    /// Where each declaration is used, for `ways_to`.
+    uses: Mutex<HashMap<u32, Uses>>,
 }
+
+/// A file, a declaration in it, and the place there.
+type Uses = Arc<Vec<(u32, String, Place)>>;
 
 impl<'r> World<'r> {
     pub fn new(rep: &'r Report<'r>) -> World<'r> {
@@ -44,7 +56,7 @@ impl<'r> World<'r> {
         }
         let wrappers = rep.cfg.wrappers.all().collect();
         let checks = rep.cfg.private.iter().flat_map(|g| &g.asked_by).collect();
-        World { rep, checks, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), wrappers, users, reads: Mutex::default(), callers: Mutex::default() }
+        World { rep, checks, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), wrappers, users, reads: Mutex::default(), callers: Mutex::default(), uses: Mutex::default() }
     }
 
     pub fn rep(&self) -> &'r Report<'r> {
@@ -258,6 +270,25 @@ impl<'r> World<'r> {
         out.into_iter().collect()
     }
 
+    /// Every place that names a declaration.
+    fn uses(&self, node: u32) -> Uses {
+        if let Some(u) = self.uses.lock().unwrap().get(&node) {
+            return u.clone();
+        }
+        let g = &self.rep.built.graph;
+        let (file, name) = (g.node_file[node as usize], &g.node_name[node as usize]);
+        let mut out = Vec::new();
+        for f in self.using(file, Some(node), None) {
+            let Some(read) = self.read(f) else { continue };
+            for (n, refs) in &read.refs {
+                if self.find(f, n).is_some_and(|(at, n)| at == file && n == *name) {
+                    out.extend(refs.iter().filter(|r| f != file || r.decl != *name).map(|r| (f, r.decl.clone(), r.at.clone())));
+                }
+            }
+        }
+        self.uses.lock().unwrap().entry(node).or_insert(Arc::new(out)).clone()
+    }
+
     fn ways_to(&self, node: u32, at: &Place, checks: Mask, seen: &mut HashSet<At>, out: &mut BTreeSet<u32>, depth: usize) {
         if at.asked & checks != 0 {
             return;
@@ -284,18 +315,10 @@ impl<'r> World<'r> {
             }
         }
         if from.is_empty() && !at.funs.is_empty() {
-            let name = &g.node_name[node as usize];
             if !seen.insert((file, usize::MAX - node as usize)) {
                 return;
             }
-            for f in self.using(file, Some(node), None) {
-                let Some(read) = self.read(f) else { continue };
-                for (n, refs) in &read.refs {
-                    if self.find(f, n).is_some_and(|(at, n)| at == file && n == *name) {
-                        from.extend(refs.iter().filter(|r| f != file || r.decl != *name).map(|r| (f, r.decl.clone(), r.at.clone())));
-                    }
-                }
-            }
+            from = self.uses(node).to_vec();
         }
         if from.is_empty() || from.len() > CALLERS {
             out.insert(node);
@@ -321,6 +344,28 @@ pub struct Verdict {
     pub has: Has,
     /// Where that call stands, and what was asked from there on.
     pub at: Place,
+    /// More calls lead here than were followed.
+    pub more: bool,
+}
+
+/// Something that is followed once, by its file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Local(u32, usize),
+    /// What a function gives back.
+    Gives(u32, usize),
+    /// What a call gives back.
+    Site(u32, usize),
+    Top(u32, String),
+}
+
+/// What is known of one field, for every file that is looked at.
+#[derive(Default)]
+pub struct Known {
+    done: RwLock<HashMap<Key, Arc<Has>>>,
+    /// The ways in a type, by how deep it stands.
+    types: RwLock<HashMap<(u32, String, usize), Arc<BTreeSet<Way>>>>,
+    callers: RwLock<HashMap<At, Arc<Vec<At>>>>,
 }
 
 pub struct Flow<'w, 'r> {
@@ -330,39 +375,68 @@ pub struct Flow<'w, 'r> {
     pub removed_by: &'w [String],
     /// The declarations that may have to do with the field.
     pub near: &'w HashSet<u32>,
-    /// What is being followed: a name that is made of itself has nothing new.
-    open: HashSet<(u32, usize, bool)>,
-    /// Something was not followed for that reason, so the answer is not kept.
+    known: &'w Known,
+    /// What is being followed.
+    open: HashSet<Key>,
+    /// An answer here rests on one that is still open, as with functions that call each other. Those answers are kept for one
+    /// round, and the next round starts from them, until nothing changes.
     cut: bool,
-    locals: HashMap<At, Has>,
-    gives: HashMap<At, Has>,
-    types: HashMap<(u32, String), BTreeSet<Way>>,
+    round: HashMap<Key, Arc<Has>>,
+    last: HashMap<Key, Arc<Has>>,
+    /// Calls that were followed up from the send at hand.
+    steps: usize,
+    /// What was found for a function on the way up from that send, by what it has and how far up it stands.
+    ups: HashMap<At, Vec<(usize, Verdict, Vec<Verdict>)>>,
 }
 
 impl<'w, 'r> Flow<'w, 'r> {
-    pub fn new(w: &'w World<'r>, field: &'w Field, removed_by: &'w [String], near: &'w HashSet<u32>) -> Self {
-        Flow { w, field, removed_by, near, open: HashSet::default(), cut: false, locals: HashMap::default(), gives: HashMap::default(), types: HashMap::default() }
+    pub fn new(w: &'w World<'r>, field: &'w Field, removed_by: &'w [String], near: &'w HashSet<u32>, known: &'w Known) -> Self {
+        Flow { w, field, removed_by, near, known, open: HashSet::default(), cut: false, round: HashMap::default(), last: HashMap::default(), steps: 0, ups: HashMap::default() }
     }
 
-    /// Follows one thing once at a time, and keeps the answer when all of it was followed.
-    fn once(&mut self, at: At, local: bool, find: impl FnOnce(&mut Self) -> Has) -> Has {
-        let known = if local { &self.locals } else { &self.gives };
-        if let Some(h) = known.get(&at) {
-            return h.clone();
+    /// Follows one thing once, and keeps the answer.
+    fn once(&mut self, key: Key, find: &dyn Fn(&mut Self) -> Has) -> Has {
+        if let Some(h) = self.known.done.read().unwrap().get(&key) {
+            return (**h).clone();
         }
-        if !self.open.insert((at.0, at.1, local)) {
+        if let Some(h) = self.round.get(&key) {
             self.cut = true;
-            return Has::default();
+            return (**h).clone();
         }
-        let before = std::mem::take(&mut self.cut);
-        let out = find(self);
-        self.open.remove(&(at.0, at.1, local));
-        if !self.cut || self.open.is_empty() {
-            self.cut = false;
-            if local { &mut self.locals } else { &mut self.gives }.insert(at, out.clone());
+        if self.open.len() >= OPEN {
+            self.cut = true;
+            return Has::unknown();
         }
-        self.cut |= before;
-        out
+        if self.open.contains(&key) {
+            self.cut = true;
+            return self.last.get(&key).map_or(Has::default(), |h| (**h).clone());
+        }
+        let outer = self.open.is_empty();
+        for round in 1.. {
+            let before = std::mem::take(&mut self.cut);
+            self.open.insert(key.clone());
+            let out = Arc::new(find(self));
+            self.open.remove(&key);
+            let cut = std::mem::replace(&mut self.cut, before);
+            if !cut {
+                self.known.done.write().unwrap().insert(key, out.clone());
+                return (*out).clone();
+            }
+            self.round.insert(key.clone(), out.clone());
+            if !outer {
+                self.cut = true;
+                return (*out).clone();
+            }
+            let now = std::mem::take(&mut self.round);
+            if now == self.last || round == ROUNDS {
+                self.known.done.write().unwrap().extend(now);
+                self.last.clear();
+                self.cut = false;
+                return (*out).clone();
+            }
+            self.last = now;
+        }
+        unreachable!()
     }
 
     pub fn has(&mut self, file: u32, decl: u32, e: &Ex) -> Has {
@@ -373,14 +447,17 @@ impl<'w, 'r> Flow<'w, 'r> {
             Ex::Rows(t) => if self.field.table.as_ref() == Some(t) { Has::of([Vec::new()], true) } else { Has::unknown() },
             &Ex::Local(i) => {
                 let Some(read) = self.w.read(file) else { return Has::unknown() };
-                let found = self.once((file, i), true, |me| me.has(file, decl, &read.locals[i].from));
+                let found = self.once(Key::Local(file, i), &|me| me.has(file, decl, &read.locals[i].from));
                 self.named(&read.locals[i].name, found)
             }
             Ex::Top(name) => {
                 let Some((at, name)) = self.w.find(file, name) else { return Has::unknown() };
                 let Some(read) = self.w.read(at) else { return Has::unknown() };
                 match read.tops.get(&name) {
-                    Some(e @ (Ex::Object(_) | Ex::Any(_) | Ex::Typed(..) | Ex::Text(_))) if self.open.len() < 40 => self.has(at, decl, e),
+                    Some(e @ (Ex::Object(_) | Ex::Any(_) | Ex::Typed(..) | Ex::Text(_))) => {
+                        let decl = self.w.node(at, &name).unwrap_or(decl);
+                        self.once(Key::Top(at, name), &|me| me.has(at, decl, e))
+                    }
                     _ => Has::unknown(),
                 }
             }
@@ -428,7 +505,8 @@ impl<'w, 'r> Flow<'w, 'r> {
             Ex::Text(of) => self.has(file, decl, of).text(),
             Ex::Call(i) => {
                 let Some(read) = self.w.read(file) else { return Has::unknown() };
-                self.answer(file, decl, &read.sites[*i])
+                let decl = self.w.node(file, &read.sites[*i].decl).unwrap_or(decl);
+                self.once(Key::Site(file, *i), &|me| me.answer(file, decl, &read.sites[*i]))
             }
         }
     }
@@ -466,10 +544,6 @@ impl<'w, 'r> Flow<'w, 'r> {
         if let Some(by) = self.removes(file, s) {
             return all(self).clean(by);
         }
-        if let Some(f) = self.w.function(file, &s.callee, 0) {
-            let gives = self.gives(f);
-            return self.pass(file, decl, s, f, &gives);
-        }
         // `useOrders((s) => s.orders)`, `useOrders.getState()`.
         let store = match &s.callee {
             Ex::Member(of, k) if k == "getState" => self.w.holder(file, of, 0),
@@ -477,10 +551,19 @@ impl<'w, 'r> Flow<'w, 'r> {
             _ => None,
         };
         if let Some(state) = store.and_then(|(f, name)| self.state(f, &name)) {
-            return match s.args.first() {
+            // `useOrders(useShallow((s) => s.orders))`
+            let pick = match s.args.first() {
+                Some(Ex::Call(c)) => self.w.read(file).and_then(|r| r.sites[*c].args.first().cloned()),
+                a => a.cloned(),
+            };
+            return match &pick {
                 Some(Ex::Fn(f)) => self.gives((file, *f)).given((file, *f), self.field, |i| if i == 0 { state.clone() } else { Has::unknown() }),
                 _ => state,
             };
+        }
+        if let Some(f) = self.w.function(file, &s.callee, 0) {
+            let gives = self.gives(f);
+            return self.pass(file, decl, s, f, &gives);
         }
         // `useQuery({ queryFn: () => loadOrders() })`
         if s.name.ends_with("Query")
@@ -514,7 +597,7 @@ impl<'w, 'r> Flow<'w, 'r> {
         let Some(read) = self.w.read(file) else { return Has::unknown() };
         let fun = &read.funs[i];
         let Some(decl) = self.w.node(file, &fun.decl) else { return Has::unknown() };
-        self.once((file, i), false, |me| {
+        self.once(Key::Gives(file, i), &|me| {
             let mut out = me.has(file, decl, &fun.gives);
             if let Some(t) = fun.gives_type.as_ref().filter(|_| out.unknown) {
                 out.unknown = false;
@@ -527,18 +610,24 @@ impl<'w, 'r> Flow<'w, 'r> {
     /// `what` depends on the arguments of `fun`: what it is where `s` calls it.
     fn pass(&mut self, file: u32, decl: u32, s: &Site, fun: At, what: &Has) -> Has {
         let field = self.field;
+        let mut args: BTreeMap<usize, Has> = BTreeMap::new();
         what.given(fun, field, |i| {
-            let v = s.args.get(i).map_or(Has::default(), |a| self.has(file, decl, a));
-            self.with_type(fun, i, v)
+            args.entry(i).or_insert_with(|| {
+                let v = s.args.get(i).map_or(Has::default(), |a| self.has(file, decl, a));
+                self.with_type(fun, i, v)
+            }).clone()
         })
     }
 
     /// An argument, by the type of the parameter where the value is not known.
     fn with_type(&mut self, (file, fun): At, place: usize, mut v: Has) -> Has {
-        if v.unknown
-            && let Some(read) = self.w.read(file)
-            && let Some(Some(t)) = read.funs[fun].params.get(place)
-        {
+        let Some(read) = self.w.read(file) else { return v };
+        let Some(Some(t)) = read.funs[fun].params.get(place) else { return v };
+        if *t == Ty::Text {
+            // An id is no object, whatever it was taken from.
+            return v.text();
+        }
+        if v.unknown {
             v.join(self.by_type(file, t));
         }
         v
@@ -578,6 +667,15 @@ impl<'w, 'r> Flow<'w, 'r> {
         Has { unknown: ways.is_empty() && !matches!(t, Ty::No), ..Has::of(ways, false) }
     }
 
+    /// A type is looked at once for each depth, which ends by itself: one that holds itself has no end. Of many ways the shortest stay.
+    fn type_once(&mut self, key: (u32, String, usize), find: &dyn Fn(&mut Self) -> BTreeSet<Way>) -> Arc<BTreeSet<Way>> {
+        if let Some(w) = self.known.types.read().unwrap().get(&key) {
+            return w.clone();
+        }
+        let found = Arc::new(has::shortest(find(self)));
+        self.known.types.write().unwrap().entry(key).or_insert(found).clone()
+    }
+
     /// The ways to the field in a type.
     fn ways(&mut self, file: u32, t: &Ty, depth: usize) -> BTreeSet<Way> {
         let none = BTreeSet::new();
@@ -585,7 +683,7 @@ impl<'w, 'r> Flow<'w, 'r> {
             return none;
         }
         match t {
-            Ty::No | Ty::Plain => none,
+            Ty::No | Ty::Text | Ty::Plain => none,
             Ty::Any(list) => list.iter().flat_map(|t| self.ways(file, t, depth)).collect(),
             Ty::Object(keys) => {
                 let mut out = none;
@@ -604,27 +702,20 @@ impl<'w, 'r> Flow<'w, 'r> {
             Ty::Name(name, args) => {
                 // `Paged<Order>`: what it is made for.
                 let mut out: BTreeSet<Way> = args.iter().flat_map(|t| self.ways(file, t, depth + 1)).collect();
-                let Some(at) = self.w.find(file, name) else { return out };
-                if let Some(known) = self.types.get(&at) {
-                    out.extend(known.iter().cloned());
-                    return out;
-                }
-                // A type in itself adds nothing.
-                self.types.insert(at.clone(), BTreeSet::new());
-                let found = self.w.read(at.0).and_then(|r| r.types.get(&at.1).cloned()).map(|t| self.ways(at.0, &t, depth + 1)).unwrap_or_default();
-                let found: BTreeSet<Way> = found.into_iter().chain(self.field.under(&at.1)).collect();
-                if depth == 0 {
-                    self.types.insert(at, found.clone());
-                } else {
-                    self.types.remove(&at);
-                }
-                out.extend(found);
+                let Some((at, name)) = self.w.find(file, name) else { return out };
+                let found = self.type_once((at, name.clone(), depth), &|me| {
+                    let found = me.w.read(at).and_then(|r| r.types.get(&name).cloned()).map(|t| me.ways(at, &t, depth + 1)).unwrap_or_default();
+                    found.into_iter().chain(me.field.under(&name)).collect()
+                });
+                out.extend(found.iter().cloned());
                 out
             }
             Ty::Of(name) => {
                 let Some((file, name)) = self.w.find(file, name) else { return none };
                 let Some(read) = self.w.read(file) else { return none };
-                read.tops.get(&name).map_or(none, |e| self.schema(file, e, depth + 1))
+                let Some(e) = read.tops.get(&name) else { return none };
+                // No type has this name.
+                self.type_once((file, format!("typeof {name}"), depth), &|me| me.schema(file, e, depth + 1)).as_ref().clone()
             }
         }
     }
@@ -665,7 +756,9 @@ impl<'w, 'r> Flow<'w, 'r> {
         let (Some(out), Some(node)) = (&s.out, self.w.node(file, &s.decl)) else { return Vec::new() };
         let mut has = Has::default();
         s.args.iter().skip(out.skip).for_each(|a| has.join(self.has(file, node, a)));
-        self.up(Verdict { node, line: s.line, through: Vec::new(), has, at: s.at.clone() }, &mut HashSet::default(), 0)
+        self.steps = 0;
+        self.ups.clear();
+        self.up(Verdict { node, line: s.line, through: Vec::new(), has, at: s.at.clone(), more: false }, &mut HashSet::default(), 0)
     }
 
     fn up(&mut self, v: Verdict, seen: &mut HashSet<At>, depth: usize) -> Vec<Verdict> {
@@ -673,13 +766,28 @@ impl<'w, 'r> Flow<'w, 'r> {
             return Vec::new();
         }
         let Some(fun) = v.has.args.keys().map(|a| a.fun).next() else { return vec![v] };
+        // The same function with the same value, reached another way: only what comes after it differs.
+        let same = |u: &Verdict| (u.node, u.line, u.at.asked) == (v.node, v.line, v.at.asked) && u.at.funs == v.at.funs && u.has == v.has;
+        if let Some((_, u, known)) = self.ups.get(&fun).and_then(|l| l.iter().find(|(d, u, _)| *d == depth && same(u))) {
+            let after = |k: &Verdict| k.through[..k.through.len() - u.through.len()].iter().chain(&v.through).copied().collect();
+            return known.iter().map(|k| Verdict { through: after(k), ..k.clone() }).collect();
+        }
+        let found = self.up_from(v.clone(), fun, seen, depth);
+        self.ups.entry(fun).or_default().push((depth, v, found.clone()));
+        found
+    }
+
+    fn up_from(&mut self, v: Verdict, fun: At, seen: &mut HashSet<At>, depth: usize) -> Vec<Verdict> {
         let field = self.field;
         // What it has by the types of its own parameters.
         let own = v.has.given(fun, field, |i| self.with_type(fun, i, Has::unknown()));
         let here = Verdict { has: own, ..v.clone() };
-        let callers = if depth < DEPTH && seen.insert(fun) { self.w.callers(fun, Some(self.near)) } else { Vec::new() };
+        let stop = self.steps > STEPS;
+        let callers = if !stop && depth < DEPTH && seen.insert(fun) { self.callers(fun) } else { Arc::default() };
+        let more = stop || callers.len() > CALLERS;
         let mut found = Vec::new();
-        for (file, i) in callers.into_iter().take(CALLERS) {
+        for &(file, i) in callers.iter().take(CALLERS) {
+            self.steps += 1;
             let Some(read) = self.w.read(file) else { continue };
             let s = &read.sites[i];
             // What its own name says is told for that call.
@@ -689,14 +797,35 @@ impl<'w, 'r> Flow<'w, 'r> {
             let Some(node) = self.w.node(file, &s.decl) else { continue };
             let has = self.pass(file, node, s, fun, &v.has);
             let at = Place { funs: s.at.funs.clone(), asked: s.at.asked | v.at.asked };
-            let next = if node == v.node { Verdict { has, at, ..v.clone() } } else { Verdict { node, line: s.line, through: std::iter::once(v.node).chain(v.through.iter().copied()).collect(), has, at } };
+            let next = if node == v.node { Verdict { has, at, ..v.clone() } } else { Verdict { node, line: s.line, through: std::iter::once(v.node).chain(v.through.iter().copied()).collect(), has, at, more: false } };
             found.extend(self.up(next, seen, depth + 1));
         }
         seen.remove(&fun);
         let leaks = |v: &Verdict| v.has.ways.values().any(|m| !m.handled);
         // The function itself says enough when all that call it do the same.
         let same = if leaks(&here) { found.iter().all(leaks) } else { here.has.ways.is_empty() && found.iter().all(|v| v.has.ways.is_empty() && v.has.steps == here.has.steps) };
-        if found.is_empty() || !v.has.ways.is_empty() || same { self.up(here, seen, depth + 1) } else { found }
+        if found.is_empty() || !v.has.ways.is_empty() || same {
+            let mut out = self.up(here.clone(), seen, depth + 1);
+            if more && out.is_empty() {
+                out.push(here);
+            }
+            found = out;
+        } else if more {
+            found.push(here);
+        }
+        // What was found is right, but there may be more.
+        if let Some(last) = found.last_mut() {
+            last.more |= more;
+        }
+        found
+    }
+
+    fn callers(&self, fun: At) -> Arc<Vec<At>> {
+        if let Some(c) = self.known.callers.read().unwrap().get(&fun) {
+            return c.clone();
+        }
+        let found = Arc::new(self.w.callers(fun, Some(self.near)));
+        self.known.callers.write().unwrap().entry(fun).or_insert(found).clone()
     }
 }
 
@@ -708,6 +837,7 @@ pub fn told(list: Vec<Verdict>) -> Vec<Verdict> {
             o.has.join(v.has.clone());
             // One way that asks nothing is enough.
             o.at.asked &= v.at.asked;
+            o.more |= v.more;
         }).or_insert(v);
     }
     out.into_values().collect()

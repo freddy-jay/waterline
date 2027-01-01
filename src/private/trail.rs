@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashSet as HashSet;
 
-use super::flow::{Flow, World};
+use super::flow::{Flow, Known, World};
 use super::{Field, Found};
 
 /// A declaration that names the field.
@@ -18,7 +18,7 @@ pub struct Trail {
     pub by: Vec<u32>,
 }
 
-pub fn find(w: &World, found: &Found, removed_by: &[String], near: &HashSet<u32>, texts: &[(u32, String)]) -> Vec<Trail> {
+pub fn find(w: &World, found: &Found, removed_by: &[String], near: &HashSet<u32>, cache: &Known, texts: &[(u32, String)]) -> Vec<Trail> {
     let rep = w.rep();
     let g = &rep.built.graph;
     let field = &found.field;
@@ -38,7 +38,7 @@ pub fn find(w: &World, found: &Found, removed_by: &[String], near: &HashSet<u32>
         }
         let lines: Vec<&str> = text.lines().collect();
         let ranges = rep.built.ranges.get(w.path(*f)).map_or(&[][..], Vec::as_slice);
-        let mut flow = Flow::new(w, field, removed_by, near);
+        let mut flow = Flow::new(w, field, removed_by, near, cache);
         let named = ranges.iter().filter_map(|(name, a, b)| {
             let line = (*a..=*b).find(|&l| lines.get(l.saturating_sub(1) as usize).is_some_and(|t| names(field, t)))?;
             let node = w.node(*f, name).filter(|&n| !is_type(n) && !sends.contains(&n) && of_type(n))?;

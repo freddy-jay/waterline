@@ -342,3 +342,43 @@ fn where_the_trail_stops_is_told() {
     let class = "export class Orders { row(o: Order) { return { n: o.giftNote }; } async save(o: Order) { await db.from('orders').upsert(this.row(o)); } }";
     assert_eq!(run("class", class), (1, vec!["orderPayload:4 by ".to_string()]));
 }
+
+/// Each of them calls others, so what one gives back rests on all of them.
+#[test]
+fn functions_that_call_each_other_are_followed_once() {
+    let mut code = String::from("import { db } from './db';\nimport type { Order } from './types';\n");
+    for i in 0..40 {
+        let (a, b, c) = ((i * 7 + 3) % 40, (i * 11 + 5) % 40, (i * 13 + 1) % 40);
+        code += &format!("export function f{i}(o: Order): Order {{ if (!o.id) return o; if (o.lines) return f{a}({{ ...o, id: 'x' }}); const p = f{b}(o); return {{ ...p, lines: f{c}(p).lines }}; }}\n");
+    }
+    code += "export const save = (o: Order) => db.from('orders').upsert(f0(o));\n";
+    assert_eq!(shop("each-other", ONE, "giftNote", &code), ["save orders"]);
+}
+
+/// Every function of a layer is called by every one of the next.
+#[test]
+fn a_helper_with_many_ways_in_ends() {
+    let mut code = String::from("import { db } from './db';\nimport type { Order } from './types';\nconst post = (o: unknown) => db.from('orders').upsert(o as any);\n");
+    for layer in 0..5 {
+        for i in 0..20 {
+            let calls: String = if layer == 0 { "post(o);".into() } else { (0..20).map(|j| format!("c{}_{j}(o); ", layer - 1)).collect() };
+            code += &format!("export const c{layer}_{i} = (o: Order) => {{ {calls} }};\n");
+        }
+    }
+    let found = shop("ways-in", ONE, "giftNote", &code);
+    assert_eq!((found.len(), found[0].as_str()), (20, "c0_0 orders > post"));
+}
+
+#[test]
+fn ids_from_a_store_do_not_carry_the_field() {
+    let code = "import { db } from './db';
+import { useShallow } from 'zustand/react/shallow';
+import { useOrders } from './store';
+const all = (s: any) => s.waiting;
+async function load(id: string) { await fetch(`/api/past/${id}`, { method: 'POST', body: JSON.stringify({ id }) }); }
+export function useIds() { const ids = useOrders(useShallow((s) => all(s).map((o) => o.id))); for (const id of ids) void load(id); }
+export function useLast() { const last = useOrders((s) => s.waiting); load(last as any); }
+export function useAll() { const list = useOrders(useShallow((s) => s.waiting)); void db.from('orders').insert(list); }
+";
+    assert_eq!(shop("ids", ONE, "giftNote", code), ["useAll orders"]);
+}
