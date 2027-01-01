@@ -52,9 +52,17 @@ impl Skips {
                 let s = by.entry((l.out.kind, &l.out.to)).or_insert_with(new);
                 if l.step { &mut s.some } else { &mut s.leaves }.push(l);
             }
-            // Where most send it with the field, the ones that take it out are the exception.
-            let own = |s: &Skip| s.clean.iter().any(|c| touches(&self.changed, c.node, &c.through, &c.by)) || s.some.iter().any(|l| touches(&self.changed, l.node, &l.through, &l.by)) || s.leaves.iter().any(|l| touches(&self.changed, l.node, &l.through, &[]));
-            out.extend(by.into_values().filter(|s| !s.leaves.is_empty() && s.leaves.len() <= s.clean.len() + s.some.len() && own(s)));
+            let leaks = |l: &Leaves| touches(&self.changed, l.node, &l.through, &[]);
+            let own = |s: &Skip| s.clean.iter().any(|c| touches(&self.changed, c.node, &c.through, &c.by)) || s.some.iter().any(|l| touches(&self.changed, l.node, &l.through, &l.by));
+            for mut s in by.into_values() {
+                let with = s.clean.len() + s.some.len();
+                let changed = s.leaves.iter().any(|l| leaks(l));
+                // Where many send it with the field, the ones that take it out are the exception. A changed one is told all the same.
+                if with > 0 && !s.leaves.is_empty() && (changed || s.leaves.len() <= with.max(FIRST) && own(&s)) {
+                    s.leaves.sort_by_key(|l| !leaks(l));
+                    out.push(s);
+                }
+            }
         }
         out
     }
@@ -84,7 +92,10 @@ impl Skips {
         let some = |l: BTreeSet<&str>| crate::test_plan::some(&l.into_iter().collect::<Vec<_>>(), first);
         let (skips, never, unasked) = (self.skips(), self.never(), self.unasked());
         for s in skips.iter().take(first) {
-            let of: BTreeSet<&str> = s.clean.iter().map(|c| c.node).chain(s.some.iter().map(|l| l.node)).map(name).collect();
+            let with: BTreeSet<u32> = s.clean.iter().map(|c| c.node).chain(s.some.iter().map(|l| l.node)).collect();
+            // One with two sends is named for the one without the step, when others are there to show it.
+            let only: BTreeSet<u32> = with.iter().copied().filter(|n| !s.leaves.iter().any(|l| l.node == *n)).collect();
+            let of: BTreeSet<&str> = if only.is_empty() { with } else { only }.into_iter().map(name).collect();
             let strong = of.len() > 1 && s.leaves.len() < of.len();
             println!("\n{}", rep.b(if strong { "One send leaves out a step the others take" } else { "Not every send takes out a private field" }));
             let by: BTreeSet<u32> = s.clean.iter().flat_map(|c| &c.by).chain(s.some.iter().flat_map(|l| &l.by)).copied().collect();

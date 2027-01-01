@@ -306,7 +306,7 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
             let handled = v.has.ways.values().all(|m| m.handled);
             let named = v.has.ways.values().any(|m| m.named);
             // `if (friend) row = withoutNote(row)`: the step is there, but not on every way to the same part.
-            let step = handled || v.has.ways.keys().all(|w| v.has.steps.iter().any(|s| w.split_last().is_some_and(|l| l.1 == s.0)));
+            let step = handled && !v.has.steps.is_empty() || v.has.ways.keys().any(|w| v.has.steps.iter().any(|s| w.split_last().is_some_and(|l| l.1 == s.0)));
             let checks = w.checks(&group.asked_by);
             // What is taken out in some cases was thought of.
             let unasked = (checks != 0 && may != May::Allowed && !handled).then(|| w.unasked(node, &v.at, checks));
