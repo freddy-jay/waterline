@@ -68,7 +68,7 @@ fn paths_cases_and_what_the_tests_mock() {
     assert_eq!((&p["id"], &p["form"], &p["level"]), (&json!("lib/playlist.ts:moveTrack"), &json!("code"), &json!("unit")));
     assert_eq!(list(&p["paths"], "kind"), ["if", "loop"]);
     assert_eq!(p["paths"][0]["parts"], json!(["to < 0", "to >= tracks.length"]));
-    assert_eq!(p["paths"][0]["ends"], "returns");
+    assert_eq!((&p["paths"][0]["ends"], &p["paths"][0]["returns"]), (&json!("returns"), &json!("tracks")));
     assert_eq!(p["paths"][0]["changed"], Value::Null);
     // The cases that use it, by a helper too; not the one that does not.
     let t = &p["tests"][0];

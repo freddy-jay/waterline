@@ -87,8 +87,10 @@ pub struct PathPoint {
     /// For a `switch`: its cases as written.
     pub cases: Vec<String>,
     pub bounds: Vec<Bound>,
-    /// For an `if`: how its block leaves, `returns`, `throws`, `continues` or `breaks`.
+    /// For an `if` or a `catch`: how its block leaves, `returns`, `throws`, `continues` or `breaks`.
     pub ends: Option<&'static str>,
+    /// What it returns there, as written. None for a `return` alone.
+    pub gives: Option<String>,
     /// A changed line is in it, or in the code it decides on and in no nearer path. None without a diff.
     pub changed: Option<bool>,
     /// Where the statement or expression starts, where its condition does, and the first statement of a loop's or a
@@ -122,12 +124,13 @@ pub struct Want<'a> {
     pub touched: Option<Option<&'a [u32]>>,
 }
 
-/// Longest text of a condition kept.
+/// Longest text of a condition kept, and of a returned value.
 const MAX: usize = 120;
+const MAX_GIVEN: usize = 60;
 
-fn one_line(text: &str, s: Span) -> String {
+fn one_line(text: &str, s: Span, max: usize) -> String {
     let t = text[s.start as usize..s.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.chars().count() <= MAX { t } else { t.chars().take(MAX - 1).chain(['…']).collect() }
+    if t.chars().count() <= max { t } else { t.chars().take(max - 1).chain(['…']).collect() }
 }
 
 /// The operands `op` joins, in order.
@@ -151,12 +154,13 @@ fn plain(e: &Expression) -> bool {
     }
 }
 
-fn leaves(s: &Statement) -> Option<&'static str> {
+/// How a statement leaves, and the value it returns.
+fn leaves(s: &Statement) -> Option<(&'static str, Option<Span>)> {
     match s {
-        Statement::ReturnStatement(_) => Some("returns"),
-        Statement::ThrowStatement(_) => Some("throws"),
-        Statement::ContinueStatement(_) => Some("continues"),
-        Statement::BreakStatement(_) => Some("breaks"),
+        Statement::ReturnStatement(r) => Some(("returns", r.argument.as_ref().map(|e| e.without_parentheses().span()))),
+        Statement::ThrowStatement(_) => Some(("throws", None)),
+        Statement::ContinueStatement(_) => Some(("continues", None)),
+        Statement::BreakStatement(_) => Some(("breaks", None)),
         Statement::BlockStatement(b) => b.body.last().and_then(leaves),
         _ => None,
     }
@@ -186,7 +190,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
         let l = line(at);
         (l, text[starts[l as usize - 1] as usize..at as usize].encode_utf16().count() as u32)
     };
-    let say = |s: Span| one_line(text, s);
+    let say = |s: Span| one_line(text, s, MAX);
     let mut out: Vec<(Shape, bool, bool, bool)> =
         wants.iter().map(|_| (Shape { form: Form::Value, paths: Vec::new(), by_position: Vec::new(), calls: Vec::new(), runs: Vec::new() }, false, false, false)).collect();
     let mut compares: Vec<Vec<(Span, Bound)>> = wants.iter().map(|_| Vec::new()).collect();
@@ -202,6 +206,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
             cases: Vec::new(),
             bounds: Vec::new(),
             ends: None,
+            gives: None,
             changed: None,
             at: pos(whole.start),
             test_at: pos(test.start),
@@ -221,6 +226,10 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
             }
             p
         };
+        let end = |p: &mut PathPoint, last: Option<(&'static str, Option<Span>)>| {
+            p.ends = last.map(|l| l.0);
+            p.gives = last.and_then(|l| l.1).map(|s| one_line(text, s, MAX_GIVEN));
+        };
         let repeat = |test: Span, whole: Span, body: &Statement| {
             let mut p = point(Kind::Loop, test, test, whole);
             let first = match body {
@@ -234,7 +243,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
         let found: Option<PathPoint> = match kind {
             AstKind::IfStatement(s) => {
                 let mut p = on(Kind::If, &s.test, s.span);
-                p.ends = leaves(&s.consequent);
+                end(&mut p, leaves(&s.consequent));
                 Some(p)
             }
             AstKind::ConditionalExpression(c) => Some(on(Kind::Ternary, &c.test, c.span)),
@@ -274,6 +283,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
                 p.line = line(h.span.start);
                 p.at = pos(s.span.start);
                 p.inner = h.body.body.first().map(|b| pos(b.span().start));
+                end(&mut p, h.body.body.last().and_then(leaves));
                 p
             }),
             AstKind::FormalParameter(f) => f.initializer.as_ref().and_then(|_| filled(Span::new(f.pattern.span().start, f.span.end))),
@@ -345,6 +355,7 @@ pub fn read(path: &str, text: &str, wants: &[Want]) -> Option<Vec<Shape>> {
                     cases: Vec::new(),
                             bounds: vec![b],
                     ends: None,
+                    gives: None,
                     changed: None,
                     at: pos(span.start),
                     test_at: pos(span.start),
@@ -416,6 +427,15 @@ mod tests {
             ("compare", 7, "a.at > b.at"),
         ];
         assert_eq!(got, want.map(|(k, l, t)| (k, l, t.to_string())));
+    }
+
+    #[test]
+    fn how_a_block_leaves() {
+        let text = "function f(a) {\n  if (a.x) return;\n  if (a.y) { go(); return (\n    false\n  ); }\n  if (a.z) throw a;\n  try { go() } catch { return null }\n  try { go() } catch (e) { log(e) }\n  if (a.w) return 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';\n}";
+        let got: Vec<_> = shape(text, None).paths.into_iter().map(|p| (p.ends, p.gives)).collect();
+        let long = format!("'{}…", "a".repeat(58));
+        let want = [(Some("returns"), None), (Some("returns"), Some("false")), (Some("throws"), None), (Some("returns"), Some("null")), (None, None), (Some("returns"), Some(long.as_str()))];
+        assert_eq!(got, want.map(|(e, g)| (e, g.map(String::from))));
     }
 
     #[test]

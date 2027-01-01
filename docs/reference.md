@@ -1012,7 +1012,7 @@ Test plan · 1 declaration
 
 moveTrack  lib/playlist.ts:4
   Unit  plain code: call it
-    :5  if to < 0 || to >= tracks.length  → returns
+    :5  if to < 0 || to >= tracks.length  → returns tracks
          edge: to = 0, to = tracks.length
     :7  loop tracks: none, one, several
     :7  if t !== tracks[from]
@@ -1572,7 +1572,7 @@ waterline --test-plan --coverage coverage/coverage-final.json
 ```
 
 ```text
-    :5  if to < 0 || to >= tracks.length  → returns  ✗ never: holds
+    :5  if to < 0 || to >= tracks.length  → returns tracks  ✗ never: holds
     :7  loop tracks: none, one, several  ✓ entered
 ```
 
