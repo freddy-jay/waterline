@@ -66,11 +66,13 @@ impl PathPoint {
     /// `if to < 0 returns`, `loop over items`.
     pub(super) fn label(&self) -> String {
         let t = &self.text;
+        let given = self.gives.as_ref().map_or(String::new(), |g| format!(" {g}"));
+        let ends = self.ends.map_or(String::new(), |e| format!("  → {e}{given}"));
         match self.kind {
-            Point::If => format!("if {t}{}", self.ends.map_or(String::new(), |e| format!("  → {e}"))),
+            Point::If => format!("if {t}{ends}"),
             Point::Switch => format!("switch {t}: {}{}", self.cases.join(", "), if self.default_at.is_some() { ", default" } else { "; no default" }),
             Point::Loop => format!("loop {t}: none, one, several"),
-            Point::Catch => format!("catch, when this fails: {t}"),
+            Point::Catch => format!("catch, when this fails: {t}{ends}"),
             Point::Default => format!("default {t}: given, left out"),
             Point::Ternary | Point::And => format!("when {t}"),
             Point::Or => format!("unless {t}"),
@@ -88,6 +90,7 @@ impl PathPoint {
             "has_default": (self.kind == Point::Switch).then_some(self.default_at.is_some()),
             "bounds": self.bounds.iter().map(|b| json!({ "left": b.left, "op": b.op, "right": b.right })).collect::<Vec<_>>(),
             "ends": self.ends,
+            "returns": self.gives,
             "changed": self.changed,
             "coverage": self.taken.as_ref().map(|t| json!({ "state": t.state.word(), "missing": t.missing })),
         })
