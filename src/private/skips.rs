@@ -66,6 +66,12 @@ impl Skips {
             .collect()
     }
 
+    /// Where a changed declaration lets one go on a way that asks no check first.
+    fn unasked(&self) -> Vec<(&str, &Leaves)> {
+        let of = self.found.iter().flat_map(|f| f.list.iter().map(move |l| (f.field.name.as_str(), l)));
+        of.filter(|(_, l)| l.unasked() && touches(&self.changed, l.node, &l.through, l.unasked.as_deref().unwrap_or(&[]))).collect()
+    }
+
     pub fn text(&self, rep: &Report, all: bool) {
         let g = &rep.built.graph;
         let name = |n: u32| g.node_name[n as usize].as_str();
@@ -73,7 +79,7 @@ impl Skips {
         let first = if all { usize::MAX } else { FIRST };
         let more = |n: usize| if n > first { println!("    {}", rep.d(&format!("+{} more (--all lists them)", n - first))) };
         let some = |l: BTreeSet<&str>| crate::test_plan::some(&l.into_iter().collect::<Vec<_>>(), first);
-        let (skips, never) = (self.skips(), self.never());
+        let (skips, never, unasked) = (self.skips(), self.never(), self.unasked());
         for s in skips.iter().take(first) {
             let of: BTreeSet<&str> = s.clean.iter().map(|c| name(c.node)).collect();
             let strong = of.len() > 1 && s.leaves.len() < of.len();
@@ -108,6 +114,17 @@ impl Skips {
             }
             more(never.len());
         }
+        if !unasked.is_empty() {
+            println!("\n{}", rep.b("A private field leaves, and nothing asks first"));
+            for (field, l) in unasked.iter().take(first) {
+                let from = l.unasked.as_ref().filter(|u| **u != [l.node]).map_or(String::new(), |u| format!(" when it comes from {}", some(u.iter().map(|&n| name(n)).collect())));
+                let may = if l.named { "sends" } else { "may send" };
+                println!("  {} {may} {field} to {}{from}  {}", rep.b(name(l.node)), l.place(), rep.d(&at(l.node, Some(l.line))));
+                let checks: Vec<&str> = rep.cfg.private.iter().filter(|g| g.fields.iter().any(|f| f == field)).flat_map(|g| &g.asked_by).map(|c| c.rsplit(':').next().unwrap_or(c)).collect();
+                println!("    {}", rep.d(&format!("not asked: {}. Right if the person was asked in another way", crate::test_plan::some(&checks, first))));
+            }
+            more(unasked.len());
+        }
     }
 
     pub fn json(&self, rep: &Report) -> Value {
@@ -118,11 +135,13 @@ impl Skips {
             "taken_out": s.clean.iter().map(|c| super::out::clean(rep, c)).collect::<Vec<_>>(),
             "leaves": s.leaves.iter().map(|l| super::out::leaf(rep, l)).collect::<Vec<_>>(),
         }));
-        let never = self.never().into_iter().map(|(field, l)| {
+        let with_field = |(field, l): (&str, &Leaves)| {
             let mut v = super::out::leaf(rep, l);
             v["field"] = json!(field);
             v
-        });
-        json!({ "skips": skips.collect::<Vec<_>>(), "never": never.collect::<Vec<_>>() })
+        };
+        let never: Vec<Value> = self.never().into_iter().map(with_field).collect();
+        let unasked: Vec<Value> = self.unasked().into_iter().map(with_field).collect();
+        json!({ "skips": skips.collect::<Vec<_>>(), "never": never, "unasked": unasked })
     }
 }

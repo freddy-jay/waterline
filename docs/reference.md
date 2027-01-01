@@ -2025,6 +2025,34 @@ fields = ["Order.lines.note", "db:allergies"]
 `Order.lines.note` is only the `note` in the `lines` of the type `Order`, in a list or not, for a name that is private in one
 place and not in another. `db:allergies` is everything that is read from that table.
 
+**A person may have to agree first.** Name the functions that tell whether they did, and each send that none of them stands in
+front of is told:
+
+```toml
+[[private]]
+fields = ["db:allergies"]
+asked_by = ["lib/agreed.ts:useAgreed", "ensureAgreed"]
+```
+
+```text
+  Leaves the device in 2 places, 1 where nothing asks first
+    database
+      notes.text  keepNote  lib/notes.ts:12  asks first
+      shared_notes.text  shareNote  lib/notes.ts:20  nothing asks first when it comes from ShareScreen
+```
+
+`--test-plan` says it for a changed function under `A private field leaves, and nothing asks first`. Take it as a question: the
+person may have been asked in another way, such as by signing in.
+
+- It counts as asked when the answer decides: `if (!(await ensureAgreed())) return`, `if (agreed) { ... }`, `agreed && ...`,
+  `note: agreed ? note : null`, `if (agreed) row.note = note`, `disabled={!agreed}`, `enabled: agreed`, and `await ensureAgreed()` alone,
+  which may throw. An answer that nothing looks at does not count, nor one that is asked after the send or only in some cases.
+- The check may stand in the code that leads there: a caller or a screen, up to four steps up. When one of several ways asks
+  nothing, the line names where that way begins.
+- A send that is `allowed`, or where the field is taken out in some cases, gets no such line.
+- **Not seen:** which answer leads to the send (`if (agreed) return;` counts too), and a check inside another function of your own.
+  Name that function as well.
+
 Functions of your own that send, and end in code that waterline can't read, such as a native module, go under `[wrappers]`.
 Write a name, or a file and a name:
 
@@ -2036,7 +2064,8 @@ events = ["lib/events.ts:track"]
 logs = ["lib/log.ts:note"]
 ```
 
-`--doctor` lists fields that no source names, places that are none, and wrappers that do not exist.
+`--doctor` lists fields that no source names, places that are none, and functions under `removed_by`, `asked_by` and `[wrappers]`
+that do not exist.
 
 ### Reading the database
 

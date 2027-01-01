@@ -8,6 +8,7 @@ use oxc_semantic::{NodeId, SymbolId};
 use oxc_span::{GetSpan, Span};
 use rustc_hash::FxHashMap as HashMap;
 
+use super::asks::{Asks, Mask};
 use super::outs::{self, Around, Kind, Out};
 use crate::actions::read::{File, key_of, with_file};
 use crate::parse::{js_text, static_string};
@@ -92,6 +93,22 @@ pub struct Site {
     pub waited: bool,
     /// Where it lets its arguments out.
     pub out: Option<Out>,
+    pub at: Place,
+}
+
+/// What stands around a call or a name. Empty when the config names no check functions.
+#[derive(Debug, Default, Clone)]
+pub struct Place {
+    /// The functions it is in, by their place in `Read::funs`.
+    pub funs: Vec<usize>,
+    /// The checks that are asked before it.
+    pub asked: Mask,
+}
+
+/// A name of the top of the file, or an imported one, where it is used.
+pub struct Ref {
+    pub decl: String,
+    pub at: Place,
 }
 
 #[derive(Default)]
@@ -110,16 +127,22 @@ pub struct Read {
     pub exports: HashMap<String, (Option<String>, String)>,
     /// `export * from`.
     pub all_of: Vec<String>,
+    /// Empty when the config names no check functions.
+    pub refs: HashMap<String, Vec<Ref>>,
 }
 
 pub type Wrapper<'w> = &'w dyn Fn(Option<&str>, &str, &str) -> Option<Kind>;
+/// The checks that a name is, the same way.
+pub type Check<'w> = &'w dyn Fn(Option<&str>, &str, &str) -> Mask;
 
 /// `wrapper`: the kind that the config gives to a function, by the file it is from (None: this one), its name there, and its
 /// name with what is called on it.
-pub fn read(path: &str, text: &str, wrapper: Wrapper) -> Option<Read> {
+/// `check`: None when the config names no check functions.
+pub fn read(path: &str, text: &str, wrapper: Wrapper, check: Option<Check>) -> Option<Read> {
     with_file(path, text, |f| {
         let out = Read { imports: imports(f), ..Default::default() };
         let mut l = Lower { f, known: HashMap::default(), funs: HashMap::default(), sites: HashMap::default(), returns: returns(f), out };
+        let asks = check.map(|c| Asks::new(f, &|n| l.out.imports.get(n).cloned(), c));
         l.tops();
         for n in f.nodes.iter() {
             match n.kind() {
@@ -135,14 +158,30 @@ pub fn read(path: &str, text: &str, wrapper: Wrapper) -> Option<Read> {
                     };
                     let i = l.site(c);
                     l.out.sites[i].out = out;
+                    if let Some(asks) = &asks {
+                        let mut at = l.place(n.id(), asks);
+                        at.asked |= c.arguments.iter().fold(0, |m, a| m | asks.of_value(a.span()));
+                        l.out.sites[i].at = at;
+                    }
                 }
                 // db`insert into orders values (${note})`
                 AstKind::TaggedTemplateExpression(t) if is_sql_template(&t.quasi) => {
                     let out = Out { kind: Kind::Database, to: outs::sql_table(&t.quasi).unwrap_or_default(), skip: 0 };
                     let args = t.quasi.expressions.iter().map(|e| l.ex(e)).collect();
-                    l.out.sites.push(Site { decl: f.decl_of(n.id()), line: f.line(t.span.start), callee: Ex::Unknown, name: String::new(), types: Vec::new(), args, waited: true, out: Some(out) });
+                    let mut at = asks.as_ref().map(|a| l.place(n.id(), a)).unwrap_or_default();
+                    at.asked |= asks.iter().fold(0, |m, a| m | a.of_value(t.quasi.span));
+                    l.out.sites.push(Site { decl: f.decl_of(n.id()), line: f.line(t.span.start), callee: Ex::Unknown, name: String::new(), types: Vec::new(), args, waited: true, out: Some(out), at });
                 }
                 AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => drop(l.fun(n.id())),
+                // `export { send }` is no use of it.
+                AstKind::IdentifierReference(i) if !matches!(f.nodes.parent_kind(n.id()), AstKind::ExportSpecifier(_)) => {
+                    if let Some(asks) = &asks
+                        && f.scoping.get_reference(i.reference_id()).symbol_id().is_some_and(|s| f.scoping.symbol_scope_id(s) == f.scoping.root_scope_id())
+                    {
+                        let at = l.place(n.id(), asks);
+                        l.out.refs.entry(i.name.to_string()).or_default().push(Ref { decl: f.decl_of(n.id()), at });
+                    }
+                }
                 _ => {}
             }
         }
@@ -295,6 +334,12 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
         }
     }
 
+    fn place(&mut self, id: NodeId, asks: &Asks) -> Place {
+        let nodes = self.f.nodes;
+        let funs: Vec<NodeId> = nodes.ancestor_ids(id).filter(|&a| is_function(nodes.kind(a))).collect();
+        Place { funs: funs.into_iter().map(|f| self.fun(f)).collect(), asked: asks.before(id) }
+    }
+
     /// A function, by its place in `Read::funs`.
     fn fun(&mut self, id: NodeId) -> usize {
         if let Some(&i) = self.funs.get(&id) {
@@ -358,7 +403,7 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
         let waited = matches!(self.f.nodes.parent_kind(id), AstKind::AwaitExpression(_));
         let types = c.type_arguments.iter().flat_map(|t| &t.params).map(ty).collect();
         let line = self.f.line(c.callee.span().end.saturating_sub(1));
-        self.out.sites.push(Site { decl: self.f.decl_of(id), line, callee: Ex::Unknown, name: c.callee_name().unwrap_or_default().to_string(), types, args: Vec::new(), waited, out: None });
+        self.out.sites.push(Site { decl: self.f.decl_of(id), line, callee: Ex::Unknown, name: c.callee_name().unwrap_or_default().to_string(), types, args: Vec::new(), waited, out: None, at: Place::default() });
         let callee = self.ex(&c.callee);
         let args = c.arguments.iter().map(|a| self.argument(a)).collect();
         self.out.sites[i].callee = callee;
@@ -507,7 +552,7 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
                             let (callee, args) = (self.ex(f), vec![self.ex(on)]);
                             let name = f.get_inner_expression().get_identifier_reference().map_or(String::new(), |i| i.name.to_string());
                             let line = self.f.line(f.span().start);
-                            self.out.sites.push(Site { decl: self.f.decl_of(c.node_id.get()), line, callee, name, types: Vec::new(), args, waited: false, out: None });
+                            self.out.sites.push(Site { decl: self.f.decl_of(c.node_id.get()), line, callee, name, types: Vec::new(), args, at: Place::default(), waited: false, out: None });
                             Ex::Call(self.out.sites.len() - 1)
                         }
                         None => Ex::Unknown,

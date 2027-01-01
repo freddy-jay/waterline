@@ -239,8 +239,8 @@ fn the_plan_names_the_send_that_skips_the_step() {
     // The step itself changed.
     assert_eq!(plan("plan-step", ONE, "lib/orders.ts:withoutGiftNote")["skips"].as_array().unwrap().len(), 1);
     // Nothing to do with it, or allowed there.
-    assert_eq!(plan("plan-db", ONE, "app/index.tsx"), serde_json::json!({ "skips": [], "never": [] }));
-    assert_eq!(plan("plan-allowed", &format!("{ONE}allowed = [\"db:orders\"]\n"), "lib/orders.ts:sendWaiting"), serde_json::json!({ "skips": [], "never": [] }));
+    assert_eq!(plan("plan-db", ONE, "app/index.tsx"), serde_json::json!({ "skips": [], "never": [], "unasked": [] }));
+    assert_eq!(plan("plan-allowed", &format!("{ONE}allowed = [\"db:orders\"]\n"), "lib/orders.ts:sendWaiting"), serde_json::json!({ "skips": [], "never": [], "unasked": [] }));
 }
 
 #[test]
@@ -251,4 +251,72 @@ fn the_plan_names_a_place_where_it_must_not_go() {
     let v = plan("never", "lib/tell.ts:tell");
     assert_eq!((v[0]["to"].as_str(), v[0]["field"].as_str(), v[0]["named"].as_bool()), (Some("console.log"), Some("giftNote"), Some(false)), "{v}");
     assert_eq!(plan("never-other", "lib/tell.ts:other"), serde_json::json!([]));
+}
+
+const AGREED: &str = "export const useAgreed = () => useSetting('agreed');
+export async function ensureAgreed(): Promise<boolean> { return ask(); }
+declare function ask(): boolean; declare function useSetting(k: string): boolean;
+";
+
+/// `name to`, and what the config's checks say: `asked`, or where the ways without one begin.
+fn asked(tag: &str, code: &str, more: &[(&str, &str)]) -> Vec<String> {
+    let toml = format!("{ONE}asked_by = [\"lib/agreed.ts:useAgreed\", \"lib/agreed.ts:ensureAgreed\"]\n");
+    let code = format!("import {{ db }} from './db';\nimport {{ useAgreed, ensureAgreed }} from './agreed';\nimport type {{ Order }} from './types';\nexport async function save(o: Order) {{ await db.from('orders').insert({{ note: o.giftNote }}); }}\n{code}\n");
+    let files: Vec<(&str, &str)> = [("lib/types.ts", TYPES), ("lib/agreed.ts", AGREED), ("lib/orders.tsx", code.as_str())].into_iter().chain(more.iter().copied()).collect();
+    let (v, _) = app(tag, &toml, &files, &["--data", "giftNote"]);
+    let name = |v: &Value| v.as_str().unwrap().rsplit(':').next().unwrap().to_string();
+    let leaves = v["private"][0]["leaves"].as_array().unwrap();
+    leaves.iter().map(|l| if l["asked"] == true { format!("{} asked", name(&l["id"])) } else { format!("{} not from {}", name(&l["id"]), l["unasked_from"].as_array().unwrap().iter().map(name).collect::<Vec<_>>().join(",")) }).collect()
+}
+
+#[test]
+fn a_check_before_the_send_counts() {
+    let send = "await db.from('orders').insert({ note: o.giftNote });";
+    for (i, (body, yes)) in [
+        ("if (!(await ensureAgreed())) return; SEND", true),
+        ("const ok = await ensureAgreed(); if (!ok) { toast(); return; } SEND", true),
+        ("const ok = await ensureAgreed(); const can = ok && online; if (can) { SEND }", true),
+        ("await ensureAgreed(); SEND", true),
+        ("ensureAgreed().then(async (ok) => { if (ok) { SEND } });", true),
+        ("const ok = await ensureAgreed(); await db.from('orders').insert({ note: ok ? o.giftNote : null });", true),
+        ("const ok = await ensureAgreed(); const row: any = { id: o.id }; if (ok) row.note = o.giftNote; await db.from('orders').insert(row);", true),
+        ("SEND", false),
+        ("SEND if (!(await ensureAgreed())) return;", false),
+        ("const ok = await ensureAgreed(); SEND", false),
+        ("const ok = await ensureAgreed(); if (!ok) toast(); SEND", false),
+        ("if (o.id) { if (!(await ensureAgreed())) return; } SEND", false),
+        ("const ensureAgreed = () => true; if (!ensureAgreed()) return; SEND", false),
+    ].into_iter().enumerate()
+    {
+        let code = format!("export async function one(o: Order, online: boolean) {{ {} }}", body.replace("SEND", send));
+        let want = if yes { "one asked" } else { "one not from one" };
+        assert_eq!(asked(&format!("ask{i}"), &code, &[]), [want, "save not from save"], "{body}");
+    }
+}
+
+#[test]
+fn a_check_may_be_asked_by_what_leads_there() {
+    for (tag, code, want) in [
+        ("all", "export async function one(o: Order) { if (await ensureAgreed()) await save(o); }", "save asked"),
+        ("some", "export async function one(o: Order) { if (await ensureAgreed()) await save(o); }\nexport async function two(o: Order) { await save(o); }", "save not from two"),
+        ("far", "const mid = (o: Order) => save(o);\nexport async function one(o: Order) { if (!(await ensureAgreed())) return; await mid(o); }", "save asked"),
+        ("screen", "export function Note({ o }: { o: Order }) { const ok = useAgreed(); if (!ok) return null; return <Button onPress={() => save(o)} />; }", "save asked"),
+        ("button", "export function Note({ o }: { o: Order }) { const ok = useAgreed(); return <Button disabled={!ok} onPress={() => save(o)} />; }", "save asked"),
+        ("drawn", "function Form({ o }: { o: Order }) { const press = () => save(o); return <Button onPress={press} />; }\nexport function Note({ o }: { o: Order }) { const ok = useAgreed(); return ok ? <Form o={o} /> : null; }", "save asked"),
+        ("unused", "export function Note({ o }: { o: Order }) { const ok = useAgreed(); return <Button label={ok} onPress={() => save(o)} />; }", "save not from Note"),
+        ("list", "const route = async (o: Order) => { await each(o, save); };\nexport { route as GET, route as POST };", "save not from route"),
+        ("again", "export async function one(o: Order) { await save(o); await one(o); }", "save not from one"),
+    ] {
+        assert_eq!(asked(&format!("way-{tag}"), code, &[]), [want], "{code}");
+    }
+}
+
+#[test]
+fn the_plan_says_when_nothing_asks_first() {
+    let toml = format!("{ONE}asked_by = [\"ensureAgreed\"]\n");
+    let code = "import { db } from './db';\nimport { ensureAgreed } from './agreed';\nimport type { Order } from './types';\nexport async function save(o: Order) { await db.from('orders').insert(o); }\nexport async function asks(o: Order) { if (await ensureAgreed()) await db.from('orders').insert(o); }\n";
+    let plan = |tag: &str, target: &str| app(tag, &toml, &[("lib/types.ts", TYPES), ("lib/agreed.ts", AGREED), ("lib/orders.ts", code)], &["--test-plan", target]).0["private"]["unasked"].clone();
+    let v = plan("unasked", "lib/orders.ts:save");
+    assert_eq!((v[0]["id"].as_str(), v[0]["field"].as_str(), v.as_array().unwrap().len()), (Some("lib/orders.ts:save"), Some("giftNote"), 1), "{v}");
+    assert_eq!(plan("unasked-not", "lib/orders.ts:asks"), serde_json::json!([]));
 }
