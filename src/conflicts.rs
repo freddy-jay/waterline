@@ -16,7 +16,9 @@ use crate::graph::{self, Built};
 use crate::shared::{Files, Place, Side};
 use crate::unchanged::Unchanged;
 use crate::{diff, report, routes, rust};
+use chains::{Chains, Use};
 
+mod chains;
 mod focus;
 mod merge;
 mod progress;
@@ -60,12 +62,13 @@ pub struct Set {
     same: BTreeSet<String>,
     /// The changed files.
     files: BTreeSet<String>,
-    /// The start line of each declaration id in this set's graph.
+    /// The start line of ids that its graph does not hold (in SQL).
     lines: HashMap<String, u32>,
     /// files, declarations, unresolved imports, parse errors, build ms.
     graph: [usize; 5],
-    /// Ids the changed code uses (forward, transitively), each with the chain from a changed declaration to it.
-    uses: HashMap<String, Use>,
+    /// Ids the changed code uses (forward, transitively), each with the chain from a changed declaration to it, and the
+    /// start line of each id a finding can show: the changed ids and every hop of a chain.
+    uses: Chains,
     /// Ids of the screens that draw the change, each with the platforms it runs it on (a `waterline_core` mask).
     screens: BTreeMap<String, u8>,
     /// Layouts that draw the change: file, platform, ids of the screens it wraps.
@@ -85,25 +88,24 @@ struct PrInfo {
     draft: Option<bool>,
 }
 
+impl Set {
+    /// The start line of a declaration.
+    fn line(&self, id: &str) -> Option<u32> {
+        let since = || self.since.values().find_map(|s| s.uses.line(id));
+        self.uses.line(id).or_else(since).or_else(|| self.lines.get(id).copied())
+    }
+}
+
 /// What a set changes after a fork point, what that code uses, and the screens and layouts that draw it.
 struct Since {
     ids: BTreeSet<String>,
     same: BTreeSet<String>,
-    uses: HashMap<String, Use>,
+    uses: Chains,
     screens: BTreeMap<String, u8>,
     layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct Use {
-    /// Changed declaration first, the used declaration last.
-    chain: Vec<String>,
-    /// Why the use is weak, when it is: through a hub, only in a handler or effect, only types, a side-effect import.
-    #[serde(with = "note")]
-    note: Note,
-}
-
-/// A use's note. An alias, so serde does not take the `&'static str` for a borrow of its input.
+/// A use's note.
 type Note = Option<&'static str>;
 
 /// Why the same declaration in two sets sets no order.
@@ -124,18 +126,6 @@ fn first(n: usize, all: bool) -> (usize, Option<String>) {
 
 /// The notes a use can carry, kept in the cache by their text.
 const NOTES: [&str; 8] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED, rust::CHOICE];
-
-mod note {
-    pub fn serialize<S: serde::Serializer>(n: &Option<&'static str>, s: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(n, s)
-    }
-
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'static str>, D::Error> {
-        let n: Option<String> = serde::Deserialize::deserialize(d)?;
-        n.map(|n| super::NOTES.iter().copied().find(|k| *k == n).ok_or_else(|| serde::de::Error::custom(format!("unknown note {n}"))))
-            .transpose()
-    }
-}
 
 enum Conflict {
     /// `picks`: the ids are lists of commands or routes alone, where each can have added its own.
@@ -169,7 +159,7 @@ fn id(built: &Built, nd: u32) -> String {
 
 /// Everything the changed code uses, forward. First over strong edges (values, not through a hub), then over the
 /// rest, so a node gets its strongest chain. Parent pointers give the chain.
-fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> HashMap<String, Use> {
+fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> Vec<(Vec<u32>, Note)> {
     const WEAK: u32 = TYPE_ONLY | SIDE_EFFECT | LATER;
     let n = built.graph.node_name.len();
     let mut parent: Vec<Option<(u32, u32)>> = vec![None; n]; // (from, flags of the edge in)
@@ -212,7 +202,7 @@ fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> HashMap<String, Use> 
             }
         }
     }
-    let mut out: HashMap<String, Use> = HashMap::default();
+    let mut out: HashMap<String, (Vec<u32>, Note)> = HashMap::default();
     for nd in 0..n as u32 {
         if !seen[nd as usize] || is_start.contains(&nd) {
             continue;
@@ -246,17 +236,16 @@ fn uses(built: &Built, engine: &Engine, starts: &[u32]) -> HashMap<String, Use> 
             Some("via a hub")
         };
         let key = id(built, nd);
-        let chain: Vec<String> = path.iter().map(|&p| id(built, p)).collect();
         // Several nodes can share an id (top-level code and `*`): keep the strongest, then the shortest chain.
         let better = match out.get(&key) {
             None => true,
-            Some(u) => (note.is_none(), std::cmp::Reverse(chain.len())) > (u.note.is_none(), std::cmp::Reverse(u.chain.len())),
+            Some((chain, n)) => (note.is_none(), std::cmp::Reverse(path.len())) > (n.is_none(), std::cmp::Reverse(chain.len())),
         };
         if better {
-            out.insert(key, Use { chain, note });
+            out.insert(key, (path, note));
         }
     }
-    out
+    out.into_values().collect()
 }
 
 /// Where a set comes from: its name, `worktree`, `pr` or `declared`, branch, path and commit.
@@ -282,11 +271,9 @@ struct Part {
     removed: BTreeSet<String>,
     same: BTreeSet<String>,
     files: BTreeSet<String>,
-    /// The start line of each id a finding can show: the changed ids and every hop of a chain.
-    lines: HashMap<String, u32>,
     /// files, declarations, unresolved imports, parse errors, build ms.
     graph: [usize; 5],
-    uses: HashMap<String, Use>,
+    uses: Chains,
     screens: BTreeMap<String, u8>,
     layouts: Vec<(String, Option<String>, BTreeSet<String>)>,
     /// For the hook: what the changed code uses directly, and the files that use it directly (see `direct`).
@@ -299,19 +286,21 @@ fn summarize(rep: &report::Report, starts: &[u32], removed: BTreeSet<String>, sa
     let g = &built.graph;
     let impact = engine.impact(starts);
     let changed: BTreeSet<String> = starts.iter().map(|&s| id(built, s)).collect();
-    let uses = uses(built, engine, starts);
-    let wanted: HashSet<&str> =
-        changed.iter().chain(&same).map(String::as_str).chain(uses.values().flat_map(|u| u.chain.iter().map(String::as_str))).collect();
-    let mut lines = HashMap::default();
+    let mut uses = Chains::default();
+    let found = self::uses(built, engine, starts);
+    let names: HashMap<u32, String> = found.iter().flat_map(|(chain, _)| chain).map(|&n| (n, id(built, n))).collect();
+    uses.add(found.iter().map(|(chain, note)| (chain.iter().map(|n| names[n].as_str()).collect(), *note)));
+    let wanted: HashSet<&str> = changed.iter().chain(&same).chain(names.values()).map(String::as_str).collect();
     for nd in 0..g.node_name.len() as u32 {
         let key = id(built, nd);
-        if !wanted.contains(key.as_str()) || lines.contains_key(&key) {
-            continue;
-        }
-        if let Some(l) = rep.line_of(nd) {
-            lines.insert(key, l);
+        if wanted.contains(key.as_str())
+            && uses.line(&key).is_none()
+            && let Some(l) = rep.line_of(nd)
+        {
+            uses.set_line(&key, l);
         }
     }
+    uses.done();
     let (direct, dependents) = direct(built, engine, starts);
     Part {
         outside: None,
@@ -320,7 +309,6 @@ fn summarize(rep: &report::Report, starts: &[u32], removed: BTreeSet<String>, sa
         removed,
         same,
         files,
-        lines,
         graph: [g.files.len(), g.node_name.len(), built.unresolved.len(), built.parse_errors.len(), ms as usize],
         uses,
         screens: impact
@@ -352,8 +340,9 @@ impl Part {
         self.removed.extend(w.removed);
         self.same.extend(w.same);
         self.files.extend(w.files);
-        self.lines.extend(w.lines);
-        self.uses.extend(w.uses.into_iter().map(|(id, chain, note)| (id, Use { chain, note })));
+        self.uses.add(w.uses.iter().map(|(_, chain, note)| (chain.iter().map(String::as_str).collect(), *note)));
+        w.lines.iter().for_each(|(id, line)| self.uses.set_line(id, *line));
+        self.uses.done();
         self.direct.extend(w.direct);
         self.dependents.extend(w.dependents);
         for (to, n) in [0, 1, 3, 4].into_iter().zip(size) {
@@ -380,7 +369,7 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, new: Option<Vec<Str
         removed: p.removed,
         same: p.same,
         files: p.files,
-        lines: p.lines,
+        lines: HashMap::default(),
         graph: p.graph,
         uses: p.uses,
         screens: p.screens,
@@ -1169,11 +1158,9 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             Some(files) => return Ok(Some(Left::Outside(files))),
             None => {}
         }
-        let mut lines = HashMap::default();
         let mut since = HashMap::default();
         for (mb, (p, hit)) in froms[1..].iter().zip(parts) {
             cached &= hit;
-            lines.extend(p.lines);
             let ids = p.changed.into_iter().chain(p.removed).chain(p.same.iter().cloned()).collect();
             since.insert(mb.clone(), Since { ids, same: p.same, uses: p.uses, screens: p.screens, layouts: p.layouts });
         }
@@ -1183,9 +1170,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             ("branch", None)
         } else { ("worktree", Some(wt.path.display().to_string())) };
         let o = Origin { name: wt.name(), source, branch: wt.branch.clone(), path, head: wt.head.clone(), pr: wt.pr.clone() };
-        let mut set = to_set(o, first, since, new, cached);
-        set.lines.extend(lines);
-        Ok(Some(Left::Set(Box::new(set))))
+        Ok(Some(Left::Set(Box::new(to_set(o, first, since, new, cached)))))
     };
     let mut mine = None;
     let mut focus = None;
@@ -1287,7 +1272,9 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             sets[i].old_sql = files;
         }
         for (i, id, line) in in_sql.lines {
-            sets[i].lines.entry(id).or_insert(line);
+            if sets[i].line(&id).is_none() {
+                sets[i].lines.insert(id, line);
+            }
         }
         match found {
             Ok(found) => {
@@ -1432,7 +1419,7 @@ fn compare(
             }
             for (set, on) in [(a, b), (b, a)] {
                 let mine = touched(set);
-                let mut hits: Vec<(&String, &Use)> = touched(on)
+                let hits: Vec<(&String, Use)> = touched(on)
                     .into_iter()
                     .filter(|k| !mine.contains(*k))
                     // Past a shared fork, only chains from changes made after it.
@@ -1444,15 +1431,15 @@ fn compare(
                 }
                 // A weak use alone still leaves the shared screens to check.
                 linked |= hits.iter().any(|(_, u)| u.note.is_none());
-                hits.sort_by_key(|(k, u)| (u.note.is_some(), u.chain.len(), (*k).clone()));
-                let (k, u) = hits[0];
+                let more = hits.len() - 1;
+                let Some((k, u)) = hits.into_iter().min_by_key(|(k, u)| (u.note.is_some(), u.chain.len(), *k)) else { continue };
                 out.push(Conflict::BuildsOn {
                     set,
                     on,
                     id: k.clone(),
-                    chain: u.chain.clone(),
+                    chain: u.chain,
                     note: u.note,
-                    more: hits.len() - 1,
+                    more,
                 });
             }
             if !linked {
@@ -1590,14 +1577,14 @@ impl Run {
 
     /// `id@line` when the set's graph knows the line.
     fn at(&self, set: usize, id: &str) -> String {
-        match self.sets[set].lines.get(id) {
+        match self.sets[set].line(id) {
             Some(l) => format!("{id}@{l}"),
             None => id.to_string(),
         }
     }
 
     fn hop(&self, set: usize, id: &str) -> Value {
-        json!({ "id": id, "line": self.sets[set].lines.get(id) })
+        json!({ "id": id, "line": self.sets[set].line(id) })
     }
 
     /// Why a set's findings can be incomplete: a graph with unresolved imports or files that failed to parse.
@@ -1993,7 +1980,7 @@ impl Run {
                 Conflict::Same { a, b, ids, .. } | Conflict::Shared { a, b, ids } => {
                     let decls: Vec<Value> = ids
                         .iter()
-                        .map(|i| json!({ "id": i, "lines": { name(a): self.sets[*a].lines.get(i), name(b): self.sets[*b].lines.get(i) } }))
+                        .map(|i| json!({ "id": i, "lines": { name(a): self.sets[*a].line(i), name(b): self.sets[*b].line(i) } }))
                         .collect();
                     let kind = if matches!(c, Conflict::Shared { .. }) { "shared" } else { "same" };
                     {
