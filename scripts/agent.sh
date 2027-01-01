@@ -6,7 +6,7 @@
 # run only in cloud sessions, since on a computer `waterline hook install` already sets them up. When waterline is
 # missing and cannot be installed, a hook exits 0 and prints nothing, so it never gets in the agent's way.
 set -u
-VERSION=0.1.53
+VERSION=0.1.54
 
 target() {
     case "$(uname -s)-$(uname -m)" in
@@ -18,9 +18,9 @@ target() {
 
 sum() {
     case "$1" in
-        x86_64-unknown-linux-musl) echo 30a382e977ce58b879f2e18a71a1dc2a4d3ea5072e007ed34ce2436e651f634b ;;
-        aarch64-unknown-linux-musl) echo 5dd19b0939551b502542523796e90e03d52823d7c358ad63c0754a66ea93a792 ;;
-        aarch64-apple-darwin) echo 41f5b01f61f85d0002276a5d67a85793b983f99179df48db29a1143682a8e27c ;;
+        x86_64-unknown-linux-musl) echo b239a162b51c2bebc06c6953826cd45f49fbcceef3f8c3e6b8b7e385d8306a7f ;;
+        aarch64-unknown-linux-musl) echo 4e9f6f59c083dcbdc137d8216352e07f99442172ceb7e0ed4af4af0dda18bb29 ;;
+        aarch64-apple-darwin) echo c38b7dc5b42a1686da6a1fffb23ac2b7d5fb5b5e0df0f6d3ac2dbd6c745d7f59 ;;
     esac
 }
 
