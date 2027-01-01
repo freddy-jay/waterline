@@ -2031,6 +2031,8 @@ One send leaves out a step the others take
   `may carry it  taken out of a part, the rest is not known`. Types, and the functions in `removed_by`, are taken at their word.
 - When a value comes from an earlier send, as in `const saved = await openOrder(order)`, the step that ran for that send does not
   count as the step of the next one.
+- **Not always right:** which of two sends has the step, when both get their value from an earlier send that takes the field out in
+  one place and puts it back in another. Name the function that takes it out under `removed_by`, and the plan is right.
 - A changed send without the step is always named, with every other one to that place. A send that is not clear hides nothing.
 - A function that sends what it is given is told by who calls it, up to four calls away. When all of them send the field, only
   the function itself is listed.

@@ -37,6 +37,11 @@ impl Leaves {
         self.under.iter().map(|u| format!("{}.{u}", self.out.to)).collect::<Vec<_>>().join(", ")
     }
 
+    /// What takes the field out in some cases, also where the code does not choose between two values: `if (gift) row = bare(row)`.
+    fn in_some(&self) -> &[u32] {
+        if self.step && self.partly.is_empty() { &self.by } else { &self.sometimes }
+    }
+
     /// There is a way to it on which no check is asked.
     pub(super) fn unasked(&self) -> bool {
         self.unasked.as_ref().is_some_and(|l| !l.is_empty())
@@ -56,7 +61,7 @@ impl Leaves {
         };
         let through = if self.through.is_empty() { String::new() } else { format!(" through {}", names(rep, &self.through)) };
         let maybe = if self.named { "" } else { "  may carry it" };
-        let some = if self.sometimes.is_empty() { String::new() } else if self.sometimes == [self.node] { "  taken out in some cases".into() } else { format!("  taken out in some cases by {}", names(rep, &self.sometimes)) };
+        let some = if self.in_some().is_empty() { String::new() } else if self.in_some() == [self.node] { "  taken out in some cases".into() } else { format!("  taken out in some cases by {}", names(rep, self.in_some())) };
         let part = match self.partly.as_slice() {
             [] => String::new(),
             [n] if *n == self.node => "  taken out of a part, the rest is not known".into(),
@@ -165,7 +170,7 @@ fn ids(rep: &Report, list: &[u32]) -> Vec<String> {
 
 pub(super) fn leaf(rep: &Report, l: &Leaves) -> Value {
     let file = rep.file(rep.built.graph.node_file[l.node as usize]);
-    json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": file, "line": l.line, "through": ids(rep, &l.through), "named": l.named, "sometimes_taken_out_by": ids(rep, &l.sometimes), "partly_taken_out_by": ids(rep, &l.partly), "may": l.may.word(), "asked": l.unasked.as_ref().map(Vec::is_empty), "unasked_from": ids(rep, l.unasked.as_deref().unwrap_or(&[])) })
+    json!({ "kind": l.out.kind.word(), "to": l.out.to, "under": l.under, "id": rep.decl_id(l.node), "file": file, "line": l.line, "through": ids(rep, &l.through), "named": l.named, "sometimes_taken_out_by": ids(rep, l.in_some()), "partly_taken_out_by": ids(rep, &l.partly), "may": l.may.word(), "asked": l.unasked.as_ref().map(Vec::is_empty), "unasked_from": ids(rep, l.unasked.as_deref().unwrap_or(&[])) })
 }
 
 pub(super) fn clean(rep: &Report, c: &Clean) -> Value {
