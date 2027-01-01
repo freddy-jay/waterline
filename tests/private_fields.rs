@@ -110,7 +110,7 @@ export async function send(order) {
     let got: Vec<String> = v["private"][0]["leaves"].as_array().unwrap().iter().map(|l| format!("{} {} {}", l["line"], l["kind"].as_str().unwrap(), l["may"].as_str().unwrap())).collect();
     assert_eq!(got, ["7 database never", "4 log never", "10 request unsaid", "8 event unsaid", "5 database allowed", "6 database allowed"]);
     let (v, _) = app("places-list", toml, &files, &["--data"]);
-    assert_eq!(v["private"], serde_json::json!([{ "field": "gift_note", "leaves": 6, "never": 2 }]));
+    assert_eq!(v["private"], serde_json::json!([{ "field": "gift_note", "leaves": 6, "never": 2, "also_named": 0 }]));
 }
 
 #[test]
@@ -319,4 +319,26 @@ fn the_plan_says_when_nothing_asks_first() {
     let v = plan("unasked", "lib/orders.ts:save");
     assert_eq!((v[0]["id"].as_str(), v[0]["field"].as_str(), v.as_array().unwrap().len()), (Some("lib/orders.ts:save"), Some("giftNote"), 1), "{v}");
     assert_eq!(plan("unasked-not", "lib/orders.ts:asks"), serde_json::json!([]));
+}
+
+#[test]
+fn where_the_trail_stops_is_told() {
+    let head = "import { db } from './db';\nimport type { Order } from './types';\n// giftNote\nexport const orderPayload = (o: Order) => ({ id: o.id, gift_note: o.giftNote ?? null });\n";
+    let run = |tag: &str, rest: &str| {
+        let code = format!("{head}{rest}\n");
+        let (v, _) = app(&format!("trail-{tag}"), ONE, &[("lib/types.ts", TYPES), ("lib/orders.ts", &code)], &["--data", "giftNote"]);
+        let f = v["private"][0].clone();
+        let named = f["also_named"].as_array().unwrap().iter().map(|t| {
+            let by: Vec<&str> = t["used_by"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().rsplit(':').next().unwrap()).collect();
+            format!("{}:{} by {}", t["id"].as_str().unwrap().rsplit(':').next().unwrap(), t["line"], by.join(","))
+        });
+        (f["leaves"].as_array().unwrap().len(), named.collect::<Vec<_>>())
+    };
+    let save = "export const saveOrder = (o: Order) => db.from('orders').upsert(orderPayload(o));";
+    let queue = "export const queueOrder = (o: Order) => enqueue(orderPayload(o));";
+    assert_eq!(run("sent", save), (1, vec![]));
+    assert_eq!(run("queue", queue), (0, vec!["orderPayload:4 by queueOrder".to_string()]));
+    assert_eq!(run("both", &format!("{save}\n{queue}")), (1, vec!["orderPayload:4 by queueOrder".to_string()]));
+    let class = "export class Orders { row(o: Order) { return { n: o.giftNote }; } async save(o: Order) { await db.from('orders').upsert(this.row(o)); } }";
+    assert_eq!(run("class", class), (1, vec!["orderPayload:4 by ".to_string()]));
 }

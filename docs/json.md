@@ -666,8 +666,8 @@ Without a name: `list[]`, everything the app keeps: `kind` (`table`, `view`, `st
 not known), `storages[]` (`AsyncStorage`, `IndexedDB`, or what the code calls a storage that is not known), `version` (`0` when none is
 written, `null` when not known), `migrate` and `merge` (whether there is one, `null` when not known).
 
-`private[]`: the fields of `[[private]]`, with `field`, `leaves` (in how many places it leaves the device) and `never` (how many of
-them are places where it must not go).
+`private[]`: the fields of `[[private]]`, with `field`, `leaves` (in how many places it leaves the device), `never` (how many of
+them are places where it must not go) and `also_named` (how many other declarations name it and were not followed to a send).
 
 With a name: `private[]` (empty when it is no field of `[[private]]`), with `field` and `leaves[]`: `kind` (`request`, `database`,
 `error report`, `event` or `log`), `to` (an address, a table, or the call), `under[]` (the keys it is sent under, such as a column), `id`, `file`,
@@ -676,7 +676,8 @@ may be there), `sometimes_taken_out_by[]` (what takes it out on another way thro
 `unsaid` when the config says nothing), `asked` (`false` when a way leads there on which no function from `asked_by` is asked first;
 `null` without `asked_by`, and for a send that is allowed or sometimes takes it out) and `unasked_from[]` (the declarations where those
 ways begin, `id` itself when nothing that asks leads to it). `taken_out[]`: the sends that it is taken out of first, with `kind`, `to`, `id`, `file`, `line`,
-`through[]` and `taken_out_by[]` (the declarations that do it; `id` itself when it does).
+`through[]` and `taken_out_by[]` (the declarations that do it; `id` itself when it does). `also_named[]`: other code that names the field
+and was not followed to a send, with `id`, `file`, `line`, `gives` (it gives the field back, so what uses it has it) and `used_by[]`.
 
 And `data[]`, one for each kind that has it (empty for a private field that is nothing else):
 

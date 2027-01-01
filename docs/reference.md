@@ -2026,6 +2026,19 @@ fields = ["Order.lines.note", "db:allergies"]
 `Order.lines.note` is only the `note` in the `lines` of the type `Order`, in a list or not, for a name that is private in one
 place and not in another. `db:allergies` is everything that is read from that table.
 
+**Where the trail stops,** the report says so. It names the other code that has the field and what uses that code, first the
+functions that give the field back:
+
+```text
+private field giftNote
+  Not seen to leave the device, but not every way was followed to its end
+  Named in 1 place, not followed to a send
+      orderPayload  lib/orders.ts:3  used by queueOrder
+```
+
+Here `queueOrder` may pass it to a queue of your own or to a function that it is handed. Look there, or name the function that sends
+under `[wrappers]`. Code that only shows the field on a screen is listed too.
+
 **A person may have to agree first.** Name the functions that tell whether they did, and each send that none of them stands in
 front of is told:
 
