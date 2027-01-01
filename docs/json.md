@@ -802,7 +802,7 @@ With sets picked:
   - `merge`: `sets` (two names) and what Git cannot merge when one lands after the other: `files` and
     `generated` (paths marked `linguist-generated`).
   - `builds_on`: code `set` changes uses `declaration` (`id`, `line`), which `on` changes; `chain` lists `{ id, line }`
-    from the changed declaration to it; `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
+    from the changed declaration to it (for a call between two branches' SQL, the last `id` is the name alone); `note` is `null` or why the use is weak (`via a hub`, `types only`, `later`,
     `side-effect import`, `timing unknown`; in Rust code `inferred`, `through a saved file or table`,
     `only through a choice of command or route`); `more` counts the other declarations of `on` it also uses.
   - `sql`: two migrations define one database object. `sets`: the one whose change is lost and the one that stays, where

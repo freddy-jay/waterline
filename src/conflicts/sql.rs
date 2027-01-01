@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ use super::{Conflict, Repo, merge, pool};
 use crate::diff;
 
 mod acts;
+mod calls;
 mod carried;
 
 use acts::{Act, Does, Kind};
@@ -73,7 +74,16 @@ struct Side {
 }
 
 /// The files at a commit, by commit and directory: read once however many pairs ask.
-type Older = Mutex<HashMap<(String, String), Arc<Vec<(String, String)>>>>;
+type Older = Mutex<HashMap<(String, String), Arc<Vec<OldFile>>>>;
+
+/// A migration and what it does, read when an object that it names is asked for.
+struct OldFile {
+    name: String,
+    text: String,
+    /// The text in lower case.
+    low: String,
+    acts: OnceLock<Vec<Act>>,
+}
 
 fn is_sql(f: &str) -> bool {
     f.len() > 4 && f[f.len() - 4..].eq_ignore_ascii_case(".sql")
@@ -84,11 +94,18 @@ pub fn counts(files: &[BTreeSet<String>]) -> Vec<usize> {
     files.iter().map(|f| f.iter().filter(|f| is_sql(f)).count()).collect()
 }
 
+/// What was found, and the lines of the declarations that it names: the set, the id and the line.
+#[derive(Default)]
+pub struct All {
+    pub conflicts: Vec<Conflict>,
+    pub lines: Vec<(usize, String, u32)>,
+}
+
 /// Compares every pair that `skip` does not leave out, and each side that `alone` takes with the base.
-pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl Fn(usize, usize) -> bool, alone: impl Fn(usize) -> bool + Sync) -> Result<Vec<Conflict>> {
+pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl Fn(usize, usize) -> bool, alone: impl Fn(usize) -> bool + Sync) -> Result<All> {
     let with: Vec<usize> = (0..sides.len()).filter(|&i| read.files[i].iter().any(|f| is_sql(f))).collect();
     if with.is_empty() {
-        return Ok(Vec::new());
+        return Ok(All::default());
     }
     let sql = |files: &BTreeSet<String>| -> Vec<String> { files.iter().filter(|f| is_sql(f)).cloned().collect() };
     // Each side with what the base did since it began.
@@ -110,6 +127,7 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
     let got: Vec<(Side, Option<Side>)> = got.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect();
     let older = Older::default();
     let mut out = Vec::new();
+    let mut all = All::default();
     for (i, (a, base)) in got.iter().enumerate() {
         if let Some(b) = base {
             pair(repo, &older, a, b, &mut out)?;
@@ -119,10 +137,14 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
                 && !skip(x, y)
             {
                 pair(repo, &older, a, b, &mut out)?;
+                for (on, o) in [(a, b), (b, a)] {
+                    calls::find(repo, &older, on, o, &mut all)?;
+                }
             }
         }
     }
-    Ok(out.into_iter().map(|f| Conflict::Sql(Box::new(f))).collect())
+    all.conflicts.splice(0..0, out.into_iter().map(|f| Conflict::Sql(Box::new(f))));
+    Ok(all)
 }
 
 /// What `files` do at `head` that they did not do at `from`.
@@ -225,7 +247,8 @@ fn before(repo: &Repo, older: &Older, rev: &str, x: &Act) -> Result<Option<Act>>
             let text = diff::git(&repo.root, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "--", dir])?;
             let names: Vec<&str> = text.split('\0').filter(|f| is_sql(f) && !acts::undoes(f) && acts::place(f) == x.place).collect();
             let texts = diff::blobs(&repo.root, rev, &names)?;
-            let all: Vec<(String, String)> = names.iter().zip(texts).filter_map(|(f, t)| Some((f.to_string(), t?))).collect();
+            let old = |(f, t): (&&str, Option<String>)| t.map(|text| OldFile { name: f.to_string(), low: text.to_lowercase(), text, acts: OnceLock::new() });
+            let all: Vec<OldFile> = names.iter().zip(texts).filter_map(old).collect();
             let all = Arc::new(all);
             older.lock().unwrap().insert(key, all.clone());
             all
@@ -233,10 +256,10 @@ fn before(repo: &Repo, older: &Older, rev: &str, x: &Act) -> Result<Option<Act>>
     };
     let name = x.bare_name().to_lowercase();
     let mut found: Option<Act> = None;
-    for (f, t) in files.iter().filter(|(_, t)| t.to_lowercase().contains(&name)) {
-        for a in acts::read(f, t) {
-            if a.same_object(x) && found.as_ref().is_none_or(|o| o.before(&a)) {
-                found = Some(a);
+    for f in files.iter().filter(|f| f.low.contains(&name)) {
+        for a in f.acts.get_or_init(|| acts::read(&f.name, &f.text)) {
+            if a.same_object(x) && found.as_ref().is_none_or(|o| o.before(a)) {
+                found = Some(a.clone());
             }
         }
     }
