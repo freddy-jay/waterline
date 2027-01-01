@@ -35,7 +35,7 @@ impl Around {
                     out.after.insert(upper);
                 }
                 // The last two are never found around a plan: it has no text yet.
-                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Merge { .. } | Conflict::Shared { .. } => {}
+                Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Merge { .. } | Conflict::Sql(_) | Conflict::Shared { .. } => {}
             }
         }
         // Each builds on the other: neither lands first.
@@ -89,6 +89,8 @@ impl Run {
                 Conflict::Same { a, b, .. }
                 | Conflict::Shared { a, b, .. }
                 | Conflict::Screen { a, b, .. } | Conflict::Merge { a, b, .. } => (a, b),
+                // Never found around a plan.
+                Conflict::Sql(_) => continue,
                 Conflict::BuildsOn { set, on, .. } => (set, on),
                 Conflict::Stacked { upper, lower } => (upper, lower),
             };

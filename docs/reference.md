@@ -2708,10 +2708,12 @@ the base, it compares changes after their fork point.
 | Already in both | Both worktrees change the declaration and its file is byte-identical in both, uncommitted edits included (a commit cherry-picked into a QA branch, say). Nothing to coordinate: `--brief` leaves it out and `--fail-on` ignores it. If the files differ anywhere, it is reported as the same declaration. |
 | Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
 | Git cannot merge | The two clash in these files, in the graph or not: a table of data, a translation, a lock file. Land one, then rebase the other; build a generated file again instead of merging it. Between worktrees, edits and new files that are not committed count (Git 2.38 or later). It sets no order. |
+| Same database object | Two migrations define the same function, view, policy, trigger, constraint, table or column. See [Migrations that replace each other](#migrations-that-replace-each-other). |
 | Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
-Sets without findings are independent in the graph. Parse errors and unresolved imports make results uncertain.
+Sets without findings are independent in the graph. One that changes SQL is not called independent, as SQL is only partly
+compared. Parse errors and unresolved imports make results uncertain.
 
 `--brief` prints declarations to coordinate, dependencies that set an order and worktrees that couldn't be read. With
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
@@ -2719,6 +2721,30 @@ See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) 
 
 Only checked-out branches participate, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
 A rename Git misses appears as a removal and new code.
+
+### Migrations that replace each other
+
+Two branches that each add a migration with `create or replace function save_order` touch two files, so Git merges them.
+The one with the later file name runs last, and what the other changed is gone, whichever branch lands first:
+
+```text
+Same database object in two migrations, which Git merges without a word: 1
+  gift and coupon   function save_order(jsonb)
+      supabase/migrations/20270102_gift.sql:1 and supabase/migrations/20270103_coupon.sql:1, gift started from supabase/migrations/20270101_init.sql:1
+      the one of coupon runs last, by file name: it replaces the other, without what gift changed
+      missing there: if p ? 'gift' then perform wrap(p); end if;  (supabase/migrations/20270102_gift.sql:4)
+      the second one to land must start from the text of the first, in a file that runs after it
+```
+
+- **The base too.** An open branch is also compared with what the base got since the branch began.
+- **Dropped and back.** One branch drops an object and the other defines it again, or the other way round. Two that add the
+  same table or column are listed too: the second one fails, or `if not exists` skips it.
+- **Quiet** when nothing is lost: the later text holds what the earlier one changed, the functions take other arguments, the
+  file is a way back (`.down.sql`, `-- +goose Down`), or many migrations were joined into one.
+- It reads every changed `.sql` file, with no config. Files in one directory run by name, numbers in order.
+- Not seen: SQL inside code (Knex, TypeORM), in a `do $$` block, and a function that one branch changes and the other only calls.
+
+It sets no order, the two coordinate, and `--fail-on` counts it.
 
 ### Conflicts in Rust code
 
