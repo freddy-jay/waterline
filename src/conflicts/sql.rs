@@ -20,6 +20,7 @@ mod calls;
 mod carried;
 
 use acts::{Act, Does, Kind};
+pub use calls::advice;
 use carried::Left;
 
 /// What goes wrong when both are there.

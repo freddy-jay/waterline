@@ -167,7 +167,7 @@ fn a_function_that_calls_what_the_other_branch_changes() {
     assert_eq!(
         builds(&["coupon", "cents"]),
         [json!({
-            "kind": "builds_on", "set": "coupon", "on": "cents", "note": null, "more": 0,
+            "kind": "builds_on", "set": "coupon", "on": "cents", "note": "in any order", "more": 0,
             "declaration": { "id": "supabase/migrations/20270104_cents.sql:order_total()", "line": 1 },
             "chain": [{ "id": "supabase/migrations/20270103_coupon.sql:save_order()", "line": 1 }, { "id": "order_total()", "line": null }],
         })]
@@ -175,8 +175,9 @@ fn a_function_that_calls_what_the_other_branch_changes() {
     assert_eq!(builds(&["coupon", "gone"]).len(), 0, "no order helps when it is dropped");
     assert_eq!(builds(&["coupon", "path"]).len(), 0, "the same answer, found by a safer path");
     assert_eq!(builds(&["gift", "cents"]).len(), 0, "save_order() calls it, and no branch changes save_order()");
-    let (text, _) = s.text(&["coupon", "cents"], &[]);
-    assert!(text.contains("Suggested order: cents, then coupon"), "{text}");
+    let (text, code) = s.text(&["coupon", "cents"], &["--fail-on", "builds-on"]);
+    assert!(code == 2 && text.contains("no merge order helps: test save_order() with the new order_total()"), "{text}");
+    assert!(text.contains("coordinate") && !text.contains("then coupon"), "{text}");
 }
 
 #[test]
