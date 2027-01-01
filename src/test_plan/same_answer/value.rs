@@ -11,7 +11,7 @@ use super::answers::No;
 use crate::actions::read::File;
 
 /// How many constants are followed: `const blocked = !ok`.
-const DEPTH: u8 = 4;
+pub const DEPTH: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Val {
@@ -72,7 +72,7 @@ impl Answer<'_, '_, '_> {
         })
     }
 
-    fn value(&self, e: &Expression, answer: Val, depth: u8) -> Val {
+    pub fn value(&self, e: &Expression, answer: Val, depth: u8) -> Val {
         let go = |e: &Expression| self.value(e, answer, depth);
         let e = e.get_inner_expression();
         if e.span() == self.call {

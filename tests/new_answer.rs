@@ -123,3 +123,50 @@ fn nothing_new_for_the_callers() {
     assert_eq!(found(&dir), json!([]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `useAgreed` is asked for a second time in `useMayKeep`, so `may` is false for `null`.
+const SECOND: &str = "  const may = useMayKeep();\n  const known = agreed !== undefined;\n  useEffect(() => {\n    if (!known) return;\n    if (!may) useOrders.setState({ orders: [] });\n  }, [known, may]);";
+
+fn second(body: &str) -> String {
+    format!("import {{ useEffect }} from 'react';\nimport {{ useAgreed }} from './newsletter';\nimport {{ useOrders }} from './store';\n\nexport function useMayKeep() {{ return useAgreed() === true; }}\n\nexport function useOfferCleanup() {{\n  const agreed = useAgreed();\n{body}\n}}\n")
+}
+
+#[test]
+fn a_check_that_the_new_value_gets_past() {
+    let dir = app("past", BEFORE, AFTER, &second(SECOND));
+    let v = found(&dir);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_waterline")).args(["--test-plan", "--diff", "HEAD"]).current_dir(&dir).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let c = &v[0]["callers"][0];
+    assert_eq!((&c["id"], &c["takes_it_for"], &c["loses"]), (&json!("lib/useOfferCleanup.ts:useOfferCleanup"), &json!([]), &json!(true)));
+    assert_eq!(c["gets_past"], json!({ "condition": "agreed !== undefined", "line": 10, "keeps_out": ["undefined"] }));
+    assert_eq!((&c["acts"][0]["what"], &c["acts"][0]["line"], &c["acts"][0]["condition"]), (&json!("useOrders"), &json!(13), &Value::Null));
+    assert!(text.contains("useOfferCleanup: null gets past agreed !== undefined (:10), which waits for an answer, and then: empties useOrders"), "{text}");
+}
+
+#[test]
+fn other_ways_to_wait() {
+    let clear = "useOrders.setState({ orders: [] })";
+    for (i, (body, hit)) in [
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed !== undefined && !may) {clear}; }}, []);"), true),
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed === undefined || may) return; {clear}; }}, []);"), true),
+        // `null` is kept out too, or has its own branch.
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed == null) return; if (!may) {clear}; }}, []);"), false),
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed === undefined) return; if (agreed === null) report(); if (!may) {clear}; }}, []);"), false),
+        (format!("  const may = useMayKeep();\n  useEffect(() => {{ if (agreed === undefined || isMissing(agreed)) return; if (!may) {clear}; }}, []);"), false),
+        // Only for a real answer, or for `false` by name.
+        (format!("  useEffect(() => {{ if (agreed === undefined) return; agreed && {clear}; }}, []);"), false),
+        (format!("  useEffect(() => {{ if (agreed !== undefined && agreed === false) {clear}; }}, []);"), false),
+        // Not when it is known, but on a press. And nothing is lost.
+        (format!("  if (agreed === undefined) return null;\n  return {{ onPress: () => {clear} }};"), false),
+        ("  const may = useMayKeep();\n  useEffect(() => { if (agreed === undefined) return; if (!may) track('asked'); }, []);".to_string(), false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = app(&format!("wait{i}"), BEFORE, AFTER, &second(body));
+        assert_eq!(found(&dir) != json!([]), *hit, "{body}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

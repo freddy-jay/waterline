@@ -1,6 +1,6 @@
 //! A new "no": `useAgreed` gave `true`, `false` or `undefined`, and now also `null` for a read that failed. A caller that
 //! the change leaves as it is checks `undefined` and then `!agreed`, so it takes `null` for `false` and deletes. TypeScript
-//! accepts it. Said only with a caller that deletes, clears, signs out, saves, sends or asks for the new value as it does
+//! accepts it. Or it only waits while the answer is `undefined`, and `null` gets past that. Said only with a caller that deletes, clears, signs out, saves, sends or asks for the new value as it does
 //! for one that the function gave before.
 
 use std::collections::BTreeSet;
@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::acts::Act;
 use super::answers::{self, No};
-use super::{FIRST, Finder, THROUGH, asked, join, lines_of};
+use super::past::Past;
+use super::{FIRST, Finder, Of, THROUGH, asked, join, lines_of};
 use crate::diff::Touched;
 use crate::props;
 use crate::report::Report;
@@ -19,8 +20,9 @@ use crate::test_plan::{Form, Item, ask, in_tests};
 /// A caller that takes the new value for an older one.
 pub struct Caller {
     node: u32,
-    /// The older ones for which it does the same.
+    /// The older ones for which it does the same. Empty for one that it only kept out before.
     like: Vec<No>,
+    past: Option<Past>,
     acts: Vec<Act>,
     through: Vec<u32>,
 }
@@ -98,7 +100,8 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
         }
         fd.name_exports(&next.iter().map(|n| n.node).collect::<Vec<_>>());
         // The new value first, then each older one.
-        let of: Vec<(u32, No, Option<BTreeSet<u32>>)> = next.iter().flat_map(|n| std::iter::once(out[n.at].no).chain(n.olds.iter().copied()).map(|no| (n.node, no, None))).collect();
+        let one = |node, no, olds| Of { node, no, only: None, olds };
+        let of: Vec<Of> = next.iter().flat_map(|n| std::iter::once(one(n.node, out[n.at].no, n.olds.clone())).chain(n.olds.iter().map(move |&no| one(n.node, no, Vec::new())))).collect();
         let mut found = fd.uses(&of).into_iter();
         let mut after = Vec::new();
         for n in next {
@@ -119,9 +122,14 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
                 // Who compares with `true` or `false` by name thought of other values.
                 acts.retain(|(_, a)| !a.named && a.check.as_ref().is_none_or(|name| fd.saves(by, name, &mut known)));
                 acts.sort_by_key(|(_, a)| (!a.is_strong(), a.does, a.line));
+                let past = u.past.into_iter().next().filter(|_| !acts.first().is_some_and(|a| a.1.is_strong()));
+                if let Some(p) = past {
+                    out[n.at].callers.push(Caller { node: by, like: Vec::new(), acts: p.acts.clone(), past: Some(p), through: n.way.clone() });
+                    continue;
+                }
                 let Some(like) = acts.first().map(|a| a.0.clone()) else { continue };
                 let acts: Vec<Act> = acts.into_iter().map(|a| a.1).collect();
-                out[n.at].callers.push(Caller { node: by, like, acts, through: n.way.clone() });
+                out[n.at].callers.push(Caller { node: by, like, acts, past: None, through: n.way.clone() });
             }
         }
         next = after;
@@ -152,8 +160,14 @@ pub fn text(rep: &Report, list: &[Gained], all: bool) {
             let acts: Vec<&Act> = c.acts.iter().filter(|a| a.is_strong() == c.is_strong()).collect();
             let what: Vec<String> = acts.iter().take(few).map(|a| a.said()).collect();
             let more = if acts.len() > few { format!(", +{} more", acts.len() - few) } else { String::new() };
-            let (test, line) = &acts[0].test;
-            println!("    {}{through} takes {no} for {} ({test}, :{line}): {}{more}  {}", name(c.node), words(&c.like), what.join(", "), rep.d(&format!("{}:{}", file(c.node), acts[0].line)));
+            let how = match &c.past {
+                Some(p) => {
+                    let why = if p.stops.contains(&No::Undefined) { "waits for an answer".into() } else { format!("keeps {} out", words(&p.stops)) };
+                    format!(": {no} gets past {} (:{}), which {why}, and then", p.check.0, p.check.1)
+                }
+                None => format!(" takes {no} for {} ({}, :{})", words(&c.like), acts[0].test.0, acts[0].test.1),
+            };
+            println!("    {}{through}{how}: {}{more}  {}", name(c.node), what.join(", "), rep.d(&format!("{}:{}", file(c.node), acts[0].line)));
         }
         if s.callers.len() > few {
             println!("    {}", rep.d(&format!("+{} more callers (--all lists them)", s.callers.len() - few)));
@@ -175,9 +189,10 @@ pub fn json(rep: &Report, list: &[Gained]) -> Value {
             "id": rep.decl_id(c.node),
             "file": rep.file(rep.built.graph.node_file[c.node as usize]),
             "takes_it_for": c.like.iter().map(|n| n.word()).collect::<Vec<_>>(),
+            "gets_past": c.past.as_ref().map(|p| json!({ "condition": p.check.0, "line": p.check.1, "keeps_out": p.stops.iter().map(|n| n.word()).collect::<Vec<_>>() })),
             "through": c.through.iter().map(|&t| rep.decl_id(t)).collect::<Vec<_>>(),
             "loses": c.is_strong(),
-            "acts": c.acts.iter().map(|a| json!({ "does": a.does.word(), "what": a.what, "line": a.line, "offered": a.offered, "condition": a.test.0, "condition_line": a.test.1 })).collect::<Vec<_>>(),
+            "acts": c.acts.iter().map(|a| json!({ "does": a.does.word(), "what": a.what, "line": a.line, "offered": a.offered, "condition": c.past.is_none().then_some(&a.test.0), "condition_line": c.past.is_none().then_some(a.test.1) })).collect::<Vec<_>>(),
         })
     };
     list.iter()

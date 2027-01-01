@@ -1039,7 +1039,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Removes something** names what can [bring it back](#a-removal-that-comes-back).
 - **Writes over what it may not have seen** is a save that [undoes another device's](#a-save-that-writes-over-another-devices).
 - **Same answer for different reasons** is a `false` that can also mean [a failed read](#a-no-that-hides-a-failure).
-- **New answer** is a value that the change lets a function give, and that a caller [takes for an older one](#a-no-that-is-new-to-the-callers).
+- **New answer** is a value that the change lets a function give, and that a caller [takes for an older one, or lets past a check](#a-no-that-is-new-to-the-callers).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1514,6 +1514,16 @@ New answer
     useOfferCleanup takes null for false (!agreed, :8): empties useOrders  lib/useOfferCleanup.ts:8
     test: let it answer null, then check that nothing is deleted, cleared or signed out
 ```
+
+Another caller only waits for the answer with `agreed !== undefined`, and something else decides what it then does. `null` gets
+past that check, so the line names the check:
+
+```text
+    useOfferCleanup: null gets past agreed !== undefined (:8), which waits for an answer, and then: empties useOrders  lib/useOfferCleanup.ts:11
+```
+
+Said only with something that is deleted, cleared or signed out behind the check. Whether the other condition (`!may`) holds
+for `null` is not read, so it may be fine.
 
 This needs the change itself: `--diff`, or `--test-plan` alone on a branch. What a function gives is read from its type, or
 without one from what it returns and what a `useState` in it is set to.

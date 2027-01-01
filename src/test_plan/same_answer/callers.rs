@@ -10,6 +10,7 @@ use oxc_span::{GetSpan, Span};
 
 use super::acts::{self, Act, Does};
 use super::answers::{No, around, short};
+use super::past::{Behind, Past};
 use super::value::{Answer, Val};
 use crate::actions::read::{File, identifier, with_file};
 use crate::parse::js_text;
@@ -23,6 +24,8 @@ pub struct Ask<'q> {
     pub import: &'q (dyn Fn(&str, &str) -> Vec<String> + Sync),
     /// The "no" that it gives.
     pub no: No,
+    /// What it gave before, when that one is new.
+    pub olds: &'q [No],
 }
 
 /// One call of it.
@@ -39,10 +42,12 @@ pub struct Use {
     pub acts: Vec<Act>,
     /// The declaration hands on a "no" of its own for it.
     pub hands_on: Option<No>,
+    /// Checks that keep an older value out and let the new one by.
+    pub past: Vec<Past>,
 }
 
 pub fn read(path: &str, text: &str, asks: &[Ask]) -> Vec<Vec<Use>> {
-    with_file(path, text, |f| asks.iter().map(|a| calls(f, a).into_iter().filter_map(|c| used(f, text, c, a.no)).collect()).collect())
+    with_file(path, text, |f| asks.iter().map(|a| calls(f, a).into_iter().filter_map(|c| used(f, text, c, a)).collect()).collect())
         .unwrap_or_else(|| asks.iter().map(|_| Vec::new()).collect())
 }
 
@@ -196,7 +201,8 @@ fn runs_now(f: &File, function: NodeId) -> bool {
     matches!(over, Some(AstKind::CallExpression(c)) if !c.callee_name().is_some_and(|n| matches!(n, "useCallback" | "useMemo" | "useMutation" | "addEventListener" | "on" | "once")))
 }
 
-fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
+fn used(f: &File, text: &str, call: NodeId, ask: &Ask) -> Option<Use> {
+    let no = ask.no;
     let inside = around(f, call)?;
     let scope = f.nodes.kind(inside).span();
     let at = f.nodes.kind(call).span();
@@ -205,6 +211,7 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
     let again = held.iter().flat_map(|&s| f.scoping.get_resolved_references(s)).filter(|r| r.is_write()).map(|r| f.nodes.kind(r.node_id()).span().start).filter(|&p| p > at.end).min();
     let answer = Answer { f, call: at, held };
     let (mut runs, mut dead): (Vec<Run>, Vec<Span>) = (Vec::new(), Vec::new());
+    let mut behind: Vec<Behind> = Vec::new();
     let mut hands_on = None;
     let decl = f.decl_of(call);
     let own = f.function_of(&decl).map(|d| d.1);
@@ -215,6 +222,13 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
             continue;
         }
         let mut side = |test: &Expression, after: bool, (yes, other): (Option<Span>, Option<Span>)| {
+            for (span, holds) in [(yes, true), (other, false)] {
+                if let Some(span) = span
+                    && let Some((stops, check)) = answer.past(test, holds, no, ask.olds)
+                {
+                    behind.push(Behind { span, stops, check });
+                }
+            }
             let (a, real) = answer.both(test, no);
             if a == real {
                 return;
@@ -246,13 +260,17 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
                     None => {}
                 }
             }
-            AstKind::ConditionalExpression(c) => side(&c.test, false, (Some(c.consequent.span()), Some(c.alternate.span()))),
-            AstKind::LogicalExpression(l) => match l.operator {
-                LogicalOperator::And => side(&l.left, false, (Some(l.right.span()), None)),
-                LogicalOperator::Or => side(&l.left, false, (None, Some(l.right.span()))),
-                // Only said for `null`, by who wrote it.
-                LogicalOperator::Coalesce => {}
-            },
+            AstKind::ConditionalExpression(c) => {
+                side(&c.test, false, (Some(c.consequent.span()), Some(c.alternate.span())));
+                dead.extend(answer.both(&c.test, no).0.map(|holds| if holds { c.alternate.span() } else { c.consequent.span() }));
+            }
+            // `a ?? b` is only said for `null`, by who wrote it.
+            AstKind::LogicalExpression(l) if l.operator != LogicalOperator::Coalesce => {
+                let and = l.operator == LogicalOperator::And;
+                let right = Some(l.right.span());
+                side(&l.left, false, if and { (right, None) } else { (None, right) });
+                dead.extend(right.filter(|_| answer.both(&l.left, no).0 == Some(!and)));
+            }
             AstKind::ReturnStatement(r) if around(f, n.id()) == own => {
                 let Some(e) = &r.argument else { continue };
                 let (a, real) = answer.is(e, no);
@@ -296,5 +314,26 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
             a.does = Does::Saves;
         }
     }
-    (!found.is_empty() || hands_on.is_some()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on })
+    let past = if behind.is_empty() || answer.knows(scope, no) { Vec::new() } else { past(f, text, &behind, &dead) };
+    (!found.is_empty() || hands_on.is_some() || !past.is_empty()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on, past })
+}
+
+/// What is lost behind a check that the new value gets past.
+fn past(f: &File, text: &str, behind: &[Behind], dead: &[Span]) -> Vec<Past> {
+    let mut out: Vec<(Span, Past)> = Vec::new();
+    for n in f.nodes.iter() {
+        let AstKind::CallExpression(c) = n.kind() else { continue };
+        // The nearest check, as the others are for more.
+        let Some(b) = behind.iter().filter(|b| b.span.contains_inclusive(c.span)).min_by_key(|b| b.span.size()) else { continue };
+        let run = Run { span: b.span, test: b.check, named: false, after: false };
+        if dead.iter().any(|d| d.contains_inclusive(c.span)) || !run.leads_to(f, n.id()) {
+            continue;
+        }
+        let Some(act) = acts::of(f, text, n.id(), c).filter(|a| matches!(a.does, Does::Removes | Does::Empties)) else { continue };
+        match out.iter_mut().find(|(s, _)| *s == b.check) {
+            Some((_, p)) => if !p.acts.iter().any(|a| a.what == act.what) { p.acts.push(act) },
+            None => out.push((b.check, Past { stops: b.stops.clone(), check: (short(text, b.check), f.line(b.check.start)), acts: vec![act] })),
+        }
+    }
+    out.into_iter().map(|p| p.1).collect()
 }

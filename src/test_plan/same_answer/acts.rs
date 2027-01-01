@@ -50,8 +50,8 @@ pub struct Act {
 
 const REMOVE: [&str; 17] = ["delete", "remove", "clear", "wipe", "purge", "erase", "empty", "destroy", "revoke", "signout", "logout", "discard", "forget", "unlink", "drop", "cancel", "disable"];
 /// What such a word is about when nothing of the person's is lost: timers, messages, the state of a screen, a cache.
-const LEFT_OUT: [&str; 26] = [
-    "timeout", "interval", "immediate", "listener", "frame", "error", "toast", "message", "notification", "selection", "input", "form", "query", "queries", "cache", "search", "filter", "alert", "class", "attribute", "child", "timer", "url", "loading", "subscription", "upload",
+const LEFT_OUT: [&str; 27] = [
+    "timeout", "interval", "immediate", "listener", "frame", "error", "toast", "message", "notification", "selection", "input", "form", "query", "queries", "cache", "search", "filter", "alert", "class", "attribute", "child", "timer", "url", "loading", "subscription", "upload", "hide",
 ];
 
 /// Whether a name says that it takes something away: `deleteOffers`, `signOut`, not `cleared`.
