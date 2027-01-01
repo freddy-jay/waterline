@@ -9,6 +9,7 @@ mod acts;
 mod answers;
 mod callers;
 mod gained;
+mod past;
 mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,6 +92,16 @@ fn asked(rep: &Report, n: u32) -> bool {
 /// The code that uses a function, and the files and names that other code imports it by.
 type Around = (BTreeSet<u32>, HashSet<(String, String)>);
 
+/// A function whose callers are asked for, and the "no" that it gives.
+struct Of {
+    node: u32,
+    no: No,
+    /// The callers that count.
+    only: Option<BTreeSet<u32>>,
+    /// The values that it gave before, when `no` is new.
+    olds: Vec<No>,
+}
+
 struct Finder<'r> {
     rep: &'r Report<'r>,
     users: &'r [Vec<u32>],
@@ -162,12 +173,12 @@ impl<'r> Finder<'r> {
         (out, names)
     }
 
-    /// What the callers of each function do with its answers. `only`: the callers that count.
-    fn uses(&mut self, of: &[(u32, No, Option<BTreeSet<u32>>)]) -> Vec<Vec<(u32, Use)>> {
-        let around: Vec<Around> = of.iter().map(|(n, ..)| self.callers(*n)).collect();
+    /// What the callers of each function do with its answers.
+    fn uses(&mut self, of: &[Of]) -> Vec<Vec<(u32, Use)>> {
+        let around: Vec<Around> = of.iter().map(|o| self.callers(o.node)).collect();
         let mut by_file: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-        for (i, (_, _, only)) in of.iter().enumerate() {
-            for &u in around[i].0.iter().filter(|u| only.as_ref().is_none_or(|o| o.contains(u))) {
+        for (i, o) in of.iter().enumerate() {
+            for &u in around[i].0.iter().filter(|u| o.only.as_ref().is_none_or(|o| o.contains(u))) {
                 by_file.entry(self.file(u)).or_default().insert(i);
             }
         }
@@ -182,7 +193,7 @@ impl<'r> Finder<'r> {
                     move |spec: &str, imported: &str| crate::actions::read::imported_as(names, imported, || this.resolver.resolve(file, spec))
                 })
                 .collect();
-            let asks: Vec<Ask> = which.iter().zip(&imports).map(|(&i, import)| Ask { own: (this.file(of[i].0) == f).then(|| this.name(of[i].0)), import, no: of[i].1 }).collect();
+            let asks: Vec<Ask> = which.iter().zip(&imports).map(|(&i, import)| Ask { own: (this.file(of[i].node) == f).then(|| this.name(of[i].node)), import, no: of[i].no, olds: &of[i].olds }).collect();
             let found = callers::read(file, &this.texts[&f], &asks);
             let nodes = &this.rep.engine.file_nodes[f as usize];
             let at = |name: &str| nodes.iter().copied().find(|&n| this.name(n) == name);
@@ -191,7 +202,7 @@ impl<'r> Finder<'r> {
         let found: Vec<(usize, u32, Use)> = by_file.into_iter().collect::<Vec<_>>().into_par_iter().flat_map_iter(read).collect();
         let mut out: Vec<Vec<(u32, Use)>> = of.iter().map(|_| Vec::new()).collect();
         for (i, n, u) in found {
-            if of[i].2.as_ref().is_none_or(|o| o.contains(&n)) {
+            if of[i].only.as_ref().is_none_or(|o| o.contains(&n)) {
                 out[i].push((n, u));
             }
         }
@@ -231,7 +242,8 @@ pub(super) fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Op
     let mut seen: HashSet<(usize, u32)> = HashSet::default();
     for _ in 0..=THROUGH {
         round.retain(|r| seen.insert((r.0, r.1)));
-        let of: Vec<_> = round.iter().map(|(i, n, no, way)| (*n, *no, (!way.iter().chain([&out[*i].node]).any(|w| changed.contains(w))).then(|| changed.clone()))).collect();
+        let only = |i: usize, way: &[u32]| (!way.iter().chain([&out[i].node]).any(|w| changed.contains(w))).then(|| changed.clone());
+        let of: Vec<Of> = round.iter().map(|(i, n, no, way)| Of { node: *n, no: *no, only: only(*i, way), olds: Vec::new() }).collect();
         let mut next = Vec::new();
         for ((i, n, no, way), uses) in round.into_iter().zip(fd.uses(&of)) {
             let touches = way.iter().chain([&out[i].node]).any(|w| changed.contains(w));
