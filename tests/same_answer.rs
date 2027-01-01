@@ -142,3 +142,25 @@ fn through_functions_and_other_names() {
     assert_eq!((&c["id"], &c["gets"], &c["through"]), (&json!("lib/offers.ts:go"), &json!("null"), &json!(["lib/offers.ts:canSend"])));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_softer_line_only_where_the_caller_changed() {
+    for (act, far) in [("keepNote", 0), ("deleteOffers", 1)] {
+        let offers = format!("{HEAD}export async function go() {{\n  note(1);\n  note(2);\n  if (!(await ensureAgreed())) await {act}(1);\n}}\n");
+        let dir = app(&format!("near-{act}"), &offers);
+        let git = |args: &[&str]| {
+            let id = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+            assert!(std::process::Command::new("git").args(id).args(args).current_dir(&dir).output().unwrap().status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let lines = |from: &str, to: &str| {
+            std::fs::write(dir.join("lib/offers.ts"), offers.replace(from, to)).unwrap();
+            run_in(&dir, &["--test-plan", "--diff", "HEAD"]).0["same_answer"].as_array().unwrap().len()
+        };
+        assert_eq!(lines("note(1)", "note(3)"), far, "{act}");
+        assert_eq!(lines(&format!("{act}(1)"), &format!("{act}(2)")), 1, "{act}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

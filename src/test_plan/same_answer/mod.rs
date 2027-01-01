@@ -239,6 +239,9 @@ pub(super) fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Op
                     next.push((i, by, no, way.iter().copied().chain([by]).collect()));
                 }
                 let mut acts = u.acts;
+                // What may be right is not said again for each change in a long function: only at the call, or where it acts.
+                let near = |l: u32| touches || lines.is_none_or(|all| all.contains(&l));
+                acts.retain(|a| a.is_strong() || near(u.line) || near(a.line));
                 acts.retain(|a| a.check.as_ref().is_none_or(|name| fd.saves(by, name, &mut known)));
                 if acts.is_empty() {
                     continue;

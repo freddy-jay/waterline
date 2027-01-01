@@ -1491,7 +1491,8 @@ It is listed for an async function or a hook that the change touches, and for on
 
 - **acts on that** is a caller that deletes, clears or signs out. They come first.
 - **goes on with** is softer: it saves, sends or asks the person. That is often on purpose, as with `if (found) return found;
-  await create()`. A caller that compares with `=== false` or `=== true` is listed here too.
+  await create()`. A caller that compares with `=== false` or `=== true` is listed here too. When the change is only in the
+  caller, this shows when a changed line has the call or what it does.
 
 Nothing is said when no caller does one of these, when it tells the two apart (`ok === null`), or when the `catch` throws
 again or gives a value of its own.

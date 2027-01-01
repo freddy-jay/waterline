@@ -30,6 +30,8 @@ pub struct Ask<'q> {
 pub struct Use {
     /// The declaration that calls it.
     pub decl: String,
+    /// The line of the call.
+    pub line: u32,
     /// The lines of the function that the call is in.
     pub lines: Lines,
     pub acts: Vec<Act>,
@@ -290,5 +292,5 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
             a.does = Does::Saves;
         }
     }
-    (!found.is_empty() || hands_on.is_some()).then(|| Use { decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on })
+    (!found.is_empty() || hands_on.is_some()).then(|| Use { line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on })
 }
