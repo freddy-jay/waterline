@@ -126,6 +126,19 @@ pub fn clash(set: usize, files: &[File], on: usize, theirs: &[Gone]) -> Vec<Foun
     out
 }
 
+/// Whether the side that reads the field has stopped writing it too, or the other reads it there as well. `began` is the
+/// file that changed the shape, with its text from before.
+pub fn known(f: &Found, changed: Option<&str>, relies: Option<&str>, began: Option<&File>) -> bool {
+    let Why::Stored { key, .. } = &f.why else { return false };
+    let stopped = |now: &str| {
+        let Some(b) = began else { return false };
+        let file = File { name: b.name.clone(), now: now.to_string(), was: b.was.clone() };
+        now == b.now || gone(&[file]).iter().any(|g| g.field == f.field && g.keys.contains(key))
+    };
+    changed.is_some_and(stopped)
+        || relies.is_some_and(|t| one(&f.relies.0, t).reads.iter().any(|r| r.field == f.field && r.keys.contains(key)))
+}
+
 /// What is known of the shape of a value.
 #[derive(Clone, Default)]
 struct Shape {
