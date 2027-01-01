@@ -82,6 +82,14 @@ pub fn clash(set: usize, files: &[File], on: usize, theirs: &[Left]) -> Vec<Foun
     out
 }
 
+/// Whether the side that sends the result leaves the field out too, or the other sends the result there as well.
+pub fn known(f: &Found, changed: Option<&str>, relies: Option<&str>) -> bool {
+    let Why::LeftOut { function, to } = &f.why else { return false };
+    let names = BTreeSet::from([function.as_str()]);
+    changed.is_some_and(|t| omits(&f.changed.0, t).get(function).is_some_and(|l| l.contains_key(&f.field)))
+        || relies.is_some_and(|t| t.contains(function) && sends(&f.relies.0, t, &names).iter().any(|s| s.to == *to))
+}
+
 fn has_word(text: &str, word: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     text.match_indices(word).any(|(i, _)| !text[..i].chars().next_back().is_some_and(part) && !text[i + word.len()..].chars().next().is_some_and(part))

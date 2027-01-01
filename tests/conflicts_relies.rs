@@ -165,3 +165,27 @@ fn a_stored_shape_that_is_read_the_old_way() {
     assert_eq!(order["coordinate"], json!(["badge", "shape"]));
     assert!(text.contains("shape no longer stores `qty` under 'cart' (src/lib/cart.ts:2); new there: `quantity`"), "{text}");
 }
+
+#[test]
+fn branches_that_hold_the_same_work_are_quiet() {
+    let types = TYPES.replace("  serverId?", "  receipt?: number;\n  serverId?");
+    let mark = ("mark.ts", "import type { Order } from './orderTypes';\nexport const mark = (o: Order) => ({ ...o, receipt: 1 });\n");
+    let same = ("reopen.ts", "import type { Order } from './orderTypes';\nexport const same = (a: Order, b: Order) => isEqual(a, b);\n");
+    let stamped = "import type { Order } from './orderTypes';\nexport function stamped(o: Order) {\n  return { ...o, at: 1 };\n}\n";
+    let left = stamped.replace("(o: Order)", "({ serverId, ...o }: Order)");
+    let send = ("send.ts", "import { stamped } from './order';\nexport const send = (o) => save(stamped(o));\n");
+    let cart = |f: &str| format!("export const saveCart = (n) => localStorage.setItem('cart', JSON.stringify({{ {f}: n }}));\n");
+    let badge = ("badge.ts", "export const count = () => JSON.parse(localStorage.getItem('cart')).qty;\n");
+    let (now, was) = (cart("quantity"), cart("qty"));
+    let changes = [("orderTypes.ts", types.as_str()), mark, ("order.ts", &left), ("cart.ts", &now)];
+    let relies = [same, send, badge];
+    let both: Vec<(&str, &str)> = changes.iter().chain(&relies).copied().collect();
+    let s = Shop::new(
+        "relies-same-work",
+        &[("orderTypes.ts", TYPES), ("order.ts", stamped), ("cart.ts", &was)],
+        &[("both", &both), ("again", &both), ("changes", &changes), ("relies", &relies)],
+    );
+    let (found, _, text, _) = s.run("builds-on");
+    let pairs: Vec<(&str, &str)> = found.iter().map(|f| (f["set"].as_str().unwrap(), f["on"].as_str().unwrap())).collect();
+    assert_eq!(pairs, [("relies", "changes"); 3], "{text}");
+}

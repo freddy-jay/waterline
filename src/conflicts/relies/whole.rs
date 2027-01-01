@@ -50,11 +50,18 @@ pub fn clash(set: usize, mine: &Facts, on: usize, theirs: &Facts) -> Vec<Found> 
             if out.iter().any(|f| f.relies == c.at && f.field == *field) {
                 continue;
             }
-            let why = Why::Whole { kind: c.kind.clone(), written: written.clone(), without: c.without.clone() };
+            let why = Why::Whole { kind: c.kind.clone(), owner: kind.clone(), written: written.clone(), without: c.without.clone() };
             out.push(Found { set, on, field: field.clone(), changed: at.clone(), relies: c.at.clone(), why });
         }
     }
     out
+}
+
+/// Whether the side that compares has the field already, or the one that adds it has such a comparison.
+pub fn known(f: &Found, changed: Option<&str>, relies: Option<&str>) -> bool {
+    let Why::Whole { kind, owner, .. } = &f.why else { return false };
+    changed.is_some_and(|t| types(&f.changed.0, t).get(owner).is_some_and(|t| t.fields.contains_key(&f.field)))
+        || relies.is_some_and(|t| may_compare(t) && one(&f.relies.0, t).compares.iter().any(|(k, ..)| k == kind))
 }
 
 impl Facts {

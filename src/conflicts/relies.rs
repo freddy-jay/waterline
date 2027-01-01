@@ -2,10 +2,11 @@
 //! Read from the code that the two branches change, file by file, without a graph: names tell what belongs together, so
 //! only shapes that leave little doubt are listed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use oxc_ast::ast::PropertyKey;
+use rustc_hash::FxHashMap as HashMap;
 use serde_json::{Value, json};
 
 use super::{Conflict, Repo, merge, pool};
@@ -34,8 +35,9 @@ impl std::fmt::Display for At {
 }
 
 pub enum Why {
-    /// `set` compares whole objects of a type, and `on` adds a field that is written after the object was made.
-    Whole { kind: String, written: At, without: BTreeSet<String> },
+    /// `set` compares whole objects of a type, and `on` adds a field, to it or to the type `owner` inside, that is written
+    /// after the object was made.
+    Whole { kind: String, owner: String, written: At, without: BTreeSet<String> },
     /// `on` makes a function leave the field out of its result, and `set` newly passes that result `to` a call that saves.
     LeftOut { function: String, to: String },
     /// `on` no longer writes the field under this key of a store, and `set` newly reads it there.
@@ -113,7 +115,38 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
             }
         }
     }
+    let head: HashMap<usize, &String> = sides.iter().zip(&read.heads).map(|(s, h)| (s.set, h)).collect();
+    let theirs: HashMap<usize, &Changed> = facts.iter().map(|(i, c)| (sides[*i].set, c)).collect();
+    let out = unknown(repo, out, &head, |on, file| theirs.get(&on)?.files.iter().find(|f| f.name == file))?;
     Ok(out.into_iter().map(|f| Conflict::Relies(Box::new(f))).collect())
+}
+
+/// Leaves out what one of the two has seen together: `set` has the change of `on` too, or `on` has the code of `set` that
+/// relies on it. So it is between branches that hold the same work, or when one began after the other's part landed.
+fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, began: impl Fn(usize, &str) -> Option<&'a File>) -> Result<Vec<Found>> {
+    let mut ask: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    for f in &found {
+        ask.entry(f.set).or_default().insert(&f.changed.0);
+        ask.entry(f.on).or_default().insert(&f.relies.0);
+    }
+    let mut texts: HashMap<(usize, String), String> = HashMap::default();
+    for (set, files) in ask {
+        let files: Vec<&str> = files.into_iter().collect();
+        for (f, text) in files.iter().zip(diff::blobs(&repo.root, head[&set], &files)?) {
+            texts.extend(text.map(|t| ((set, f.to_string()), t)));
+        }
+    }
+    let known = |f: &Found| {
+        let changed = texts.get(&(f.set, f.changed.0.clone())).map(String::as_str);
+        let relies = texts.get(&(f.on, f.relies.0.clone())).map(String::as_str);
+        match &f.why {
+            Why::Whole { .. } => whole::known(f, changed, relies),
+            Why::LeftOut { .. } => left_out::known(f, changed, relies),
+            Why::Stored { .. } => stored::known(f, changed, relies, began(f.on, &f.changed.0)),
+        }
+    };
+    let keep: Vec<bool> = found.iter().map(|f| !known(f)).collect();
+    Ok(found.into_iter().zip(keep).filter(|(_, k)| *k).map(|(f, _)| f).collect())
 }
 
 impl Found {
@@ -129,7 +162,7 @@ impl Found {
         let (set, on, f) = (name(self.set), name(self.on), &self.field);
         let mut out = vec![format!("  {set} relies on what {on} changes   {}", self.subject())];
         match &self.why {
-            Why::Whole { kind, written, without } => {
+            Why::Whole { kind, written, without, .. } => {
                 out.push(format!("      {on} adds the field `{f}` ({}), and sets it on an object that is there already: {written}", self.changed));
                 out.push(format!("      {set} compares whole {kind} objects ({}), so a new `{f}` makes two copies differ", self.relies));
                 if !without.is_empty() {
