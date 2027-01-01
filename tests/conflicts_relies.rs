@@ -103,7 +103,7 @@ fn files_outside_the_graph_are_compared() {
         "relies-outside",
         &[("../../tools/types.ts", TYPES), ("../../tools/check.ts", "export const same = 1;\n")],
         &[
-            ("receipt", &[("../../tools/types.ts", &types), ("../../tools/mark.ts", "export const mark = (o) => ({ ...o, receipt: 1 });\n")]),
+            ("receipt", &[("../../tools/types.ts", &types), ("../../tools/mark.ts", "import type { Order } from './types';\nexport const mark = (o: Order) => ({ ...o, receipt: 1 });\n")]),
             ("compare", &[("../../tools/check.ts", "import type { Order } from './types';\nexport const same = (a: Order, b: Order) => isEqual(a, b);\n")]),
         ],
     );

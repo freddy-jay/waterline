@@ -22,8 +22,8 @@ pub struct Facts {
     added: Vec<(String, String, At)>,
     /// The types that each type of the changed files holds.
     holds: BTreeMap<String, BTreeSet<String>>,
-    /// Where a field is set on an object that is there already, by field.
-    set: BTreeMap<String, At>,
+    /// Where a field is set on an object that is there already, by field, with the types that the file names.
+    set: BTreeMap<String, Vec<(At, BTreeSet<String>)>>,
     compares: Vec<Compare>,
 }
 
@@ -46,7 +46,9 @@ pub fn clash(set: usize, mine: &Facts, on: usize, theirs: &Facts) -> Vec<Found> 
             if !holds || (c.kind == *kind && c.without.contains(field)) || (c.own && at.0 != c.at.0) {
                 continue;
             }
-            let Some(written) = theirs.set.get(field) else { continue };
+            // `{ ...line, sentAt }` in code that never speaks of an order sets it on other lines, in an open cart say.
+            let of = |names: &BTreeSet<String>| names.contains(&c.kind);
+            let Some((written, _)) = theirs.set.get(field).and_then(|all| all.iter().find(|(_, names)| of(names))) else { continue };
             if out.iter().any(|f| f.relies == c.at && f.field == *field) {
                 continue;
             }
@@ -112,10 +114,11 @@ pub fn read(files: &[File]) -> Facts {
     if wanted.is_empty() {
         return out;
     }
-    let mut set = BTreeMap::new();
+    let mut set: BTreeMap<String, Vec<(At, BTreeSet<String>)>> = BTreeMap::new();
     for f in files.iter().filter(|f| wanted.iter().any(|w| f.now.contains(w))) {
-        for (field, line) in sets(&f.name, &f.now, &wanted) {
-            set.entry(field).or_insert(At(f.name.clone(), line));
+        let (fields, names) = sets(&f.name, &f.now, &wanted);
+        for (field, line) in fields {
+            set.entry(field).or_default().push((At(f.name.clone(), line), names.clone()));
         }
     }
     out.set = set;
@@ -432,16 +435,18 @@ impl<'a> Visit<'a> for Reader<'_> {
 }
 
 /// Where one of the `wanted` fields is set on an object that is there already: `{ ...order, receipt }`, `order.receipt = x`,
-/// `update(id, { receipt })`.
-fn sets(path: &str, text: &str, wanted: &BTreeSet<&str>) -> Vec<(String, u32)> {
+/// `update(id, { receipt })`. Also the types that the file names.
+fn sets(path: &str, text: &str, wanted: &BTreeSet<&str>) -> (Vec<(String, u32)>, BTreeSet<String>) {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
     if ret.fatal_error {
-        return Vec::new();
+        return Default::default();
     }
     let mut r = Sets { starts: starts(text), wanted, out: Vec::new() };
     r.visit_program(&ret.program);
-    r.out
+    let mut names = BTreeSet::new();
+    Names(&mut names).visit_program(&ret.program);
+    (r.out, names)
 }
 
 struct Sets<'w> {
@@ -516,7 +521,7 @@ mod tests {
         clash(0, &mine, 1, &on).into_iter().map(|f| match f.why { Why::Whole { without, .. } => (f.relies.1, without.into_iter().collect()), _ => unreachable!() }).collect()
     }
 
-    const LATER: &str = "export const upload = (o) => save({ ...o, receipt: 1 });";
+    const LATER: &str = "export const upload = (o: Order) => save({ ...o, receipt: 1 });";
 
     #[test]
     fn a_whole_object_is_compared() {
@@ -529,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_field_of_an_object_inside_counts() {
-        let on = read(&[file("types.ts", &TYPES.replace("{ id: string };", "{ id: string; sentAt?: number };"), TYPES), file("o.ts", "l.sentAt = 1;", "")]);
+        let on = read(&[file("types.ts", &TYPES.replace("{ id: string };", "{ id: string; sentAt?: number };"), TYPES), file("o.ts", "export const send = (o: Order) => { for (const l of o.lines) l.sentAt = 1; };", "")]);
         let mine = read(&[file("r.ts", "const f = (a: Order, b: Order) => isEqual(a, b);", "")]);
         assert_eq!(clash(0, &mine, 1, &on).len(), 1);
     }
@@ -548,5 +553,6 @@ mod tests {
         }
         let text = "export const f = (a: Order, b: Order) => isEqual(a, b);";
         assert_eq!(lines(text, "export const make = (): Order => ({ id: '1', lines: [], receipt: 1 });"), [], "set only when the object is made");
+        assert_eq!(lines(text, "export const mark = (c: Cart) => save({ ...c, receipt: 1 });"), [], "set on something else");
     }
 }

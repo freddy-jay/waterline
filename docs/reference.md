@@ -2925,7 +2925,7 @@ Each works alone, but not together, in any merge order: 1
 
 - **Whole objects.** One branch adds a field to a type and sets it later, and the other newly compares whole objects of that type: as
   text (`JSON.stringify`, a hash) or with a deep equal. Quiet when the text is only saved or sent, when named fields are
-  compared, and when the field is only set as the object is made.
+  compared, when the field is only set as the object is made, and when no file that sets it names the compared type.
 - **A field left out.** One branch makes a shared function leave a field out of its result (`{ later, ...rest }`, `delete`, `omit`,
   `later: undefined`), and the other newly passes that result to a call that saves or sends (`insert`, `save`, `fetch` and the
   like). Quiet when it saved the result before, or names the field itself.
@@ -2933,6 +2933,7 @@ Each works alone, but not together, in any merge order: 1
   AsyncStorage, `kv.set`, `Preferences.set({ key, value })`), and the other newly reads that field from the same key. Quiet when the
   new shape can't be told (made by a function elsewhere, a new `...spread`), or when two places of a file write the key.
 
+Quiet too when both branches hold the change, or both the code that relies on it, as two that share their work do.
 Only the TypeScript and JavaScript that the two branches change is read, and a type must be named where it is used (`(o: Order)`). So
 a clash through an inferred type isn't seen, and neither is a stored value whose fields are read in another file than its key. The two coordinate, and `--fail-on builds-on` counts the finding.
 
