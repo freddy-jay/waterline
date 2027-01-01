@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Bump when what an entry holds, or how it is made, changes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// A lock not touched for this long belongs to a process that died: it is taken over.
 pub const STALE: Duration = Duration::from_secs(30);
 /// Entries not written for this long are removed.
