@@ -28,6 +28,8 @@ pub struct Src {
     pub function: String,
     /// The part of the result: `lines` in `whole.lines`.
     member: Option<String>,
+    /// A selector took that part: `useAccount((s) => s.id)`.
+    picked: bool,
     /// The key that it is put under: `open` in `{ open: whole.lines }`.
     pub slot: Option<String>,
     /// Functions that it went through on the way.
@@ -39,7 +41,7 @@ impl Src {
     pub fn holds(&self, inside: Option<&str>) -> bool {
         match (self.member.as_deref(), inside) {
             (Some(m), Some(i)) => m == i,
-            (Some(m), None) => m != "id" && !m.ends_with("Id") && !m.ends_with("_id"),
+            (Some(m), None) => !self.picked && m != "id" && !m.ends_with("Id") && !m.ends_with("_id"),
             (None, _) => true,
         }
     }
@@ -146,7 +148,8 @@ impl Sends<'_> {
         let first = || c.arguments.first().and_then(|a| a.as_expression()).map(|e| self.from(e)).unwrap_or_default();
         match c.callee.get_inner_expression() {
             Expression::Identifier(i) if self.names.contains(i.name.as_str()) => {
-                vec![Src { function: i.name.to_string(), member: None, slot: None, through: BTreeSet::new() }]
+                let member = c.arguments.first().and_then(|a| first_member(a.as_expression()?));
+                vec![Src { function: i.name.to_string(), picked: member.is_some(), member, slot: None, through: BTreeSet::new() }]
             }
             Expression::Identifier(i) if at_top(self.scoping, i).is_some() => {
                 let mut all = first();
@@ -180,9 +183,19 @@ impl Sends<'_> {
 fn picked(e: &Expression) -> Option<(String, String)> {
     let Expression::CallExpression(c) = e.get_inner_expression() else { return None };
     let Expression::Identifier(store) = c.callee.get_inner_expression() else { return None };
-    let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first() else { return None };
+    let name = first_member(c.arguments.first()?.as_expression()?)?;
+    store.name.starts_with("use").then(|| (store.name.to_string(), name))
+}
+
+/// The part of its argument that a selector takes: `prefs` of `(s) => s.prefs.name`.
+fn first_member(e: &Expression) -> Option<String> {
+    let Expression::ArrowFunctionExpression(f) = e.get_inner_expression() else { return None };
     let Expression::StaticMemberExpression(m) = f.body.as_expression()?.get_inner_expression() else { return None };
-    (store.name.starts_with("use") && matches!(m.object, Expression::Identifier(_))).then(|| (store.name.to_string(), m.property.name.to_string()))
+    let mut m = &**m;
+    while let Expression::StaticMemberExpression(o) = m.object.get_inner_expression() {
+        m = o;
+    }
+    matches!(m.object.get_inner_expression(), Expression::Identifier(_)).then(|| m.property.name.to_string())
 }
 
 impl<'a> Visit<'a> for Sends<'_> {

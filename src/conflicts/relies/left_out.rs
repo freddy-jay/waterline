@@ -246,6 +246,20 @@ mod tests {
     }
 
     #[test]
+    fn a_store_and_what_a_selector_takes() {
+        let store = "export const useAccount = create<Account>()(persist(() => ({ id: '1', prefs: {} }), { name: 'a', migrate: (o) => { return o; } }));";
+        let tidy = store.replace("{ return o;", "{ delete o.prefs.later; return o;");
+        let by = |change: &str, was: &str, code: &str| clash(0, &file(code, ""), 1, &read(&file(change, was))).len();
+        let save = |pick: &str| format!("export function useSend() {{ const user = useAccount({pick}); return () => save(user); }}");
+        assert_eq!(by(&tidy, store, &save("")), 0, "migrate gives nothing back");
+        let hook = "export function useAccount(pick) { const all = useAll(); return pick({ ...all }); }";
+        let less = hook.replace("const all", "const { later, ...all }");
+        assert_eq!((by(&less, hook, &save("")), by(&less, hook, &save("(s) => s.name"))), (1, 0));
+        let inside = hook.replace("...all }", "...all, prefs: all.prefs.map(({ later, ...p }) => p) }");
+        assert_eq!((by(&inside, hook, &save("(s) => s.prefs.list")), by(&inside, hook, &save("(s) => s.name"))), (1, 0));
+    }
+
+    #[test]
     fn a_new_part_of_what_is_sent() {
         let was = "export const close = (o) => { const whole = stamped(o);\n  return save({ order: whole.lines }); }";
         let now = was.replace("lines }", "lines, open: whole.lines }");
