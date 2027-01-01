@@ -646,6 +646,28 @@ fn the_same_edit_in_both_worktrees_is_shared() {
     std::fs::remove_dir_all(&main).unwrap();
 }
 
+/// Branches that are checked out nowhere are read from their commits, one of `origin` too.
+#[test]
+fn branches_need_no_checkout() {
+    let main = temp_repo("conflicts-branch");
+    for (branch, (file, from, to)) in [("button", BUTTON_EDIT), ("card", CARD_EDIT)] {
+        git(&main, &["checkout", "-q", "-b", branch, "main"]);
+        edit(&main, file, from, to);
+        git(&main, &["commit", "-qam", branch]);
+    }
+    git(&main, &["checkout", "-q", "main"]);
+    git(&main, &["update-ref", "refs/remotes/origin/card", "card"]);
+    git(&main, &["branch", "-q", "-D", "card"]);
+    let (v, code) = run_in(&main, &["--conflicts", "--diff", "main", "--branch", "button,card", "--fail-on", "builds-on"]);
+    assert_eq!((code, names(&v)), (2, vec!["button", "card"]), "{v}");
+    assert_eq!((&v["sets"][1]["source"], &v["sets"][1]["path"]), (&json!("branch"), &Value::Null));
+    let builds = of_kind(&v, "builds_on");
+    assert_eq!((builds.len(), &builds[0]["set"], &builds[0]["on"]), (1, &json!("card"), &json!("button")));
+    let (text, code) = run_text(&main, &["--conflicts", "--diff", "main", "--branch", "gone"]);
+    assert!(code == 1 && text.contains("no branch or commit has that name here"), "{text}");
+    std::fs::remove_dir_all(&main).unwrap();
+}
+
 /// The plan starts from this checkout's commit: work it already has from another branch is no conflict with that
 /// branch, and new work there is.
 #[test]

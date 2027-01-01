@@ -1,5 +1,5 @@
 //! The files git itself cannot merge, in the graph or not (a translation file, a table of data, a committed build). Two
-//! worktrees are merged with each other as they are on disk. With a pull request in the pair, each side is first merged
+//! worktrees are merged with each other as they are on disk. With a pull request or a named branch in the pair, each side is first merged
 //! into the base as it is now, then the results with each other: what happens when one lands and the other follows. Two
 //! that are built on the same compared branch are tried as if it had landed first, as the suggested order has it. An
 //! old branch that clashes with the base alone is told apart, so it does not look like a clash with every newer branch.
@@ -15,11 +15,11 @@ use anyhow::{Result, bail};
 use super::{Conflict, Repo, pool, snapshot};
 use crate::{cache, diff};
 
-/// A set's commit, and whether it is a pull request.
+/// A set's commit, and whether it lands on the base (a pull request, a branch named with `--branch`).
 pub struct Side<'a> {
     pub set: usize,
     pub head: &'a str,
-    pub pr: bool,
+    pub lands: bool,
     /// The heads of the other sets that it is built on: they land first.
     pub below: Vec<&'a str>,
     /// The worktree and its untracked files, when it holds more than its commit.
@@ -66,9 +66,9 @@ pub fn find(repo: &Repo, sides: &[Side], read: &Read, skip: impl Fn(usize, usize
             }
         }
     }
-    let prs = sides.iter().any(|s| s.pr);
+    let land_any = sides.iter().any(|s| s.lands);
     let clash = all(heads, |h| {
-        if !prs {
+        if !land_any {
             return Ok(Vec::new());
         }
         kept(repo, &[b"merge-base-clash", base.as_bytes(), h.as_bytes()], || Ok(merge(&repo.root, base, h)?.1))
@@ -84,7 +84,7 @@ pub fn find(repo: &Repo, sides: &[Side], read: &Read, skip: impl Fn(usize, usize
         Ok(landed[i].get_or_init(|| c))
     };
     let found = all(&pairs, |&(i, j)| {
-        if !sides[i].pr && !sides[j].pr {
+        if !sides[i].lands && !sides[j].lands {
             return kept(repo, &[b"merge-worktrees", heads[i].as_bytes(), heads[j].as_bytes()], || Ok(merge(&repo.root, &heads[i], &heads[j])?.1));
         }
         let mut key: Vec<&[u8]> = vec![b"merge-pair", base.as_bytes()];
