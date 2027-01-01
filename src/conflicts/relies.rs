@@ -214,7 +214,13 @@ pub fn text(found: &[&Found], all: bool, name: impl Fn(usize) -> String) -> Vec<
     let mut out = Vec::new();
     for g in groups {
         out.extend(g[0].lines(&name));
-        let also: Vec<String> = g[1..].iter().map(|f| format!("{} on {}", name(f.set), name(f.on))).collect();
+        let mut told = vec![(g[0].set, g[0].on)];
+        for f in &g[1..] {
+            if !told.contains(&(f.set, f.on)) {
+                told.push((f.set, f.on));
+            }
+        }
+        let also: Vec<String> = told[1..].iter().map(|&(set, on)| format!("{} on {}", name(set), name(on))).collect();
         if !also.is_empty() {
             out.push(format!("      the same: {}", super::cut(&also, if all { also.len() } else { 3 })));
         }
@@ -311,5 +317,20 @@ impl Found {
             }
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pair_is_named_once() {
+        let at = |line| At("m/1_gift.sql".to_string(), line);
+        let found = |set, line| Found::dropped(set, 0, "gift", ("column orders.gift".to_string(), at(1)), ("view totals".to_string(), at(line)));
+        let all = [found(1, 2), found(1, 3), found(2, 2), found(2, 3)];
+        let lines = text(&all.iter().collect::<Vec<_>>(), false, |i| format!("#{i}"));
+        assert!(lines[0].starts_with("  #1 relies on what #0 changes"), "{lines:?}");
+        assert_eq!(lines.last().unwrap(), "      the same: #2 on #0");
     }
 }
