@@ -217,6 +217,13 @@ impl<'a> Visit<'a> for Names {
 /// `Function` of the syntax tree: here the name is taken.
 type Function_<'a> = oxc_ast::ast::Function<'a>;
 
+/// The names that hold an error in a file: `failed` for `const { error: failed } = ...`.
+pub fn errors_in(program: &Program) -> HashSet<String> {
+    let mut own = Names::default();
+    own.visit_program(program);
+    own.errors
+}
+
 /// `known`: functions of other files that this one may call.
 pub fn read(path: &str, text: &str, known: &HashSet<String>) -> Vec<Function> {
     let alloc = Allocator::default();
@@ -307,6 +314,16 @@ fn method(c: &CallExpression) -> Option<String> {
 pub fn call_verb(c: &CallExpression, how: How) -> String {
     let w = write(c, how, &callee(c));
     if w.verb == "call" { w.target.unwrap_or(w.verb) } else { w.verb }
+}
+
+/// The same with what it is done to: `delete orders`.
+pub fn call_said(c: &CallExpression, how: How) -> String {
+    let w = write(c, how, &callee(c));
+    match w.target {
+        Some(t) if w.verb == "call" => t,
+        Some(t) => format!("{} {t}", w.verb),
+        None => w.verb,
+    }
 }
 
 fn write(c: &CallExpression, how: How, names: &[String]) -> Write {
@@ -407,7 +424,7 @@ fn waited(e: &Expression) -> Option<u32> {
 
 /// What a condition gives after every failure: `true` for `error || !data`, `false` for `!error && latest === m`. None
 /// when it depends on the failure or on something else: `!error || known.has(error.code)`, `error?.code !== '23505'`.
-fn always(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
+pub fn always(e: &Expression, errors: &HashSet<String>) -> Option<bool> {
     match e.get_inner_expression() {
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => always(&u.argument, errors).map(|a| !a),
         Expression::LogicalExpression(l) => {
@@ -434,7 +451,7 @@ fn tells(field: &str) -> bool {
 }
 
 /// Whether a condition reads an error, or a success, anywhere.
-pub(super) fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
+pub fn reads_error(e: &Expression, errors: &HashSet<String>) -> bool {
     struct Find<'s>(&'s HashSet<String>, bool);
     impl<'a> Visit<'a> for Find<'_> {
         fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {

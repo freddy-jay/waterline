@@ -1037,6 +1037,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Waits on the device and is sent later** is a save that [arrives late or twice](#a-save-that-waits-for-a-connection).
 - **Removes something** names what can [bring it back](#a-removal-that-comes-back).
 - **Writes over what it may not have seen** is a save that [undoes another device's](#a-save-that-writes-over-another-devices).
+- **Same answer for different reasons** is a `false` that can also mean [a failed read](#a-no-that-hides-a-failure).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1470,6 +1471,34 @@ Almost every edit keeps the id, so this is said only when all of these hold:
 The merge can be in a helper that gets a callback (`mergeById(mine, theirs, (a, b) => ...)`), in this file or another one.
 Not seen: a change through a general setter (`update(id, { productId })`), and lists that are only in the state of a component
 or in a table.
+
+### A "no" that hides a failure
+
+`ensureAgreed()` gives `false` when the person said no, and also when the answer could not be read. Code that deletes
+something on that `false` then does so after a lost connection. The types and the tests accept it:
+
+```text
+Same answer for different reasons
+  ensureAgreed answers false when readAgreed failed (:11), when !(await askPerson()) (:14) and when saving to agreements failed (:16)  lib/newsletter.ts
+    subscribe acts on that false: offers deleteOffers  lib/offers.ts:10
+    sendAll through canSend acts on that false: empties useOrders  lib/offers.ts:17
+    remind goes on with: insert reminders  lib/offers.ts:22
+    test: let it fail (readAgreed), then check that nothing is deleted, cleared or signed out
+```
+
+It is listed for an async function or a hook that the change touches, and for one that the touched code calls. The value is
+`false`, `null` or `undefined`. A failure is a `catch`, or an `if` on the error of a call or on `!res.ok`.
+
+- **acts on that** is a caller that deletes, clears or signs out. They come first.
+- **goes on with** is softer: it saves, sends or asks the person. That is often on purpose, as with `if (found) return found;
+  await create()`. A caller that compares with `=== false` or `=== true` is listed here too.
+
+Nothing is said when no caller does one of these, when it tells the two apart (`ok === null`), or when the `catch` throws
+again or gives a value of its own.
+
+Calls are followed through imports, and through at most two functions that hand the answer on. Not seen: methods
+(`cache.get()`), a list that is empty after a failure, a variable that the `catch` sets, and what a failure means when the code
+asks for a certain error (`error.code === '23505'`).
 
 ### A database function that saves nothing
 

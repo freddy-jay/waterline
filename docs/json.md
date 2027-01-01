@@ -438,6 +438,11 @@ With `--compact` the rows have no `chain`.
   - `unclear[]`: address checks in Playwright specs that may be on one of those: `file`, `line`, `url` as written, `fits[]`:
     the screens it fits, empty when it can't be read
   - `missing[]`: paths in `[tests]` that are not there
+- `same_answer[]`: functions that give the same "no" after a failure and for another reason, with a caller that acts on
+  it: `id`, `file`, `answer` (`false`, `null` or `undefined`), `reasons[]` (`when` in words, `line`, `failed`) and
+  `callers[]`: `id`, `file`, `gets` (the "no" that it gets), `through[]` (ids of the functions that hand it on), `loses`
+  (whether it deletes, clears or signs out) and `acts[]` (`does`: `removes`, `empties`, `saves` or `asks`; `what`, `line`,
+  `offered` when only a button of a question runs it, `compared_by_name` for `=== false`)
 - `same_data[]`: each table, store or key on the device the change saves that other code uses too: `kind` (`table`, `store`, `device`), `name`, `keys[]`
   (what the change writes in a store, `*` for any), `changed[]` (`id`, `does[]`), `saved_by[]` (`id`, `line`, `does[]`:
   `insert`, `update`, `delete` or `write`, `screens[]`: URLs, `tests_with_both`: the test files that run it together with
