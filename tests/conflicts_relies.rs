@@ -216,3 +216,22 @@ fn a_result_that_waits_in_a_stored_list() {
     assert_eq!(run("relies-queue-memory", &queue.replace("persist(", "("), clean).0, [] as [Value; 0], "gone when the app closes");
     assert_eq!(run("relies-queue-other", queue, "export const clean = (o) => summary(o);\n").0, [] as [Value; 0], "no longer the order");
 }
+
+#[test]
+fn a_clash_that_many_pairs_share_is_told_once() {
+    let types = TYPES.replace("  serverId?", "  receipt?: number;\n  serverId?");
+    let mark = "import type { Order } from './orderTypes';\nexport const mark = (o: Order) => ({ ...o, receipt: 1 });\n";
+    let same = "import type { Order } from './orderTypes';\nexport const same = (a: Order, b: Order) => isEqual(a, b);\n";
+    let relies: &[(&str, &str)] = &[("reopen.ts", same)];
+    let s = Shop::new(
+        "relies-once",
+        &[("orderTypes.ts", TYPES)],
+        &[("receipt", &[("orderTypes.ts", &types), ("mark.ts", mark)]), ("sync", relies), ("sync-more", relies)],
+    );
+    let (found, _, text, _) = s.run("same");
+    assert_eq!(found.len(), 2, "{text}");
+    assert_eq!(text.matches("relies on what receipt changes").count(), 1, "{text}");
+    assert!(text.contains("\n      the same: sync-more on receipt\n"), "{text}");
+    let at = |s: &str| text.find(s).unwrap();
+    assert!(at("Each works alone") < at("Same declaration"), "{text}");
+}
