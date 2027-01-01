@@ -2916,6 +2916,8 @@ Same database object in two migrations, which Git merges without a word: 1
       the second one to land must start from the text of the first, in a file that runs after it
 ```
 
+- **One block per object.** When more than two branches change the same one, it is told once: where each definition is, then a line for
+  each thing that goes wrong, with every branch whose change is lost.
 - **The base too.** An open branch is also compared with what the base got since the branch began.
 - **Dropped and back.** One branch drops an object and the other defines it again, or the other way round. Two that add the
   same table or column are listed too: the second one fails, or `if not exists` skips it.

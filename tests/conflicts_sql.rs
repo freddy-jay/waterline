@@ -251,12 +251,45 @@ fn a_branch_that_holds_an_earlier_form_of_a_migration() {
     s.branch("coupon", "20270103_coupon.sql", &save(&format!("{GIFT}{COUPON}")));
     assert_eq!(s.sql(&["old", "coupon"]).len(), 1, "both are open");
     s.commit("20270102_gift.sql", &save(GIFT));
+    // A test is no migration: Git merges it or says so.
+    for (dir, text) in [(s.0.clone(), "select 1;\n"), (s.0.with_extension("old"), "select 2;\n")] {
+        std::fs::create_dir_all(dir.join("supabase/tests")).unwrap();
+        std::fs::write(dir.join("supabase/tests/gift.sql"), text).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "test"]);
+    }
     let (v, _) = run_in(&s.0, &Shop::args(&["old", "coupon"]));
     assert_eq!(v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == "sql").count(), 0, "{v}");
     let old = |n: &str| v["sets"].as_array().unwrap().iter().find(|s| s["name"] == n).unwrap()["old_migrations"].clone();
     assert_eq!((old("old"), old("coupon")), (json!(["supabase/migrations/20270102_gift.sql"]), json!([])));
     let (text, _) = s.text(&["old", "coupon"], &[]);
     assert!(text.contains("Behind: holds migrations that main has with another text") && text.contains("\n  old   supabase/migrations/20270102_gift.sql\n"), "{text}");
+}
+
+#[test]
+fn pairs_about_one_function_are_one_block() {
+    let s = Shop::new("sql-block");
+    s.branch("gift", "20270102_gift.sql", &save(GIFT));
+    s.branch("gift-page", "20270102_gift.sql", &save(GIFT));
+    s.branch("coupon", "20270103_coupon.sql", &save(COUPON));
+    s.branch("receipt", "20270104_receipt.sql", "drop function save_order(jsonb);\n");
+    let (text, _) = s.text(&["gift", "gift-page", "coupon", "receipt"], &[]);
+    let from = text.find("Same database object").unwrap();
+    let block = text[from..].split("\n\n").next().unwrap();
+    assert_eq!(
+        block,
+        format!(
+            "Same database object in two migrations, which Git merges without a word: 5
+  function save_order(jsonb)   5 pairs
+      supabase/migrations/20270102_gift.sql:1  gift, gift-page
+      supabase/migrations/20270103_coupon.sql:1  coupon
+      supabase/migrations/20270104_receipt.sql:1  receipt
+      coupon replaces the one of gift and gift-page, without: {}  (supabase/migrations/20270102_gift.sql:4)
+      receipt drops the one of gift, gift-page and coupon
+      each one to land must start from the text of the one before, in a file that runs after it",
+            GIFT.trim()
+        )
+    );
 }
 
 #[test]

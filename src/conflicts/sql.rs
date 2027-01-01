@@ -18,10 +18,12 @@ use crate::diff;
 mod acts;
 mod calls;
 mod carried;
+mod grouped;
 
 use acts::{Act, Does, Kind};
 pub use calls::advice;
 use carried::Left;
+pub use grouped::text;
 
 /// What goes wrong when both are there.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,7 +128,7 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
             let files = merge::between(repo, &from, base)?;
             let theirs = side(repo, None, &from, base, &sql(&files))?;
             // A migration that the base has too by now is an earlier form of that one: the base's is what the others meet.
-            let both: Vec<String> = sql(&read.files[i]).into_iter().filter(|f| files.contains(f)).collect();
+            let both: Vec<String> = sql(&read.files[i]).into_iter().filter(|f| files.contains(f) && !acts::undoes(f)).collect();
             let names: Vec<&str> = both.iter().map(String::as_str).collect();
             let texts = diff::blobs(&repo.root, &read.heads[i], &names)?.into_iter().zip(diff::blobs(&repo.root, base, &names)?);
             let old: Vec<String> = both.iter().zip(texts).filter(|(_, (a, b))| a.is_some() && b.is_some() && a != b).map(|(f, _)| f.clone()).collect();
@@ -300,7 +302,7 @@ impl Found {
         self.sets.map(|s| s.map_or_else(|| base.to_string(), &name))
     }
 
-    pub fn lines(&self, name: impl Fn(usize) -> String, base: &str) -> Vec<String> {
+    fn lines(&self, name: impl Fn(usize) -> String, base: &str) -> Vec<String> {
         let [lost, stays] = self.who(name, base);
         let [x, y] = &self.at;
         let from = self.start.as_ref().map(|(f, l)| format!(", {lost} started from {f}:{l}")).unwrap_or_default();

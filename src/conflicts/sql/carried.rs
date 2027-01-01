@@ -23,7 +23,7 @@ const CELLS: usize = 16 << 20;
 
 /// What changed from `was` to `now` and is not in `later`. `line` is the line `now` starts on.
 pub fn left(was: &str, now: &str, later: &str, line: u32) -> Left {
-    let (was_w, now_w, later_w) = (words(was), words(now), words(later));
+    let (was_w, now_w, later_w) = (body(was), body(now), body(later));
     let mut out = Left::default();
     for (a, b) in hunks(&was_w, &now_w) {
         let (old, new) = (&was_w[a.0..a.1], &now_w[b.0..b.1]);
@@ -44,6 +44,15 @@ pub fn left(was: &str, now: &str, later: &str, line: u32) -> Left {
         }
     }
     out
+}
+
+/// The words, without the `or replace` after `create`: that says how it is defined, not what.
+fn body(text: &str) -> Vec<Word> {
+    let mut all = words(text);
+    if matches!(&all[..], [a, b, c, ..] if a.text == "create" && b.text == "or" && c.text == "replace") {
+        all.drain(1..3);
+    }
+    all
 }
 
 /// Whether `all` holds `part` next to the word before it or the one after it (or anywhere, when it is long enough to be
@@ -133,6 +142,12 @@ mod tests {
         let now = WAS.replace("  insert into orders values (p);\n", "  null;\n");
         let gone = left(WAS, &now.replace("  null;\n", ""), &WAS.replace("end", "  perform discount(p);\nend"), 1);
         assert_eq!(gone.again, ["insert into orders values ( p ) ;"]);
+    }
+
+    #[test]
+    fn or_replace_is_no_change() {
+        let again = WAS.replace("create", "create or replace");
+        assert!(left(&again, WAS, &again, 1).is_empty() && left(WAS, &again, WAS, 1).is_empty());
     }
 
     #[test]

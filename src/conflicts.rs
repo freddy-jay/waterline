@@ -1680,14 +1680,10 @@ impl Run {
     }
 
     fn sql_text(&self) {
-        let n = self.sql().count();
-        if n > 0 {
-            println!("\nSame database object in two migrations, which Git merges without a word: {n}");
-            for f in self.sql() {
-                for l in f.lines(|i| self.sets[i].name.clone(), &self.base) {
-                    println!("{l}");
-                }
-            }
+        let found: Vec<&sql::Found> = self.sql().collect();
+        if !found.is_empty() {
+            println!("\nSame database object in two migrations, which Git merges without a word: {}", found.len());
+            sql::text(&found, |i| self.sets[i].name.clone(), &self.base).iter().for_each(|l| println!("{l}"));
         }
     }
 
@@ -1844,9 +1840,11 @@ impl Run {
         let old: Vec<&Set> = self.sets.iter().filter(|s| !s.base_clash.is_empty()).collect();
         if !old.is_empty() {
             println!("\nGit cannot merge into {} as it is now (rebase first: its other clashes can change): {}", self.base, old.len());
-            for s in old {
+            let (show, rest) = first(old.len(), all);
+            for s in old.iter().take(show) {
                 println!("  {}   {}", s.name, cut(&s.base_clash, 5));
             }
+            rest.iter().for_each(|l| println!("{l}"));
         }
         println!("\nSame declaration: {}", same.len());
         let (show, rest) = first(same.len(), all);
