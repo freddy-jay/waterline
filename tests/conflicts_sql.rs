@@ -87,7 +87,7 @@ fn two_branches_that_replace_one_function() {
             "kind": "sql", "sets": ["gift", "coupon"], "object": "function save_order(jsonb)", "type": "function", "problem": "replaced",
             "definitions": [{ "file": "supabase/migrations/20270102_gift.sql", "line": 1 }, { "file": "supabase/migrations/20270103_coupon.sql", "line": 1 }],
             "start": { "file": "supabase/migrations/20270101_init.sql", "line": 1 },
-            "missing": [{ "text": GIFT.trim(), "line": 4 }], "back": [], "by_name": true,
+            "missing": [{ "text": GIFT.trim(), "line": 4 }], "back": [], "by_name": true, "refused": false,
         })]
     );
     let (text, code) = s.text(&["gift", "coupon"], &["--fail-on", "same"]);
@@ -242,4 +242,34 @@ fn two_sets_of_migrations_in_parallel_are_only_partly_compared() {
     let (text, _) = s.text(&["cents", "gift", "coupon"], &[]);
     assert!(text.contains("Suggested order: cents, then gift and coupon in parallel"), "{text}");
     assert!(text.contains("SQL was only partly compared (objects that two sets define, and calls between them): gift and coupon"), "{text}");
+}
+
+#[test]
+fn a_branch_that_holds_an_earlier_form_of_a_migration() {
+    let s = Shop::new("sql-behind");
+    s.branch("old", "20270102_gift.sql", &save("  perform gift(p);\n"));
+    s.branch("coupon", "20270103_coupon.sql", &save(&format!("{GIFT}{COUPON}")));
+    assert_eq!(s.sql(&["old", "coupon"]).len(), 1, "both are open");
+    s.commit("20270102_gift.sql", &save(GIFT));
+    let (v, _) = run_in(&s.0, &Shop::args(&["old", "coupon"]));
+    assert_eq!(v["conflicts"].as_array().unwrap().iter().filter(|c| c["kind"] == "sql").count(), 0, "{v}");
+    let old = |n: &str| v["sets"].as_array().unwrap().iter().find(|s| s["name"] == n).unwrap()["old_migrations"].clone();
+    assert_eq!((old("old"), old("coupon")), (json!(["supabase/migrations/20270102_gift.sql"]), json!([])));
+    let (text, _) = s.text(&["old", "coupon"], &[]);
+    assert!(text.contains("Behind: holds migrations that main has with another text") && text.contains("\n  old   supabase/migrations/20270102_gift.sql\n"), "{text}");
+}
+
+#[test]
+fn a_function_that_gives_back_other_columns_is_refused() {
+    let lines = |head: &str, columns: &str| format!("{head} function cart_lines(p uuid) returns table ({columns}) language sql stable as $$ select * from lines $$;\n");
+    let s = Shop::new("sql-refused");
+    s.commit("20270102_lines.sql", &lines("create", "id uuid, name text"));
+    s.branch("gift", "20270103_gift.sql", &format!("drop function cart_lines(uuid);\n{}", lines("create", "id uuid, name text, gift boolean")));
+    s.branch("sorted", "20270104_sorted.sql", &lines("create or replace", "id uuid, name text").replace("lines $$", "lines order by 1 $$"));
+    s.branch("anew", "20270105_anew.sql", &format!("drop function cart_lines(uuid);\n{}", lines("create", "id uuid")));
+    s.branch("same", "20270106_same.sql", &lines("create or replace", "id uuid, name text").replace("from lines", "from old_lines"));
+    let refused = |a: &str, b: &str| s.sql(&[a, b]).iter().map(|f| f["refused"].as_bool().unwrap()).collect::<Vec<_>>();
+    assert_eq!((refused("gift", "sorted"), refused("gift", "anew"), refused("sorted", "same")), (vec![true], vec![false], vec![false]));
+    let (text, _) = s.text(&["gift", "sorted"], &[]);
+    assert!(text.contains("the one of sorted runs last, by file name: Postgres refuses it, because what it gives back differs"), "{text}");
 }

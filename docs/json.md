@@ -786,7 +786,8 @@ With sets picked:
   its `number`, `url` and `draft` (both `null` when it was named, not listed); else `null`. `outside_files`: how
   many files the set changes when none is in the graph; else `null`. `sql_files`: how many SQL files it changes. Without `--prs`, such a worktree is here only when
   Git cannot merge it with another one, else in `outside`. `base_conflicts`:
-  with `--prs`, the files Git cannot merge into the base as it is now.
+  with `--prs`, the files Git cannot merge into the base as it is now. `old_migrations`: the SQL files that it holds and the
+  base has by now with another text.
 - `prs`: with `--prs`, `repo` (`owner/repo`, or the remote when they were named), `count` (how many are compared),
   `older` (left out by `--since`) and `held` (left out because a worktree holds them: each `name` and `worktree`).
   `null` without it.
@@ -818,6 +819,7 @@ With sets picked:
     add it) and `definitions` (`file` and `line` of each, in the order of `sets`). For `replaced`: `start` (where the lost one
     began, or `null`), `missing` (`text` and `line` of what it added) and `back` (text it took out that the other still
     has). `by_name`: `false` when the one that stays runs last only on a database that already has the other.
+    `refused`: Postgres refuses the one that stays, since a function can't be replaced by one that gives back something else.
   - `relies`: what `set` relies on and `on` changes, in any merge order. `subject` (as shown), `field`, `changed` and
     `relies` (`file` and `line` in each), and `reason`: `whole_object` (with `written`, where `on` sets the field, and
     `without`, the fields the comparison leaves out), `left_out` (with `to`, the call that the result is passed to, and

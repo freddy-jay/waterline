@@ -45,6 +45,8 @@ pub struct Set {
     outside: Option<usize>,
     /// With `--prs`: the files git cannot merge into the base.
     base_clash: Vec<String>,
+    /// Migrations that it holds in an earlier form than the base.
+    old_sql: Vec<String>,
     /// How many SQL files it changes.
     sql: usize,
     /// Ids of the declarations it changes.
@@ -371,6 +373,7 @@ fn to_set(o: Origin, p: Part, since: HashMap<String, Since>, new: Option<Vec<Str
         pr: o.pr,
         outside: p.outside,
         base_clash: Vec::new(),
+        old_sql: Vec::new(),
         sql: 0,
         changed: p.changed,
         picks: p.picks,
@@ -1280,6 +1283,9 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             sets[i].sql = n;
         }
         conflicts.extend(in_sql.conflicts);
+        for (i, files) in in_sql.behind {
+            sets[i].old_sql = files;
+        }
         for (i, id, line) in in_sql.lines {
             sets[i].lines.entry(id).or_insert(line);
         }
@@ -1698,6 +1704,16 @@ impl Run {
         }
     }
 
+    fn behind_text(&self) {
+        let old: Vec<&Set> = self.sets.iter().filter(|s| !s.old_sql.is_empty()).collect();
+        if !old.is_empty() {
+            println!("\nBehind: holds migrations that {} has with another text (rebase first; these were not compared with the other sets): {}", self.base, old.len());
+            for s in old {
+                println!("  {}   {}", s.name, cut(&s.old_sql, 3));
+            }
+        }
+    }
+
     /// What to run instead when `--mine` has no change to compare: the plan is checked with `--focus`.
     fn mine_hint(&self) -> Option<String> {
         if self.mine != Some(None) {
@@ -1782,6 +1798,7 @@ impl Run {
         }
         if self.sets.len() < 2 {
             self.sql_text();
+            self.behind_text();
             match self.focus {
                 Some(f) => println!("\nNo other change set to compare {} with: nothing was checked.", self.sets[f].name),
                 None => println!("\nFewer than two change sets: nothing to compare."),
@@ -1793,6 +1810,7 @@ impl Run {
         let screens: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Screen { .. })).collect();
         let stacked: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Stacked { .. })).collect();
         self.sql_text();
+        self.behind_text();
         let relies: Vec<&relies::Found> = self.conflicts.iter().filter_map(|c| if let Conflict::Relies(f) = c { Some(&**f) } else { None }).collect();
         if !relies.is_empty() {
             println!("\nEach works alone, but not together, in any merge order: {}", relies.len());
@@ -1915,6 +1933,9 @@ impl Run {
         for s in self.sets.iter().filter(|s| !s.base_clash.is_empty()) {
             println!("waterline: git cannot merge {} into {}: {}", s.name, self.base, cut(&s.base_clash, 3));
         }
+        for s in self.sets.iter().filter(|s| !s.old_sql.is_empty()) {
+            println!("waterline: {} is behind: {} has other text in {}", s.name, self.base, cut(&s.old_sql, 3));
+        }
         let mut any = false;
         for c in &self.conflicts {
             match c {
@@ -1958,7 +1979,7 @@ impl Run {
                 json!({
                     "name": s.name, "source": s.source, "branch": s.branch, "path": s.path, "head": s.head,
                     "pr": s.pr.as_ref().map(|p| json!({ "number": p.number, "url": p.url, "draft": p.draft })),
-                    "outside_files": s.outside, "sql_files": s.sql, "base_conflicts": s.base_clash,
+                    "outside_files": s.outside, "sql_files": s.sql, "base_conflicts": s.base_clash, "old_migrations": s.old_sql,
                     "changed": s.changed, "removed": s.removed, "same": s.same, "screens": s.screens.len(),
                     "graph": { "files": s.graph[0], "declarations": s.graph[1], "unresolved": s.graph[2],
                                "parse_errors": s.graph[3], "ms": s.graph[4], "cached": s.cached },
