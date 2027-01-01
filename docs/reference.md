@@ -1871,6 +1871,73 @@ that your app wrote itself (`{ getItem, setItem }`, a class, a function that mak
 It knows IndexedDB (also through `idb`, `idb-keyval` and Dexie), MMKV, SQLite, localForage and the storages above. Any
 other storage keeps the name your code gives it.
 
+### Where a private field leaves: `[[private]]`
+
+Some fields should not go just anywhere: a birthday in a log, a gift note in an error report. Name them in `waterline.toml`,
+and `--data giftNote` shows each place where the code lets one leave the device:
+
+```toml
+[[private]]
+fields = ["giftNote", "birthday"]
+```
+
+```text
+private field giftNote
+  Leaves the device in 4 places, 1 where it must not
+    requests
+      /api/orders/…  sendOrder  lib/send.ts:12
+    database
+      orders.gift_note  saveOrder  lib/orders.ts:8
+      my_notes.text  keepNote  lib/notes.ts:4  allowed
+    error reports
+      Sentry.captureException  sendOrder  lib/send.ts:19  must not go there
+```
+
+`waterline --data` lists the fields with how often each leaves. Nothing is guessed without the config: the source does not
+say which fields are private.
+
+Say where a field must not go, and where it may. A table for each group of fields:
+
+```toml
+[[private]]
+fields = ["giftNote"]
+never = ["error reports", "events", "db:orders.state"]
+allowed = ["db:my_notes"]
+
+[[private]]
+fields = ["birthday"]
+allowed = ["db:people", "/api/people"]
+```
+
+A place is `requests`, `database`, `error reports`, `events` or `logs` for all of a kind, `db:orders` for a table or a database
+function, `db:orders.state` for one column, or the address or the call as the report prints it (`/api/people`,
+`Sentry.setUser`). `never` wins over `allowed`.
+
+- A field is found by its name, also when the other spelling is used: `giftNote` and `gift_note`. It is followed through
+  local names, objects, lists, texts and callbacks of the same declaration. An object that is sent as a whole without the
+  field being named is not seen.
+- **Not counted:** whether there is one (`!!order.giftNote`), its length, a fixed text in its place, a key that was taken out
+  before (`const { giftNote, ...rest } = order`, `omit`, `delete`, `= null`), what a function with `hash`, `encrypt`, `mask` or
+  `redact` in its name gives back, and the answer to a request.
+- **Requests** are `fetch`, `axios` and the calls that the plan knows as sending, with their address. **Error reports** are calls
+  to Sentry, Bugsnag, Crashlytics, Rollbar, Datadog, LogRocket and New Relic; **events** to PostHog, Mixpanel, Amplitude, Segment
+  and anything named `analytics`. **Logs** are `console` and a `logger` or `log`.
+- **Not seen:** a search by the field in the database (`.eq('email', email)`), what a server answers (`res.json(user)`), a share
+  sheet or the clipboard, and SQL in a migration.
+
+Functions of your own that send, and end in code that waterline can't read, such as a native module, go under `[wrappers]`.
+Write a name, or a file and a name:
+
+```toml
+[wrappers]
+requests = ["bridge.post"]
+error_reports = ["lib/report.ts:recordFailure"]
+events = ["lib/events.ts:track"]
+logs = ["lib/log.ts:note"]
+```
+
+`--doctor` lists fields that no source names, places that are none, and wrappers that do not exist.
+
 ### Reading the database
 
 Migrations are read in file name order, as they apply. The reader is not a SQL parser: it splits statements (quotes,
