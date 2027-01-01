@@ -1522,7 +1522,9 @@ past that check, so the line names the check:
     useOfferCleanup: null gets past agreed !== undefined (:8), which waits for an answer, and then: empties useOrders  lib/useOfferCleanup.ts:11
 ```
 
-Said only with something that is deleted, cleared or signed out behind the check. Whether the other condition (`!may`) holds
+The check may be one part of a condition: with `!user || agreed !== undefined`, a guest has nothing to wait for. Said only with
+something that is deleted, cleared or signed out behind it. A store is also cleared with a constant that is `[]`, `{}`, `null`
+or `''` (`NO_ORDERS`), from the same file or another one. Whether the other condition (`!may`) holds
 for `null` is not read, so it may be fine.
 
 This needs the change itself: `--diff`, or `--test-plan` alone on a branch. What a function gives is read from its type, or

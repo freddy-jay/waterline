@@ -26,6 +26,8 @@ pub struct Ask<'q> {
     pub no: No,
     /// What it gave before, when that one is new.
     pub olds: &'q [No],
+    /// Whether a constant that a declaration here imports is empty: (the declaration, the imported name).
+    pub empty: &'q (dyn Fn(&str, &str) -> bool + Sync),
 }
 
 /// One call of it.
@@ -214,6 +216,7 @@ fn used(f: &File, text: &str, call: NodeId, ask: &Ask) -> Option<Use> {
     let mut behind: Vec<Behind> = Vec::new();
     let mut hands_on = None;
     let decl = f.decl_of(call);
+    let empty = |name: &str| (ask.empty)(&decl, name);
     let own = f.function_of(&decl).map(|d| d.1);
     for n in f.nodes.iter() {
         let span = n.span();
@@ -299,7 +302,7 @@ fn used(f: &File, text: &str, call: NodeId, ask: &Ask) -> Option<Use> {
         if dead.iter().any(|d| d.contains_inclusive(c.span)) {
             continue;
         }
-        if let Some(mut act) = acts::of(f, text, n.id(), c) {
+        if let Some(mut act) = acts::of(f, text, n.id(), c, &empty) {
             act.named = run.named;
             act.test = (short(text, run.test), f.line(run.test.start));
             if !found.iter().any(|a| a.what == act.what && a.does == act.does) {
@@ -314,12 +317,12 @@ fn used(f: &File, text: &str, call: NodeId, ask: &Ask) -> Option<Use> {
             a.does = Does::Saves;
         }
     }
-    let past = if behind.is_empty() || answer.knows(scope, no) { Vec::new() } else { past(f, text, &behind, &dead) };
+    let past = if behind.is_empty() || answer.knows(scope, no) { Vec::new() } else { past(f, text, &behind, &dead, &empty) };
     (!found.is_empty() || hands_on.is_some() || !past.is_empty()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on, past })
 }
 
 /// What is lost behind a check that the new value gets past.
-fn past(f: &File, text: &str, behind: &[Behind], dead: &[Span]) -> Vec<Past> {
+fn past(f: &File, text: &str, behind: &[Behind], dead: &[Span], empty: &dyn Fn(&str) -> bool) -> Vec<Past> {
     let mut out: Vec<(Span, Past)> = Vec::new();
     for n in f.nodes.iter() {
         let AstKind::CallExpression(c) = n.kind() else { continue };
@@ -329,7 +332,7 @@ fn past(f: &File, text: &str, behind: &[Behind], dead: &[Span]) -> Vec<Past> {
         if dead.iter().any(|d| d.contains_inclusive(c.span)) || !run.leads_to(f, n.id()) {
             continue;
         }
-        let Some(act) = acts::of(f, text, n.id(), c).filter(|a| matches!(a.does, Does::Removes | Does::Empties)) else { continue };
+        let Some(act) = acts::of(f, text, n.id(), c, empty).filter(|a| matches!(a.does, Does::Removes | Does::Empties)) else { continue };
         match out.iter_mut().find(|(s, _)| *s == b.check) {
             Some((_, p)) => if !p.acts.iter().any(|a| a.what == act.what) { p.acts.push(act) },
             None => out.push((b.check, Past { stops: b.stops.clone(), check: (short(text, b.check), f.line(b.check.start)), acts: vec![act] })),

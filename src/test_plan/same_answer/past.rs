@@ -29,25 +29,26 @@ pub struct Behind {
 
 impl Answer<'_, '_, '_> {
     /// Whether the code that runs when `test` is `holds` is closed to some of `olds`, and open to `no` as to a real value.
+    /// Another part may open it for all of them: in `!user || agreed !== undefined`, a guest has nothing to wait for.
     pub fn past(&self, test: &Expression, holds: bool, no: No, olds: &[No]) -> Option<(Vec<No>, Span)> {
         let shut = Some(!holds);
         let (new, real) = self.both(test, no);
         if new == shut || real == shut {
             return None;
         }
-        let stops: Vec<No> = olds.iter().copied().filter(|&o| self.both(test, o).0 == shut).collect();
-        let check = self.tells(test, *stops.first()?, no, DEPTH)?;
-        Some((stops, check))
+        let stops: Vec<(No, Span)> = olds.iter().filter(|&&o| self.both(test, o).0 != Some(holds)).filter_map(|&o| Some((o, self.tells(test, holds, o, no, DEPTH)?))).collect();
+        let check = stops.first()?.1;
+        Some((stops.into_iter().filter(|s| s.1 == check).map(|s| s.0).collect(), check))
     }
 
-    /// The comparison that tells `old` from `no`, out of `!known || !ready`. None when another part may ask about the
+    /// The comparison that is `holds` for `no` and not for `old`, out of `!known || !ready`. None when another part may ask about the
     /// answer too, in a way that is not read here: `known && !isMissing(agreed)`.
-    fn tells(&self, e: &Expression, old: No, no: No, depth: u8) -> Option<Span> {
+    fn tells(&self, e: &Expression, holds: bool, old: No, no: No, depth: u8) -> Option<Span> {
         let e = e.get_inner_expression();
         match e {
-            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => self.tells(&u.argument, old, no, depth),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => self.tells(&u.argument, !holds, old, no, depth),
             Expression::LogicalExpression(l) => {
-                let (a, b) = (self.tells(&l.left, old, no, depth), self.tells(&l.right, old, no, depth));
+                let (a, b) = (self.tells(&l.left, holds, old, no, depth), self.tells(&l.right, holds, old, no, depth));
                 match (a, b) {
                     (Some(a), Some(_)) => Some(a),
                     (Some(a), None) => (!self.unread(&l.right, no)).then_some(a),
@@ -60,11 +61,11 @@ impl Answer<'_, '_, '_> {
                 if self.held.contains(&sym) || self.f.scoping.symbol_is_mutated(sym) {
                     return None;
                 }
-                self.tells(d.init.as_ref()?, old, no, depth - 1)
+                self.tells(d.init.as_ref()?, holds, old, no, depth - 1)
             }
             _ => {
                 let (a, b) = (self.both(e, old).0?, self.both(e, no).0?);
-                (a != b).then(|| e.span())
+                (a != b && b == holds).then(|| e.span())
             }
         }
     }

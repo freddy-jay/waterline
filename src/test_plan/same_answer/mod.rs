@@ -8,6 +8,7 @@
 mod acts;
 mod answers;
 mod callers;
+mod empty;
 mod gained;
 mod past;
 mod value;
@@ -193,10 +194,11 @@ impl<'r> Finder<'r> {
                     move |spec: &str, imported: &str| crate::actions::read::imported_as(names, imported, || this.resolver.resolve(file, spec))
                 })
                 .collect();
-            let asks: Vec<Ask> = which.iter().zip(&imports).map(|(&i, import)| Ask { own: (this.file(of[i].node) == f).then(|| this.name(of[i].node)), import, no: of[i].no, olds: &of[i].olds }).collect();
-            let found = callers::read(file, &this.texts[&f], &asks);
             let nodes = &this.rep.engine.file_nodes[f as usize];
             let at = |name: &str| nodes.iter().copied().find(|&n| this.name(n) == name);
+            let empty = |decl: &str, name: &str| at(decl).is_some_and(|n| this.is_empty(n, name));
+            let asks: Vec<Ask> = which.iter().zip(&imports).map(|(&i, import)| Ask { own: (this.file(of[i].node) == f).then(|| this.name(of[i].node)), import, no: of[i].no, olds: &of[i].olds, empty: &empty }).collect();
+            let found = callers::read(file, &this.texts[&f], &asks);
             which.into_iter().zip(found).flat_map(|(i, l)| l.into_iter().filter_map(|u| Some((i, at(&u.decl)?, u))).collect::<Vec<_>>()).collect::<Vec<_>>()
         };
         let found: Vec<(usize, u32, Use)> = by_file.into_iter().collect::<Vec<_>>().into_par_iter().flat_map_iter(read).collect();
@@ -207,6 +209,15 @@ impl<'r> Finder<'r> {
             }
         }
         out
+    }
+
+    /// Whether a constant that `n` uses by this name, from another file, is empty.
+    fn is_empty(&self, n: u32, name: &str) -> bool {
+        let to = self.rep.engine.deps(n).filter(|(_, f)| f & TYPE_ONLY == 0).map(|(to, _)| named(self.rep, to)).find(|&t| self.name(t) == name);
+        to.is_some_and(|t| {
+            let file = self.rep.file(self.file(t));
+            std::fs::read_to_string(self.rep.cfg.root.join(file)).is_ok_and(|text| empty::is_constant(file, &text, name))
+        })
     }
 
     /// Whether a function that `n` calls by this name saves something itself.

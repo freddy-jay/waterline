@@ -7,6 +7,7 @@ use oxc_semantic::NodeId;
 use oxc_span::GetSpan;
 
 use super::answers::short;
+use super::empty::is_empty;
 use crate::actions::read::File;
 use crate::test_plan::saves::{How, how};
 use crate::test_plan::reads;
@@ -68,7 +69,8 @@ fn is_bare(name: &str) -> bool {
     REMOVE.contains(&name) && name != "logout"
 }
 
-pub fn of(f: &File, text: &str, at: NodeId, c: &CallExpression) -> Option<Act> {
+/// `elsewhere`: whether a constant that the file imports by this name is empty.
+pub fn of(f: &File, text: &str, at: NodeId, c: &CallExpression, elsewhere: &dyn Fn(&str) -> bool) -> Option<Act> {
     let names = call_names(c);
     let last = names.last()?.as_str();
     let mut act = Act { does: Does::Saves, what: last.to_string(), line: f.line(c.span.start), offered: offered(f, at), named: false, test: Default::default(), check: None };
@@ -79,7 +81,7 @@ pub fn of(f: &File, text: &str, at: NodeId, c: &CallExpression) -> Option<Act> {
     }
     if last == "setState" && names.len() > 1 && names[0] != "this" {
         act.what = names[0].clone();
-        act.does = if empties(c) { Does::Empties } else { return None };
+        act.does = if empties(f, c, elsewhere) { Does::Empties } else { return None };
         return Some(act);
     }
     if let Some(h) = how(c) {
@@ -126,16 +128,8 @@ fn offered(f: &File, at: NodeId) -> bool {
     f.nodes.ancestor_kinds(at).any(|k| matches!(k, AstKind::CallExpression(c) if is_question(c, &call_names(c))))
 }
 
-/// `setState({ orders: [] })`
-fn empties(c: &CallExpression) -> bool {
+/// `setState({ orders: [] })`, `setState({ orders: NO_ORDERS })`
+fn empties(f: &File, c: &CallExpression, elsewhere: &dyn Fn(&str) -> bool) -> bool {
     let Some(Expression::ObjectExpression(o)) = c.arguments.first().and_then(|a| a.as_expression()).map(|e| e.get_inner_expression()) else { return false };
-    o.properties.iter().any(|p| match p {
-        ObjectPropertyKind::ObjectProperty(p) => match p.value.get_inner_expression() {
-            Expression::ArrayExpression(a) => a.elements.is_empty(),
-            Expression::ObjectExpression(o) => o.properties.is_empty(),
-            Expression::NullLiteral(_) => true,
-            _ => false,
-        },
-        _ => false,
-    })
+    o.properties.iter().any(|p| matches!(p, ObjectPropertyKind::ObjectProperty(p) if is_empty(f, &p.value, elsewhere)))
 }
