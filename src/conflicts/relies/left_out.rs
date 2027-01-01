@@ -17,7 +17,8 @@ mod needs;
 mod omits;
 mod sends;
 
-pub use needs::{Need, met};
+pub use needs::{Definitions, Need};
+pub use sends::Sent;
 
 /// A function that now leaves a field out of its result.
 pub struct Left {
@@ -72,27 +73,40 @@ pub fn read(files: &[File]) -> Vec<Left> {
     out
 }
 
-/// Where `files` newly pass on the result of a function that `theirs` changed.
-pub fn clash(set: usize, files: &[File], on: usize, theirs: &[Left]) -> Vec<Found> {
-    let mut out: Vec<Found> = Vec::new();
-    if theirs.is_empty() {
-        return out;
+/// The functions that leave something out.
+pub fn names(left: &[Left]) -> impl Iterator<Item = &str> {
+    left.iter().map(|l| l.function.as_str())
+}
+
+/// Where `files` newly pass on the result of a function of `names`. Read once for a side, for the functions of all others.
+pub fn sent(files: &[File], names: &BTreeSet<&str>) -> Vec<Sent> {
+    let mut out = Vec::new();
+    for f in files {
+        let said: BTreeSet<&str> = names.iter().copied().filter(|n| has_word(&f.now, n)).collect();
+        if said.is_empty() {
+            continue;
+        }
+        let now = sends::read(&f.name, &f.now, &said);
+        if now.is_empty() {
+            continue;
+        }
+        let old = f.was.as_deref().map(|t| sends::read(&f.name, t, &said)).unwrap_or_default();
+        out.extend(now.into_iter().filter(|s| !old.iter().any(|o| o.by == s.by && o.same(s))));
     }
-    let names: BTreeSet<&str> = theirs.iter().map(|l| l.function.as_str()).collect();
-    for f in files.iter().filter(|f| names.iter().any(|n| f.now.contains(n))) {
-        let old = f.was.as_deref().map(|t| sends::read(&f.name, t, &names)).unwrap_or_default();
-        for s in sends::read(&f.name, &f.now, &names) {
-            if old.iter().any(|o| o.by == s.by && o.same(&s)) {
+    out
+}
+
+/// Where `mine` passes on what a function of `theirs` no longer holds.
+pub fn clash(set: usize, mine: &[Sent], on: usize, theirs: &[Left]) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for s in mine {
+        for l in theirs.iter().filter(|l| l.function == s.src.function && s.src.holds(l.inside.as_deref())) {
+            // It takes the field from elsewhere.
+            if has_word(&s.text, &l.field) {
                 continue;
             }
-            for l in theirs.iter().filter(|l| l.function == s.src.function && s.src.holds(l.inside.as_deref())) {
-                // It takes the field from elsewhere.
-                if has_word(&s.text, &l.field) {
-                    continue;
-                }
-                let why = Why::LeftOut { function: l.function.clone(), to: s.to.clone(), part: s.src.slot.clone(), files: l.files.clone(), needs: s.needs() };
-                out.push(Found { set, on, field: l.field.clone(), changed: l.at.clone(), relies: s.at.clone(), why });
-            }
+            let why = Why::LeftOut { function: l.function.clone(), to: s.to.clone(), part: s.src.slot.clone(), files: l.files.clone(), needs: s.needs() };
+            out.push(Found { set, on, field: l.field.clone(), changed: l.at.clone(), relies: s.at.clone(), why });
         }
     }
     out
@@ -203,8 +217,12 @@ mod tests {
         vec![File { name: "a.ts".into(), now: now.into(), was: Some(was.into()) }]
     }
 
+    fn clashes(mine: &[File], left: &[Left]) -> Vec<Found> {
+        clash(0, &sent(mine, &names(left).collect()), 1, left)
+    }
+
     fn found(change: &str, code: &str, was: &str) -> Vec<(String, u32)> {
-        clash(0, &file(code, was), 1, &read(&file(change, WAS))).into_iter().map(|f| (f.field, f.relies.1)).collect()
+        clashes(&file(code, was), &read(&file(change, WAS))).into_iter().map(|f| (f.field, f.relies.1)).collect()
     }
 
     #[test]
@@ -249,7 +267,7 @@ mod tests {
     fn a_store_and_what_a_selector_takes() {
         let store = "export const useAccount = create<Account>()(persist(() => ({ id: '1', prefs: {} }), { name: 'a', migrate: (o) => { return o; } }));";
         let tidy = store.replace("{ return o;", "{ delete o.prefs.later; return o;");
-        let by = |change: &str, was: &str, code: &str| clash(0, &file(code, ""), 1, &read(&file(change, was))).len();
+        let by = |change: &str, was: &str, code: &str| clashes(&file(code, ""), &read(&file(change, was))).len();
         let save = |pick: &str| format!("export function useSend() {{ const user = useAccount({pick}); return () => save(user); }}");
         assert_eq!(by(&tidy, store, &save("")), 0, "migrate gives nothing back");
         let hook = "export function useAccount(pick) { const all = useAll(); return pick({ ...all }); }";
@@ -257,6 +275,16 @@ mod tests {
         assert_eq!((by(&less, hook, &save("")), by(&less, hook, &save("(s) => s.name"))), (1, 0));
         let inside = hook.replace("...all }", "...all, prefs: all.prefs.map(({ later, ...p }) => p) }");
         assert_eq!((by(&inside, hook, &save("(s) => s.prefs.list")), by(&inside, hook, &save("(s) => s.name"))), (1, 0));
+    }
+
+    #[test]
+    fn a_function_that_hands_on_and_leaves_out_too() {
+        // `clean` is one of the functions asked for, because of another branch: what it is given still counts.
+        let names = BTreeSet::from(["clean", "stamped"]);
+        let sent = sent(&file("import { clean } from './clean';\nexport const close = (o) => save(clean(stamped(o)));", ""), &names);
+        let mut from: Vec<&str> = sent.iter().map(|s| s.src.function.as_str()).collect();
+        from.sort_unstable();
+        assert_eq!(from, ["clean", "stamped"]);
     }
 
     #[test]

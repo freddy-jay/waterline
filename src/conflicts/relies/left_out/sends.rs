@@ -147,14 +147,18 @@ impl Sends<'_> {
     fn from_call(&self, c: &CallExpression) -> Vec<Src> {
         let first = || c.arguments.first().and_then(|a| a.as_expression()).map(|e| self.from(e)).unwrap_or_default();
         match c.callee.get_inner_expression() {
-            Expression::Identifier(i) if self.names.contains(i.name.as_str()) => {
-                let member = c.arguments.first().and_then(|a| first_member(a.as_expression()?));
-                vec![Src { function: i.name.to_string(), picked: member.is_some(), member, slot: None, through: BTreeSet::new() }]
-            }
-            Expression::Identifier(i) if at_top(self.scoping, i).is_some() => {
-                let mut all = first();
-                for s in &mut all {
-                    s.through.insert(i.name.to_string());
+            Expression::Identifier(i) => {
+                let name = i.name.as_str();
+                let mut all = Vec::new();
+                if at_top(self.scoping, i).is_some() {
+                    all = first();
+                    for s in &mut all {
+                        s.through.insert(name.to_string());
+                    }
+                }
+                if self.names.contains(name) {
+                    let member = c.arguments.first().and_then(|a| first_member(a.as_expression()?));
+                    all.push(Src { function: name.to_string(), picked: member.is_some(), member, slot: None, through: BTreeSet::new() });
                 }
                 all
             }
