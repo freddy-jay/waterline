@@ -131,6 +131,25 @@ fn what_loses_nothing_is_quiet() {
 }
 
 #[test]
+fn a_function_that_renames_the_one_before_it_and_calls_it() {
+    let s = Shop::new("sql-wraps");
+    let wrap = |old: &str, more: &str| {
+        format!("alter function public.save_order(jsonb) rename to {old};\n{}", save(&format!("  perform public.{old}(p);\n{more}")))
+    };
+    s.branch("gift", "20270102_gift.sql", &wrap("save_before_gift", GIFT));
+    s.branch("coupon", "20270103_coupon.sql", &wrap("save_before_coupon", COUPON));
+    s.branch("plain", "20270104_plain.sql", &save("  perform log(p);\n"));
+    s.branch("unused", "20270105_unused.sql", &format!("alter function save_order(jsonb) rename to save_old;\n{}", save("")));
+    s.branch("twin", "20270106_twin.sql", &wrap("save_before_gift", "  perform count(p);\n"));
+    assert_eq!(s.sql(&["gift", "coupon"]), [] as [Value; 0], "the one of coupon calls the one of gift");
+    for last in ["plain", "unused"] {
+        assert_eq!(s.sql(&["gift", last])[0]["problem"], "replaced", "{last} does not call the one before it");
+    }
+    let found = s.sql(&["gift", "twin"]);
+    assert_eq!((found.len(), &found[0]["object"], &found[0]["problem"]), (1, &json!("function save_before_gift"), &json!("twice")));
+}
+
+#[test]
 fn a_function_that_calls_what_the_other_branch_changes() {
     const TOTAL: &str = "create or replace function order_total(p jsonb) returns int language sql as $$ select 1 $$;\n";
     let s = Shop::new("sql-calls");

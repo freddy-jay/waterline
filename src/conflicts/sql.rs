@@ -199,6 +199,16 @@ fn restates(repo: &Repo, older: &Older, s: &Side, x: &Act) -> Result<bool> {
 /// What is lost when `then` runs after `first`.
 fn clash(repo: &Repo, older: &Older, first: (&Side, &Act), then: (&Side, &Act), late: bool) -> Result<Option<Found>> {
     let (x, y) = (first.1, then.1);
+    let found = |object: String, start: Option<At>, problem: Problem, left: Left| Found {
+        sets: [first.0.set, then.0.set],
+        object,
+        kind: x.kind,
+        at: [x, y].map(|a| (a.file.clone(), a.line)),
+        start,
+        problem,
+        left,
+        late,
+    };
     let mut start = None;
     let mut left = Left::default();
     let problem = match (x.does, y.does) {
@@ -215,6 +225,13 @@ fn clash(repo: &Repo, older: &Older, first: (&Side, &Act), then: (&Side, &Act), 
             if x.words() == y.words() {
                 return Ok(None);
             }
+            match &y.wraps {
+                // Both give the version before theirs the same name: the second one fails.
+                Some(name) if x.wraps.as_ref() == Some(name) => return Ok(Some(found(format!("{} {name}", x.kind.word()), None, Problem::Twice, left))),
+                // It renames what it finds, and uses that.
+                Some(_) => return Ok(None),
+                None => {}
+            }
             let was = before(repo, older, &first.0.from, x)?;
             left = carried::left(was.as_ref().map(|w| &w.text[..]).unwrap_or(""), &x.text, &y.text, x.line);
             if left.is_empty() {
@@ -224,16 +241,7 @@ fn clash(repo: &Repo, older: &Older, first: (&Side, &Act), then: (&Side, &Act), 
             Problem::Replaced
         }
     };
-    Ok(Some(Found {
-        sets: [first.0.set, then.0.set],
-        object: x.shown(),
-        kind: x.kind,
-        at: [x, y].map(|a| (a.file.clone(), a.line)),
-        start,
-        problem,
-        left,
-        late,
-    }))
+    Ok(Some(found(x.shown(), start, problem, left)))
 }
 
 /// The definition of the same object that was in force at `rev`.

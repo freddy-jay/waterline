@@ -58,6 +58,8 @@ pub struct Act {
     pub text: String,
     /// The directory of the migrations it runs with.
     pub place: String,
+    /// The name that the file gives the version before it, when this one goes on to use that: nothing of it is lost.
+    pub wraps: Option<String>,
 }
 
 impl Act {
@@ -158,7 +160,7 @@ pub fn place(file: &str) -> String {
 pub fn read(file: &str, text: &str) -> Vec<Act> {
     let text = forward(text);
     let all = tokens(text, 1);
-    let mut r = Reader { file, text, place: place(file), out: Vec::new() };
+    let mut r = Reader { file, text, place: place(file), out: Vec::new(), renames: Vec::new() };
     let mut from = 0;
     while from < all.len() {
         let len = all[from..].iter().position(|t| t.tok == Tok::Punct(';')).unwrap_or(all.len() - from);
@@ -167,6 +169,13 @@ pub fn read(file: &str, text: &str) -> Vec<Act> {
             r.statement(&all[from..from + len], all[from].at, all.get(from + len).map_or(text.len(), |t| t.at));
         }
         from += len + 1;
+    }
+    // `alter function total(int) rename to total_before`, then a new `total` that calls it.
+    for a in r.out.iter_mut().filter(|a| a.does == Does::Define) {
+        let Some((_, new)) = r.renames.iter().rfind(|(o, _)| o.nth <= a.nth && o.same_object(a)) else { continue };
+        if words(&a.text).iter().skip(1).any(|w| w.text == *new) {
+            a.wraps = Some(new.clone());
+        }
     }
     // From the last one back: what a later one covers is left out.
     let mut later: HashMap<(u8, String), Vec<Act>> = HashMap::default();
@@ -201,6 +210,8 @@ struct Reader<'a> {
     text: &'a str,
     place: String,
     out: Vec<Act>,
+    /// Functions and views that got another name: what they were (by kind, name and input types), and the new name.
+    renames: Vec<(Act, String)>,
 }
 
 fn word(t: &[Token], i: usize) -> &str {
@@ -251,7 +262,7 @@ impl Reader<'_> {
         }
         let text = self.text[text.0..text.1].trim_end().to_string();
         let (file, nth) = (self.file.to_string(), self.out.len());
-        self.out.push(Act { kind, does, name, args, optional, file, line, nth, text, place: self.place.clone() });
+        self.out.push(Act { kind, does, name, args, optional, file, line, nth, text, place: self.place.clone(), wraps: None });
     }
 
     fn statement(&mut self, t: &[Token], from: usize, to: usize) {
@@ -308,6 +319,17 @@ impl Reader<'_> {
                     }
                     _ => {}
                 }
+            }
+            "alter" if matches!(word(t, 1), "function" | "procedure" | "view" | "materialized") => {
+                let what = if word(t, 1) == "materialized" { 2 } else { 1 };
+                let (at, _) = past_if(t, what + 1);
+                let Some(to_name) = (at..t.len()).find(|&i| word(t, i) == "rename" && word(t, i + 1) == "to") else { return };
+                let (kind, args) = if word(t, what) == "view" { (Kind::View, None) } else { (Kind::Function, self.args(t, at + 1, false)) };
+                let new = norm(word(t, to_name + 2));
+                // It is no act of its own: what has the old name from here on is what counts.
+                let n = self.out.len();
+                self.push(kind, Does::Drop, norm(word(t, at)), args, false, line, all);
+                self.renames.extend(self.out.drain(n..).map(|a| (a, new.clone())));
             }
             "alter" if word(t, 1) == "table" => {
                 let (mut at, _) = past_if(t, 2);

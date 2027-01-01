@@ -2874,7 +2874,8 @@ Same database object in two migrations, which Git merges without a word: 1
 - **Dropped and back.** One branch drops an object and the other defines it again, or the other way round. Two that add the
   same table or column are listed too: the second one fails, or `if not exists` skips it.
 - **Quiet** when nothing is lost: the later text holds what the earlier one changed, the functions take other arguments, the
-  file is a way back (`.down.sql`, `-- +goose Down`), or many migrations were joined into one.
+  file is a way back (`.down.sql`, `-- +goose Down`), or many migrations were joined into one. Also when the later file first
+  renames the function (`alter function save_order rename to save_before_coupon`) and its new text calls it by that name.
 - It reads every changed `.sql` file, with no config. Files in one directory run by name, numbers in order.
 - **Calls.** A branch that defines a function, view, policy or trigger that calls a function the other branch changes is listed under
   "Builds on another set's change", and so is one that names a table, view or column the other drops. A change of
