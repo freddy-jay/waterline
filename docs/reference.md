@@ -2901,9 +2901,12 @@ Each works alone, but not together, in any merge order: 1
 - **A field left out.** One branch makes a shared function leave a field out of its result (`{ later, ...rest }`, `delete`, `omit`,
   `later: undefined`), and the other newly passes that result to a call that saves or sends (`insert`, `save`, `fetch` and the
   like). Quiet when it saved the result before, or names the field itself.
+- **A stored shape.** One branch stops writing a field of what it keeps under a key (`localStorage.setItem('cart', ...)`, MMKV,
+  AsyncStorage, `kv.set`, `Preferences.set({ key, value })`), and the other newly reads that field from the same key. Quiet when the
+  new shape can't be told (made by a function elsewhere, a new `...spread`), or when two places of a file write the key.
 
 Only the TypeScript and JavaScript that the two branches change is read, and a type must be named where it is used (`(o: Order)`). So
-a clash through an inferred type isn't seen. The two coordinate, and `--fail-on builds-on` counts the finding.
+a clash through an inferred type isn't seen, and neither is a stored value whose fields are read in another file than its key. The two coordinate, and `--fail-on builds-on` counts the finding.
 
 ### Conflicts in Rust code
 

@@ -123,10 +123,10 @@ fn may_compare(text: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Type {
+pub struct Type {
     /// Each field and its line.
-    fields: BTreeMap<String, u32>,
-    holds: BTreeSet<String>,
+    pub fields: BTreeMap<String, u32>,
+    pub holds: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -155,6 +155,24 @@ fn one(path: &str, text: &str) -> One {
         }
         out.compares = r.out;
     }
+    out
+}
+
+/// The types that a text declares.
+pub fn types(path: &str, text: &str) -> BTreeMap<String, Type> {
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
+    let mut types = Types { starts: starts(text), out: BTreeMap::new() };
+    if !ret.fatal_error {
+        types.visit_program(&ret.program);
+    }
+    types.out
+}
+
+/// The names of the types in a type.
+pub fn names(t: &TSType) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    Names(&mut out).visit_ts_type(t);
     out
 }
 

@@ -142,3 +142,26 @@ fn a_field_left_out_of_a_result_that_is_saved_as_complete() {
     assert_eq!(order["coordinate"], json!(["handover", "later"]), "no order brings the field back");
     assert!(text.contains("handover newly passes that result to insert (src/lib/send.ts:4), so `later` is missing there"), "{text}");
 }
+
+#[test]
+fn a_stored_shape_that_is_read_the_old_way() {
+    let cart = "export function saveCart(lines) {\n  localStorage.setItem('cart', JSON.stringify(lines.map((l) => ({ id: l.id, qty: l.qty }))));\n}\n";
+    let badge = "export const count = () => JSON.parse(localStorage.getItem('cart') ?? '[]')\n  .reduce((n, l) => n + l.qty, 0);\n";
+    let s = Shop::new(
+        "relies-stored",
+        &[("cart.ts", cart), ("badge.ts", "export const count = () => 0;\n")],
+        &[("shape", &[("cart.ts", &cart.replace("qty: l", "quantity: l"))]), ("badge", &[("badge.ts", badge)])],
+    );
+    let (found, order, text, _) = s.run("same");
+    assert_eq!(
+        found,
+        [json!({
+            "kind": "relies", "reason": "stored_shape", "set": "badge", "on": "shape", "subject": "'cart' in a store", "field": "qty",
+            "changed": { "file": "src/lib/cart.ts", "line": 2 }, "relies": { "file": "src/lib/badge.ts", "line": 2 },
+            "key": "cart", "new_fields": ["quantity"],
+        })],
+        "{text}"
+    );
+    assert_eq!(order["coordinate"], json!(["badge", "shape"]));
+    assert!(text.contains("shape no longer stores `qty` under 'cart' (src/lib/cart.ts:2); new there: `quantity`"), "{text}");
+}
