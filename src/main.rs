@@ -166,7 +166,7 @@ struct Cli {
     compact: bool,
     /// Compare change sets (one per agent): every git worktree with changes against the base (--diff BASE, default
     /// the repo's default branch), plus each --set. Lists where one set's change reaches another's, and an order.
-    #[arg(long, conflicts_with_all = ["review", "compact", "html", "screen", "top", "doctor", "fail_over", "all"])]
+    #[arg(long, conflicts_with_all = ["review", "compact", "html", "screen", "top", "doctor", "fail_over"])]
     conflicts: bool,
     /// One target of a planned change set, NAME=FILE[:SYMBOL]. Repeat it; the same NAME adds a target. Alone: how many
     /// screens each set draws on, its widest target, and the screens one target alone brings. Works with --json and
@@ -217,6 +217,7 @@ struct Cli {
     doctor: bool,
     /// List every screen in the data and types tiers, not only their count.
     /// With --review: every row of "What could change", with its chain.
+    /// With --conflicts: every finding of a long list.
     #[arg(long)]
     all: bool,
     /// Report the graph through the feature map in `[features]`: dependencies between features, the ones the map
@@ -593,7 +594,7 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
         } else if cli.brief {
             run.brief();
         } else {
-            run.text();
+            run.text(cli.all);
         }
         return Ok(match cli.fail_on {
             Some(level) if run.fails(level) => ExitCode::from(2),

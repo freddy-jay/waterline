@@ -177,6 +177,26 @@ fn looked_up(repo: &Repo, mut found: Vec<Found>, head: &HashMap<usize, &String>)
     Ok(found)
 }
 
+/// The findings as text. A clash that several pairs share is told once, with the other pairs under it.
+pub fn text(found: &[&Found], all: bool, name: impl Fn(usize) -> String) -> Vec<String> {
+    let mut groups: Vec<Vec<&Found>> = Vec::new();
+    for f in found {
+        match groups.iter_mut().find(|g| g[0].same(f)) {
+            Some(g) => g.push(f),
+            None => groups.push(vec![f]),
+        }
+    }
+    let mut out = Vec::new();
+    for g in groups {
+        out.extend(g[0].lines(&name));
+        let also: Vec<String> = g[1..].iter().map(|f| format!("{} on {}", name(f.set), name(f.on))).collect();
+        if !also.is_empty() {
+            out.push(format!("      the same: {}", super::cut(&also, if all { also.len() } else { 3 })));
+        }
+    }
+    out
+}
+
 impl Found {
     /// A table, a view, a column or a function that `on` drops at `changed`, and that `user` of `set` needs.
     pub fn dropped(set: usize, on: usize, field: &str, (object, changed): (String, At), (user, relies): (String, At)) -> Found {
@@ -192,7 +212,12 @@ impl Found {
         }
     }
 
-    pub fn lines(&self, name: impl Fn(usize) -> String) -> Vec<String> {
+    /// The same for a clash between other branches that hold the same work.
+    fn same(&self, o: &Found) -> bool {
+        (self.subject(), &self.field, &self.changed.0, &self.relies.0) == (o.subject(), &o.field, &o.changed.0, &o.relies.0)
+    }
+
+    fn lines(&self, name: impl Fn(usize) -> String) -> Vec<String> {
         let (set, on, f) = (name(self.set), name(self.on), &self.field);
         let mut out = vec![format!("  {set} relies on what {on} changes   {}", self.subject())];
         match &self.why {

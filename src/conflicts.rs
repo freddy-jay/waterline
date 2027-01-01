@@ -111,6 +111,15 @@ const PICKS: &str = "a choice of command or route";
 /// so the two coordinate.
 const ANY_ORDER: &str = "in any order";
 
+/// The longest list that is shown whole, and how much is shown of a longer one.
+const WHOLE_LIST: usize = 20;
+const FIRST: usize = 10;
+
+/// How many of a list to show, and the line that counts the rest.
+fn first(n: usize, all: bool) -> (usize, Option<String>) {
+    if all || n <= WHOLE_LIST { (n, None) } else { (FIRST, Some(format!("  +{} more (--all lists them)", n - FIRST))) }
+}
+
 /// The notes a use can carry, kept in the cache by their text.
 const NOTES: [&str; 8] = ["via a hub", "types only", "later", "side-effect import", "timing unknown", rust::INFERRED, rust::STORED, rust::CHOICE];
 
@@ -1741,12 +1750,14 @@ impl Run {
         }
     }
 
-    fn head(&self) {
+    fn head(&self, all: bool) {
         let w = self.sets.iter().map(|s| s.name.len()).max().unwrap_or(0);
         println!("base {}, {} change sets", self.base, self.sets.len());
-        for i in 0..self.sets.len() {
+        let (show, rest) = first(self.sets.len(), all);
+        for i in 0..show {
             self.set_line(i, w);
         }
+        rest.iter().for_each(|l| println!("{l}"));
         self.left_out();
         for (n, p, files) in &self.outside {
             println!("  left out {n}  {p}: {files} changed files, none in the graph");
@@ -1759,10 +1770,11 @@ impl Run {
         }
     }
 
-    pub fn text(&self) {
+    /// What Git merges without a word comes first. Of a long list only the first few are shown, unless `all`.
+    pub fn text(&self, all: bool) {
         match self.focus {
             Some(f) => self.focus_head(f),
-            None => self.head(),
+            None => self.head(all),
         }
         if let Some(hint) = self.mine_hint() {
             println!("\nThis worktree has no change in the graph: nothing to compare.\n{hint}");
@@ -1780,28 +1792,39 @@ impl Run {
         let builds: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::BuildsOn { .. })).collect();
         let screens: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Screen { .. })).collect();
         let stacked: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Stacked { .. })).collect();
+        self.sql_text();
+        let relies: Vec<&relies::Found> = self.conflicts.iter().filter_map(|c| if let Conflict::Relies(f) = c { Some(&**f) } else { None }).collect();
+        if !relies.is_empty() {
+            println!("\nEach works alone, but not together, in any merge order: {}", relies.len());
+            relies::text(&relies, all, |i| self.sets[i].name.clone()).iter().for_each(|l| println!("{l}"));
+        }
         if !stacked.is_empty() {
             println!("\nStacked (one branch holds the other's commits; not compared further): {}", stacked.len());
-            for c in stacked {
+            let (show, rest) = first(stacked.len(), all);
+            for c in stacked.iter().copied().take(show) {
                 if let Conflict::Stacked { upper, lower } = c {
                     println!("  {} is stacked on {}", self.sets[*upper].name, self.sets[*lower].name);
                 }
             }
+            rest.iter().for_each(|l| println!("{l}"));
         }
         let shared: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Shared { .. })).collect();
         if !shared.is_empty() {
             println!("\nAlready in both (same change, files identical; nothing to coordinate): {}", shared.len());
-            for c in shared {
+            let (show, rest) = first(shared.len(), all);
+            for c in shared.iter().copied().take(show) {
                 if let Conflict::Shared { a, b, ids } = c {
                     let shown: Vec<String> = ids.iter().map(|i| self.at(*a, i)).collect();
                     println!("  {} and {}   {}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
                 }
             }
+            rest.iter().for_each(|l| println!("{l}"));
         }
         let merges: Vec<&Conflict> = self.conflicts.iter().filter(|c| matches!(c, Conflict::Merge { .. })).collect();
         if (self.prs.is_some() || !merges.is_empty()) && self.focus.is_none() {
             println!("\nGit cannot merge (files in the graph or not): {}", merges.len());
-            for c in merges {
+            let (show, rest) = first(merges.len(), all);
+            for c in merges.iter().copied().take(show) {
                 if let Conflict::Merge { a, b, files, generated } = c {
                     println!("  {} and {}", self.sets[*a].name, self.sets[*b].name);
                     for (what, list) in [("by hand", files), ("generated", generated)] {
@@ -1811,6 +1834,7 @@ impl Run {
                     }
                 }
             }
+            rest.iter().for_each(|l| println!("{l}"));
         }
         let old: Vec<&Set> = self.sets.iter().filter(|s| !s.base_clash.is_empty()).collect();
         if !old.is_empty() {
@@ -1819,22 +1843,19 @@ impl Run {
                 println!("  {}   {}", s.name, cut(&s.base_clash, 5));
             }
         }
-        self.sql_text();
-        let relies: Vec<&relies::Found> = self.conflicts.iter().filter_map(|c| if let Conflict::Relies(f) = c { Some(&**f) } else { None }).collect();
-        if !relies.is_empty() {
-            println!("\nEach works alone, but not together, in any merge order: {}", relies.len());
-            relies.iter().flat_map(|f| f.lines(|i| self.sets[i].name.clone())).for_each(|l| println!("{l}"));
-        }
         println!("\nSame declaration: {}", same.len());
-        for c in same {
+        let (show, rest) = first(same.len(), all);
+        for c in same.iter().copied().take(show) {
             if let Conflict::Same { a, b, ids, picks } = c {
                 let shown: Vec<String> = ids.iter().map(|i| self.at(*a, i)).collect();
                 let note = if *picks { format!("  [{PICKS}]") } else { String::new() };
                 println!("  {} and {}   {}{note}", self.sets[*a].name, self.sets[*b].name, cut(&shown, 3));
             }
         }
+        rest.iter().for_each(|l| println!("{l}"));
         println!("\nBuilds on another set's change: {}", builds.len());
-        for c in builds {
+        let (show, rest) = first(builds.len(), all);
+        for c in builds.iter().copied().take(show) {
             if let Conflict::BuildsOn { set, on, id, chain, note, more } = c {
                 let more = if *more > 0 { format!("  (+{more} more)") } else { String::new() };
                 let together = *note == Some(ANY_ORDER);
@@ -1847,8 +1868,10 @@ impl Run {
                 }
             }
         }
+        rest.iter().for_each(|l| println!("{l}"));
         println!("\nSame screens, no chain between the changes: {}", screens.len());
-        for c in screens {
+        let (show, rest) = first(screens.len(), all);
+        for c in screens.iter().copied().take(show) {
             if let Conflict::Screen { a, b, screens, layout } = c {
                 let via = match layout {
                     Some((x, f, p)) => {
@@ -1863,6 +1886,7 @@ impl Run {
                 println!("  {} and {}   {}{via}", self.sets[*a].name, self.sets[*b].name, cut(screens, 5));
             }
         }
+        rest.iter().for_each(|l| println!("{l}"));
         match self.order_line() {
             Some(l) => println!("\n{l}"),
             None => println!(),

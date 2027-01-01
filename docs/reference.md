@@ -2862,6 +2862,10 @@ waterline --conflicts --prs
   its branch already has from another one. `--worktree` with this checkout's branch compares its edits too.
 - **`--prs`** compares open pull requests, for branches on other machines. See [Open pull requests](#open-pull-requests).
 
+What Git merges without a word comes first: two migrations of the same database object, and what works alone but not together.
+Those are always listed, and what works alone once for all pairs of branches that share it. Of any other list longer than 20 the first ten are shown with a count of the rest, so the report on
+every open pull request stays short. `--all` lists them all, and JSON always does.
+
 Waterline matches declarations by `file:name` regardless of line number. For branches that share commits past
 the base, it compares changes after their fork point.
 

@@ -1083,3 +1083,20 @@ fn pull_requests_follow_the_configured_base() {
     assert_eq!(code, 1);
     assert!(err.contains("origin has no branch gone"), "{err}");
 }
+
+#[test]
+fn a_long_list_is_cut_unless_all_is_asked() {
+    let sets: Vec<String> = (0..7).map(|i| format!("plan{i}=src/components/ui/Button.tsx:Button")).collect();
+    let print = |more: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_waterline"));
+        c.args(["--repo", fixture("expo").to_str().unwrap(), "--conflicts", "--diff", "HEAD"]).args(more);
+        for s in &sets {
+            c.args(["--set", s]);
+        }
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    let (short, all) = (print(&[]), print(&["--all"]));
+    let pairs = |t: &str| t.lines().filter(|l| l.starts_with("  plan") && l.contains(" and plan")).count();
+    assert!(short.contains("Same declaration: 21") && short.contains("  +11 more (--all lists them)"), "{short}");
+    assert_eq!((pairs(&short), pairs(&all)), (10, 21), "{all}");
+}
