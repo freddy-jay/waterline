@@ -32,7 +32,7 @@ pub enum Level {
 
 pub struct Set {
     name: String,
-    /// `worktree`, `pr` or `declared`.
+    /// `worktree`, `pr`, `branch` or `declared`.
     source: &'static str,
     branch: Option<String>,
     path: Option<String>,
@@ -680,7 +680,7 @@ fn pool<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> R + Sync, each: 
 }
 
 struct Worktree {
-    /// Empty for a pull request, which is not checked out.
+    /// Empty for a pull request or a commit named with `--branch`: they are not checked out.
     path: PathBuf,
     branch: Option<String>,
     head: Option<String>,
@@ -688,6 +688,20 @@ struct Worktree {
 }
 
 impl Worktree {
+    /// What `--branch` names: a branch, one of the remote `origin`, or any commit.
+    fn of_branch(root: &Path, name: &str) -> Result<Worktree> {
+        let at = |n: &str| diff::git(root, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{n}^{{commit}}")]).ok();
+        let Some(head) = at(name).or_else(|| at(&format!("origin/{name}"))) else {
+            bail!("--branch {name}: no branch or commit has that name here (a branch on the remote: git fetch origin {name})");
+        };
+        Ok(Worktree { path: PathBuf::new(), branch: Some(name.to_string()), head: Some(head), pr: None })
+    }
+
+    /// Read from its commit, not from a directory.
+    fn is_commit(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
     fn of_pr(p: prs::Pr) -> Worktree {
         let pr = PrInfo { number: p.number, url: p.url, draft: p.draft };
         Worktree { path: PathBuf::new(), branch: p.branch, head: Some(p.head), pr: Some(pr) }
@@ -695,7 +709,7 @@ impl Worktree {
 
     /// How a message names it: its path, or a pull request's number.
     fn shown(&self) -> String {
-        if self.pr.is_some() { self.name() } else { self.path.display().to_string() }
+        if self.is_commit() { self.name() } else { self.path.display().to_string() }
     }
 
     /// Seconds since git last wrote this worktree's `HEAD` or `index`: a commit, checkout, add or status. Read from
@@ -889,6 +903,8 @@ struct PrList {
 pub struct Select<'a> {
     pub worktrees: &'a [String],
     pub all: bool,
+    /// Branches or commits that need no checkout.
+    pub branches: &'a [String],
     /// With `all`: only worktrees with git activity in this many seconds.
     pub since: Option<u64>,
     pub sets: &'a [String],
@@ -904,7 +920,7 @@ pub struct Select<'a> {
 
 impl Select<'_> {
     pub fn is_empty(&self) -> bool {
-        self.worktrees.is_empty() && !self.all && self.sets.is_empty() && !self.mine && self.focus.is_none() && self.prs.is_none()
+        self.worktrees.is_empty() && self.branches.is_empty() && !self.all && self.sets.is_empty() && !self.mine && self.focus.is_none() && self.prs.is_none()
     }
 }
 
@@ -1031,6 +1047,8 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
         out
     };
+    let named = pick.branches.iter().map(|b| Worktree::of_branch(root, b)).collect::<Result<Vec<_>>>()?;
+    chosen.extend(&named);
     let mut pr_list = None;
     let mut open: Vec<Worktree> = Vec::new();
     if let Some(f) = fetched {
@@ -1112,7 +1130,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         }
     }
     let read = |wi: usize, wt: &&Worktree| -> Result<Option<Left>> {
-        let wroot = if wt.pr.is_some() { None } else { Some(wt.path.canonicalize()?) };
+        let wroot = if wt.is_commit() { None } else { Some(wt.path.canonicalize()?) };
         // A worktree with no history in common with the base (another project checked out here) would show every
         // file as changed.
         let Some((head, from)) = wt.head.as_ref().and_then(|h| Some((h, repo.merge_base(h)?))) else {
@@ -1137,7 +1155,11 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             let ids = p.changed.into_iter().chain(p.removed).chain(p.same.iter().cloned()).collect();
             since.insert(mb.clone(), Since { ids, same: p.same, uses: p.uses, screens: p.screens, layouts: p.layouts });
         }
-        let (source, path) = if wt.pr.is_some() { ("pr", None) } else { ("worktree", Some(wt.path.display().to_string())) };
+        let (source, path) = if wt.pr.is_some() {
+            ("pr", None)
+        } else if wt.is_commit() {
+            ("branch", None)
+        } else { ("worktree", Some(wt.path.display().to_string())) };
         let o = Origin { name: wt.name(), source, branch: wt.branch.clone(), path, head: wt.head.clone(), pr: wt.pr.clone() };
         let mut set = to_set(o, first, since, new, cached);
         set.lines.extend(lines);
@@ -1216,7 +1238,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
             .filter(|(_, s)| s.source != "declared")
             .filter_map(|(i, s)| {
                 let disk = s.path.as_deref().map(Path::new).zip(s.new.as_deref());
-                s.head.as_ref().map(|head| merge::Side { set: i, head, pr: s.pr.is_some(), below: below(head), disk })
+                s.head.as_ref().map(|head| merge::Side { set: i, head, lands: s.pr.is_some() || s.source == "branch", below: below(head), disk })
             })
             .collect();
         let skip = |a: usize, b: usize| stacked.contains(&(a, b)) || mine.is_some_and(|m| a != m && b != m);
@@ -1341,7 +1363,7 @@ fn compare(
             let ids: Vec<String> = ta.intersection(&tb).map(|s| (*s).clone()).collect();
             // A planned set has no content of its own to compare.
             let place = |x: usize| match (sets[x].source, &sets[x].path, &sets[x].head) {
-                ("pr", _, Some(head)) => Some(Place::Commit(root, head)),
+                ("pr" | "branch", _, Some(head)) => Some(Place::Commit(root, head)),
                 (_, Some(path), _) => Some(Place::Disk(Path::new(path))),
                 _ => None,
             };
@@ -1643,6 +1665,7 @@ impl Run {
                 format!("{}{draft}", s.branch.as_deref().unwrap_or("pull request"))
             }
             (None, Some(path)) => path.clone(),
+            (None, None) if s.source == "branch" => "branch".to_string(),
             (None, None) => "declared".to_string(),
         };
         if let Some(files) = s.outside {

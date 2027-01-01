@@ -179,6 +179,9 @@ struct Cli {
     /// With --conflicts: compare this worktree (a path or its branch). Repeat it.
     #[arg(long = "worktree", value_name = "PATH_OR_BRANCH", requires = "conflicts")]
     worktrees: Vec<String>,
+    /// With --conflicts: compare this branch or commit, which needs no checkout. Repeat it, or separate names by commas.
+    #[arg(long = "branch", value_name = "NAMES", value_delimiter = ',', requires = "conflicts")]
+    branches: Vec<String>,
     /// With --conflicts: compare every registered worktree that has changes. Builds one graph each.
     #[arg(long, requires = "conflicts", conflicts_with = "worktrees")]
     all_worktrees: bool,
@@ -566,10 +569,11 @@ fn run(mut cli: Cli) -> Result<ExitCode> {
             bail!("--conflicts takes no files: name planned changes with --set NAME=FILE[:SYMBOL],...");
         }
         // A focused plan with no worktree picked is compared with the active ones, as --mine is.
-        let active = cli.mine || (cli.focus.is_some() && cli.worktrees.is_empty() && !cli.all_worktrees);
+        let active = cli.mine || (cli.focus.is_some() && cli.worktrees.is_empty() && cli.branches.is_empty() && !cli.all_worktrees);
         let since = if active { cli.since.or(Some(conflicts::DAY)) } else { cli.since };
         let pick = conflicts::Select {
             worktrees: &cli.worktrees,
+            branches: &cli.branches,
             all: cli.all_worktrees || active,
             since,
             sets: &cli.sets,

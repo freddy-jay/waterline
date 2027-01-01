@@ -2721,6 +2721,7 @@ Choose worktrees by branch or path, name planned changes with `--set`, or combin
 ```sh
 waterline --conflicts --since 7d
 waterline --conflicts --worktree feature/menu --worktree ../app-b
+waterline --conflicts --branch gift,coupon,receipt
 waterline --conflicts --set 'ui=src/components/ui/Button.tsx:Button' \
                       --set 'home=src/components/ui/Card.tsx:Card'
 waterline --conflicts --all-worktrees
@@ -2733,6 +2734,9 @@ waterline --conflicts --prs
   Detached worktrees use the directory name. Deleted, moved and renamed declarations count as `removed` using
   the base version of the file. Code moved word for word and re-exports of the same code are counted apart: they set no
   order, unless the old place is gone and a file the move did not touch uses it. A worktree with only changes outside the graph is listed as left out, unless Git cannot merge it with another one.
+- **`--branch NAMES`** compares branches that are not checked out, by name, by the name on `origin`, or by commit. Each is read from
+  its last commit, and Git's merge conflicts are looked for as they land on the base one after the other. Without a
+  network: fetch first.
 - **`--set NAME=FILE[:SYMBOL]`** uses the current checkout. Repeat a name to add another target to that set.
   Only the first `=` separates the name from the target, so paths with commas work. `--sets FILE` reads them from a
   JSON file ([Measure a plan](#measure-a-plan)).
@@ -2768,7 +2772,7 @@ compared. Parse errors and unresolved imports make results uncertain.
 `--mine` on a checkout with no change, it says that a `--set` was not checked.
 See [CI and exit codes](#ci-and-exit-codes) for `--fail-on` and [JSON](json.md) for machine-readable findings.
 
-Only checked-out branches participate, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
+Only checked-out branches participate, those named with `--branch`, and pull requests with `--prs`. Removed declarations count in comparisons but don't contribute screens.
 A rename Git misses appears as a removal and new code.
 
 ### Migrations that replace each other

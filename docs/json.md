@@ -761,7 +761,7 @@ With nothing picked: `worktrees` (how many git knows), `since_seconds`, and `act
 With sets picked:
 
 - `base`: what each worktree is diffed against.
-- `sets`: each `name`, `source` (`worktree`, `pr` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
+- `sets`: each `name`, `source` (`worktree`, `branch`, `pr` or `declared`), `branch`, `path`, `head`, `changed` and `removed` (ids:
   declarations the set changes, and declarations it deletes, renames or moves away), `same` (ids that are no change of
   their own: code moved word for word, by its old and its new place, and re-exports of the same code), `screens` (how many draw the
   change) and `graph`: `files`, `declarations`, `unresolved`, `parse_errors`, `ms` (build time when it was built),
