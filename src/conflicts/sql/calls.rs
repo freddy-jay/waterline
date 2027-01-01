@@ -1,8 +1,9 @@
 //! One branch changes a database function, and another branch writes SQL that calls it: each was tried with the other's
-//! old version. The same for a table, a view or a column that one drops and the other still names.
+//! old version. An object that one drops and the other still uses is a clash in any order.
 
 use anyhow::Result;
 
+use super::super::relies::{At, Found};
 use super::super::{Conflict, Repo};
 use super::acts::{Act, Does, Kind, Word, words};
 use super::{All, Older, Side, before, last, restates};
@@ -13,7 +14,7 @@ pub fn find(repo: &Repo, older: &Older, on: &Side, set: &Side, all: &mut All) ->
     let (mine, theirs) = (last(set, on), last(on, set));
     let mine: Vec<(&Act, Vec<Word>)> = mine.into_iter().filter(|a| a.does == Does::Define).map(|a| (a, words(&a.text))).collect();
     let mut hits: Vec<(&Act, &Act)> = Vec::new();
-    for y in theirs {
+    for &y in &theirs {
         // A new table or column is no change for code that was written without it.
         if y.does == Does::Define && y.kind != Kind::Function {
             continue;
@@ -22,13 +23,22 @@ pub fn find(repo: &Repo, older: &Older, on: &Side, set: &Side, all: &mut All) ->
         if mine.iter().any(|(x, _)| x.same_object(y)) {
             continue;
         }
-        let Some((x, _)) = mine.iter().find(|(x, w)| x.place == y.place && uses(w, y)) else { continue };
+        let Some((x, words)) = mine.iter().find(|(x, w)| x.place == y.place && uses(w, y)) else { continue };
+        // `drop function total(int)`, then a `total` that takes more: the call finds that one.
+        if y.does == Does::Drop && theirs.iter().any(|n| n.does == Does::Define && n.kind == y.kind && n.name() == y.name() && uses(words, n)) {
+            continue;
+        }
         if restates(repo, older, on, y)? || restates(repo, older, set, x)? {
             continue;
         }
         let was = before(repo, older, &on.from, y)?;
         // The same text again, or one that only says where it looks for names.
         if was.is_some_and(|w| y.does == Does::Define && behaviour(&w) == behaviour(y)) {
+            continue;
+        }
+        if y.does == Does::Drop {
+            let at = |a: &Act| At(a.file.clone(), a.line);
+            all.conflicts.push(Conflict::Relies(Box::new(Found::dropped(s, o, y.bare_name(), (y.shown(), at(y)), (x.shown(), at(x))))));
             continue;
         }
         hits.push((x, y));

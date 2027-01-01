@@ -42,6 +42,8 @@ pub enum Why {
     LeftOut { function: String, to: String },
     /// `on` no longer writes the field under this key of a store, and `set` newly reads it there.
     Stored { key: String, instead: BTreeSet<String> },
+    /// `on` drops a database object that `set` uses in its definition of `user`.
+    Dropped { object: String, user: String },
 }
 
 pub struct Found {
@@ -143,6 +145,7 @@ fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, b
             Why::Whole { .. } => whole::known(f, changed, relies),
             Why::LeftOut { .. } => left_out::known(f, changed, relies),
             Why::Stored { .. } => stored::known(f, changed, relies, began(f.on, &f.changed.0)),
+            Why::Dropped { .. } => false,
         }
     };
     let keep: Vec<bool> = found.iter().map(|f| !known(f)).collect();
@@ -150,11 +153,17 @@ fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, b
 }
 
 impl Found {
+    /// A table, a view, a column or a function that `on` drops at `changed`, and that `user` of `set` needs.
+    pub fn dropped(set: usize, on: usize, field: &str, (object, changed): (String, At), (user, relies): (String, At)) -> Found {
+        Found { set, on, field: field.to_string(), changed, relies, why: Why::Dropped { object, user } }
+    }
+
     fn subject(&self) -> String {
         match &self.why {
             Why::Whole { kind, .. } => format!("{kind}.{}", self.field),
             Why::LeftOut { function, .. } => format!("{function}()"),
             Why::Stored { key, .. } => format!("'{key}' in a store"),
+            Why::Dropped { object, .. } => object.clone(),
         }
     }
 
@@ -181,6 +190,10 @@ impl Found {
                 out.push(format!("      {on} no longer stores `{f}` under '{key}' ({}){new}", self.changed));
                 out.push(format!("      {set} newly reads `{f}` from there ({}), which is then undefined", self.relies));
             }
+            Why::Dropped { object, user } => {
+                out.push(format!("      {on} drops {object} ({})", self.changed));
+                out.push(format!("      {set} uses it in {user} ({}): whichever runs first, the other one fails or breaks it", self.relies));
+            }
         }
         out
     }
@@ -190,6 +203,7 @@ impl Found {
         match &self.why {
             Why::Whole { kind, .. } => format!("{set} compares whole {kind} objects and {on} adds `{f}` to them ({})", self.relies),
             Why::LeftOut { function, to } => format!("{set} passes what {function}() gives back to {to}, and {on} leaves `{f}` out of it ({})", self.relies),
+            Why::Dropped { object, user } => format!("{set} uses {object} in {user}, and {on} drops it ({})", self.relies),
             Why::Stored { key, .. } => format!("{set} reads `{f}` from '{key}' in a store, and {on} no longer writes it there ({})", self.relies),
         }
     }
@@ -213,6 +227,10 @@ impl Found {
                 v["reason"] = json!("stored_shape");
                 v["key"] = json!(key);
                 v["new_fields"] = json!(instead);
+            }
+            Why::Dropped { user, .. } => {
+                v["reason"] = json!("dropped");
+                v["in"] = json!(user);
             }
         }
         v
