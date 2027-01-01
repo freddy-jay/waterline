@@ -4,6 +4,7 @@
 //!
 //! Only names from the config are looked for. Which fields are private can't be told from the source.
 
+mod asks;
 mod flow;
 mod has;
 mod out;
@@ -41,6 +42,9 @@ pub struct Group {
     /// Functions that take the fields out, where the source does not show it: a name, or `lib/orders.ts:withoutNote`.
     #[serde(default)]
     pub removed_by: Vec<String>,
+    /// Functions that tell whether the person agreed: a send that asks none of them first is told. Written the same way.
+    #[serde(default)]
+    pub asked_by: Vec<String>,
 }
 
 /// `[wrappers]`: the app's own functions that send out what they are given, where the source does not say so. Each as `track`,
@@ -67,6 +71,9 @@ impl Wrappers {
 
 pub fn check(groups: Vec<Group>) -> Result<Vec<Group>> {
     let mut seen = BTreeSet::new();
+    if groups.iter().map(|g| g.asked_by.len()).sum::<usize>() > asks::MANY {
+        bail!("private.asked_by: more than {} functions", asks::MANY);
+    }
     for f in groups.iter().flat_map(|g| &g.fields) {
         let name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
         let named = match f.strip_prefix("db:") {
@@ -156,6 +163,9 @@ pub struct Leaves {
     /// The keys it is sent under, such as the column of a table. Empty when it is sent as it is, or in a text.
     pub under: BTreeSet<String>,
     pub may: May,
+    /// With `asked_by`, where no check is asked first: the code that the way begins with, as far as it is known. Empty when one
+    /// is always asked.
+    pub unasked: Option<Vec<u32>>,
 }
 
 /// What the config says of a place.
@@ -263,9 +273,13 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
             }
             // `{ data: { ... } }`, `{ body: ... }` and `{ create: { ... }, update: { ... } }` only hold what is sent.
             let under = v.has.ways.keys().filter_map(|w| w.iter().find(|k| !matches!(k.as_str(), "data" | "body" | "create" | "update"))).cloned().collect();
+            let may = May::of(group, &to, &under);
             let handled = v.has.ways.values().all(|m| m.handled);
             let named = v.has.ways.values().any(|m| m.named);
-            f.list.push(Leaves { node, line, through, may: May::of(group, &to, &under), under, out: to, named, sometimes: if handled { steps } else { Vec::new() } });
+            let checks = w.checks(&group.asked_by);
+            // What is taken out in some cases was thought of.
+            let unasked = (checks != 0 && may != May::Allowed && !handled).then(|| w.unasked(node, &v.at, checks));
+            f.list.push(Leaves { node, line, through, may, unasked, under, out: to, named, sometimes: if handled { steps } else { Vec::new() } });
         }
         f.list.sort_by_cached_key(|l| (l.may, l.out.kind, rep.decl_id(l.node), l.line));
         f.clean.sort_by_cached_key(|l| (l.out.clone(), rep.decl_id(l.node), l.line));
@@ -344,8 +358,11 @@ pub fn problems(rep: &Report) -> Vec<String> {
         }
     }
     let ids = || rep.cfg.wrappers.all().filter_map(|w| w.1.split_once(':').map(|(f, n)| (w.1, f, n.split('.').next().unwrap_or(n))));
+    let steps = rep.cfg.private.iter().flat_map(|g| g.removed_by.iter().map(|e| ("removed_by", e)).chain(g.asked_by.iter().map(|e| ("asked_by", e))));
+    let steps: Vec<(&str, &String, &str, &str)> = steps.filter_map(|(list, e)| e.split_once(':').map(|(f, n)| (list, e, f, n.split('.').next().unwrap_or(n)))).collect();
     let known = |f: &str, n: &str| rep.built.file_index.get(f).is_some_and(|&f| rep.engine.file_nodes[f as usize].iter().any(|&x| rep.built.graph.node_name[x as usize] == n));
     out.extend(ids().filter(|(_, f, n)| !known(f, n)).map(|(e, ..)| format!("wrappers {e:?}: no such function")));
+    out.extend(steps.into_iter().filter(|(.., f, n)| !known(f, n)).map(|(list, e, ..)| format!("private {list} {e:?}: no such function")));
     if fields.is_empty() {
         return out;
     }

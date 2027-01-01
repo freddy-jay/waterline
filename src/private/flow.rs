@@ -9,7 +9,8 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::Field;
 use super::has::{Has, Way};
 use super::outs::Kind;
-use super::read::{self, Ex, Read, Site, Ty};
+use super::asks::Mask;
+use super::read::{self, Ex, Place, Read, Site, Ty};
 use crate::report::Report;
 use crate::resolve::Resolver;
 
@@ -27,6 +28,8 @@ pub struct World<'r> {
     rep: &'r Report<'r>,
     resolver: Resolver<'r>,
     wrappers: Vec<(Kind, &'r str)>,
+    /// The check functions of every group.
+    checks: Vec<&'r String>,
     /// What uses each declaration, types included.
     pub users: Vec<Vec<u32>>,
     reads: Mutex<HashMap<u32, Option<Arc<Read>>>>,
@@ -40,7 +43,8 @@ impl<'r> World<'r> {
             rep.engine.deps(n).for_each(|(to, _)| users[to as usize].push(n));
         }
         let wrappers = rep.cfg.wrappers.all().collect();
-        World { rep, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), wrappers, users, reads: Mutex::default(), callers: Mutex::default() }
+        let checks = rep.cfg.private.iter().flat_map(|g| &g.asked_by).collect();
+        World { rep, checks, resolver: Resolver::over(rep.cfg, &rep.built.graph.files), wrappers, users, reads: Mutex::default(), callers: Mutex::default() }
     }
 
     pub fn rep(&self) -> &'r Report<'r> {
@@ -81,19 +85,19 @@ impl<'r> World<'r> {
             return r.clone();
         }
         let path = self.path(file);
-        let wrapper = |from: Option<&str>, name: &str, whole: &str| {
-            let is = |entry: &str| match entry.split_once(':') {
-                // `lib/bridge.ts:bridge.post`: what is called on a name is the same wherever it is from.
-                Some((file, e)) => {
-                    let called = whole.split_once('.').map_or(name.to_string(), |w| format!("{name}.{}", w.1));
-                    (e == called || e == name) && from.map_or(file == path, |from| self.resolver.resolve(path, from).iter().any(|r| r == file))
-                }
-                None => entry == whole || entry == name,
-            };
-            self.wrappers.iter().find(|w| is(w.1)).map(|w| w.0)
+        let is = |entry: &str, from: Option<&str>, name: &str, whole: &str| match entry.split_once(':') {
+            // `lib/bridge.ts:bridge.post`: what is called on a name is the same wherever it is from.
+            Some((file, e)) => {
+                let called = whole.split_once('.').map_or(name.to_string(), |w| format!("{name}.{}", w.1));
+                (e == called || e == name) && from.map_or(file == path, |from| self.resolver.resolve(path, from).iter().any(|r| r == file))
+            }
+            None => entry == whole || entry == name,
         };
+        let wrapper = |from: Option<&str>, name: &str, whole: &str| self.wrappers.iter().find(|w| is(w.1, from, name, whole)).map(|w| w.0);
+        let check = |from: Option<&str>, name: &str, whole: &str| self.checks.iter().enumerate().filter(|c| is(c.1, from, name, whole)).fold(0, |m, c| m | (1 as Mask) << c.0);
+        let check = (!self.checks.is_empty()).then_some(&check as read::Check);
         let code = !path.ends_with(".sql") && !path.ends_with(".json");
-        let read = std::fs::read_to_string(self.rep.cfg.root.join(path)).ok().filter(|_| code).and_then(|t| read::read(path, &t, &wrapper)).map(Arc::new);
+        let read = std::fs::read_to_string(self.rep.cfg.root.join(path)).ok().filter(|_| code).and_then(|t| read::read(path, &t, &wrapper, check)).map(Arc::new);
         self.reads.lock().unwrap().entry(file).or_insert(read).clone()
     }
 
@@ -216,24 +220,93 @@ impl<'r> World<'r> {
     }
 
     /// Every call of a function, in code that `reads` lets through.
-    fn callers(&self, (file, fun): At, reads: &HashSet<u32>) -> Vec<At> {
-        let g = &self.rep.built.graph;
+    fn callers(&self, (file, fun): At, reads: Option<&HashSet<u32>>) -> Vec<At> {
         let Some(read) = self.read(file) else { return Vec::new() };
-        let (mut seen, mut todo) = (HashSet::default(), self.node(file, &read.funs[fun].decl).into_iter().collect::<Vec<_>>());
+        let files = self.using(file, self.node(file, &read.funs[fun].decl), reads);
+        files.into_iter().flat_map(|f| self.calls(f).get(&(file, fun)).into_iter().flatten().map(|&i| (f, i)).collect::<Vec<_>>()).collect()
+    }
+
+    /// The files that use a declaration of `file`, and that file. No tests.
+    fn using(&self, file: u32, node: Option<u32>, reads: Option<&HashSet<u32>>) -> Vec<u32> {
+        let g = &self.rep.built.graph;
+        let (mut seen, mut todo) = (HashSet::default(), node.into_iter().collect::<Vec<_>>());
         let mut files = BTreeSet::from([file]);
         while let Some(n) = todo.pop() {
             for &u in &self.users[n as usize] {
                 if seen.insert(u) {
                     if self.rep.built.reexports.contains(&u) {
                         todo.push(u);
-                    } else if reads.contains(&u) {
+                    } else if reads.is_none_or(|r| r.contains(&u)) {
                         files.insert(g.node_file[u as usize]);
                     }
                 }
             }
         }
         let tests = |f: &u32| !crate::test_plan::in_tests(self.path(*f));
-        files.into_iter().filter(tests).flat_map(|f| self.calls(f).get(&(file, fun)).into_iter().flatten().map(|&i| (f, i)).collect::<Vec<_>>()).collect()
+        files.into_iter().filter(tests).collect()
+    }
+
+    /// The bits of these check functions.
+    pub fn checks(&self, names: &[String]) -> Mask {
+        self.checks.iter().enumerate().filter(|c| names.contains(c.1)).fold(0, |m, c| m | (1 as Mask) << c.0)
+    }
+
+    /// Where the ways to a place begin on which none of these checks is asked. None: one is always asked.
+    pub fn unasked(&self, node: u32, at: &Place, checks: Mask) -> Vec<u32> {
+        let mut out = BTreeSet::new();
+        self.ways_to(node, at, checks, &mut HashSet::default(), &mut out, 0);
+        out.into_iter().collect()
+    }
+
+    fn ways_to(&self, node: u32, at: &Place, checks: Mask, seen: &mut HashSet<At>, out: &mut BTreeSet<u32>, depth: usize) {
+        if at.asked & checks != 0 {
+            return;
+        }
+        let g = &self.rep.built.graph;
+        let file = g.node_file[node as usize];
+        let Some(read) = self.read(file) else { return };
+        if depth == DEPTH {
+            out.insert(node);
+            return;
+        }
+        // Who calls the function that it is in, else who uses its declaration.
+        let mut from: Vec<(u32, String, Place)> = Vec::new();
+        for &f in at.funs.iter().filter(|f| read.members.values().any(|m| m == *f)) {
+            from = self.callers((file, f), None).into_iter().filter_map(|(at, i)| self.read(at).map(|r| (at, r.sites[i].decl.clone(), r.sites[i].at.clone()))).collect();
+            // What it calls again itself is no way in.
+            from.retain(|(at, _, p)| *at != file || !p.funs.contains(&f));
+            if !from.is_empty() {
+                // It is called in a way that was followed: once is enough.
+                if !seen.insert((file, f)) {
+                    return;
+                }
+                break;
+            }
+        }
+        if from.is_empty() && !at.funs.is_empty() {
+            let name = &g.node_name[node as usize];
+            if !seen.insert((file, usize::MAX - node as usize)) {
+                return;
+            }
+            for f in self.using(file, Some(node), None) {
+                let Some(read) = self.read(f) else { continue };
+                for (n, refs) in &read.refs {
+                    if self.find(f, n).is_some_and(|(at, n)| at == file && n == *name) {
+                        from.extend(refs.iter().filter(|r| f != file || r.decl != *name).map(|r| (f, r.decl.clone(), r.at.clone())));
+                    }
+                }
+            }
+        }
+        if from.is_empty() || from.len() > CALLERS {
+            out.insert(node);
+        }
+        for (file, decl, at) in from.iter().take(CALLERS) {
+            match self.node(*file, decl) {
+                Some(node) => self.ways_to(node, at, checks, seen, out, depth + 1),
+                None if at.asked & checks == 0 => drop(out.insert(node)),
+                None => {}
+            }
+        }
     }
 }
 
@@ -246,6 +319,8 @@ pub struct Verdict {
     /// What it goes through after that, the last one sends.
     pub through: Vec<u32>,
     pub has: Has,
+    /// Where that call stands, and what was asked from there on.
+    pub at: Place,
 }
 
 pub struct Flow<'w, 'r> {
@@ -584,7 +659,7 @@ impl<'w, 'r> Flow<'w, 'r> {
         let (Some(out), Some(node)) = (&s.out, self.w.node(file, &s.decl)) else { return Vec::new() };
         let mut has = Has::default();
         s.args.iter().skip(out.skip).for_each(|a| has.join(self.has(file, node, a)));
-        self.up(Verdict { node, line: s.line, through: Vec::new(), has }, &mut HashSet::default(), 0)
+        self.up(Verdict { node, line: s.line, through: Vec::new(), has, at: s.at.clone() }, &mut HashSet::default(), 0)
     }
 
     fn up(&mut self, v: Verdict, seen: &mut HashSet<At>, depth: usize) -> Vec<Verdict> {
@@ -596,7 +671,7 @@ impl<'w, 'r> Flow<'w, 'r> {
         // What it has by the types of its own parameters.
         let own = v.has.given(fun, field, |i| self.with_type(fun, i, Has::unknown()));
         let here = Verdict { has: own, ..v.clone() };
-        let callers = if depth < DEPTH && seen.insert(fun) { self.w.callers(fun, self.near) } else { Vec::new() };
+        let callers = if depth < DEPTH && seen.insert(fun) { self.w.callers(fun, Some(self.near)) } else { Vec::new() };
         let mut found = Vec::new();
         for (file, i) in callers.into_iter().take(CALLERS) {
             let Some(read) = self.w.read(file) else { continue };
@@ -607,7 +682,8 @@ impl<'w, 'r> Flow<'w, 'r> {
             }
             let Some(node) = self.w.node(file, &s.decl) else { continue };
             let has = self.pass(file, node, s, fun, &v.has);
-            let next = if node == v.node { Verdict { has, ..v.clone() } } else { Verdict { node, line: s.line, through: std::iter::once(v.node).chain(v.through.iter().copied()).collect(), has } };
+            let at = Place { funs: s.at.funs.clone(), asked: s.at.asked | v.at.asked };
+            let next = if node == v.node { Verdict { has, at, ..v.clone() } } else { Verdict { node, line: s.line, through: std::iter::once(v.node).chain(v.through.iter().copied()).collect(), has, at } };
             found.extend(self.up(next, seen, depth + 1));
         }
         seen.remove(&fun);
@@ -622,7 +698,11 @@ impl<'w, 'r> Flow<'w, 'r> {
 pub fn told(list: Vec<Verdict>) -> Vec<Verdict> {
     let mut out: BTreeMap<(u32, u32, Vec<u32>), Verdict> = BTreeMap::new();
     for v in list {
-        out.entry((v.node, v.line, v.through.clone())).and_modify(|o| o.has.join(v.has.clone())).or_insert(v);
+        out.entry((v.node, v.line, v.through.clone())).and_modify(|o| {
+            o.has.join(v.has.clone());
+            // One way that asks nothing is enough.
+            o.at.asked &= v.at.asked;
+        }).or_insert(v);
     }
     out.into_values().collect()
 }
