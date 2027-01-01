@@ -503,6 +503,12 @@ impl<'w, 'r> Flow<'w, 'r> {
         out
     }
 
+    /// Whether what this function gives back has the field by its name.
+    pub fn makes(&mut self, file: u32, name: &str) -> bool {
+        let w = self.w;
+        w.function(file, &Ex::Top(name.to_string()), 0).is_some_and(|f| self.gives(f).ways.values().any(|m| m.named))
+    }
+
     /// What a function gives back, by what it is called with.
     fn gives(&mut self, (file, i): At) -> Has {
         let Some(read) = self.w.read(file) else { return Has::unknown() };

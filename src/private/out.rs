@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::outs::{KINDS, Kind};
-use super::{Clean, Found, Leaves, May};
+use super::{Clean, Found, Leaves, May, Trail};
 use crate::report::Report;
 
 const FIRST: usize = 8;
@@ -73,7 +73,7 @@ pub fn text(rep: &Report, list: &[Found], all: bool, after: bool) {
         }
         println!("{}", rep.b(&format!("private field {}", f.field.name)));
         if f.list.is_empty() {
-            println!("  No log, report, request or save that gets it was found");
+            println!("  {}", nothing(f));
         }
         if !f.list.is_empty() {
             leaves(rep, f, all);
@@ -91,6 +91,37 @@ pub fn text(rep: &Report, list: &[Found], all: bool, after: bool) {
                 println!("      {}", rep.d(&format!("+{} more (--all lists them)", f.clean.len() - first)));
             }
         }
+        trails(rep, f, all);
+    }
+}
+
+/// For a field that no place was found for. Code that names it may still send it in a way that is not followed.
+fn nothing(f: &Found) -> String {
+    match f.trails.len() {
+        0 if f.clean.is_empty() => "No code outside types and tests names it".into(),
+        0 => "Every send that was found takes it out first".into(),
+        _ => "Not seen to leave the device, but not every way was followed to its end".into(),
+    }
+}
+
+fn trails(rep: &Report, f: &Found, all: bool) {
+    if f.trails.is_empty() {
+        return;
+    }
+    println!("  {} in {}, not followed to a send", if f.list.is_empty() && f.clean.is_empty() { "Named" } else { "Also named" }, places(f.trails.len()));
+    let first = if all { usize::MAX } else if f.list.is_empty() { FIRST } else { 3 };
+    for t in f.trails.iter().take(first) {
+        let g = &rep.built.graph;
+        let name = |n: u32| match g.node_name[n as usize].as_str() {
+            waterline_core::INIT => "top-level code",
+            x => x,
+        };
+        let at = format!("{}:{}", rep.short(rep.file(g.node_file[t.node as usize])), t.line);
+        let by = if t.by.is_empty() { String::new() } else { format!("  used by {}", crate::test_plan::some(&t.by.iter().map(|&n| name(n)).collect::<Vec<_>>(), if all { usize::MAX } else { 3 })) };
+        println!("      {}  {}{by}", rep.b(name(t.node)), rep.d(&at));
+    }
+    if f.trails.len() > first {
+        println!("      {}", rep.d(&format!("+{} more (--all lists them)", f.trails.len() - first)));
     }
 }
 
@@ -130,13 +161,17 @@ pub(super) fn clean(rep: &Report, c: &Clean) -> Value {
     json!({ "kind": c.out.kind.word(), "to": c.out.to, "id": rep.decl_id(c.node), "file": file, "line": c.line, "through": ids(rep, &c.through), "taken_out_by": ids(rep, &c.by) })
 }
 
+fn trail(rep: &Report, t: &Trail) -> Value {
+    json!({ "id": rep.decl_id(t.node), "file": rep.file(rep.built.graph.node_file[t.node as usize]), "line": t.line, "gives": t.gives, "used_by": ids(rep, &t.by) })
+}
+
 pub fn json(rep: &Report, list: &[Found]) -> Value {
-    let one = |f: &Found| json!({ "field": f.field.name, "leaves": f.list.iter().map(|l| leaf(rep, l)).collect::<Vec<_>>(), "taken_out": f.clean.iter().map(|c| clean(rep, c)).collect::<Vec<_>>() });
+    let one = |f: &Found| json!({ "field": f.field.name, "leaves": f.list.iter().map(|l| leaf(rep, l)).collect::<Vec<_>>(), "taken_out": f.clean.iter().map(|c| clean(rep, c)).collect::<Vec<_>>(), "also_named": f.trails.iter().map(|t| trail(rep, t)).collect::<Vec<_>>() });
     list.iter().map(one).collect()
 }
 
 pub fn list_json(list: &[Found]) -> Value {
-    list.iter().map(|f| json!({ "field": f.field.name, "leaves": f.list.len(), "never": f.list.iter().filter(|l| l.may == May::Never).count() })).collect()
+    list.iter().map(|f| json!({ "field": f.field.name, "leaves": f.list.len(), "never": f.list.iter().filter(|l| l.may == May::Never).count(), "also_named": f.trails.len() })).collect()
 }
 
 pub fn list_text(rep: &Report, list: &[Found]) {
@@ -146,7 +181,7 @@ pub fn list_text(rep: &Report, list: &[Found]) {
     println!("{}  {}", rep.b("Private fields"), list.len());
     for f in list {
         let kinds: Vec<String> = KINDS.iter().filter_map(|k| Some((k, f.list.iter().filter(|l| l.out.kind == *k).count())).filter(|k| k.1 > 0)).map(|(k, n)| format!("{} {n}", k.many())).collect();
-        let where_ = if kinds.is_empty() { "gets into no log, report, request or save that was found".to_string() } else { format!("leaves through {}", kinds.join(", ")) };
+        let where_ = if kinds.is_empty() && f.trails.is_empty() { nothing(f).to_lowercase() } else if kinds.is_empty() { format!("not seen to leave, but named in {}", places(f.trails.len())) } else { format!("leaves through {}", kinds.join(", ")) };
         println!("  {}  {}", f.field.name, rep.d(&where_));
     }
 }

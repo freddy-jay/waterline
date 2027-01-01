@@ -11,6 +11,7 @@ mod out;
 mod outs;
 mod read;
 mod skips;
+mod trail;
 
 use std::collections::BTreeSet;
 
@@ -24,6 +25,7 @@ use crate::report::Report;
 use flow::{Flow, Verdict, World};
 pub use out::{json, list_json, list_text, text};
 pub use skips::Skips;
+use trail::Trail;
 use outs::{KINDS, Kind, Out};
 
 /// One `[[private]]` table: fields, and where they may go.
@@ -142,8 +144,13 @@ impl Field {
         self.types.iter().filter(move |t| t.0 == of).map(|t| t.1.clone())
     }
 
+    /// The words that name it in a source.
+    fn words(&self) -> impl Iterator<Item = &str> {
+        self.forms.iter().chain(&self.table).map(String::as_str)
+    }
+
     fn in_text(&self, text: &str) -> bool {
-        self.forms.iter().chain(&self.table).any(|f| text.contains(f.as_str()))
+        self.words().any(|f| text.contains(f))
     }
 }
 
@@ -222,6 +229,8 @@ pub struct Found {
     pub field: Field,
     pub list: Vec<Leaves>,
     pub clean: Vec<Clean>,
+    /// Other code that names it. Only looked for when the whole app is asked for.
+    pub trails: Vec<Trail>,
 }
 
 fn fields<'r>(rep: &'r Report) -> impl Iterator<Item = &'r String> {
@@ -236,7 +245,7 @@ pub fn named<'r>(rep: &'r Report, name: &str) -> Option<&'r str> {
 /// Where each of these fields leaves the device. `changed`: only the fields that one of these declarations may have to do with.
 pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec<Found> {
     let g = &rep.built.graph;
-    let mut out: Vec<Found> = names.iter().map(|n| Found { field: Field::new(n), list: Vec::new(), clean: Vec::new() }).collect();
+    let mut out: Vec<Found> = names.iter().map(|n| Found { field: Field::new(n), list: Vec::new(), clean: Vec::new(), trails: Vec::new() }).collect();
     if out.is_empty() {
         return out;
     }
@@ -283,6 +292,9 @@ pub fn find(rep: &Report, names: &[&str], changed: Option<&HashSet<u32>>) -> Vec
         }
         f.list.sort_by_cached_key(|l| (l.may, l.out.kind, rep.decl_id(l.node), l.line));
         f.clean.sort_by_cached_key(|l| (l.out.clone(), rep.decl_id(l.node), l.line));
+        if changed.is_none() {
+            f.trails = trail::find(&w, f, &group.removed_by, &near, &texts);
+        }
     }
     out
 }

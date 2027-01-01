@@ -480,7 +480,9 @@ impl<'f, 'a, 'b> Lower<'f, 'a, 'b> {
                 if matches!(&n.callee, Expression::Identifier(i) if i.name == "Date") { Ex::Text(Box::new(given)) } else { given }
             }
             e if e.as_member_expression().is_some() => e.as_member_expression().map_or(Ex::Unknown, |m| self.member(m)),
-            Expression::TaggedTemplateExpression(_) | Expression::ThisExpression(_) | Expression::YieldExpression(_) => Ex::Unknown,
+            // `this.payload(order)`: what stands beside it in its class or object.
+            Expression::ThisExpression(t) => Ex::Top(self.f.decl_of(t.node_id.get())),
+            Expression::TaggedTemplateExpression(_) | Expression::YieldExpression(_) => Ex::Unknown,
             _ => Ex::No,
         }
     }
