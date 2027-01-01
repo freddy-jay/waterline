@@ -46,6 +46,8 @@ pub struct Use {
     pub hands_on: Option<No>,
     /// Checks that keep an older value out and let the new one by.
     pub past: Vec<Past>,
+    /// The function asks for the new value, or for `false` or `true` by name.
+    pub knows: bool,
 }
 
 pub fn read(path: &str, text: &str, asks: &[Ask]) -> Vec<Vec<Use>> {
@@ -317,8 +319,9 @@ fn used(f: &File, text: &str, call: NodeId, ask: &Ask) -> Option<Use> {
             a.does = Does::Saves;
         }
     }
-    let past = if behind.is_empty() || answer.knows(scope, no) { Vec::new() } else { past(f, text, &behind, &dead, &empty) };
-    (!found.is_empty() || hands_on.is_some() || !past.is_empty()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on, past })
+    let names = !ask.olds.is_empty() && answer.knows(scope, no);
+    let past = if behind.is_empty() || names { Vec::new() } else { past(f, text, &behind, &dead, &empty) };
+    (!found.is_empty() || hands_on.is_some() || !past.is_empty()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on, past, knows: names || !ask.olds.is_empty() && answer.names_one(scope) })
 }
 
 /// What is lost behind a check that the new value gets past.

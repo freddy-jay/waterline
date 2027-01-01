@@ -1,7 +1,7 @@
-//! A new "no": `useAgreed` gave `true`, `false` or `undefined`, and now also `null` for a read that failed. A caller that
-//! the change leaves as it is checks `undefined` and then `!agreed`, so it takes `null` for `false` and deletes. TypeScript
-//! accepts it. Or it only waits while the answer is `undefined`, and `null` gets past that. Said only with a caller that deletes, clears, signs out, saves, sends or asks for the new value as it does
-//! for one that the function gave before.
+//! A new "no": `useAgreed` gave `true`, `false` or `undefined`, and now also `null` for a read that failed. A caller
+//! written before that checks `undefined` and then `!agreed`, so it takes `null` for `false` and deletes. TypeScript
+//! accepts it. Or it only waits while the answer is `undefined`, and `null` gets past that. Said only with a caller that
+//! deletes, clears, signs out, saves, sends or asks for the new value as it does for one that the function gave before.
 
 use std::collections::BTreeSet;
 
@@ -24,6 +24,8 @@ pub struct Caller {
     like: Vec<No>,
     past: Option<Past>,
     acts: Vec<Act>,
+    /// The change touches it too, and it does not ask for the new value.
+    changed: bool,
     through: Vec<u32>,
 }
 
@@ -108,8 +110,8 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
             let new = found.next().unwrap_or_default();
             let old: Vec<(No, Vec<(u32, super::Use)>)> = n.olds.iter().map(|&o| (o, found.next().unwrap_or_default())).collect();
             for (by, u) in new.into_iter().filter(|(by, _)| *by != n.node) {
-                // Who changed it along knows of the new value.
-                if touched.get(file(by)).is_some_and(|l| l.as_ref().is_none_or(|l| l.iter().any(|l| (u.lines.0..=u.lines.1).contains(l)))) {
+                let changed = touched.get(file(by)).is_some_and(|l| l.as_ref().is_none_or(|l| l.iter().any(|l| (u.lines.0..=u.lines.1).contains(l))));
+                if changed && (u.knows || !asked_before(&fd, &hunks, by, n.node)) {
                     continue;
                 }
                 let same = |o: No| old.iter().filter(move |x| x.0 == o).flat_map(|x| &x.1).filter(|(b, v)| *b == by && v.at == u.at);
@@ -124,20 +126,27 @@ pub fn find(rep: &Report, items: &[Item], users: &[Vec<u32>], touched: Option<&T
                 acts.sort_by_key(|(_, a)| (!a.is_strong(), a.does, a.line));
                 let past = u.past.into_iter().next().filter(|_| !acts.first().is_some_and(|a| a.1.is_strong()));
                 if let Some(p) = past {
-                    out[n.at].callers.push(Caller { node: by, like: Vec::new(), acts: p.acts.clone(), past: Some(p), through: n.way.clone() });
+                    out[n.at].callers.push(Caller { node: by, like: Vec::new(), acts: p.acts.clone(), past: Some(p), changed, through: n.way.clone() });
                     continue;
                 }
                 let Some(like) = acts.first().map(|a| a.0.clone()) else { continue };
                 let acts: Vec<Act> = acts.into_iter().map(|a| a.1).collect();
-                out[n.at].callers.push(Caller { node: by, like, acts, past: None, through: n.way.clone() });
+                out[n.at].callers.push(Caller { node: by, like, acts, past: None, changed, through: n.way.clone() });
             }
         }
         next = after;
     }
     out.retain(|s| !s.callers.is_empty());
-    out.iter_mut().for_each(|s| s.callers.sort_by_key(|c| (!c.is_strong(), c.through.len(), rep.decl_id(c.node))));
-    out.sort_by_key(|s| (!s.callers[0].is_strong(), rep.decl_id(s.node), s.no));
+    out.iter_mut().for_each(|s| s.callers.sort_by_key(|c| (!c.is_strong(), c.changed, c.through.len(), rep.decl_id(c.node))));
+    out.sort_by_key(|s| (!s.callers[0].is_strong(), s.callers[0].changed, rep.decl_id(s.node), s.no));
     out
+}
+
+/// Whether the old file of `by` named the function. Who writes a new call has its new type in view.
+fn asked_before(fd: &Finder, hunks: &HashMap<String, Vec<props::Hunk>>, by: u32, node: u32) -> bool {
+    let f = fd.file(by);
+    let was = hunks.get(fd.rep.file(f)).zip(fd.texts.get(&f)).and_then(|(h, now)| props::undo(now, h));
+    was.is_some_and(|t| t.contains(fd.name(node)))
 }
 
 fn words(list: &[No]) -> String {
@@ -167,7 +176,8 @@ pub fn text(rep: &Report, list: &[Gained], all: bool) {
                 }
                 None => format!(" takes {no} for {} ({}, :{})", words(&c.like), acts[0].test.0, acts[0].test.1),
             };
-            println!("    {}{through}{how}: {}{more}  {}", name(c.node), what.join(", "), rep.d(&format!("{}:{}", file(c.node), acts[0].line)));
+            let along = if c.changed { format!(" (changed too, and doesn't ask for {no})") } else { String::new() };
+            println!("    {}{along}{through}{how}: {}{more}  {}", name(c.node), what.join(", "), rep.d(&format!("{}:{}", file(c.node), acts[0].line)));
         }
         if s.callers.len() > few {
             println!("    {}", rep.d(&format!("+{} more callers (--all lists them)", s.callers.len() - few)));
@@ -191,6 +201,7 @@ pub fn json(rep: &Report, list: &[Gained]) -> Value {
             "takes_it_for": c.like.iter().map(|n| n.word()).collect::<Vec<_>>(),
             "gets_past": c.past.as_ref().map(|p| json!({ "condition": p.check.0, "line": p.check.1, "keeps_out": p.stops.iter().map(|n| n.word()).collect::<Vec<_>>() })),
             "through": c.through.iter().map(|&t| rep.decl_id(t)).collect::<Vec<_>>(),
+            "changed": c.changed,
             "loses": c.is_strong(),
             "acts": c.acts.iter().map(|a| json!({ "does": a.does.word(), "what": a.what, "line": a.line, "offered": a.offered, "condition": c.past.is_none().then_some(&a.test.0), "condition_line": c.past.is_none().then_some(a.test.1) })).collect::<Vec<_>>(),
         })

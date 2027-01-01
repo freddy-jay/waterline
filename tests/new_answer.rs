@@ -118,11 +118,6 @@ fn nothing_new_for_the_callers() {
         assert_eq!(found(&dir), json!([]), "{after}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    // The caller is changed along.
-    let dir = app("along", BEFORE, AFTER, &cleanup(TAKES));
-    std::fs::write(dir.join("lib/useOfferCleanup.ts"), cleanup(&TAKES.replace("!agreed)", "!agreed && agreed !== undefined)"))).unwrap();
-    assert_eq!(found(&dir), json!([]));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `useAgreed` is asked for a second time in `useMayKeep`, so `may` is false for `null`.
@@ -200,4 +195,30 @@ fn a_store_emptied_with_a_constant() {
     let dir = app("filled", BEFORE, AFTER, &second(&SECOND.replace("if (!may) ", "const left = []; for (const o of all()) left.push(o); if (!may) ").replace("orders: []", "orders: left")));
     assert_eq!(found(&dir), json!([]));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The change touches the caller too. It is listed after the others, unless it now asks for the new value.
+#[test]
+fn a_caller_that_is_changed_along() {
+    let waits = second(SECOND);
+    for (i, (was, now, hit)) in [
+        (cleanup(TAKES), cleanup(TAKES).replace("useAgreed();", "useAgreed(); void loading;"), true),
+        (cleanup(TAKES), cleanup(&TAKES.replace("!agreed)", "!agreed && agreed !== undefined)")), true),
+        (waits.clone(), waits.replace("useAgreed();\n ", "useAgreed(); void loading;\n "), true),
+        (cleanup(TAKES), cleanup(&TAKES.replace("!agreed", "agreed === false")), false),
+        (cleanup(TAKES), cleanup(&TAKES.replace("=== undefined", "== null")), false),
+        (waits.clone(), waits.replace("agreed !== undefined", "(agreed ?? undefined) !== undefined"), false),
+        // A call that the change adds.
+        (waits.replace("useAgreed", "useOther"), waits.clone(), false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = app(&format!("along{i}"), BEFORE, AFTER, was);
+        std::fs::write(dir.join("lib/useOfferCleanup.ts"), now).unwrap();
+        let v = found(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(v != json!([]), *hit, "{now}");
+        assert!(!hit || v[0]["callers"][0]["changed"] == json!(true), "{v}");
+    }
 }
