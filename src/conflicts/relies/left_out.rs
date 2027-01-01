@@ -6,50 +6,67 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_ast_visit::{Visit, walk};
+use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
-use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
+use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::{At, File, Found, Why, named, starts};
-use crate::parse::js_text;
+
+mod needs;
+mod omits;
+mod sends;
+
+pub use needs::{Need, met};
 
 /// A function that now leaves a field out of its result.
 pub struct Left {
     function: String,
     field: String,
     at: At,
-}
-
-/// A result that is newly passed on.
-struct Sent {
-    function: String,
-    /// The declaration that does it, and the call that takes the result.
-    by: String,
-    to: String,
-    at: At,
-    /// The code of `by`.
-    text: String,
+    /// The part of the result that the field was in, where the code tells: `lines` in `{ ...o, lines: withoutLater(o.lines) }`.
+    inside: Option<String>,
+    /// The files of the function and of the helpers that do it.
+    files: BTreeSet<String>,
 }
 
 /// What a side makes functions leave out.
 pub fn read(files: &[File]) -> Vec<Left> {
+    let may = |l: &str| ["...", "delete ", "omit(", "undefined"].iter().any(|w| l.contains(w));
+    let fresh: Vec<Vec<&str>> = files
+        .iter()
+        .map(|f| {
+            let old: BTreeSet<&str> = f.was.iter().flat_map(|t| t.lines()).map(str::trim).collect();
+            f.now.lines().map(str::trim).filter(|l| !old.contains(l)).collect()
+        })
+        .collect();
+    // Parsing is slow: only a file with a new line that can leave a field out is read, and then those that newly name a
+    // function of it that does.
+    let some = |on: &[bool], now: bool| -> Vec<(&str, &str)> {
+        let with = files.iter().zip(on).filter(|(_, on)| **on);
+        with.filter_map(|(f, _)| Some((f.name.as_str(), if now { &f.now } else { f.was.as_deref()? }))).collect()
+    };
+    let mut on: Vec<bool> = fresh.iter().map(|l| l.iter().any(|l| may(l))).collect();
+    if !on.contains(&true) {
+        return Vec::new();
+    }
+    let mut now = omits::all(&some(&on, true));
+    let helpers: BTreeSet<&str> = now.iter().filter(|(_, l)| !l.is_empty()).map(|((_, n), _)| n.as_str()).collect();
+    let more: Vec<bool> = fresh.iter().zip(&on).map(|(l, on)| !on && l.iter().any(|l| helpers.iter().any(|h| has_word(l, h)))).collect();
+    if more.contains(&true) {
+        on.iter_mut().zip(more).for_each(|(on, m)| *on |= m);
+        now = omits::all(&some(&on, true));
+    }
+    if now.values().all(BTreeMap::is_empty) {
+        return Vec::new();
+    }
+    let was = omits::all(&some(&on, false));
     let mut out = Vec::new();
-    for f in files {
-        let Some(was) = &f.was else { continue };
-        let old: BTreeSet<&str> = was.lines().map(str::trim).collect();
-        let may = |l: &str| ["...", "delete ", "omit(", "undefined"].iter().any(|w| l.contains(w));
-        // Parsing is slow: only a file with a new line that can leave a field out is read.
-        if !f.now.lines().any(|l| may(l) && !old.contains(l.trim())) {
-            continue;
-        }
-        let (now, was) = (omits(&f.name, &f.now), omits(&f.name, was));
-        for (function, fields) in now {
-            // A new function has no caller that expects all of it.
-            let Some(before) = was.get(&function) else { continue };
-            for (field, line) in fields.into_iter().filter(|(k, _)| !before.contains_key(k)) {
-                out.push(Left { function: function.clone(), field, at: At(f.name.clone(), line) });
-            }
+    for ((file, function), fields) in now {
+        // A new function has no caller that expects all of it.
+        let Some(before) = was.get(&(file.clone(), function.clone())) else { continue };
+        for (field, o) in fields.into_iter().filter(|(k, _)| !before.contains_key(k)) {
+            out.push(Left { function: function.clone(), field, at: At(file.clone(), o.line), inside: o.inside, files: o.files });
         }
     }
     out
@@ -63,18 +80,17 @@ pub fn clash(set: usize, files: &[File], on: usize, theirs: &[Left]) -> Vec<Foun
     }
     let names: BTreeSet<&str> = theirs.iter().map(|l| l.function.as_str()).collect();
     for f in files.iter().filter(|f| names.iter().any(|n| f.now.contains(n))) {
-        let old = f.was.as_deref().map(|t| sends(&f.name, t, &names)).unwrap_or_default();
-        for s in sends(&f.name, &f.now, &names) {
-            if old.iter().any(|o| o.function == s.function && o.by == s.by && o.to == s.to) {
+        let old = f.was.as_deref().map(|t| sends::read(&f.name, t, &names)).unwrap_or_default();
+        for s in sends::read(&f.name, &f.now, &names) {
+            if old.iter().any(|o| o.by == s.by && o.same(&s)) {
                 continue;
             }
-            for l in theirs.iter().filter(|l| l.function == s.function) {
+            for l in theirs.iter().filter(|l| l.function == s.src.function && s.src.holds(l.inside.as_deref())) {
                 // It takes the field from elsewhere.
-                let said = out.iter().any(|o| o.relies == s.at && o.field == l.field);
-                if said || has_word(&s.text, &l.field) {
+                if has_word(&s.text, &l.field) {
                     continue;
                 }
-                let why = Why::LeftOut { function: l.function.clone(), to: s.to.clone() };
+                let why = Why::LeftOut { function: l.function.clone(), to: s.to.clone(), part: s.src.slot.clone(), files: l.files.clone(), needs: s.needs() };
                 out.push(Found { set, on, field: l.field.clone(), changed: l.at.clone(), relies: s.at.clone(), why });
             }
         }
@@ -83,11 +99,12 @@ pub fn clash(set: usize, files: &[File], on: usize, theirs: &[Left]) -> Vec<Foun
 }
 
 /// Whether the side that sends the result leaves the field out too, or the other sends the result there as well.
-pub fn known(f: &Found, changed: Option<&str>, relies: Option<&str>) -> bool {
-    let Why::LeftOut { function, to } = &f.why else { return false };
+/// `changed` has the files where it is left out as the first side has them.
+pub fn known(f: &Found, changed: &[(&str, &str)], relies: Option<&str>) -> bool {
+    let Why::LeftOut { function, to, part, .. } = &f.why else { return false };
     let names = BTreeSet::from([function.as_str()]);
-    changed.is_some_and(|t| omits(&f.changed.0, t).get(function).is_some_and(|l| l.contains_key(&f.field)))
-        || relies.is_some_and(|t| t.contains(function) && sends(&f.relies.0, t, &names).iter().any(|s| s.to == *to))
+    omits::all(changed).get(&(f.changed.0.clone(), function.clone())).is_some_and(|l| l.contains_key(&f.field))
+        || relies.is_some_and(|t| t.contains(function) && sends::read(&f.relies.0, t, &names).iter().any(|s| s.to == *to && s.src.slot == *part))
 }
 
 fn has_word(text: &str, word: &str) -> bool {
@@ -151,182 +168,28 @@ impl<'a> Function2<'a, '_> {
     }
 }
 
-/// Each function with the fields it leaves out, and their lines.
-fn omits(path: &str, text: &str) -> BTreeMap<String, BTreeMap<String, u32>> {
+/// Reads each function at the top of a file with its names resolved.
+fn each(path: &str, text: &str, mut read: impl for<'a> FnMut(String, Function2<'a, '_>, &Scoping, &[u32])) {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
     if ret.fatal_error {
-        return BTreeMap::new();
+        return;
     }
     let sem = SemanticBuilder::new().build(&ret.program).semantic;
     let starts = starts(text);
-    let mut out = BTreeMap::new();
     for (name, f) in functions(&ret.program) {
-        let mut o = Omits { scoping: sem.scoping(), starts: &starts, left: BTreeMap::new(), given: BTreeSet::new() };
-        f.walk(&mut o);
-        let given = o.given;
-        o.left.retain(|k, _| !given.contains(k));
-        out.insert(name, o.left);
-    }
-    out
-}
-
-struct Omits<'s> {
-    scoping: &'s Scoping,
-    starts: &'s [u32],
-    left: BTreeMap<String, u32>,
-    /// Fields that the function also gives a value.
-    given: BTreeSet<String>,
-}
-
-impl Omits<'_> {
-    fn leave(&mut self, name: String, at: Span) {
-        let line = self.starts.partition_point(|&s| s <= at.start) as u32;
-        self.left.entry(name).or_insert(line);
+        read(name, f, sem.scoping(), &starts);
     }
 }
 
-fn is_undefined(e: &Expression) -> bool {
-    matches!(e.get_inner_expression(), Expression::Identifier(i) if i.name == "undefined")
+fn line(starts: &[u32], at: Span) -> u32 {
+    starts.partition_point(|&s| s <= at.start) as u32
 }
 
-impl<'a> Visit<'a> for Omits<'_> {
-    fn visit_object_pattern(&mut self, it: &ObjectPattern<'a>) {
-        if it.rest.is_some() {
-            for p in &it.properties {
-                // A part that the function goes on to use is taken out to be looked at, or put elsewhere.
-                let unused = p.value.get_binding_identifier().and_then(|i| i.symbol_id.get()).is_some_and(|s| self.scoping.get_resolved_references(s).next().is_none());
-                if unused && let Some(n) = named(&p.key) {
-                    self.leave(n, p.span);
-                }
-            }
-        }
-        walk::walk_object_pattern(self, it);
-    }
-
-    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
-        let spreads = it.properties.iter().any(|p| matches!(p, ObjectPropertyKind::SpreadProperty(_)));
-        for p in &it.properties {
-            let ObjectPropertyKind::ObjectProperty(p) = p else { continue };
-            let Some(n) = named(&p.key) else { continue };
-            match (is_undefined(&p.value), spreads) {
-                (true, true) => self.leave(n, p.span),
-                (true, false) => {}
-                _ => drop(self.given.insert(n)),
-            }
-        }
-        walk::walk_object_expression(self, it);
-    }
-
-    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
-        if it.operator == UnaryOperator::Delete
-            && let Expression::StaticMemberExpression(m) = it.argument.get_inner_expression()
-        {
-            self.leave(m.property.name.to_string(), it.span);
-        }
-        walk::walk_unary_expression(self, it);
-    }
-
-    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        if it.callee_name() == Some("omit") {
-            for a in it.arguments.iter().skip(1) {
-                match a {
-                    Argument::StringLiteral(s) => self.leave(js_text(s.value), it.span),
-                    Argument::ArrayExpression(l) => {
-                        for e in &l.elements {
-                            if let ArrayExpressionElement::StringLiteral(s) = e {
-                                self.leave(js_text(s.value), it.span);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        walk::walk_call_expression(self, it);
-    }
-}
-
-/// Words that start the name of a call that saves or sends what it is given.
-const SENDS: [&str; 17] = [
-    "insert", "upsert", "update", "save", "send", "post", "put", "patch", "upload", "setItem", "create", "publish", "fetch", "rpc", "invoke",
-    "mutate", "write",
-];
-
-fn sends(path: &str, text: &str, names: &BTreeSet<&str>) -> Vec<Sent> {
-    let alloc = Allocator::default();
-    let ret = Parser::new(&alloc, text, SourceType::from_path(Path::new(path)).unwrap_or_default()).parse();
-    if ret.fatal_error {
-        return Vec::new();
-    }
-    let sem = SemanticBuilder::new().build(&ret.program).semantic;
-    let starts = starts(text);
-    let mut out = Vec::new();
-    for (by, f) in functions(&ret.program) {
-        let mut r = Sends { scoping: sem.scoping(), names, holds: BTreeMap::new(), out: Vec::new() };
-        f.walk(&mut r);
-        let span = f.span();
-        for (function, to, at) in r.out {
-            let line = starts.partition_point(|&s| s <= at.start) as u32;
-            let text = text[span.start as usize..span.end as usize].to_string();
-            out.push(Sent { function, by: by.clone(), to, at: At(path.to_string(), line), text });
-        }
-    }
-    out
-}
-
-struct Sends<'s> {
-    scoping: &'s Scoping,
-    names: &'s BTreeSet<&'s str>,
-    /// The variables that hold a result, and the function it is from.
-    holds: BTreeMap<SymbolId, String>,
-    out: Vec<(String, String, Span)>,
-}
-
-impl Sends<'_> {
-    /// The function whose whole result, or a part of it that can hold the field, an expression is.
-    fn from(&self, e: &Expression) -> Option<String> {
-        match e.get_inner_expression() {
-            Expression::AwaitExpression(a) => self.from(&a.argument),
-            Expression::Identifier(i) => self.holds.get(&self.scoping.get_reference(i.reference_id.get()?).symbol_id()?).cloned(),
-            Expression::StaticMemberExpression(m) => self.from(&m.object),
-            Expression::CallExpression(c) => match c.callee.get_inner_expression() {
-                Expression::Identifier(i) if self.names.contains(i.name.as_str()) => Some(i.name.to_string()),
-                _ if c.callee_name() == Some("stringify") => self.from(c.arguments.first()?.as_expression()?),
-                _ => None,
-            },
-            Expression::ObjectExpression(o) => o.properties.iter().find_map(|p| match p {
-                ObjectPropertyKind::SpreadProperty(s) => self.from(&s.argument),
-                ObjectPropertyKind::ObjectProperty(p) => self.from(&p.value),
-                _ => None,
-            }),
-            Expression::ArrayExpression(l) => l.elements.iter().find_map(|e| match e {
-                ArrayExpressionElement::SpreadElement(s) => self.from(&s.argument),
-                e => self.from(e.as_expression()?),
-            }),
-            _ => None,
-        }
-    }
-}
-
-impl<'a> Visit<'a> for Sends<'_> {
-    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let (Some(s), Some(from)) = (it.id.get_binding_identifier().and_then(|i| i.symbol_id.get()), it.init.as_ref().and_then(|e| self.from(e))) {
-            self.holds.insert(s, from);
-        }
-        walk::walk_variable_declarator(self, it);
-    }
-
-    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        if let Some(name) = it.callee_name()
-            && !self.names.contains(name)
-            && SENDS.iter().any(|w| name.strip_prefix(w).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_lowercase())))
-            && let Some(from) = it.arguments.iter().find_map(|a| self.from(a.as_expression()?))
-        {
-            self.out.push((from, name.to_string(), it.span));
-        }
-        walk::walk_call_expression(self, it);
-    }
+/// The name of something declared or imported at the top of the file.
+fn at_top<'b>(scoping: &Scoping, i: &'b IdentifierReference) -> Option<&'b str> {
+    let s = scoping.get_reference(i.reference_id.get()?).symbol_id()?;
+    (scoping.symbol_scope_id(s) == scoping.root_scope_id()).then_some(i.name.as_str())
 }
 
 #[cfg(test)]
@@ -358,6 +221,36 @@ mod tests {
         ] {
             assert_eq!(found(&change, "export const close = (o) =>\n  save(stamped(o));", ""), later, "{change}");
         }
+    }
+
+    #[test]
+    fn a_helper_that_takes_it_out() {
+        let later = vec![("later".to_string(), 2)];
+        let whole = WAS.replace("...o,", "...o, lines: withoutLater(o.lines),");
+        let code = "export const close = (o) => { const whole = stamped(o);\n  return db.from('h').insert({ open: whole.lines }); }";
+        for helper in [
+            "const withoutLater = (lines: Line[]): Line[] => lines.map(({ later: _later, ...l }) => l);",
+            "const endedLine = (l) => without(l, 'later');\nconst withoutLater = (lines) => lines.map(endedLine);\nfunction without(row, ...keys) { const out = { ...row }; for (const k of keys) delete out[k]; return out; }",
+        ] {
+            assert_eq!(found(&format!("{whole}{helper}"), code, ""), later, "{helper}");
+            let mut change = file(&whole.replace("};\n}", "};\n}\nimport { withoutLater } from './lines';"), WAS);
+            change.push(File { name: "lines.ts".into(), now: format!("export {helper}"), was: None });
+            let left = read(&change);
+            assert_eq!(left.len(), 1, "{helper}");
+            assert_eq!((left[0].at.clone(), left[0].inside.as_deref(), left[0].files.len()), (At("a.ts".into(), 2), Some("lines"), 2));
+        }
+        let helper = "const withoutLater = (lines) => lines.map(({ later, ...l }) => l);";
+        assert_eq!(found(&format!("{whole}{helper}"), "export const close = (o) => db.from('h').insert({ id: stamped(o).id });", ""), [], "another part");
+        let asked = WAS.replace("at: 1", "at: withoutLater(o.lines).length ? 1 : 2");
+        assert_eq!(found(&format!("{asked}{helper}"), code, ""), [], "only asked");
+    }
+
+    #[test]
+    fn a_new_part_of_what_is_sent() {
+        let was = "export const close = (o) => { const whole = stamped(o);\n  return save({ order: whole.lines }); }";
+        let now = was.replace("lines }", "lines, open: whole.lines }");
+        assert_eq!(found(NOW, &now, was), [("later".to_string(), 2)]);
+        assert_eq!(found(NOW, &now, &now), []);
     }
 
     #[test]

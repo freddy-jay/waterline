@@ -38,8 +38,9 @@ pub enum Why {
     /// `set` compares whole objects of a type, and `on` adds a field, to it or to the type `owner` inside, that is written
     /// after the object was made.
     Whole { kind: String, owner: String, written: At, without: BTreeSet<String> },
-    /// `on` makes a function leave the field out of its result, and `set` newly passes that result `to` a call that saves.
-    LeftOut { function: String, to: String },
+    /// `on` makes a function leave the field out of its result, and `set` newly passes that result `to` a call that saves,
+    /// as its `part`. `files` leave it out together, and `needs` is still to be looked up.
+    LeftOut { function: String, to: String, part: Option<String>, files: BTreeSet<String>, needs: Vec<left_out::Need> },
     /// `on` no longer writes the field under this key of a store, and `set` newly reads it there.
     Stored { key: String, instead: BTreeSet<String> },
     /// `on` drops a database object that `set` uses in its definition of `user`.
@@ -126,8 +127,12 @@ pub fn find(repo: &Repo, sides: &[merge::Side], read: &merge::Read, skip: impl F
 /// Leaves out what one of the two has seen together: `set` has the change of `on` too, or `on` has the code of `set` that
 /// relies on it. So it is between branches that hold the same work, or when one began after the other's part landed.
 fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, began: impl Fn(usize, &str) -> Option<&'a File>) -> Result<Vec<Found>> {
+    let found = looked_up(repo, found, head)?;
     let mut ask: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
     for f in &found {
+        if let Why::LeftOut { files, .. } = &f.why {
+            ask.entry(f.set).or_default().extend(files.iter().map(String::as_str));
+        }
         ask.entry(f.set).or_default().insert(&f.changed.0);
         ask.entry(f.on).or_default().insert(&f.relies.0);
     }
@@ -143,13 +148,33 @@ fn unknown<'a>(repo: &Repo, found: Vec<Found>, head: &HashMap<usize, &String>, b
         let relies = texts.get(&(f.on, f.relies.0.clone())).map(String::as_str);
         match &f.why {
             Why::Whole { .. } => whole::known(f, changed, relies),
-            Why::LeftOut { .. } => left_out::known(f, changed, relies),
+            Why::LeftOut { files, .. } => {
+                let theirs: Vec<(&str, &str)> = files.iter().filter_map(|n| Some((n.as_str(), texts.get(&(f.set, n.clone()))?.as_str()))).collect();
+                left_out::known(f, &theirs, relies)
+            }
             Why::Stored { .. } => stored::known(f, changed, relies, began(f.on, &f.changed.0)),
             Why::Dropped { .. } => false,
         }
     };
     let keep: Vec<bool> = found.iter().map(|f| !known(f)).collect();
     Ok(found.into_iter().zip(keep).filter(|(_, k)| *k).map(|(f, _)| f).collect())
+}
+
+/// Leaves out the findings that take something for granted which the code of `set` does not meet, and those said twice.
+fn looked_up(repo: &Repo, mut found: Vec<Found>, head: &HashMap<usize, &String>) -> Result<Vec<Found>> {
+    let mut ask: BTreeMap<usize, BTreeSet<left_out::Need>> = BTreeMap::new();
+    for f in &found {
+        if let Why::LeftOut { needs, .. } = &f.why {
+            ask.entry(f.set).or_default().extend(needs.iter().cloned());
+        }
+    }
+    let met: BTreeMap<usize, _> = ask.into_iter().map(|(set, needs)| Ok((set, left_out::met(&repo.root, head[&set], &needs)?))).collect::<Result<_>>()?;
+    let mut said = BTreeSet::new();
+    found.retain(|f| match &f.why {
+        Why::LeftOut { needs, .. } => needs.iter().all(|n| met[&f.set].contains(n)) && said.insert((f.set, f.on, f.relies.0.clone(), f.relies.1, f.field.clone())),
+        _ => true,
+    });
+    Ok(found)
 }
 
 impl Found {
@@ -179,9 +204,10 @@ impl Found {
                     out.push(format!("      it leaves out {}: should `{f}` be left out too?", all.join(", ")));
                 }
             }
-            Why::LeftOut { function, to } => {
+            Why::LeftOut { function, to, part, .. } => {
+                let part = part.as_ref().map(|p| format!(" as `{p}`")).unwrap_or_default();
                 out.push(format!("      {on} leaves `{f}` out of what {function}() gives back ({})", self.changed));
-                out.push(format!("      {set} newly passes that result to {to} ({}), so `{f}` is missing there", self.relies));
+                out.push(format!("      {set} newly passes that result to {to}{part} ({}), so `{f}` is missing there", self.relies));
                 out.push(format!("      test on the joined code: one with `{f}` arrives whole"));
             }
             Why::Stored { key, instead } => {
@@ -202,7 +228,7 @@ impl Found {
         let (set, on, f) = (name(self.set), name(self.on), &self.field);
         match &self.why {
             Why::Whole { kind, .. } => format!("{set} compares whole {kind} objects and {on} adds `{f}` to them ({})", self.relies),
-            Why::LeftOut { function, to } => format!("{set} passes what {function}() gives back to {to}, and {on} leaves `{f}` out of it ({})", self.relies),
+            Why::LeftOut { function, to, .. } => format!("{set} passes what {function}() gives back to {to}, and {on} leaves `{f}` out of it ({})", self.relies),
             Why::Dropped { object, user } => format!("{set} uses {object} in {user}, and {on} drops it ({})", self.relies),
             Why::Stored { key, .. } => format!("{set} reads `{f}` from '{key}' in a store, and {on} no longer writes it there ({})", self.relies),
         }
@@ -219,9 +245,10 @@ impl Found {
                 v["written"] = written.json();
                 v["without"] = json!(without);
             }
-            Why::LeftOut { to, .. } => {
+            Why::LeftOut { to, part, .. } => {
                 v["reason"] = json!("left_out");
                 v["to"] = json!(to);
+                v["part"] = json!(part);
             }
             Why::Stored { key, instead } => {
                 v["reason"] = json!("stored_shape");
