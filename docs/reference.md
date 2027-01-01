@@ -2944,7 +2944,8 @@ Each works alone, but not together, in any merge order: 1
   `later: undefined`), and the other newly passes that result to a call that saves or sends (`insert`, `save`, `fetch` and the
   like), or to an action of a Zustand store with `persist` (`useQueue.getState().add(...)`), also when it goes through a function that
   hands the object on first (`clean(stamped(o))`). Helpers that take the field out count too, up to four calls deep, when they are
-  in the same file or in another one that the branch changes. Quiet when it saved that part of the result before, or names the field itself.
+  in the same file or in another one that the branch changes. Quiet when it saved that part of the result before, or names the field itself, and when
+  a selector takes another part (`useAccount((s) => s.id)`). What a store's actions or `migrate` take out doesn't count as its result.
 - **A stored shape.** One branch stops writing a field of what it keeps under a key (`localStorage.setItem('cart', ...)`, MMKV,
   AsyncStorage, `kv.set`, `Preferences.set({ key, value })`), and the other newly reads that field from the same key. Quiet when the
   new shape can't be told (made by a function elsewhere, a new `...spread`), or when two places of a file write the key.

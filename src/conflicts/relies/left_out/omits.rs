@@ -7,7 +7,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 
-use super::{at_top, each, line, named};
+use super::{Function2, at_top, each, line, named};
 use crate::parse::js_text;
 
 /// How many helpers deep a field is followed.
@@ -40,6 +40,10 @@ pub fn all(files: &[(&str, &str)]) -> BTreeMap<Key, BTreeMap<String, Out>> {
     let mut own: BTreeMap<Key, Own> = BTreeMap::new();
     for (path, text) in files {
         each(path, text, |name, f, scoping, starts| {
+            // What the actions of a store and its `migrate` take out is not what its hook gives back.
+            if makes_a_store(&f) {
+                return;
+            }
             let mut o = Omits { scoping, starts, own: Own::default(), back: 0, inside: None };
             f.walk(&mut o);
             own.insert((path.to_string(), name), o.own);
@@ -79,6 +83,17 @@ pub fn all(files: &[(&str, &str)]) -> BTreeMap<Key, BTreeMap<String, Out>> {
         }
     }
     out
+}
+
+/// `create<Account>()(persist(...))`, `createStore(...)`.
+fn makes_a_store(f: &Function2) -> bool {
+    let Function2::Value(e) = f else { return false };
+    let Expression::CallExpression(c) = e.get_inner_expression() else { return false };
+    let mut c = &**c;
+    while let Expression::CallExpression(inner) = c.callee.get_inner_expression() {
+        c = inner;
+    }
+    matches!(c.callee.get_inner_expression(), Expression::Identifier(i) if matches!(i.name.as_str(), "create" | "createStore" | "createWithEqualityFn" | "defineStore"))
 }
 
 /// What a function leaves out by itself.
