@@ -476,6 +476,10 @@ With `--compact` the rows have no `chain`.
   `on_device` (as in [`--data`](#data-waterline---data-name))
 - `realtime[]`: new columns that can grow, in a table whose changes the app gets over Supabase Realtime: `id`, `column`
   (`orders.removed`), `type` and `heard[]` (`file`, `line`)
+- `private`: the fields of [`[[private]]`](reference.md#where-a-private-field-leaves-private) that the change has to do with, both lists
+  empty without them. `skips[]`: a place that some code sends to with the field while other code takes it out first: `field`, `kind`, `to`,
+  `taken_out[]` and `leaves[]` (both as in [`--data`](#data-waterline---data-name)). `never[]`: where a changed declaration lets a field go
+  that the config says must not: as in `leaves[]`, with `field`
 - `coverage`: with `--coverage`, else `null`: `files[]` the report knows, `missing[]` it does not, and `stale[]`, changed
   after it was written, so not marked
 - `guide`: how to read the plan
@@ -657,7 +661,10 @@ them are places where it must not go).
 
 With a name: `private[]` (empty when it is no field of `[[private]]`), with `field` and `leaves[]`: `kind` (`request`, `database`,
 `error report`, `event` or `log`), `to` (an address, a table, or the call), `under[]` (the keys it is sent under, such as a column), `id`, `file`,
-`line`, `may` (`never`, `allowed`, or `unsaid` when the config says nothing).
+`line`, `through[]` (the functions it goes through after `id`, the last one sends it), `named` (`false` when only its type says that it
+may be there), `sometimes_taken_out_by[]` (what takes it out on another way through the same code) and `may` (`never`, `allowed`, or
+`unsaid` when the config says nothing). `taken_out[]`: the sends that it is taken out of first, with `kind`, `to`, `id`, `file`, `line`,
+`through[]` and `taken_out_by[]` (the declarations that do it; `id` itself when it does).
 
 And `data[]`, one for each kind that has it (empty for a private field that is nothing else):
 

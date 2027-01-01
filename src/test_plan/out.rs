@@ -54,7 +54,7 @@ fn count(n: usize, one: &str) -> String {
 }
 
 /// The first `limit`, and how many more there are.
-pub(super) fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
+pub(crate) fn some<S: AsRef<str>>(list: &[S], limit: usize) -> String {
     let mut out: Vec<String> = list.iter().take(limit).map(|s| s.as_ref().to_string()).collect();
     if list.len() > limit {
         out.push(format!("+{} more", list.len() - limit));
@@ -359,6 +359,7 @@ impl Plan {
             return;
         }
         crate::data_view::same::text(rep, &self.same_data, all);
+        self.private.text(rep, all);
         println!("\n{}", rep.b("End to end"));
         if self.screens.is_empty() && self.layouts == 0 {
             println!("  runs on no screen that waterline can see");
@@ -415,6 +416,7 @@ impl Plan {
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "sent_later": crate::data_view::later::json(rep, &self.sent_later),
             "removes": self.removed.as_ref().map_or(json!([]), |r| crate::data_view::removed::json(rep, r)),
+            "private": self.private.json(rep),
             "risk": self.risk.json(rep, &self.items),
             "run_twice": self.run_twice(rep),
             "mocked_packages": self.packages.iter().map(|p| p.json(rep)).collect::<Vec<_>>(),

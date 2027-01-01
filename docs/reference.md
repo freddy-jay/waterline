@@ -1914,8 +1914,7 @@ function, `db:orders.state` for one column, or the address or the call as the re
 `Sentry.setUser`). `never` wins over `allowed`.
 
 - A field is found by its name, also when the other spelling is used: `giftNote` and `gift_note`. It is followed through
-  local names, objects, lists, texts and callbacks of the same declaration. An object that is sent as a whole without the
-  field being named is not seen.
+  local names, objects, lists, texts, callbacks and the functions it is passed to.
 - **Not counted:** whether there is one (`!!order.giftNote`), its length, a fixed text in its place, a key that was taken out
   before (`const { giftNote, ...rest } = order`, `omit`, `delete`, `= null`), what a function with `hash`, `encrypt`, `mask` or
   `redact` in its name gives back, and the answer to a request.
@@ -1924,6 +1923,56 @@ function, `db:orders.state` for one column, or the address or the call as the re
   and anything named `analytics`. **Logs** are `console` and a `logger` or `log`.
 - **Not seen:** a search by the field in the database (`.eq('email', email)`), what a server answers (`res.json(user)`), a share
   sheet or the clipboard, and SQL in a migration.
+
+**An object that is sent as a whole** is followed by its type. It may hold the field, so the line says `may carry it`, and what
+takes the field out on the way is listed too:
+
+```ts
+export function withoutGiftNote(o: Order) { const { giftNote, ...rest } = o; return rest; }
+const orderPayload = (o: Order) => ({ id: o.id, state: o });
+export const openOrder = (o: Order) => db.from('orders').insert(orderPayload(withoutGiftNote(o)));
+export async function sendWaiting() {
+  for (const o of useOrders.getState().waiting) await db.from('orders').upsert(orderPayload(o));
+}
+```
+
+```text
+private field giftNote
+  Leaves the device in 1 place
+    database
+      orders.state  sendWaiting  lib/orders.ts:9  may carry it
+  Taken out first in 1 place
+      orders  openOrder by withoutGiftNote  lib/orders.ts:6
+```
+
+`--test-plan` of a change to any of these names the send that leaves the step out, when at least as many others take it. It also
+names a place from `never` that a changed function sends to:
+
+```text
+One send leaves out a step the others take
+  openOrder sends orders through withoutGiftNote (lib/orders.ts:4), which takes out giftNote
+  sendWaiting sends orders.state with it  lib/orders.ts:9
+    test: give it a giftNote, run sendWaiting, and check what is sent
+```
+
+- A step counts wherever it is: in the caller, or in the function that makes what is sent, which then covers all its callers.
+  With `friend ? withoutGiftNote(o) : o` the code has thought of it: the line says `taken out in some cases by withoutGiftNote`,
+  and no test plan calls it forgotten.
+- A function that sends what it is given is told by who calls it, up to four calls away. When all of them send the field, only
+  the function itself is listed.
+- Waterline sees a step that takes the key out, leaves it out of the object, or sets it to nothing. For one that it can't read,
+  such as a function of a package, write its name or its file and name: `removed_by = ["lib/orders.ts:withoutGiftNote"]`. It
+  counts for every field of its group.
+- **Not seen:** an object without a type that says it has the field, and classes.
+
+Two more ways to write a field:
+
+```toml
+fields = ["Order.lines.note", "db:allergies"]
+```
+
+`Order.lines.note` is only the `note` in the `lines` of the type `Order`, in a list or not, for a name that is private in one
+place and not in another. `db:allergies` is everything that is read from that table.
 
 Functions of your own that send, and end in code that waterline can't read, such as a native module, go under `[wrappers]`.
 Write a name, or a file and a name:
