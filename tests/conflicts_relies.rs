@@ -111,3 +111,34 @@ fn files_outside_the_graph_are_compared() {
     assert_eq!(found.len(), 1, "{text}");
     assert!(text.contains("compare relies on what receipt changes   Order.receipt"), "{text}");
 }
+
+#[test]
+fn a_field_left_out_of_a_result_that_is_saved_as_complete() {
+    let stamped = "import type { Order } from './orderTypes';\nexport function stamped(o: Order) {\n  return { ...o, at: 1 };\n}\n";
+    let send = "import { stamped } from './order';\nexport async function closeOrder(o) {\n  return stamped(o).id;\n}\n";
+    let s = Shop::new(
+        "relies-left-out",
+        &[("orderTypes.ts", TYPES), ("order.ts", stamped), ("send.ts", send)],
+        &[
+            (
+                "later",
+                &[
+                    ("orderTypes.ts", &TYPES.replace("{ id: string };", "{ id: string; later?: Line[] };")),
+                    ("order.ts", &stamped.replace("{ ...o, at", "{ ...o, lines: o.lines.map(({ later, ...l }) => l), at")),
+                ],
+            ),
+            ("handover", &[("send.ts", &send.replace("  return stamped(o).id;", "  const whole = stamped(o);\n  await db.from('handovers').insert({ lines: whole.lines });\n  return whole.id;"))]),
+        ],
+    );
+    let (found, order, text, _) = s.run("same");
+    assert_eq!(
+        found,
+        [json!({
+            "kind": "relies", "reason": "left_out", "set": "handover", "on": "later", "subject": "stamped()", "field": "later",
+            "changed": { "file": "src/lib/order.ts", "line": 3 }, "relies": { "file": "src/lib/send.ts", "line": 4 }, "to": "insert",
+        })],
+        "{text}"
+    );
+    assert_eq!(order["coordinate"], json!(["handover", "later"]), "no order brings the field back");
+    assert!(text.contains("handover newly passes that result to insert (src/lib/send.ts:4), so `later` is missing there"), "{text}");
+}

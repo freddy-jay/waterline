@@ -13,7 +13,7 @@ use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{SourceType, Span};
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{At, File, Found, Why};
+use super::{At, File, Found, Why, named, starts};
 
 /// What a side adds to types, where it sets fields, and where it compares whole objects.
 #[derive(Default)]
@@ -134,14 +134,6 @@ struct One {
     types: BTreeMap<String, Type>,
     /// The type, the fields left out, and the line.
     compares: Vec<(String, BTreeSet<String>, u32)>,
-}
-
-fn named(k: &PropertyKey) -> Option<String> {
-    k.static_name()?.as_str().map(String::from)
-}
-
-fn starts(text: &str) -> Vec<u32> {
-    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1)).collect()
 }
 
 fn one(path: &str, text: &str) -> One {
@@ -496,7 +488,7 @@ mod tests {
         let now = TYPES.replace("serverId?", "receipt?: number; serverId?");
         let on = read(&[file("types.ts", &now, TYPES), file("orders.ts", set, "")]);
         let mine = read(&[file("reopen.ts", &format!("import type {{ Order }} from './types';\n{code}"), "")]);
-        clash(0, &mine, 1, &on).into_iter().map(|f| match f.why { Why::Whole { without, .. } => (f.relies.1, without.into_iter().collect()) }).collect()
+        clash(0, &mine, 1, &on).into_iter().map(|f| match f.why { Why::Whole { without, .. } => (f.relies.1, without.into_iter().collect()), _ => unreachable!() }).collect()
     }
 
     const LATER: &str = "export const upload = (o) => save({ ...o, receipt: 1 });";
