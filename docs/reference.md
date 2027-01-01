@@ -1038,6 +1038,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Removes something** names what can [bring it back](#a-removal-that-comes-back).
 - **Writes over what it may not have seen** is a save that [undoes another device's](#a-save-that-writes-over-another-devices).
 - **Same answer for different reasons** is a `false` that can also mean [a failed read](#a-no-that-hides-a-failure).
+- **New answer** is a value that the change lets a function give, and that a caller [takes for an older one](#a-no-that-is-new-to-the-callers).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
 - **Database** is a database object from the [migrations](#across-the-system---impact). The paths in SQL are not read, so
   none are listed, except where a function [returns without saving](#a-database-function-that-saves-nothing). The changed columns, policies, triggers, grants and later changes of a table are named with the table,
@@ -1500,6 +1501,26 @@ again or gives a value of its own.
 Calls are followed through imports, and through at most two functions that hand the answer on. Not seen: methods
 (`cache.get()`), a list that is empty after a failure, a variable that the `catch` sets, and what a failure means when the code
 asks for a certain error (`error.code === '23505'`).
+
+### A "no" that is new to the callers
+
+`useAgreed()` gave `true`, `false` or `undefined` while it loads. A change lets it also give `null` for a read that failed. A
+hook that nobody touched checks `undefined` and then `!agreed`, so it takes `null` for `false`. TypeScript accepts it:
+
+```text
+New answer
+  useAgreed can now also answer null  lib/newsletter.ts:20
+    useOfferCleanup takes null for false (!agreed, :8): empties useOrders  lib/useOfferCleanup.ts:8
+    test: let it answer null, then check that nothing is deleted, cleared or signed out
+```
+
+This needs the change itself: `--diff`, or `--test-plan` alone on a branch. What a function gives is read from its type, or
+without one from what it returns and what a `useState` in it is set to.
+
+Nothing is said of a caller that the change touches too, that has a branch for the new value, that compares with `=== true` or
+`=== false`, or that does nothing that matters: the same list as [above](#a-no-that-hides-a-failure). A function that never
+said "no" before is left out, as TypeScript then points at the callers. Not seen: a new value of a field in an object, and a type
+with a name (`type Agreed = boolean | null`).
 
 ### A database function that saves nothing
 

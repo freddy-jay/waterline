@@ -9,7 +9,7 @@ use oxc_semantic::{NodeId, SymbolId};
 use oxc_span::{GetSpan, Span};
 
 use super::acts::{self, Act, Does};
-use super::answers::{No, around};
+use super::answers::{No, around, short};
 use super::value::{Answer, Val};
 use crate::actions::read::{File, identifier, with_file};
 use crate::parse::js_text;
@@ -28,6 +28,8 @@ pub struct Ask<'q> {
 /// One call of it.
 #[derive(Debug)]
 pub struct Use {
+    /// Where the call starts, in bytes.
+    pub at: u32,
     /// The declaration that calls it.
     pub decl: String,
     /// The line of the call.
@@ -155,6 +157,7 @@ fn rest(f: &File, n: NodeId) -> Option<Span> {
 /// Code that runs for the answer and not for a real value.
 struct Run {
     span: Span,
+    test: Span,
     /// The condition has `true` or `false` in it.
     named: bool,
     /// It comes after an `if` that leaves, so it is also the normal way on.
@@ -218,10 +221,10 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
             }
             let named = answer.names_it(test);
             if a != Some(false) && real != Some(true) {
-                runs.extend(yes.map(|span| Run { span, named, after }));
+                runs.extend(yes.map(|span| Run { span, test: test.span(), named, after }));
             }
             if a != Some(true) && real != Some(false) {
-                runs.extend(other.map(|span| Run { span, named, after }));
+                runs.extend(other.map(|span| Run { span, test: test.span(), named, after }));
             }
         };
         match n.kind() {
@@ -280,6 +283,7 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
         }
         if let Some(mut act) = acts::of(f, text, n.id(), c) {
             act.named = run.named;
+            act.test = (short(text, run.test), f.line(run.test.start));
             if !found.iter().any(|a| a.what == act.what && a.does == act.does) {
                 found.push(act);
             }
@@ -292,5 +296,5 @@ fn used(f: &File, text: &str, call: NodeId, no: No) -> Option<Use> {
             a.does = Does::Saves;
         }
     }
-    (!found.is_empty() || hands_on.is_some()).then(|| Use { line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on })
+    (!found.is_empty() || hands_on.is_some()).then(|| Use { at: at.start, line: f.line(at.start), decl, lines: (f.line(scope.start), f.line(scope.end)), acts: found, hands_on })
 }

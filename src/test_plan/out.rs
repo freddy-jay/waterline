@@ -359,6 +359,7 @@ impl Plan {
             return;
         }
         super::same_answer::text(rep, &self.same_answer, all);
+        super::same_answer::gained_text(rep, &self.new_answer, all);
         crate::data_view::same::text(rep, &self.same_data, all);
         self.private.text(rep, all);
         println!("\n{}", rep.b("End to end"));
@@ -415,6 +416,7 @@ impl Plan {
             "end_to_end": self.end_to_end.json(rep),
             "guards": self.guards.json(rep),
             "same_answer": super::same_answer::json(rep, &self.same_answer),
+            "new_answer": super::same_answer::gained_json(rep, &self.new_answer),
             "same_data": crate::data_view::same::json(rep, &self.same_data),
             "sent_later": crate::data_view::later::json(rep, &self.sent_later),
             "removes": self.removed.as_ref().map_or(json!([]), |r| crate::data_view::removed::json(rep, r)),
