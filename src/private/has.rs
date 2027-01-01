@@ -35,7 +35,7 @@ pub struct Arg {
     /// The keys that were taken from it.
     took: Way,
     /// The keys that were taken out of that, and by what. None: every private field.
-    gone: Vec<(Option<String>, Step)>,
+    gone: BTreeSet<(Option<String>, Step)>,
     text: bool,
 }
 
@@ -50,6 +50,17 @@ pub struct Has {
     pub unknown: bool,
 }
 
+/// The shortest of them, when there are more than say something new.
+pub fn shortest(ways: BTreeSet<Way>) -> BTreeSet<Way> {
+    if ways.len() <= MANY {
+        return ways;
+    }
+    let mut list: Vec<Way> = ways.into_iter().collect();
+    list.sort_by_key(Vec::len);
+    list.truncate(MANY);
+    list.into_iter().collect()
+}
+
 impl Has {
     pub fn unknown() -> Has {
         Has { unknown: true, ..Default::default() }
@@ -60,11 +71,11 @@ impl Has {
     }
 
     pub fn of(ways: impl IntoIterator<Item = Way>, named: bool) -> Has {
-        Has { ways: ways.into_iter().take(MANY).map(|w| (w, Mark { named, handled: false })).collect(), ..Default::default() }
+        Has { ways: shortest(ways.into_iter().collect()).into_iter().map(|w| (w, Mark { named, handled: false })).collect(), ..Default::default() }
     }
 
     pub fn arg(fun: (u32, usize), place: usize) -> Has {
-        Has { args: BTreeMap::from([(Arg { fun, place, at: Vec::new(), took: Vec::new(), gone: Vec::new(), text: false }, false)]), ..Default::default() }
+        Has { args: BTreeMap::from([(Arg { fun, place, at: Vec::new(), took: Vec::new(), gone: BTreeSet::new(), text: false }, false)]), ..Default::default() }
     }
 
     /// Nothing is known to be in it, and nothing was taken out.
@@ -78,16 +89,27 @@ impl Has {
         for (w, m) in o.ways {
             if let Some(own) = self.ways.get_mut(&w) {
                 *own = Mark { named: own.named || m.named, handled: own.handled && m.handled };
-            } else if self.ways.len() < MANY {
+            } else {
                 self.ways.insert(w, m);
             }
+        }
+        while self.ways.len() > MANY
+            && let Some(w) = self.ways.keys().max_by_key(|w| (w.len(), *w)).cloned()
+        {
+            self.ways.remove(&w);
         }
         for (a, handled) in o.args {
             if let Some(own) = self.args.get_mut(&a) {
                 *own &= handled;
-            } else if self.args.len() < MANY {
+            } else {
                 self.args.insert(a, handled);
             }
+        }
+        // The simplest stay, whatever came first.
+        while self.args.len() > MANY
+            && let Some(a) = self.args.keys().max_by_key(|a| (a.at.len() + a.took.len() + a.gone.len(), *a)).cloned()
+        {
+            self.args.remove(&a);
         }
     }
 
@@ -151,7 +173,7 @@ impl Has {
                 continue;
             }
             if a.at.is_empty() && let Some(by) = by {
-                a.gone.extend(gone.iter().map(|k| (Some(k.clone()), by)));
+                gone.iter().for_each(|k| a.lose(Some(k), by));
             }
             args.insert(a, m);
         }
@@ -177,7 +199,7 @@ impl Has {
             self.steps.insert(by);
         }
         self.ways.clear();
-        self.args = std::mem::take(&mut self.args).into_iter().map(|(mut a, m)| { a.gone.push((None, by)); (a, m) }).collect();
+        self.args = std::mem::take(&mut self.args).into_iter().map(|(mut a, m)| { a.lose(None, by); (a, m) }).collect();
         self
     }
 
@@ -203,6 +225,13 @@ impl Has {
 }
 
 impl Arg {
+    /// What is gone already can't be taken out again: the first step counts.
+    fn lose(&mut self, key: Option<&String>, by: Step) {
+        if !self.gone.iter().any(|g| g.0.as_ref() == key) {
+            self.gone.insert((key.cloned(), by));
+        }
+    }
+
     /// Whether the field is taken out of it, as far as its name tells.
     fn strips(&self, field: &Field) -> bool {
         self.gone.iter().any(|g| g.0.as_ref().is_none_or(|k| field.names(k)))

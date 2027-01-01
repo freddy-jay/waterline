@@ -1,5 +1,7 @@
 //! The text and the JSON of private fields in `--data`.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use super::outs::{KINDS, Kind};
@@ -59,7 +61,7 @@ impl Leaves {
             None => String::new(),
             Some(l) if l.is_empty() => "  asks first".into(),
             Some(l) if *l == [self.node] => "  nothing asks first".into(),
-            Some(l) => format!("  nothing asks first when it comes from {}", crate::test_plan::some(&l.iter().map(|&n| g.node_name[n as usize].as_str()).collect::<Vec<_>>(), 3)),
+            Some(l) => format!("  nothing asks first when it comes from {}", crate::test_plan::some(&l.iter().map(|&n| g.node_name[n as usize].as_str()).collect::<Vec<_>>(), 2)),
         };
         println!("      {}  {}{through}  {}{maybe}{some}{asked}{may}", self.place(), rep.b(name), rep.d(&at));
     }
@@ -98,13 +100,18 @@ pub fn text(rep: &Report, list: &[Found], all: bool, after: bool) {
 /// For a field that no place was found for. Code that names it may still send it in a way that is not followed.
 fn nothing(f: &Found) -> String {
     match f.trails.len() {
-        0 if f.clean.is_empty() => "No code outside types and tests names it".into(),
-        0 => "Every send that was found takes it out first".into(),
+        0 if f.clean.is_empty() && f.more.is_empty() => "No code outside types and tests names it".into(),
+        0 if f.more.is_empty() => "Every send that was found takes it out first".into(),
         _ => "Not seen to leave the device, but not every way was followed to its end".into(),
     }
 }
 
 fn trails(rep: &Report, f: &Found, all: bool) {
+    if !f.more.is_empty() {
+        let g = &rep.built.graph;
+        let names: BTreeSet<&str> = f.more.iter().map(|m| g.node_name[m.0 as usize].as_str()).collect();
+        println!("  Not followed further: {} {} called from more places than were looked at", crate::test_plan::some(&names.iter().copied().collect::<Vec<_>>(), 3), if names.len() == 1 { "is" } else { "are" });
+    }
     if f.trails.is_empty() {
         return;
     }
@@ -166,7 +173,7 @@ fn trail(rep: &Report, t: &Trail) -> Value {
 }
 
 pub fn json(rep: &Report, list: &[Found]) -> Value {
-    let one = |f: &Found| json!({ "field": f.field.name, "leaves": f.list.iter().map(|l| leaf(rep, l)).collect::<Vec<_>>(), "taken_out": f.clean.iter().map(|c| clean(rep, c)).collect::<Vec<_>>(), "also_named": f.trails.iter().map(|t| trail(rep, t)).collect::<Vec<_>>() });
+    let one = |f: &Found| json!({ "field": f.field.name, "leaves": f.list.iter().map(|l| leaf(rep, l)).collect::<Vec<_>>(), "taken_out": f.clean.iter().map(|c| clean(rep, c)).collect::<Vec<_>>(), "not_followed": ids(rep, &f.more.iter().map(|m| m.0).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()), "also_named": f.trails.iter().map(|t| trail(rep, t)).collect::<Vec<_>>() });
     list.iter().map(one).collect()
 }
 

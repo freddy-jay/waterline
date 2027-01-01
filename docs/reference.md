@@ -2047,7 +2047,8 @@ private field giftNote
 ```
 
 Here `queueOrder` may pass it to a queue of your own or to a function that it is handed. Look there, or name the function that sends
-under `[wrappers]`. Code that only shows the field on a screen is listed too.
+under `[wrappers]`. Code that only shows the field on a screen is listed too. A helper that is called from very many places is
+followed for a fixed number of calls, and then the report says `Not followed further`.
 
 **A person may have to agree first.** Name the functions that tell whether they did, and each send that none of them stands in
 front of is told:

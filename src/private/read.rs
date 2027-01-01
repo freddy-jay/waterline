@@ -55,7 +55,9 @@ pub enum Ex {
 pub enum Ty {
     /// `boolean`, `never`, a function.
     No,
-    /// A text, a number, or one that is not read.
+    /// A text or a number.
+    Text,
+    /// One that is not read.
     Plain,
     Name(String, Vec<Ty>),
     Object(Vec<(String, Ty)>),
@@ -830,6 +832,7 @@ fn keys(t: &TSType) -> Vec<String> {
 fn ty(t: &TSType) -> Ty {
     match t {
         TSType::TSBooleanKeyword(_) | TSType::TSNeverKeyword(_) | TSType::TSNullKeyword(_) | TSType::TSUndefinedKeyword(_) | TSType::TSVoidKeyword(_) | TSType::TSFunctionType(_) | TSType::TSLiteralType(_) => Ty::No,
+        TSType::TSStringKeyword(_) | TSType::TSNumberKeyword(_) | TSType::TSBigIntKeyword(_) | TSType::TSTemplateLiteralType(_) => Ty::Text,
         TSType::TSArrayType(a) => ty(&a.element_type),
         TSType::TSParenthesizedType(p) => ty(&p.type_annotation),
         TSType::TSTypeOperatorType(o) => ty(&o.type_annotation),

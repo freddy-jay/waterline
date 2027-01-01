@@ -117,7 +117,7 @@ impl Skips {
         if !unasked.is_empty() {
             println!("\n{}", rep.b("A private field leaves, and nothing asks first"));
             for (field, l) in unasked.iter().take(first) {
-                let from = l.unasked.as_ref().filter(|u| **u != [l.node]).map_or(String::new(), |u| format!(" when it comes from {}", some(u.iter().map(|&n| name(n)).collect())));
+                let from = l.unasked.as_ref().filter(|u| **u != [l.node]).map_or(String::new(), |u| format!(" when it comes from {}", crate::test_plan::some(&u.iter().map(|&n| name(n)).collect::<Vec<_>>(), if all { usize::MAX } else { 2 })));
                 let may = if l.named { "sends" } else { "may send" };
                 println!("  {} {may} {field} to {}{from}  {}", rep.b(name(l.node)), l.place(), rep.d(&at(l.node, Some(l.line))));
                 let checks: Vec<&str> = rep.cfg.private.iter().filter(|g| g.fields.iter().any(|f| f == field)).flat_map(|g| &g.asked_by).map(|c| c.rsplit(':').next().unwrap_or(c)).collect();
