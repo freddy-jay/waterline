@@ -1029,7 +1029,8 @@ Here the edges of the range and the empty list are worth a look, and no test run
 
 - **Unit or Component** lists the ways through the declaration: conditions, `switch` cases, loops, caught errors, defaults
   and `??`. `edge` is where an order comparison flips. Plain code can be called; a component or hook has to be drawn.
-  With a diff, paths that no changed line is in are only counted.
+  With a diff, paths that no changed line is in are only counted. After `→ returns` is the value as written. One over 40 characters
+  keeps its outside: `<Loading …>`, `a view`, `{ ok: false, error: … }`, `res.status(404).json(…)`.
 - **decides when this callback runs** names a helper with its own conditions, as [below](#a-callback-handed-to-a-helper).
 - **matched by position** is a list read with the index of another one, as [below](#two-lists-matched-by-position).
 - **what this returns is saved by** names the code that [saves the data](#what-saves-the-data-a-function-returns) it returns.
