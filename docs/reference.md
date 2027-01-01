@@ -2842,6 +2842,7 @@ the base, it compares changes after their fork point.
 | Builds on | One change uses the other. Check the chain and land the dependency first. A path through a hub, handler, effect, type, side-effect import or uncertain callback is advisory and sets no order. |
 | Git cannot merge | The two clash in these files, in the graph or not: a table of data, a translation, a lock file. Land one, then rebase the other; build a generated file again instead of merging it. Between worktrees, edits and new files that are not committed count (Git 2.38 or later). It sets no order. |
 | Same database object | Two migrations define the same function, view, policy, trigger, constraint, table or column. See [Migrations that replace each other](#migrations-that-replace-each-other). |
+| Each works alone, but not together | One relies on what the other changes, and no merge order helps. See [Each works alone](#each-works-alone-but-not-together). |
 | Same screens | The changes share a screen or its surrounding layout without a strong dependency. Check the common UI after both land. |
 
 The order is advisory. Coordinate cycles and changes to the same declaration together, then land their dependents.
@@ -2881,6 +2882,25 @@ Same database object in two migrations, which Git merges without a word: 1
 - Not seen: SQL inside code (Knex, TypeORM) and in a `do $$` block.
 
 It sets no order, the two coordinate, and `--fail-on` counts it.
+
+### Each works alone, but not together
+
+Two branches can change different files, pass their own tests, and still break once both are in, whichever lands first:
+
+```text
+Each works alone, but not together, in any merge order: 1
+  compare relies on what receipt changes   Order.receipt
+      receipt adds the field `receipt` (lib/orderTypes.ts:4), and sets it on an object that is there already: lib/orders.ts:5
+      compare compares whole Order objects (lib/reopen.ts:3), so a new `receipt` makes two copies differ
+      it leaves out `serverId`: should `receipt` be left out too?
+```
+
+- **Whole objects.** One branch adds a field to a type and sets it later, and the other newly compares whole objects of that type: as
+  text (`JSON.stringify`, a hash) or with a deep equal. Quiet when the text is only saved or sent, when named fields are
+  compared, and when the field is only set as the object is made.
+
+Only the TypeScript and JavaScript that the two branches change is read, and a type must be named where it is used (`(o: Order)`). So
+a clash through an inferred type isn't seen. The two coordinate, and `--fail-on builds-on` counts the finding.
 
 ### Conflicts in Rust code
 

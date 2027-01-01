@@ -20,6 +20,7 @@ use crate::{diff, report, routes, rust};
 mod focus;
 mod merge;
 mod prs;
+mod relies;
 mod snapshot;
 mod sql;
 
@@ -134,6 +135,8 @@ enum Conflict {
     Merge { a: usize, b: usize, files: Vec<String>, generated: Vec<String> },
     /// Two migrations define the same database object, of two sets or of a set and the base.
     Sql(Box<sql::Found>),
+    /// One set relies on what the other changes, in any merge order.
+    Relies(Box<relies::Found>),
     /// `upper`'s branch holds every commit of `lower`'s: it is stacked on it. Nothing else is compared for the pair.
     Stacked { upper: usize, lower: usize },
 }
@@ -1247,6 +1250,7 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
         let found = merge::read(&repo, &sides).and_then(|read| {
             sql_files = sides.iter().map(|s| s.set).zip(sql::counts(&read.files)).collect();
             in_sql = sql::find(&repo, &sides, &read, skip, |s| mine.is_none_or(|m| s == m))?;
+            in_sql.conflicts.extend(relies::find(&repo, &sides, &read, skip)?);
             merge::find(&repo, &sides, &read, skip)
         });
         for (i, n) in sql_files {
@@ -1284,7 +1288,12 @@ pub fn run(root: &Path, config: Option<&Path>, base: Option<&str>, pick: &Select
 
 /// Takes out the worktrees that change nothing in the graph, no SQL, and that git merges with all others: name, path, files.
 fn leave_out(sets: &mut Vec<Set>, conflicts: &mut Vec<Conflict>, mine: &mut Option<usize>) -> Vec<(String, String, usize)> {
-    let met: HashSet<usize> = conflicts.iter().filter_map(|c| if let Conflict::Merge { a, b, .. } = c { Some([*a, *b]) } else { None }).flatten().collect();
+    let met = |c: &Conflict| match c {
+        Conflict::Merge { a, b, .. } => Some([*a, *b]),
+        Conflict::Relies(f) => Some([f.set, f.on]),
+        _ => None,
+    };
+    let met: HashSet<usize> = conflicts.iter().filter_map(met).flatten().collect();
     let (mut place, mut out, mut kept) = (Vec::new(), Vec::new(), Vec::new());
     for (i, s) in std::mem::take(sets).into_iter().enumerate() {
         match s.outside {
@@ -1303,6 +1312,7 @@ fn leave_out(sets: &mut Vec<Set>, conflicts: &mut Vec<Conflict>, mine: &mut Opti
     conflicts.retain_mut(|c| {
         let of: Vec<&mut usize> = match c {
             Conflict::Sql(f) => f.sets.iter_mut().flatten().collect(),
+            Conflict::Relies(f) => vec![&mut f.set, &mut f.on],
             Conflict::Same { a, b, .. } | Conflict::Shared { a, b, .. } | Conflict::Merge { a, b, .. } => vec![a, b],
             Conflict::BuildsOn { set: a, on: b, .. } | Conflict::Stacked { upper: a, lower: b } => vec![a, b],
             Conflict::Screen { a, b, layout, .. } => [a, b].into_iter().chain(layout.as_mut().and_then(|l| l.0.as_mut())).collect(),
@@ -1479,6 +1489,8 @@ fn order(n: usize, conflicts: &[Conflict]) -> (Vec<Vec<usize>>, Vec<usize>, Vec<
                     coord.extend([a, b]);
                 }
             }
+            // Neither order helps.
+            Conflict::Relies(f) => coord.extend([f.set, f.on]),
             Conflict::Stacked { upper, lower } => {
                 before[*upper].insert(*lower);
             }
@@ -1531,6 +1543,7 @@ impl Run {
     pub fn fails(&self, level: Level) -> bool {
         !self.skipped.is_empty() || self.conflicts.iter().any(|c| match c {
             Conflict::Same { .. } | Conflict::Merge { .. } | Conflict::Sql(_) => true,
+            Conflict::Relies(_) => level == Level::BuildsOn,
             Conflict::BuildsOn { note, .. } => level == Level::BuildsOn && note.is_none(),
             Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => false,
         })
@@ -1586,6 +1599,7 @@ impl Run {
                     linked.insert(*b);
                 }
                 Conflict::Sql(f) => linked.extend(f.sets.iter().flatten()),
+                Conflict::Relies(f) => linked.extend([f.set, f.on]),
                 Conflict::Screen { .. } => {}
             }
         }
@@ -1674,8 +1688,7 @@ impl Run {
             (None, None) => "declared".to_string(),
         };
         if let Some(files) = s.outside {
-            let sql = if s.sql > 0 { " and for SQL objects that two sets define" } else { "" };
-            println!("  {:w$}  {from}  {files} changed files, none in the graph: checked only for merge conflicts{sql}", s.name);
+            println!("  {:w$}  {from}  {files} changed files, none in the graph: checked only for merge conflicts and text that clashes", s.name);
             return;
         }
         let gone = if s.removed.is_empty() { String::new() } else { format!(", {} removed", s.removed.len()) };
@@ -1778,6 +1791,11 @@ impl Run {
             }
         }
         self.sql_text();
+        let relies: Vec<&relies::Found> = self.conflicts.iter().filter_map(|c| if let Conflict::Relies(f) = c { Some(&**f) } else { None }).collect();
+        if !relies.is_empty() {
+            println!("\nEach works alone, but not together, in any merge order: {}", relies.len());
+            relies.iter().flat_map(|f| f.lines(|i| self.sets[i].name.clone())).for_each(|l| println!("{l}"));
+        }
         println!("\nSame declaration: {}", same.len());
         for c in same {
             if let Conflict::Same { a, b, ids, picks } = c {
@@ -1857,6 +1875,7 @@ impl Run {
                     any |= f.sets.iter().all(Option::is_some);
                     continue;
                 }
+                Conflict::Relies(f) => println!("waterline: {}", f.brief(|i| self.sets[i].name.clone())),
                 Conflict::BuildsOn { .. } | Conflict::Screen { .. } | Conflict::Stacked { .. } | Conflict::Shared { .. } => continue,
             }
             any = true;
@@ -1914,6 +1933,7 @@ impl Run {
                     "kind": "merge", "sets": [name(a), name(b)], "files": files, "generated": generated,
                 }),
                 Conflict::Sql(f) => f.json(|i| name(&i)),
+                Conflict::Relies(f) => f.json(|i| name(&i)),
                 Conflict::Stacked { upper, lower } => json!({ "kind": "stacked", "set": name(upper), "on": name(lower) }),
             })
             .collect();

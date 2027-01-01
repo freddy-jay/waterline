@@ -811,6 +811,9 @@ With sets picked:
     add it) and `definitions` (`file` and `line` of each, in the order of `sets`). For `replaced`: `start` (where the lost one
     began, or `null`), `missing` (`text` and `line` of what it added) and `back` (text it took out that the other still
     has). `by_name`: `false` when the one that stays runs last only on a database that already has the other.
+  - `relies`: what `set` relies on and `on` changes, in any merge order. `subject` (as shown), `field`, `changed` and
+    `relies` (`file` and `line` in each), and `reason`: `whole_object` (with `written`, where `on` sets the field, and
+    `without`, the fields the comparison leaves out).
   - `screen`: `sets` and `screens` (ids) that both draw on a platform they share (an iOS-only and a web-only change never meet), with no strong chain between them. `layout` is `null`, or
     `file`, `platform` (`null` for every platform) and `set` when one set draws a layout that wraps screens the
     other draws. When both draw the layout, `set` is `null` and `screens` is empty: any screen under it shows both.
