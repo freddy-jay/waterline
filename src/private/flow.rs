@@ -222,13 +222,29 @@ impl<'r> World<'r> {
         }
     }
 
-    /// Whether the declaration of a function sends something, itself or through what it calls.
-    fn sends(&self, file: u32, decl: &str, depth: u8) -> bool {
-        let Some(read) = self.read(file) else { return false };
-        read.sites.iter().filter(|s| s.decl == decl).any(|s| {
-            s.out.as_ref().is_some_and(|o| matches!(o.kind, Kind::Database | Kind::Request))
-                || depth < 3 && self.function(file, &s.callee, 0).is_some_and(|(f, i)| self.read(f).is_some_and(|r| (f != file || r.funs[i].decl != decl) && self.sends(f, &r.funs[i].decl, depth + 1)))
-        })
+    /// Whether the declaration of a function sends something, itself or through what it calls, up to three calls away.
+    fn sends(&self, file: u32, decl: &str) -> bool {
+        let first = (file, decl.to_string());
+        let (mut seen, mut now) = (HashSet::from_iter([first.clone()]), vec![first]);
+        for _ in 0..=3 {
+            let mut next = Vec::new();
+            for (file, decl) in now {
+                let Some(read) = self.read(file) else { continue };
+                for s in read.sites.iter().filter(|s| s.decl == decl) {
+                    if s.out.as_ref().is_some_and(|o| matches!(o.kind, Kind::Database | Kind::Request)) {
+                        return true;
+                    }
+                    if let Some((f, i)) = self.function(file, &s.callee, 0)
+                        && let Some(r) = self.read(f)
+                        && seen.insert((f, r.funs[i].decl.clone()))
+                    {
+                        next.push((f, r.funs[i].decl.clone()));
+                    }
+                }
+            }
+            now = next;
+        }
+        false
     }
 
     fn exported_here(&self, file: u32, name: &str) -> Option<(u32, String)> {
@@ -578,12 +594,17 @@ impl<'w, 'r> Flow<'w, 'r> {
                 for (k, v) in list {
                     let v = self.has(file, decl, v);
                     match k {
-                        None => out.join(v),
+                        None => {
+                            out.undone_by(&v);
+                            out.join(v);
+                        }
                         Some(k) => {
                             // What comes later takes its place.
                             let nothing = v.is_empty() && !v.unknown;
                             out = out.without(std::slice::from_ref(k), nothing.then_some(decl), self.field);
-                            out.join(if self.field.is(k) { self.named(k, v).under(k) } else { v.under(k) });
+                            let v = if self.field.is(k) { self.named(k, v).under(k) } else { v.under(k) };
+                            out.undone_by(&v);
+                            out.join(v);
                         }
                     }
                 }
@@ -660,13 +681,12 @@ impl<'w, 'r> Flow<'w, 'r> {
             };
         }
         if let Some(f) = self.w.function(file, &s.callee, 0) {
-            let gives = self.gives(f);
-            let mut out = self.pass(file, decl, s, f, &gives);
-            if !out.all_steps().is_empty() && self.sends(f) {
-                // `const saved = await openOrder(order)`: what it took out was for its own send.
-                let own = s.args.iter().flat_map(|a| self.has(file, decl, a).all_steps()).collect();
-                out = out.earlier(&own);
+            let mut gives = self.gives(f);
+            // `const saved = await openOrder(order)`: what it took out was for its own send.
+            if gives.has_steps() && self.sends(f) {
+                gives = gives.earlier();
             }
+            let out = self.pass(file, decl, s, f, &gives);
             return if self.w.only_one(file, &s.callee, 0) { out } else { out.not_all() };
         }
         // `useQuery({ queryFn: () => loadOrders() })`
@@ -696,14 +716,16 @@ impl<'w, 'r> Flow<'w, 'r> {
         if let Some(&s) = self.known.sends.read().unwrap().get(&key) {
             return s;
         }
-        let found = self.w.sends(file, &key.1, 0);
+        let found = self.w.sends(file, &key.1);
         self.known.sends.write().unwrap().insert(key, found);
         found
     }
 
     /// A value that is not known, by the type that the source gives it.
     fn typed(&mut self, mut v: Has, file: u32, t: &Ty) -> Has {
-        if std::mem::take(&mut v.unknown) {
+        // `books[id] as Order`: nothing else is known of it either.
+        let unread = v.is_empty() && v.open.at.contains(&Vec::new());
+        if std::mem::take(&mut v.unknown) || unread {
             v = v.settled();
             v.join(self.by_type(file, t));
         }

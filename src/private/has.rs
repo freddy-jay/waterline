@@ -128,25 +128,33 @@ impl Has {
         self
     }
 
-    /// What took the field out did so for an earlier send. `own`: the steps that were there before that one.
-    pub fn earlier(mut self, own: &BTreeSet<Step>) -> Has {
-        self.move_to_rests(|by| !own.contains(by));
+    /// Whether something takes the field out of it, also where that depends on what it is called with.
+    pub fn has_steps(&self) -> bool {
+        !self.steps.is_empty() || self.args.keys().any(|a| a.gone.iter().any(|g| g.1.is_some()))
+    }
+
+    /// What took the field out did so for an earlier send.
+    pub fn earlier(mut self) -> Has {
+        self.move_to_rests(|_| true);
         self.args = self.args.into_iter().map(|(mut a, m)| {
-            a.before.extend(a.gone.iter().filter_map(|g| g.1).filter(|by| !own.contains(by)));
+            a.before.extend(a.gone.iter().filter_map(|g| g.1));
             (a, m)
         }).collect();
         self
     }
 
-    fn move_to_rests(&mut self, is: impl Fn(&Step) -> bool) {
-        let (before, own) = std::mem::take(&mut self.steps).into_iter().partition(|s| is(&s.1));
-        self.steps = own;
-        self.rests.extend::<BTreeSet<_>>(before);
+    /// `{ ...bare(order), giftNote }`: what was taken out is there again, by what `v` puts in the same place.
+    pub fn undone_by(&mut self, v: &Has) {
+        let back: BTreeSet<Way> = v.ways.iter().filter(|w| !w.1.handled).filter_map(|w| w.0.split_last().map(|l| l.1.to_vec())).collect();
+        if !back.is_empty() {
+            self.move_to_rests(|s| back.contains(&s.0) && !v.steps.contains(s));
+        }
     }
 
-    /// Everything that takes the field out of it, also where that is not known yet.
-    pub fn all_steps(&self) -> BTreeSet<Step> {
-        self.steps.iter().map(|s| s.1).chain(self.args.keys().flat_map(|a| &a.gone).filter_map(|g| g.1)).collect()
+    fn move_to_rests(&mut self, is: impl Fn(&(Way, Step)) -> bool) {
+        let (before, own) = std::mem::take(&mut self.steps).into_iter().partition(is);
+        self.steps = own;
+        self.rests.extend::<BTreeSet<_>>(before);
     }
 
     pub fn itself() -> Has {
@@ -204,7 +212,7 @@ impl Has {
 
     /// One of several. What one takes out and another does not was thought of.
     pub fn choice(list: Vec<Has>, field: &Field) -> Has {
-        let strips = |h: &Has| !h.steps.is_empty() && h.ways.is_empty() && h.args.is_empty() || h.args.keys().any(|a| a.strips(field));
+        let strips = |h: &Has| !h.steps.is_empty() && h.ways.is_empty() && h.args.is_empty() || h.ways.is_empty() && h.args.keys().any(|a| a.strips(field));
         let any = list.iter().any(strips);
         let mut out = Has::default();
         for mut h in list {
@@ -346,6 +354,15 @@ impl Arg {
     /// What is gone already can't be taken out again: the first step counts.
     fn lose(&mut self, key: Option<&String>, by: Option<Step>) {
         // Of many keys with another value, the first are enough: the others only count as still there.
+        if let Some(by) = by
+            && let Some(old) = self.gone.iter().find(|g| g.0.as_ref() == key && g.1.is_some_and(|b| self.before.contains(&b))).cloned()
+        {
+            // That was for an earlier send, this one is not.
+            self.gone.remove(&old);
+            self.gone.insert((key.cloned(), Some(by)));
+            self.before.remove(&by);
+            return;
+        }
         if (by.is_some() || self.gone.len() < MANY) && !self.gone.iter().any(|g| g.0.as_ref() == key) {
             self.gone.insert((key.cloned(), by));
         }
@@ -353,12 +370,14 @@ impl Arg {
 
     /// Whether the field is taken out of it, as far as its name tells.
     fn strips(&self, field: &Field) -> bool {
-        self.gone.iter().any(|g| g.1.is_some() && g.0.as_ref().is_none_or(|k| field.names(k)))
+        self.gone.iter().any(|g| g.1.is_some_and(|b| !self.before.contains(&b)) && g.0.as_ref().is_none_or(|k| field.names(k)))
     }
 
     /// This part of a value.
     fn of(&self, v: Has, handled: bool, field: &Field) -> Has {
         let mut v = self.took.iter().fold(v, |v, k| v.member(k));
+        // What was taken out of it on the way here is no step of that earlier send.
+        let (own, own_args) = (v.steps.clone(), v.args.keys().flat_map(|a| &a.gone).filter_map(|g| g.1).collect::<BTreeSet<_>>());
         for (k, by) in &self.gone {
             v = match (k, by) {
                 (None, Some(by)) => v.clean(*by),
@@ -366,7 +385,11 @@ impl Arg {
             };
         }
         if !self.before.is_empty() {
-            v.move_to_rests(|by| self.before.contains(by));
+            v.move_to_rests(|s| self.before.contains(&s.1) && !own.contains(s));
+            v.args = v.args.into_iter().map(|(mut a, m)| {
+                a.before.extend(a.gone.iter().filter_map(|g| g.1).filter(|by| self.before.contains(by) && !own_args.contains(by)));
+                (a, m)
+            }).collect();
         }
         if self.text {
             v = v.text();

@@ -2026,11 +2026,13 @@ One send leaves out a step the others take
   `may carry it  taken out of a part, the rest is not known`. Types, and the functions in `removed_by`, are taken at their word.
 - When a value comes from an earlier send, as in `const saved = await openOrder(order)`, the step that ran for that send does not
   count as the step of the next one.
+- A changed send without the step is always named, with every other one to that place. A send that is not clear hides nothing.
 - A function that sends what it is given is told by who calls it, up to four calls away. When all of them send the field, only
   the function itself is listed.
 - Waterline sees a step that takes the key out, leaves it out of the object, or sets it to nothing. For one that it can't read,
-  such as a function of a package, write its name or its file and name: `removed_by = ["lib/orders.ts:withoutGiftNote"]`. It
-  counts for every field of its group.
+  such as a function of a package, write its name or its file and name: `removed_by = ["lib/orders.ts:withoutGiftNote"]`. List a
+  helper of your own there too when it has a type parameter and ends in `as T`: what it takes out is often not clear from its
+  code. It counts for every field of its group.
 - **Not seen:** an object without a type that says it has the field, and classes.
 
 Two more ways to write a field:

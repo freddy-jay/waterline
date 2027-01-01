@@ -527,6 +527,27 @@ export async function unsure(o: Flat) { const saved = await begin(o); await db.f
     }
 }
 
+/// An earlier send gives back the order with this phone's own note put back in. A third send is not clear, and hides nothing.
+#[test]
+fn the_plan_names_every_send_without_the_step() {
+    let code = "const books: Record<string, unknown> = {};
+function restore(row: Flat, own: Flat): Flat { return { ...row, giftNote: own.giftNote }; }
+async function begin(o: Flat) { const row = flat(o); await db.from('b').insert(row); return restore(row, o); }
+export async function takes(o: Flat, shared: boolean) { const saved = await begin(o); await db.rpc('finish', { p: shared ? flat(saved) : saved }); }
+export async function forgets(o: Flat) { const saved = await begin(o); await db.rpc('finish', { p: saved }); }
+export async function drop(id: string) { await db.rpc('finish', { p: books[id] as Flat }); }
+";
+    let ids = |v: &Value| v.as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().rsplit(':').next().unwrap().to_string()).collect::<Vec<_>>();
+    for name in ["forgets", "takes"] {
+        let v = deep(&format!("every-{name}"), code, &["--test-plan", &format!("lib/orders.ts:{name}")]);
+        let skip = v["skips"].as_array().unwrap().iter().find(|s| s["to"] == "finish").unwrap_or_else(|| panic!("{name} {v}"));
+        let mut without = ids(&skip["leaves"]);
+        assert!(name == "takes" || without[0] == name, "the changed one is first: {v}");
+        without.sort();
+        assert_eq!((without, ids(&skip["sometimes_taken_out"])), (vec!["drop".to_string(), "forgets".to_string()], vec!["takes".to_string()]), "{name} {v}");
+    }
+}
+
 /// However a type is put together, the field in it is seen. Where the reading stops, nothing is called gone.
 #[test]
 fn a_type_is_read_to_its_end_or_counts_as_not_known() {
