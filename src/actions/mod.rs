@@ -24,7 +24,7 @@ use anyhow::{Result, bail};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde_json::{Value, json};
-use waterline_core::{Engine, INIT, TYPE_ONLY, Tier, Timing};
+use waterline_core::{Engine, INIT, LayoutHit, TYPE_ONLY, Tier, Timing};
 
 use crate::diff::Touched;
 use crate::report::{Changed, Report};
@@ -70,6 +70,8 @@ pub struct Action {
     pub callers: Vec<Caller>,
     pub hits: Vec<Hit>,
     lost: Vec<Lost>,
+    /// The shared layouts that call it, when no screen does.
+    pub layouts: Vec<LayoutHit>,
     /// Why no screen is suggested, when none is.
     none: Option<String>,
 }
@@ -493,7 +495,7 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
     graph.hub_files.extend(fd.stores.iter().map(|&s| g.node_file[s as usize]));
     let engine = Engine::new(&graph);
     for (node, path, line, lines, stores) in found {
-        let mut a = Action { node, name: dotted(&path), line, lines, callers: Vec::new(), hits: Vec::new(), lost: Vec::new(), none: None };
+        let mut a = Action { node, name: dotted(&path), line, lines, callers: Vec::new(), hits: Vec::new(), lost: Vec::new(), layouts: Vec::new(), none: None };
         let mut queue: VecDeque<(Key, Vec<(u32, String)>)> = keys(&path, &stores).into_iter().map(|k| (k, Vec::new())).collect();
         let mut seen: HashSet<Key> = queue.iter().map(|(k, _)| k.clone()).collect();
         while let Some((key, through)) = queue.pop_front() {
@@ -538,8 +540,8 @@ pub fn find(rep: &Report, changed: &[Changed], touched: &Touched) -> Result<Acti
         // The places that hold the action itself are better leads than the ones that hold the whole store.
         a.lost.sort_by_key(|l| l.why != read::ACTION_ON);
         if a.hits.is_empty() {
-            let layout = impact.layouts.iter().find(|l| l.tier == Tier::Draws);
-            a.none = Some(match layout {
+            a.layouts = impact.layouts.into_iter().filter(|l| l.tier == Tier::Draws).collect();
+            a.none = Some(match a.layouts.first() {
                 Some(l) => {
                     let l = &g.layouts[l.layout as usize];
                     format!("only the shared layout {} calls it: open a screen under it ({} are)", rep.short(rep.file(l.file)), l.wraps.len())
@@ -658,7 +660,7 @@ impl Actions {
         for a in &self.list {
             println!("  {}  {}", a.label(rep), rep.d(&Action::at(rep, a.node, a.line)));
             if let Some(why) = &a.none {
-                println!("    no screen to check it on: {why}");
+                println!("    {}{why}", if a.layouts.is_empty() { "no screen to check it on: " } else { "" });
             } else {
                 let mut urls: Vec<String> = Vec::new();
                 for h in &a.hits {

@@ -478,7 +478,7 @@ impl Report<'_> {
     }
 
     /// At most three lines for an agent: counts (and the base they are against, for a branch), the first screens,
-    /// the layouts. Then a line on changed texts, and one that names the setting for them. Nothing when no screen is
+    /// the layouts. Then the screen that shows the result of what only a layout starts, a line on changed texts, and one that names the setting for them. Nothing when no screen is
     /// reached and no text changed. Returns whether it said something.
     pub fn brief(&self, change: &Apart, base: Option<&str>) -> bool {
         let Some((text, _)) = self.brief_text(change, base) else { return false };
@@ -535,6 +535,7 @@ impl Report<'_> {
                 .join(", ");
             out.push(format!("Shared layouts draw it: {list}."));
         }
+        out.extend(self.started_text(&change.code, r));
         out.extend(change.texts.clone());
         Some((out.join("\n"), broad))
     }

@@ -15,6 +15,8 @@ use crate::translations::{self, dictionary_language};
 pub struct Apart {
     /// Changed files that are no dictionary.
     pub files: usize,
+    /// The changed declarations of those files.
+    pub code: Vec<u32>,
     /// What those files reach.
     pub impact: Impact,
     /// What to say of the changed texts; None when none changed.
@@ -32,7 +34,7 @@ pub fn apart(rep: &Report, touched: &Touched, starts: &[u32], changed: &[Changed
     let code: Vec<u32> = starts.iter().copied().filter(|&n| !is_text(rep.file(g.node_file[n as usize]))).collect();
     let files = changed.iter().filter(|c| !is_text(&c.file)).count();
     let texts = if files < changed.len() { said(rep, touched, changed, since) } else { None };
-    Apart { files, impact: rep.engine.impact(&code), texts, hint: hint(rep, changed) }
+    Apart { files, impact: rep.engine.impact(&code), code, texts, hint: hint(rep, changed) }
 }
 
 /// The key as one text, whatever its language: `locales/en.json` and `locales/it.json` hold the same ones, so the
