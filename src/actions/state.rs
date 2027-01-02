@@ -280,6 +280,13 @@ fn written(f: &File, arg: Option<&Argument>, keys: &mut StateKeys) {
     }
 }
 
+/// The keys that a call of `set` or `setState` writes.
+pub(super) fn given(f: &File, c: &CallExpression) -> StateKeys {
+    let mut keys = StateKeys::default();
+    written(f, c.arguments.first(), &mut keys);
+    keys
+}
+
 /// The keys of the object `e` gives; `state`: the updater's own parameter, which changes nothing when it is returned.
 fn partial(f: &File, e: &Expression, state: Option<SymbolId>, keys: &mut StateKeys) {
     let is_state = |e: &Expression| {

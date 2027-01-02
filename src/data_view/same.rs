@@ -13,6 +13,7 @@ use super::removed::Removals;
 use super::out::{name, on, place, some, urls};
 use super::{Data, Screens, Views};
 use crate::actions::Actions;
+use crate::actions::results::late::Late;
 use crate::actions::state::StateKeys;
 use crate::device_storage::Does;
 use crate::report::Report;
@@ -109,6 +110,8 @@ pub struct Around {
     /// Queues on the device that send the same data later.
     pub later: Vec<Later>,
     pub removed: Removals,
+    /// For each change, the answers in it that may come too late.
+    pub late: Vec<Vec<Late>>,
 }
 
 pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
@@ -247,7 +250,8 @@ pub fn find(rep: &Report, changes: &[Change], all: bool) -> Around {
     }
     let later = super::later::find(&mut views, changes, &tables, &queues);
     let removed = super::removed::find(&mut views, changes, &tables);
-    Around { same: out, later, removed }
+    let late = views.results.late(&changes.iter().map(|c| (c.node, c.action.clone())).collect::<Vec<_>>());
+    Around { same: out, later, removed, late }
 }
 
 /// `  on /orders, in 1 shared layout`

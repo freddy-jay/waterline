@@ -189,6 +189,7 @@ impl Item {
         self.saves.text(rep, g.node_file[self.node as usize], all);
         super::saved_by::text(rep, &self.saved_by, all);
         super::overwrites::text(rep, self.node, &self.overwrites, all);
+        crate::actions::results::late::text(rep, &self.late, all);
         super::merges::text(rep, &self.mixed, all);
         if self.tests.iter().any(|t| t.kind != Kind::Direct) || !self.meets.is_empty() || self.further > 0 {
             println!("  {}", rep.b("Integration"));
@@ -295,6 +296,7 @@ impl Item {
             "downloads": self.saves.downloads_json(),
             "skips": self.saves.skips_json(),
             "overwrites": super::overwrites::json(rep, &self.overwrites),
+            "late_answers": crate::actions::results::late::json(rep, &self.late),
             "mixed_by_merge": super::merges::json(rep, &self.mixed),
             "saved_by": super::saved_by::json(rep, &self.saved_by.list),
             "saved_by_stopped": self.saved_by.far.iter().map(|k| super::saved_by::id(rep, k)).collect::<Vec<_>>(),
