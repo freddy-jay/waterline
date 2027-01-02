@@ -167,6 +167,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
   - `look_first` (only when there is one; its URL with `--compact`): the screen to open before this one, which only
     starts the change. It shows the result, is one of the screens in `shows_result`, and does not itself run the change,
     so it has no entry of its own.
+  - `started_by[]` (only when there are some): files of shared layouts that start a change no screen draws. This screen
+    shows its result, and is then also in `shows_result`. The change is in `covers` (a store action: in `runs`) when such
+    a layout wraps the screen, so that opening it starts the change; else it is in `uncovered`.
   - `no_result` (only when `true`): with `later`, the changes save or send something, and no screen was found that shows
     it.
   - `shows_result` (only when there is some): the changes it covers or runs write to a Zustand store, the query cache or
@@ -184,7 +187,9 @@ A repository that is Rust alone prints `base`, `merge_base` and `rust`. Beside a
     it), `screens_more` (how many more do). Not given for a `broad` row.
 - `verify_same`: `true` when the three lists are the same
 - `uncovered[]`: rows that reach a shared layout but no screen picked under it: `id`, `file`, `declaration`, `line`,
-  `layouts` (layout hits), `contexts` (as in [`--impact`](#impact-across-the-system-waterline---impact))
+  `layouts` (layout hits), `contexts` (as in [`--impact`](#impact-across-the-system-waterline---impact)). When
+  it writes something and it is not clear which one screen shows it, also `shows_result`, `not_followed` or `no_result`,
+  as in `verify`
 - `copy_to_verify[]` (only when there is some): changed copy no screen is known to show: `id` (the dictionary), `keys`
   (the ones no call on a screen may ask for), `reason` (why no key of the file was matched, else `null`),
   `run_time_calls` (how many calls take a key known only at run time, so may ask for any of `keys`) and `run_time_call`
@@ -204,12 +209,13 @@ One line, for an agent's context. The same answer as the review, with fewer keys
   - `copy`, `file_only`: as in the review
   - `passes`: as in the review
   - `look_first`: a URL, else as in the review
-  - `later`: as in the review
+  - `started_by`, `later`: as in the review
   - `shows_result`: as in the review, with `url` in place of `screen`; the first 10 screens
   - `not_followed`: as in the review
   - `other_callers`: as in the review, with `url` in place of `screen`: the first 10, and `other_callers_more`
 - `verify_same`
-- `uncovered[]`: `id`, `layouts` (layout hits), `contexts` (as in the review, at most 10 `screens` with their `url`)
+- `uncovered[]`: `id`, `layouts` (layout hits), `contexts` (as in the review, at most 10 `screens` with their `url`), and
+  `shows_result`, `not_followed`, `no_result` as above
 - `copy_to_verify[]`: as in the review
 - `skipped`: a count
 

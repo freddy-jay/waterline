@@ -82,6 +82,9 @@ impl Report<'_> {
         if drawing_layouts(r) > 0 {
             what.push(plural(drawing_layouts(r), "shared layout"));
         }
+        if r.draws.is_empty() && r.data.is_empty() && drawing_layouts(r) == 0 && !r.layouts.is_empty() {
+            what.push(format!("run by {}", plural(r.layouts.len(), "shared layout")));
+        }
         if !r.data.is_empty() {
             what.push(format!("{} get it as data", r.data.len()));
         }

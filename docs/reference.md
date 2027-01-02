@@ -479,6 +479,21 @@ the review leads with the screen that starts it and names the others below it.
 - The suggested screen does not show the result itself. One named in `[verify.shown_on]` still comes first, unless the
   suggested screen shows a nearer write.
 
+Code that only a shared layout starts, such as a sync in an effect of the root layout, is drawn by no screen. The
+review then opens the screen that shows the result, when it is clear which one that is:
+
+```text
+What to check: 1 screen shows the result
+  all platforms: /orders
+    /orders  shows the result of what src/app/_layout.tsx starts
+      shows the result (inferred): /orders, which reads sent of useOrders, written by sendWaiting
+```
+
+- The same goes for a changed store action that only a layout calls.
+- When it is not clear, the change stays under "Not covered by these screens", with the screens that read what it writes.
+- When the layout does not wrap that screen, opening it does not start the change, so the change is listed there too.
+- `--brief` and the agent hook add a line: `Shows the result of what src/app/_layout.tsx starts (inferred): /orders.`
+
 More about the screens named:
 
 - It is **inferred** from the keys: `sync` writes `records`, and `/history` reads `records` through the store's hook.
@@ -615,8 +630,9 @@ is not known. When no screen has it, the line says so: opening the screen does n
 
 ### Output for agents
 
-- `--brief` summarizes counts, screens and shared layouts in at most three lines, and adds one for
-  [changed translations](#changed-translations). On its own it checks the branch
+- `--brief` summarizes counts, screens and shared layouts in at most three lines. It adds one for
+  [changed translations](#changed-translations), and one for the screen that shows the result of code that only a layout
+  starts. On its own it checks the branch
   and names the base on the first line (`Waterline ⚠ · vs origin/main · 3 files changed · 20 screens draw it`); a
   broad change says so on that line too. It can stay silent when nothing reaches a screen, and does so before
   the repo's first commit.
