@@ -1557,7 +1557,9 @@ Listed are the returns that nothing in the source explains. The others are only 
 ```
 
 - `tells the caller`: the answer is `false`, `0` or a text, or it has an error or a reason in it.
-- `done already`: the row that the function would add was found, or the column that it sets has that value.
+- `done already`: the row that the function would add was found, or the column that it sets has that value. This has to hold for
+  every save that the return skips: an order that was closed already does not explain why a new line for it was not added.
+  A row found by the `id` that the function would give it explains them all: the same call ran before.
 - `given nothing`: an empty list, or a parameter that is `null`.
 
 - A return counts under a condition (`if`, `case`, or an `exception` handler, which takes back what its block saved), when

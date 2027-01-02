@@ -4,9 +4,11 @@
 //! It follows the statements of the body in order, both sides of an `if` and the handlers of a block. A statement that
 //! it cannot tell (`execute`) counts as a save, so that it names too few returns, not wrong ones.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
-use super::why::{Facts, Why};
+use super::why::{Facts, Row, Why, tells};
 use crate::report::Report;
 use crate::system::sql::{Tok, Token, is_keyword, save_at, tokens, word};
 
@@ -88,11 +90,11 @@ pub fn read(text: &str, first_line: u32, writes: &dyn Fn(&str) -> bool) -> Body 
     if !matches!(word(&t, 0), "declare" | "begin") && t.first().is_none_or(|x| x.tok != Tok::Punct('<')) {
         return Body::default();
     }
-    let mut r = Reader { t: &t, text, writes, i: 0, unsaved: true, when: Vec::new(), saves: 0, facts: Facts::of(&t), made: Vec::new(), out: Body::default() };
+    let mut r = Reader { t: &t, text, writes, i: 0, unsaved: true, when: Vec::new(), saves: 0, facts: Facts::of(&t, writes), made: Vec::new(), found: Vec::new(), past: Vec::new(), here: Vec::new(), out: Body::default() };
     while r.i < t.len() {
         r.statement();
     }
-    if r.saves == 0 { Body::default() } else { r.out }
+    if r.saves == 0 { Body::default() } else { r.explained() }
 }
 
 struct Reader<'a> {
@@ -108,13 +110,64 @@ struct Reader<'a> {
     facts: Facts,
     /// What was set so far, `v := false`, and the rows given back with `return next`; without a name for those.
     made: Vec<(String, Part)>,
+    found: Vec<Found>,
+    /// The returns whose condition did not hold on some way that leads here, by their place in `found`.
+    past: Vec<usize>,
+    /// The returns on this side of a condition, outside any further condition.
+    here: Vec<usize>,
     out: Body,
+}
+
+/// A return that saves nothing.
+struct Found {
+    when: Vec<String>,
+    line: u32,
+    told: bool,
+    /// What `Facts` knew there.
+    vars: HashMap<String, Row>,
+    looked: Option<Row>,
+    /// The saves that run when its condition does not hold, by their place in `Facts::saves`.
+    skips: Vec<usize>,
+}
+
+/// Adds the ones that are missing.
+fn join(to: &mut Vec<usize>, from: &[usize]) {
+    for n in from {
+        if !to.contains(n) {
+            to.push(*n);
+        }
+    }
 }
 
 /// Tokens from the first to before the second.
 type Part = (usize, usize);
 
 impl Reader<'_> {
+    /// What it found, once all saves after each return are known.
+    fn explained(mut self) -> Body {
+        for f in std::mem::take(&mut self.found) {
+            (self.facts.vars, self.facts.looked) = (f.vars, f.looked);
+            let why = if f.told { Why::Told } else { self.facts.why(&f.when, &f.skips) };
+            let when = f.when.join(" and ");
+            let when = if when.chars().count() <= MAX { when } else { when.chars().take(MAX - 1).chain(['…']).collect() };
+            self.out.returns.push((when, f.line, why));
+        }
+        self.out
+    }
+
+    /// The saves between two tokens, by their place in `Facts::saves`.
+    fn saves_in(&self, (from, to): Part) -> Vec<usize> {
+        self.facts.saves.iter().enumerate().filter(|(_, s)| (from..to).contains(&s.at)).map(|(i, _)| i).collect()
+    }
+
+    /// Notes what a statement saves at the returns that would have skipped it.
+    fn passed(&mut self, part: Part) {
+        let saves = self.saves_in(part);
+        for &p in &self.past {
+            join(&mut self.found[p].skips, &saves);
+        }
+    }
+
     fn word(&self) -> &str {
         word(self.t, self.i)
     }
@@ -175,6 +228,7 @@ impl Reader<'_> {
         if own || !calls.is_empty() {
             self.saves += 1;
             self.unsaved = false;
+            self.passed(part);
         }
     }
 
@@ -185,14 +239,19 @@ impl Reader<'_> {
         }
     }
 
-    /// The statements of one side of a condition, entered with `unsaved`.
-    fn side(&mut self, when: String, unsaved: bool, ends: &[&str]) -> bool {
+    /// The statements of one side of a condition, entered with `unsaved` and `past`. Its own returns join `past`, for
+    /// the sides after it, and the ones it goes on with join `on`.
+    fn side(&mut self, when: String, unsaved: bool, past: &mut Vec<usize>, on: &mut Vec<usize>, ends: &[&str]) -> bool {
         self.unsaved = unsaved;
+        self.past.clone_from(past);
+        let here = std::mem::take(&mut self.here);
         self.when.push(when);
         let made = self.made.len();
         self.block(ends);
         self.made.truncate(made);
         self.when.pop();
+        join(on, &self.past);
+        join(past, &std::mem::replace(&mut self.here, here));
         self.unsaved
     }
 
@@ -218,6 +277,7 @@ impl Reader<'_> {
                 let part = self.until(";");
                 if !matches!(word(self.t, part.0 + 1), "notice" | "warning" | "info" | "log" | "debug") {
                     self.unsaved = false;
+                    self.past.clear();
                 }
             }
             // The code after it runs on another way, or not at all.
@@ -243,33 +303,40 @@ impl Reader<'_> {
 
     fn begin(&mut self) {
         self.i += 1;
-        let before = self.unsaved;
+        let (from, before, mut past) = (self.i, self.unsaved, self.past.clone());
         self.block(&["exception", "end"]);
-        let mut after = self.unsaved;
+        let (to, mut after, mut on) = (self.i, self.unsaved, std::mem::take(&mut self.past));
         if self.word() == "exception" {
             self.i += 1;
             while self.word() == "when" {
                 self.i += 1;
                 let what = self.until("then");
                 // What the block saved is taken back.
-                after |= self.side(format!("{} is raised", self.said(what)), before, &["when", "end"]);
+                let found = self.found.len();
+                after |= self.side(format!("{} is raised", self.said(what)), before, &mut past, &mut on, &["when", "end"]);
+                let undone = self.saves_in((from, to));
+                for f in &mut self.found[found..] {
+                    join(&mut f.skips, &undone);
+                }
             }
+            join(&mut on, &past);
         }
-        self.unsaved = after;
+        (self.unsaved, self.past) = (after, on);
         self.until(";");
     }
 
     fn condition(&mut self) {
         let mut not: Vec<String> = Vec::new();
-        let mut after = false;
+        let (mut after, mut on, mut past) = (false, Vec::new(), self.past.clone());
         loop {
             self.i += 1;
             let test = self.until("then");
+            self.past.clone_from(&past);
             self.runs(test);
             let before = self.unsaved;
             let test = self.said(test);
             let when = not.iter().map(|n| format!("not ({n})")).chain([test.clone()]).collect::<Vec<_>>().join(" and ");
-            after |= self.side(when, before, &["elsif", "elseif", "else", "end"]);
+            after |= self.side(when, before, &mut past, &mut on, &["elsif", "elseif", "else", "end"]);
             not.push(test);
             self.unsaved = before;
             match self.word() {
@@ -277,16 +344,17 @@ impl Reader<'_> {
                 "else" => {
                     self.i += 1;
                     let when = not.iter().map(|n| format!("not ({n})")).collect::<Vec<_>>().join(" and ");
-                    after |= self.side(when, before, &["end"]);
+                    after |= self.side(when, before, &mut past, &mut on, &["end"]);
                     break;
                 }
                 _ => {
                     after |= before;
+                    join(&mut on, &past);
                     break;
                 }
             }
         }
-        self.unsaved = after;
+        (self.unsaved, self.past) = (after, on);
         self.until(";");
     }
 
@@ -298,37 +366,42 @@ impl Reader<'_> {
         }
         let of = (from, self.i);
         self.runs(of);
-        let (of, before) = (self.said(of), self.unsaved);
-        let mut after = false;
+        let (of, before, mut past) = (self.said(of), self.unsaved, self.past.clone());
+        let (mut after, mut on) = (false, Vec::new());
         while self.word() == "when" {
             self.i += 1;
             let test = self.until("then");
             let test = self.said(test);
-            after |= self.side(if of.is_empty() { test } else { format!("{of} is {test}") }, before, &["when", "else", "end"]);
+            after |= self.side(if of.is_empty() { test } else { format!("{of} is {test}") }, before, &mut past, &mut on, &["when", "else", "end"]);
         }
         // Without an `else`, no match is an error.
         if self.word() == "else" {
             self.i += 1;
-            after |= self.side(if of.is_empty() { "no case holds".into() } else { format!("{of} is none of the cases") }, before, &["end"]);
+            after |= self.side(if of.is_empty() { "no case holds".into() } else { format!("{of} is none of the cases") }, before, &mut past, &mut on, &["end"]);
         }
-        self.unsaved = after;
+        (self.unsaved, self.past) = (after, on);
         self.until(";");
     }
 
     fn repeat(&mut self) {
         let (before, saves) = (self.unsaved, self.saves);
-        let (returns, hands_to) = (self.out.returns.len(), self.out.hands_to.len());
+        let (found, hands_to, past) = (self.found.len(), self.out.hands_to.len(), self.past.clone());
         self.block(&["end"]);
         // An earlier round may have saved.
         if self.saves > saves {
-            self.out.returns.truncate(returns);
+            self.found.truncate(found);
+            self.past.retain(|&p| p < found);
+            self.here.retain(|&p| p < found);
             self.out.hands_to.truncate(hands_to);
         }
+        // It may not run at all.
+        join(&mut self.past, &past);
         self.unsaved = before && self.saves == saves;
         self.until(";");
     }
 
-    fn why(&self, (from, to): Part) -> Why {
+    /// Whether the answer says that nothing was saved.
+    fn told(&self, (from, to): Part) -> bool {
         let of = |p: Part| &self.t[p.0..p.1.min(self.t.len()).max(p.0)];
         let mut answers = vec![of((from + 1, to))];
         match answers[0] {
@@ -337,7 +410,7 @@ impl Reader<'_> {
             [_] => answers.extend(self.made.iter().rev().find(|(n, _)| n == word(answers[0], 0)).map(|m| of(m.1))),
             _ => {}
         }
-        self.facts.why(&self.when, &answers)
+        answers.iter().any(|a| tells(a))
     }
 
     fn leaves(&mut self) {
@@ -348,13 +421,21 @@ impl Reader<'_> {
         }
         let (calls, own) = self.saving(part);
         self.saves += usize::from(own || !calls.is_empty());
+        self.passed(part);
+        self.past.clear();
         if self.unsaved && !own {
             match calls.as_slice() {
                 [] if !self.when.is_empty() => {
-                    let why = self.why(part);
-                    let when = self.when.join(" and ");
-                    let when = if when.chars().count() <= MAX { when } else { when.chars().take(MAX - 1).chain(['…']).collect() };
-                    self.out.returns.push((when, self.t[part.0].line, why));
+                    let found = Found {
+                        when: self.when.clone(),
+                        line: self.t[part.0].line,
+                        told: self.told(part),
+                        vars: self.facts.vars.clone(),
+                        looked: self.facts.looked.clone(),
+                        skips: Vec::new(),
+                    };
+                    self.here.push(self.found.len());
+                    self.found.push(found);
                 }
                 [one] => self.out.hands_to.push(one.clone()),
                 _ => {}
@@ -414,9 +495,8 @@ mod tests {
             "select id into v from lines where id = p; if v is not null then return v; end if;",
             "select count(*) into n from lines; if n > 0 then return; end if;",
             "if exists (select 1 from lines where id = p) then return; end if;",
-            "if v.paid_at is not null then return v.id; end if; update orders set total = 1, paid_at = now();",
-            "if v.state = 'paid' then return v.id; end if; update orders set state = 'paid';",
-            "if v.name is not distinct from p_name then return v.id; end if; update orders set name = p_name;",
+            "begin insert into lines values (p); exception when unique_violation then return null; end;",
+            "if v_already then return v.id; end if;",
         ] {
             assert_eq!(why(body), [Why::Done], "{body}");
         }
@@ -433,8 +513,56 @@ mod tests {
             "if v.state <> 'open' then return v.id; end if; update orders set state = 'paid';",
             "if a then ok := true; return; end if;",
             "if a then ok := false; end if; if b then return; end if;",
+            "if v.state = 'paid' then return v.id; end if; if p then update orders set state = 'paid'; end if;",
         ] {
             assert_eq!(why(body), [Why::Unsaid], "{body}");
+        }
+    }
+
+    /// Each save that it skips needs the reason, not only one of them.
+    #[test]
+    fn done_already_is_about_every_save() {
+        let why = |body: &str| all(&format!("declare v orders;\nbegin\n{body}\nend")).returns.into_iter().map(|r| r.2).collect::<Vec<_>>();
+        const CLOSED: &str = "if v.closed_at is not null then return v.id; end if;";
+        const CLOSE: &str = "update orders set total = 1, closed_at = now() where id = p;";
+        for (body, want) in [
+            (format!("{CLOSED} {CLOSE}"), Why::Done),
+            (format!("{CLOSED} {SAVE}"), Why::Unsaid),
+            (format!("{CLOSED} {SAVE} {CLOSE}"), Why::Unsaid),
+            (format!("{CLOSED} {CLOSE} {SAVE}"), Why::Unsaid),
+            (format!("{CLOSED} {CLOSE} perform close_order(p);"), Why::Unsaid),
+            (format!("{CLOSED} {CLOSE} execute q;"), Why::Unsaid),
+            (format!("{CLOSED} {CLOSE} return close_order(p);"), Why::Unsaid),
+            (format!("{CLOSED} {CLOSE} update orders set note = p_note;"), Why::Unsaid),
+            (format!("{CLOSED} if a then {CLOSE} else {SAVE} end if;"), Why::Unsaid),
+            (format!("if v.closed_at is not null then return v.id; else {CLOSE} end if; {SAVE}"), Why::Unsaid),
+            (format!("if v.closed_at is not null then return v.id; elsif a then {SAVE} end if; {CLOSE}"), Why::Unsaid),
+            // Both are there already.
+            (format!("if v.closed_at is not null and exists (select 1 from lines where order_id = p) then return v.id; end if; {CLOSE} {SAVE}"), Why::Done),
+            (format!("if v.closed_at is not null or exists (select 1 from lines where id = p) then return v.id; end if; {CLOSE} {SAVE}"), Why::Unsaid),
+            ("if v.state = 'paid' then return v.id; end if; update orders set state = 'paid';".into(), Why::Done),
+            ("if v.name is not distinct from p_name then return v.id; end if; update orders set name = p_name;".into(), Why::Done),
+            // The row that this call adds is there: it ran before, with all it saves.
+            (format!("if exists (select 1 from lines where id = p) then return v.id; end if; {CLOSE} {SAVE} perform close_order(p);"), Why::Done),
+            (format!("select * into v from lines l where l.id = p and a; if found then return v.id; end if; {SAVE} {CLOSE}"), Why::Done),
+            (format!("select id into v from lines where id = p; if v is not null then return v; end if; {SAVE} {CLOSE}"), Why::Done),
+            (format!("if exists (select 1 from lines where order_id = p) then return v.id; end if; {SAVE} {CLOSE}"), Why::Unsaid),
+            (format!("if exists (select 1 from lines where id = p_last) then return v.id; end if; {SAVE} {CLOSE}"), Why::Unsaid),
+            (format!("if exists (select 1 from lines where id = p or a) then return v.id; end if; {SAVE} {CLOSE}"), Why::Unsaid),
+            (format!("if exists (select 1 from orders where id = p) then return v.id; end if; {SAVE} {CLOSE}"), Why::Unsaid),
+            // Saves that it does not skip.
+            (format!("if a then if v.closed_at is not null then return v.id; end if; {CLOSE} else {SAVE} end if;"), Why::Done),
+            (format!("if a then if v.closed_at is not null then return v.id; end if; {CLOSE} return v.id; end if; {SAVE}"), Why::Done),
+            (format!("if a then {SAVE} return v.id; end if; {CLOSED} {CLOSE}"), Why::Done),
+            // What a block saved is taken back.
+            (format!("begin {SAVE} exception when unique_violation then return v.id; end;"), Why::Done),
+            (format!("begin {CLOSE} {SAVE} exception when unique_violation then return v.id; end;"), Why::Unsaid),
+            (format!("begin {SAVE} exception when unique_violation then return v.id; end; {CLOSE}"), Why::Unsaid),
+            (format!("if v_already then return v.id; end if; {CLOSE} {SAVE}"), Why::Unsaid),
+            (format!("if p_id is null then return v.id; end if; {CLOSE} {SAVE}"), Why::Nothing),
+            (format!("for r in select 1 loop {CLOSED} end loop; {CLOSE} {SAVE}"), Why::Unsaid),
+        ] {
+            assert_eq!(why(&body), [want], "{body}");
         }
     }
 
