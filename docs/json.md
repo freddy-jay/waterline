@@ -400,6 +400,10 @@ With `--compact` the rows have no `chain`.
   - `overwrites[]`: saves in it, or in what saves the data it returns, that write over what another device added: `kind` (`missing`:
     deletes the rows its list lacks, `replaced`: deletes rows and adds its own, `column`: sets a whole list), `of` (the table), `part`
     (the column, else `null`), `by` (an id) and `line`
+  - `late_answers[]`: answers that it saves after a wait, though the value they were asked for may have changed: `store` (an id),
+    `asks_with[]` (the keys it reads before the wait), `writes[]` (the keys it saves; empty when they could not be read), the lines
+    `read`, `wait` and `write`, and `changed_by[]`, the code that changes the value, what clears it first: `id` (a function, or an action of a store),
+    `line` and `clears`
   - `returns_unsaved[]`: for a database function, where it returns without saving: `when` (the condition as written), `why` (`unsaid`, `told`, `done_already` or `nothing_given`), `file`,
     `line`
   - `saves[]`: the functions in it that can stop with a part saved, or call a database function that may save nothing: `function` (its name, or `null`), `line` and `steps[]`, in

@@ -1054,6 +1054,7 @@ Here the edges of the range and the empty list are worth a look, and no test run
 - **Waits on the device and is sent later** is a save that [arrives late or twice](#a-save-that-waits-for-a-connection).
 - **Removes something** names what can [bring it back](#a-removal-that-comes-back).
 - **Writes over what it may not have seen** is a save that [undoes another device's](#a-save-that-writes-over-another-devices).
+- **Waits between reading and writing** is an answer that [may come too late](#an-answer-that-comes-too-late).
 - **Same answer for different reasons** is a `false` that can also mean [a failed read](#a-no-that-hides-a-failure).
 - **New answer** is a value that the change lets a function give, and that a caller [takes for an older one, or lets past a check](#a-no-that-is-new-to-the-callers).
 - **Loads page by page** is a [download that starts over](#a-download-that-starts-over) when it breaks off.
@@ -1426,6 +1427,35 @@ function whose [result such a save gets](#what-saves-the-data-a-function-returns
   that another save came first.
 - Not seen: rows that are chosen in one function and deleted by id in another, and loaded data that replaces what a store
   on the device holds.
+
+### An answer that comes too late
+
+A function takes the id of the open cart from a store, asks the server for its guests, and puts the answer into the same
+store. Close the cart while the answer is out, and the guests of the closed cart are back. In the same way a profile
+returns after a sign-out, and a reply lands in the chat that was opened since. The plan names the read, the wait and the
+write, and the code that changes the value, which is the other half of the test:
+
+```text
+  Waits between reading and writing
+    :4  reads cartId of useCart, :6 waits, :8 writes guests of useCart; cartId is not read again after the wait
+      test: let close (src/store/cart.ts:7) clear it while the answer is out
+```
+
+- It is about Zustand stores: a value from `useCart.getState()`, or from `get()` in an action, that the awaited code is given (also
+  with `.then(...)`), and an answer that `setState`, `set` or an action of the same store then saves.
+- Said when other code clears that value: sets it to `null` or an empty text or list, or puts the store back to its start
+  (`initialState`). Where nothing clears it, only when it is the one thing the app is at, such as `cartId`, `activeTab`,
+  `selectedFile`, `session` or `user`, and other code changes it.
+- Left out when the function looks again after the last wait: it reads the value from the store, compares it, or asks
+  something else that tells (`cancelled`, `signal.aborted`, a counter outside of the function). Also when the updater or the action
+  compares the value: `setState((s) => (s.cartId === cartId ? { guests } : s))`.
+- Left out as well: an answer saved with what it was asked for (`{ [cartId]: guests }`, `setGuests(cartId, guests)`), one that only
+  changes items that are there (`s.rows.map(...)`), a request that takes a `signal`, settings, drafts, and a value that
+  only does the asking (`client` in `client.list()`).
+- With a diff, only functions that a changed line is in.
+- Not seen: a value and an answer in two different stores, such as the signed-in account; a value that a component took
+  with the hook, or that is an argument of the function; an answer that another function saves. Names such as
+  `settings` or `draft` decide some of the above, so a line can be missing, or be about a value that does not matter.
 
 ### A download that starts over
 

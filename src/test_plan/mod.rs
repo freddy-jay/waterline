@@ -3,6 +3,7 @@
 //! - **Unit**: the ways through each changed declaration (`paths`), and the test cases that already use it (`cases`).
 //!   For a save in several steps, what stays when it stops halfway (`steps`). For an item that keeps its id and is about
 //!   something else now, the merges that match by that id (`merges`). For data it returns, what saves it (`saved_by`).
+//!   For an answer that it puts into a store, whether what it asked for may have changed (`actions::results::late`).
 //! - **Integration**: the shared state, contexts, endpoints and database objects it uses itself, and the code its tests
 //!   mock; and for each, which of the nearest tests leave it unmocked.
 //! - **End to end**: the screens it reaches, and the specs that open one.
@@ -53,6 +54,7 @@ use waterline_core::{INIT, TYPE_ONLY, Tier, Timing};
 
 use crate::actions::Actions;
 use crate::actions::results::kept::Found;
+use crate::actions::results::late::Late;
 use crate::diff::Touched;
 use crate::report::Report;
 use crate::resolve::Resolver;
@@ -150,6 +152,8 @@ pub struct Item {
     pub saved_by: Found,
     /// What it writes over without having seen it, or what saves its data does.
     pub overwrites: Vec<overwrites::Overwrite>,
+    /// Answers that it saves after a wait, though what they were asked for may have changed.
+    pub late: Vec<Late>,
     /// For a database function: where it returns without saving.
     pub returns: Arc<[returns::Return]>,
 }
@@ -297,10 +301,16 @@ pub fn find(rep: &Report, starts: &[u32], actions: &Actions, touched: Option<&To
     let changes: Vec<same::Change> = asks.iter().map(|a| same::Change { node: a.node, action: a.action.clone(), parts: a.parts.clone() }).collect();
     let of = Of { starts, types, asks, users };
     let own: Vec<u32> = of.starts.iter().copied().chain(of.types.iter().copied()).collect();
-    let ((around, private), plan) = rayon::join(
+    let ((around, private), mut plan) = rayon::join(
         || rayon::join(|| same::find(rep, &changes, all), || crate::private::Skips::find(rep, own.into_iter())),
         || planned(rep, of, actions, touched, diff, guards, all),
     );
+    for (it, mut late) in plan.items.iter_mut().zip(around.late) {
+        // With a diff, only the functions that a changed line is in.
+        let lines = touched.and_then(|t| t.get(rep.file(g.node_file[it.node as usize]))).and_then(|l| l.as_deref());
+        late.retain(|l| lines.is_none_or(|t| t.iter().any(|x| l.around.0 <= *x && *x <= l.around.1)));
+        it.late = late;
+    }
     Plan { same_data: around.same, sent_later: around.later, removed: Some(around.removed), private, ..plan }
 }
 
@@ -345,7 +355,7 @@ fn planned(rep: &Report, of: Of, actions: &Actions, touched: Option<&Touched>, d
             // A plain call at the top level runs too.
             let form = if form == Some(Form::Value) && g.node_name[a.node as usize] == INIT { Some(Form::Code) } else { form };
             let form = form.or_else(|| database::form(rep, a.node));
-            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Default::default(), overwrites: Vec::new(), returns: Default::default() }
+            Item { node: a.node, action: a.action, line: a.line, ranges: a.ranges, parts: a.parts, parts_only: a.parts_only, form, paths, by_position, helpers: Vec::new(), tests: Vec::new(), further: 0, meets: Vec::new(), beside: Vec::new(), saves: Default::default(), mixed: Vec::new(), saved_by: Default::default(), overwrites: Vec::new(), late: Vec::new(), returns: Default::default() }
         })
         .collect();
     let helpers = callbacks::find(rep, &items, &calls);
